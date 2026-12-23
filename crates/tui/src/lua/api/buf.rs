@@ -175,8 +175,8 @@ impl mlua::UserData for LuaBuf {
 
         // ── source() / set_source(text) ────────────────────────────
         methods.add_method("source", |_, this, ()| -> LuaResult<Option<String>> {
-            Ok(crate::lua::try_with_ui_host(|host| {
-                host.with_ui(|ui| ui.buf(this.id).map(|buf| buf.full_text().into_owned()))
+            Ok(crate::lua::try_with_app(|app| {
+                app.ui.buf(this.id).map(|buf| buf.full_text().into_owned())
             })
             .flatten())
         });
@@ -186,14 +186,12 @@ impl mlua::UserData for LuaBuf {
             |_, (this_ud, text): (mlua::AnyUserData, String)| -> LuaResult<mlua::AnyUserData> {
                 let this = *this_ud.borrow::<LuaBuf>()?;
                 if this.id == crate::app::PROMPT_EDIT_BUF {
-                    crate::lua::with_conversation_host(|host| host.replace_prompt_text(text))?;
+                    crate::lua::with_app(|app| app.replace_prompt_text(text))?;
                 } else {
-                    crate::lua::with_ui_host(|host| {
-                        host.with_ui(|ui| {
-                            if let Some(buf) = ui.buf_mut(this.id) {
-                                buf.set_text(text);
-                            }
-                        });
+                    crate::lua::with_app(|app| {
+                        if let Some(buf) = app.ui.buf_mut(this.id) {
+                            buf.set_text(text);
+                        }
                     })?;
                 }
                 Ok(this_ud)
@@ -202,11 +200,10 @@ impl mlua::UserData for LuaBuf {
 
         // ── lines() / set_lines(lines) ─────────────────────────────
         methods.add_method("lines", |_, this, ()| -> LuaResult<Option<Vec<String>>> {
-            Ok(crate::lua::try_with_ui_host(|host| {
-                host.with_ui(|ui| {
-                    ui.buf(this.id)
-                        .map(|buf| buf.lines().iter().map(|line| line.to_string()).collect())
-                })
+            Ok(crate::lua::try_with_app(|app| {
+                app.ui
+                    .buf(this.id)
+                    .map(|buf| buf.lines().iter().map(|line| line.to_string()).collect())
             })
             .flatten())
         });
@@ -219,16 +216,14 @@ impl mlua::UserData for LuaBuf {
                 let this = *this_ud.borrow::<LuaBuf>()?;
                 match decode_lines(lua, lines)? {
                     Lines::Plain(lines) if this.id == crate::app::PROMPT_EDIT_BUF => {
-                        crate::lua::with_conversation_host(|host| {
-                            host.replace_prompt_text(lines.join("\n"));
+                        crate::lua::with_app(|app| {
+                            app.replace_prompt_text(lines.join("\n"));
                         })?;
                     }
-                    Lines::Plain(lines) => crate::lua::with_ui_host(|host| {
-                        host.with_ui(|ui| {
-                            if let Some(buf) = ui.buf_mut(this.id) {
-                                buf.set_all_lines(lines);
-                            }
-                        });
+                    Lines::Plain(lines) => crate::lua::with_app(|app| {
+                        if let Some(buf) = app.ui.buf_mut(this.id) {
+                            buf.set_all_lines(lines);
+                        }
                     })?,
                     Lines::Styled(_) if this.id == crate::app::PROMPT_EDIT_BUF => {
                         return Err(LuaError::external(
@@ -249,21 +244,19 @@ impl mlua::UserData for LuaBuf {
                         "append_lines requires a non-prompt buffer and a positive limit",
                     ));
                 }
-                crate::lua::with_ui_host(|host| {
-                    host.with_ui(|ui| {
-                        let Some(buf) = ui.buf_mut(this.id) else {
-                            return;
-                        };
-                        let count = buf.line_count();
-                        let empty = count == 1 && buf.get_line(0) == Some("");
-                        buf.set_lines(if empty { 0 } else { count }, count, lines);
-                        if let Some(limit) = limit {
-                            let overflow = buf.line_count().saturating_sub(limit);
-                            if overflow != 0 {
-                                buf.set_lines(0, overflow, Vec::new());
-                            }
+                crate::lua::with_app(|app| {
+                    let Some(buf) = app.ui.buf_mut(this.id) else {
+                        return;
+                    };
+                    let count = buf.line_count();
+                    let empty = count == 1 && buf.get_line(0) == Some("");
+                    buf.set_lines(if empty { 0 } else { count }, count, lines);
+                    if let Some(limit) = limit {
+                        let overflow = buf.line_count().saturating_sub(limit);
+                        if overflow != 0 {
+                            buf.set_lines(0, overflow, Vec::new());
                         }
-                    })
+                    }
                 })
             },
         );
@@ -274,34 +267,31 @@ impl mlua::UserData for LuaBuf {
                 Some(n) => n as usize,
                 None => return Ok(None),
             };
-            Ok(crate::lua::try_with_ui_host(|host| {
-                host.with_ui(|ui| {
-                    ui.buf(this.id)
-                        .and_then(|buf| buf.get_line(line0).map(|line| line.to_string()))
-                })
+            Ok(crate::lua::try_with_app(|app| {
+                app.ui
+                    .buf(this.id)
+                    .and_then(|buf| buf.get_line(line0).map(|line| line.to_string()))
             })
             .flatten())
         });
 
         // ── readonly() / set_readonly(flag) ────────────────────────
         methods.add_method("readonly", |_, this, ()| -> LuaResult<bool> {
-            Ok(crate::lua::try_with_ui_host(|host| {
-                host.with_ui(|ui| ui.buf(this.id).map(|buf| buf.readonly))
-            })
-            .flatten()
-            .unwrap_or(false))
+            Ok(
+                crate::lua::try_with_app(|app| app.ui.buf(this.id).map(|buf| buf.readonly))
+                    .flatten()
+                    .unwrap_or(false),
+            )
         });
 
         methods.add_function(
             "set_readonly",
             |_, (this_ud, readonly): (mlua::AnyUserData, bool)| -> LuaResult<mlua::AnyUserData> {
                 let this = *this_ud.borrow::<LuaBuf>()?;
-                crate::lua::with_ui_host(|host| {
-                    host.with_ui(|ui| {
-                        if let Some(buf) = ui.buf_mut(this.id) {
-                            buf.readonly = readonly;
-                        }
-                    });
+                crate::lua::with_app(|app| {
+                    if let Some(buf) = app.ui.buf_mut(this.id) {
+                        buf.readonly = readonly;
+                    }
                 })?;
                 Ok(this_ud)
             },
@@ -325,12 +315,10 @@ impl mlua::UserData for LuaBuf {
                 let this = *this_ud.borrow::<LuaBuf>()?;
                 let start = first.unwrap_or(1).saturating_sub(1) as usize;
                 let end = last.map_or(usize::MAX, |last| last as usize);
-                crate::lua::with_ui_host(|host| {
-                    host.with_ui(|ui| {
-                        if let Some(buf) = ui.buf_mut(this.id) {
-                            buf.clear_namespace(smelt_core::buffer::NsId(ns), start, end);
-                        }
-                    });
+                crate::lua::with_app(|app| {
+                    if let Some(buf) = app.ui.buf_mut(this.id) {
+                        buf.clear_namespace(smelt_core::buffer::NsId(ns), start, end);
+                    }
                 })?;
                 Ok(this_ud)
             },
@@ -430,50 +418,47 @@ pub(super) fn create_or_open(
 
     // Optional access lets bootstrap chunks call `smelt.buf.new` before the
     // frontend host is in scope. The buffer is created on the launch reload.
-    let (buffer_id, clash) = crate::lua::try_with_ui_host(|host| {
-        host.with_ui(|ui| {
-            // A named buffer that already exists takes the new declaration.
-            if let Some(ref name) = name {
-                if let Some((buffer_id, buffer)) = ui.reopen_named_buf(name) {
+    let (buffer_id, clash) = crate::lua::try_with_app(|app| {
+        let ui = &mut app.ui;
+        // A named buffer that already exists takes the new declaration.
+        if let Some(ref name) = name {
+            if let Some((buffer_id, buffer)) = ui.reopen_named_buf(name) {
+                declare(buffer);
+                return (buffer_id, None);
+            }
+        }
+        let id = shared
+            .session
+            .next_buf_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        match ui.buf_create_with_id(
+            crate::smelt_edit::BufId(id),
+            crate::smelt_edit::BufCreateOpts::default(),
+        ) {
+            Ok(buffer_id) => {
+                if let Some(buffer) = ui.buf_mut(buffer_id) {
                     declare(buffer);
-                    return (buffer_id, None);
                 }
-            }
-            let id = shared
-                .session
-                .next_buf_id
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            match ui.buf_create_with_id(
-                crate::smelt_edit::BufId(id),
-                crate::smelt_edit::BufCreateOpts::default(),
-            ) {
-                Ok(buffer_id) => {
-                    if let Some(buffer) = ui.buf_mut(buffer_id) {
-                        declare(buffer);
-                    }
-                    if let Some(ref name) = name {
-                        ui.name_buf(name.clone(), buffer_id);
-                    }
-                    smelt_core::lua::reg::RegistrationScope::resource(
-                        "buffer",
-                        buffer_id.0,
-                        move || {
-                            crate::lua::try_with_ui_host(|host| {
-                                host.with_ui(|ui| ui.buf_destroy(buffer_id).is_some())
-                            })
+                if let Some(ref name) = name {
+                    ui.name_buf(name.clone(), buffer_id);
+                }
+                smelt_core::lua::reg::RegistrationScope::resource(
+                    "buffer",
+                    buffer_id.0,
+                    move || {
+                        crate::lua::try_with_app(|app| app.ui.buf_destroy(buffer_id).is_some())
                             .unwrap_or(false)
-                        },
-                    );
-                    (buffer_id, None)
-                }
-                Err(clash) => (crate::smelt_edit::BufId(0), Some(clash)),
+                    },
+                );
+                (buffer_id, None)
             }
-        })
+            Err(clash) => (crate::smelt_edit::BufId(0), Some(clash)),
+        }
     })
     .unwrap_or((crate::smelt_edit::BufId(0), None));
     if let Some(clash) = clash {
-        crate::lua::with_runtime_host(|host| {
-            host.notify_error(format!("buf: id {} already in use", clash.0));
+        crate::lua::with_app(|app| {
+            app.notify_error(format!("buf: id {} already in use", clash.0));
         })?;
     }
 
@@ -548,28 +533,27 @@ fn decode_span(span: mlua::Table) -> LuaResult<Span> {
 fn set_styled_lines(id: crate::smelt_edit::BufId, lines: &[Vec<Span>]) -> LuaResult<()> {
     use smelt_transcript::content::builder::LineBuilder;
     use smelt_transcript::content::highlight::print_inline_syntax;
-    crate::lua::with_ui_host(|host| {
-        host.with_ui(|ui| {
-            let theme_snap = ui.theme().clone();
-            let Some(buf) = ui.buf_mut(id) else {
-                return;
-            };
-            // Windows wrap logical lines at paint time, independently of terminal size.
-            let mut sink = LineBuilder::replacing(buf, &theme_snap, 0).logical_rows();
-            for spans in lines {
-                for span in spans {
-                    sink.push(None, span.style);
-                    if let Some(lang) = &span.syntax {
-                        print_inline_syntax(&mut sink, lang, &span.text, 0..span.text.len());
-                    } else {
-                        sink.print(&span.text);
-                    }
-                    sink.pop_style();
+    crate::lua::with_app(|app| {
+        let ui = &mut app.ui;
+        let theme_snap = ui.theme().clone();
+        let Some(buf) = ui.buf_mut(id) else {
+            return;
+        };
+        // Windows wrap logical lines at paint time, independently of terminal size.
+        let mut sink = LineBuilder::replacing(buf, &theme_snap, 0).logical_rows();
+        for spans in lines {
+            for span in spans {
+                sink.push(None, span.style);
+                if let Some(lang) = &span.syntax {
+                    print_inline_syntax(&mut sink, lang, &span.text, 0..span.text.len());
+                } else {
+                    sink.print(&span.text);
                 }
-                sink.newline();
+                sink.pop_style();
             }
-            sink.finish();
-        })
+            sink.newline();
+        }
+        sink.finish();
     })
 }
 
@@ -601,16 +585,15 @@ fn set_extmark(
     // Underlying extmarks store display-cell columns. Convert byte
     // offsets → cells using the current line content. Snaps off-boundary
     // bytes and clamps overshoot to the end of the line.
-    let (col0, end_col) = crate::lua::with_ui_host(|host| {
-        host.with_ui(|ui| {
-            let line = ui
-                .buf(id)
-                .and_then(|b| b.get_line(row0).map(String::from))
-                .unwrap_or_default();
-            let s = smelt_buffer::text::byte_to_cell(&line, byte_col);
-            let e = end_byte_col.map(|b| smelt_buffer::text::byte_to_cell(&line, b));
-            (s, e)
-        })
+    let (col0, end_col) = crate::lua::with_app(|app| {
+        let line = app
+            .ui
+            .buf(id)
+            .and_then(|b| b.get_line(row0).map(String::from))
+            .unwrap_or_default();
+        let s = smelt_buffer::text::byte_to_cell(&line, byte_col);
+        let e = end_byte_col.map(|b| smelt_buffer::text::byte_to_cell(&line, b));
+        (s, e)
     })?;
 
     let mut payload_opts = if let Some(text) = opts.virt_text.clone() {
@@ -656,11 +639,10 @@ fn set_extmark(
     payload_opts.end_right_gravity = opts.end_right_gravity.unwrap_or(false);
     payload_opts.id = mark_id;
 
-    crate::lua::with_ui_host(|host| {
-        host.with_ui(|ui| {
-            ui.buf_mut(id)
-                .map(|buf| buf.set_extmark(NsId(ns), row0, col0, payload_opts))
-        })
+    crate::lua::with_app(|app| {
+        app.ui
+            .buf_mut(id)
+            .map(|buf| buf.set_extmark(NsId(ns), row0, col0, payload_opts))
     })?
     .map_or(Ok(0), |eid: ExtmarkId| Ok(eid.0 as u64))
 }

@@ -64,6 +64,16 @@ fun(name: string): integer
 
 Look up or allocate a stable namespace id for `name`. Namespaces scope `buf:mark` / `buf:clear_ns` calls so plugins can repaint their region without disturbing others.
 
+## `smelt.phase`
+
+```lua
+fun(): string
+```
+
+**Availability:** Everywhere, including headless mode.
+
+Return the boot phase: `"early"` while `early.lua` runs, `"init"` while plugins and `init.lua` load, then `"running"`. Use it to branch or to check that a call comes early enough.
+
 ## `smelt.quit`
 
 ```lua

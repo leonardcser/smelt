@@ -1,6 +1,6 @@
 use super::*;
-use crate::native::NativeToolCall;
-use crate::{EngineConfig, EngineOutput, HostCall, HostCallbacks};
+use crate::external::NativeToolCall;
+use crate::{EngineConfig, EngineOutput, HostCall};
 use protocol::Decision;
 use protocol::TurnEvent;
 use protocol::{ModelTarget, ReasoningEffort};
@@ -27,11 +27,10 @@ impl Fixture {
     }
 
     fn handle(&self) -> crate::EngineHandle {
-        let mut config = EngineConfig::new(
+        let config = EngineConfig::new(
             self.root.path().into(),
             Arc::new(protocol::clock::RealClock),
         );
-        config.host_callbacks = HostCallbacks::Enabled;
         crate::start(config, Box::new(smelt_kernel::NoTools))
     }
 
@@ -451,11 +450,7 @@ async fn the_agent_calls_smelt_tools_through_mcp() {
             request_id: *request_id,
             invocation_id: *invocation_id,
             call_id: call_id.clone(),
-            content: "hi back".into(),
-            is_error: false,
-            metadata: None,
-            display_content: Vec::new(),
-            attachments: Vec::new(),
+            outcome: protocol::ToolOutcome::ok("hi back"),
         }),
         _ => {}
     })

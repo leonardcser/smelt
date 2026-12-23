@@ -2,8 +2,8 @@
 
 use super::rpc::Rpc;
 use super::schema as acp;
-use crate::native::stdio::AgentLauncher;
-use crate::native::Failure;
+use crate::external::stdio::AgentLauncher;
+use crate::external::Failure;
 use protocol::AgentCommand;
 use serde_json::{json, Value};
 use smelt_jsonrpc::RpcError;
@@ -49,7 +49,7 @@ impl Connection {
         control_env: &HashMap<String, String>,
         launcher: Option<&dyn AgentLauncher>,
     ) -> Result<Self, Failure> {
-        let mut process = crate::native::stdio::command(&agent.program);
+        let mut process = crate::external::stdio::command(&agent.program);
         process
             .args(&agent.args)
             .envs(&agent.env)

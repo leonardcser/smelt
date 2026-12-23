@@ -41,19 +41,19 @@ fn osc9_notification_sequence(message: &str, dcs_passthrough: bool) -> String {
 }
 
 fn write_terminal_control(bytes: &[u8]) -> LuaResult<bool> {
-    crate::lua::try_with_platform_host(|host| host.write_terminal_control(bytes))
+    crate::lua::try_with_app(|app| app.write_terminal_control(bytes))
         .unwrap_or(Ok(false))
         .map_err(mlua::Error::external)
 }
 
 fn set_terminal_title(bytes: &[u8]) -> LuaResult<bool> {
-    crate::lua::try_with_platform_host(|host| host.set_terminal_title(bytes))
+    crate::lua::try_with_app(|app| app.set_terminal_title(bytes))
         .unwrap_or(Ok(false))
         .map_err(mlua::Error::external)
 }
 
 fn clear_terminal_title(bytes: &[u8]) -> LuaResult<bool> {
-    crate::lua::try_with_platform_host(|host| host.clear_terminal_title(bytes))
+    crate::lua::try_with_app(|app| app.clear_terminal_title(bytes))
         .unwrap_or(Ok(false))
         .map_err(mlua::Error::external)
 }
@@ -130,6 +130,16 @@ pub(crate) fn commit_staged_title(shared: &Arc<LuaShared>) -> LuaResult<()> {
     Ok(())
 }
 
+/// Milliseconds since `since`, by the app clock.
+fn idle_ms(app: &crate::app::TuiApp, since: std::time::Instant) -> u64 {
+    let idle = app
+        .core
+        .clock
+        .instant_now()
+        .saturating_duration_since(since);
+    u64::try_from(idle.as_millis()).unwrap_or(u64::MAX)
+}
+
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
     let m = LuaMod::public(
         lua,
@@ -170,7 +180,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 Some(opts) => opts.get::<Option<u32>>("line")?.filter(|line| *line > 0),
                 None => None,
             };
-            match crate::lua::with_platform_host(|host| host.open_editor(&path, line))? {
+            match crate::lua::with_app(|app| app.open_file_in_editor(&path, line))? {
                 Ok(()) => Ok((true, None)),
                 Err(error) => Ok((false, Some(error))),
             }
@@ -186,7 +196,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 Some(opts) => opts.get::<Option<String>>("cwd")?,
                 None => None,
             };
-            match crate::lua::with_platform_host(|host| host.run_in_terminal(&argv, cwd.as_deref()))? {
+            match crate::lua::with_app(|app| app.run_in_terminal(&argv, cwd.as_deref()))? {
                 Ok(()) => Ok((true, None)),
                 Err(error) => Ok((false, Some(error))),
             }
@@ -220,7 +230,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "Return the current terminal size as `{ width, height }` in cells. Useful for choosing between compact and wide overlay layouts without relying on any particular window's current rect.",
         &[],
         |lua, ()| -> LuaResult<LuaTerminalSize> {
-            let (width, height) = crate::lua::try_with_platform_host(|host| host.ui_size())
+            let (width, height) = crate::lua::try_with_app(|app| (app.last_width, app.last_height))
                 .unwrap_or_else(|| crossterm::terminal::size().unwrap_or((80, 24)));
             let out = lua.create_table()?;
             out.set("width", width)?;
@@ -233,7 +243,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "key_idle_ms",
         "Milliseconds since the last key or paste outside a modal or focused overlay. Nil before the first such input. Mouse activity does not reset this clock.",
         &[],
-        |_, ()| crate::lua::with_platform_host(|host| host.key_idle_ms()),
+        |_, ()| crate::lua::with_app(|app| app.timers.last_keypress.map(|time| idle_ms(app, time))),
     )?;
 
     m.fn_(
@@ -241,7 +251,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "Return milliseconds since the user last pressed a key, pasted or used the mouse in this terminal, or since smelt started.",
         &[],
         |_, ()| -> LuaResult<u64> {
-            crate::lua::with_platform_host(|host| host.input_idle_ms())
+            crate::lua::with_app(|app| idle_ms(app, app.timers.last_input))
         },
     )?;
 

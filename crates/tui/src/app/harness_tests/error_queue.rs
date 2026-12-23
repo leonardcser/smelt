@@ -90,6 +90,46 @@ fn public_status_cancelled_turn_is_idle_interrupted() {
 }
 
 #[test]
+fn turn_end_reports_a_turn_the_user_left() {
+    type Leave = fn(&mut TestApp);
+    let ways: [(&str, Leave); 4] = [
+        ("rewind", |app| app.tui.rewind_to_history_index(None, false)),
+        ("new session", |app| {
+            app.type_text("/clear");
+            app.press(KeyCode::Enter);
+        }),
+        ("other session", |app| {
+            let session = app.new_session();
+            app.load_session(session);
+        }),
+        ("quit", |app| {
+            app.finalize_graceful_shutdown().unwrap();
+        }),
+    ];
+    for (how, leave) in ways {
+        let mut app = TestApp::builder().build();
+        app.run_lua_result(
+            r#"
+            ends = {}
+            smelt.events.on("turn_end", function(event) table.insert(ends, event.cancelled) end)
+            "#,
+        )
+        .unwrap();
+        app.session_append_history(protocol::HistoryItem::user(protocol::Content::text(
+            "hello",
+        )));
+        app.save_session_and_flush();
+        app.start_turn(1);
+
+        leave(&mut app);
+
+        assert!(!app.agent_running(), "{how}");
+        app.run_lua_result("assert(#ends == 1 and ends[1] == true, #ends)")
+            .unwrap_or_else(|error| panic!("{how}: {error}"));
+    }
+}
+
+#[test]
 fn ctrl_c_quits_from_interrupted_and_interrupted_paused() {
     for paused in [false, true] {
         let mut app = TestApp::builder().build();
@@ -749,7 +789,7 @@ fn rewind_keeps_existing_queue_paused_until_explicit_submission() {
             if !pending_persistence {
                 app.wait_for_turn_dispatch();
             }
-            let retry_token = app.tui.conversation.continuation_token().unwrap();
+            let retry_token = app.tui.conversation.runtime.turns.continuation.unwrap();
 
             app.rewind_to_history_index(if to_start { None } else { history_idx }, false);
             app.wait_for_rewind();
@@ -759,7 +799,7 @@ fn rewind_keeps_existing_queue_paused_until_explicit_submission() {
                 app.state().prompt_text,
                 if to_start { "" } else { "initial request" }
             );
-            assert!(app.tui.conversation.continuation_token().is_none());
+            assert!(app.tui.conversation.runtime.turns.continuation.is_none());
             assert!(!app.tui.resume_paused_turn(Some(retry_token)));
             assert!(!app.start_next_queued_input_if_idle());
             app.clear_actions();
@@ -776,7 +816,7 @@ fn rewind_keeps_existing_queue_paused_until_explicit_submission() {
                 app.agent_running(),
                 "explicit Enter must not leave the queue locked"
             );
-            assert!(app.tui.conversation.turn_pause().is_none());
+            assert!(app.tui.conversation.runtime.turns.pause.is_none());
         }
     }
 }
@@ -1965,5 +2005,5 @@ fn native_session_error_does_not_pause_a_turn_started_after_it() {
 
     native_quota_error(&mut app, &session_id);
     assert!(app.agent_running());
-    assert!(app.tui.conversation.turn_pause().is_none());
+    assert!(app.tui.conversation.runtime.turns.pause.is_none());
 }

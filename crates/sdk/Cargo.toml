@@ -31,7 +31,6 @@ typed-tools = ["dep:schemars"]
 [dev-dependencies]
 http = "1.6.0"
 reqwest.workspace = true
-smelt-llm = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["rt", "macros", "signal", "io-std", "sync"] }
 
 [[example]]

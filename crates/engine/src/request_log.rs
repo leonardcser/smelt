@@ -84,11 +84,8 @@ fn build_entry(
     include_payloads: bool,
 ) -> RequestLogEntry {
     // The entry is built once the attempt ends; it records when it was sent.
-    let timestamp_ms = (std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64)
-        .saturating_sub(info.elapsed_ms);
+    let timestamp_ms =
+        protocol::clock::unix_ms(std::time::SystemTime::now()).saturating_sub(info.elapsed_ms);
 
     let (response, usage, cost_usd, tokens_per_sec) = match info.result {
         Ok(resp) => {
@@ -213,7 +210,6 @@ fn provider_error_to_log_error(
         ProviderError::InvalidResponse(_) => ("invalid_response", http_status),
         ProviderError::ContextWindow(_) => ("context_window", http_status),
         ProviderError::MalformedResponse { .. } => ("malformed_response", http_status),
-        ProviderError::MaxRetries => ("max_retries", http_status),
     };
     let (finish_reason, stop_reason, system_fingerprint) = match err {
         ProviderError::MalformedResponse {
@@ -462,12 +458,7 @@ mod tests {
             background: false,
         };
 
-        let now = || {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_millis() as u64
-        };
+        let now = || protocol::clock::unix_ms(std::time::SystemTime::now());
         let before = now();
         let (entry, mode) = entry_for(
             ctx,

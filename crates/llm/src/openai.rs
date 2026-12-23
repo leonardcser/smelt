@@ -1,10 +1,10 @@
 use crate::error::classify_openai_stream_error;
 use crate::sse;
 use crate::{
-    non_empty, non_empty_blocks,
+    non_empty, non_empty_blocks, parse_openai_usage,
     tool::{tool_result_media, ToolResultMedia},
     CompletedReasoningPart, Ending, ModelConfig, ParsedResponse, ProviderError,
-    ProviderStreamEvent, ReasoningStreamEvent, ToolCallStreamEvent, ToolDefinition,
+    ProviderStreamEvent, ReasoningStreamEvent, ToolCallDraft, ToolDefinition,
 };
 use protocol::{
     FunctionCall, Message, ReasoningBlock, ReasoningEffort, ReasoningKind, Role, TokenUsage,
@@ -12,38 +12,8 @@ use protocol::{
 };
 use std::collections::HashMap;
 
-fn add_tokens(a: Option<u32>, b: Option<u32>) -> Option<u32> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(a.saturating_add(b)),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
-    }
-}
-
-/// OpenAI reports total input tokens (including cached). Keep non-cached
-/// input for pricing, but preserve total/context tokens for context-window
-/// accounting.
 fn parse_usage(u: &serde_json::Value) -> TokenUsage {
-    let total_input = u["input_tokens"].as_u64().map(|n| n as u32);
-    let cached = u["input_tokens_details"]["cached_tokens"]
-        .as_u64()
-        .map(|n| n as u32);
-    let output = u["output_tokens"].as_u64().map(|n| n as u32);
-    let total = u["total_tokens"].as_u64().map(|n| n as u32);
-    TokenUsage {
-        context_tokens: total.or_else(|| add_tokens(total_input, output)),
-        prompt_tokens: match (total_input, cached) {
-            (Some(t), Some(c)) => Some(t.saturating_sub(c)),
-            (t, _) => t,
-        },
-        completion_tokens: output,
-        cache_read_tokens: cached,
-        cache_write_tokens: None,
-        reasoning_tokens: u["output_tokens_details"]["reasoning_tokens"]
-            .as_u64()
-            .map(|n| n as u32),
-    }
+    parse_openai_usage(u, "input_tokens", "output_tokens")
 }
 
 fn reasoning_item_without_id(data: &serde_json::Value) -> serde_json::Value {
@@ -385,8 +355,8 @@ pub(crate) struct StreamState {
     active_reasoning_item_id: Option<String>,
     /// item ids in provider output order.
     tool_order: Vec<String>,
-    /// item_id -> (call_id, name, args)
-    tool_calls: HashMap<String, (String, String, String)>,
+    /// Tool calls by item id.
+    tool_calls: HashMap<String, ToolCallDraft>,
     usage: TokenUsage,
     error: Option<ProviderError>,
     saw_completed: bool,
@@ -437,15 +407,7 @@ impl StreamState {
         let tool_calls: Vec<ToolCall> = tool_order
             .into_iter()
             .filter_map(|item_id| self.tool_calls.get(&item_id).cloned())
-            .map(|(call_id, name, args)| {
-                ToolCall::new(
-                    call_id,
-                    FunctionCall {
-                        name,
-                        arguments: args,
-                    },
-                )
-            })
+            .map(Into::into)
             .collect();
         let reasoning_blocks: Vec<ReasoningBlock> = self
             .reasoning_items
@@ -497,32 +459,15 @@ fn apply_sse_event(
                 state.invalid_tool_metadata = true;
                 return;
             }
-            let call_id = item["call_id"].as_str().unwrap_or("").to_string();
-            let name = item["name"].as_str().unwrap_or("").to_string();
             if !state.tool_order.contains(&id) {
                 state.tool_order.push(id.clone());
             }
-            state
-                .tool_calls
-                .entry(id.clone())
-                .and_modify(|entry| {
-                    if entry.0.is_empty() {
-                        entry.0 = call_id.clone();
-                    }
-                    if entry.1.is_empty() {
-                        entry.1 = name.clone();
-                    }
-                })
-                .or_insert((call_id, name, String::new()));
-            if let Some((call_id, name, _)) = state.tool_calls.get(&id) {
-                on_delta(ProviderStreamEvent::ToolCall(
-                    ToolCallStreamEvent::Started {
-                        stream_id: &id,
-                        call_id: (!call_id.is_empty()).then_some(call_id.as_str()),
-                        tool_name: (!name.is_empty()).then_some(name.as_str()),
-                    },
-                ));
-            }
+            let draft = state.tool_calls.entry(id.clone()).or_default();
+            draft.fill(
+                item["call_id"].as_str().unwrap_or(""),
+                item["name"].as_str().unwrap_or(""),
+            );
+            on_delta(draft.started(&id));
         }
         "response.output_item.done" if ev["item"]["type"].as_str() == Some("function_call") => {
             let item = &ev["item"];
@@ -534,31 +479,19 @@ fn apply_sse_event(
             if !state.tool_order.contains(&id) {
                 state.tool_order.push(id.clone());
             }
-            let entry = state
-                .tool_calls
-                .entry(id.clone())
-                .or_insert_with(|| (String::new(), String::new(), String::new()));
+            let draft = state.tool_calls.entry(id.clone()).or_default();
             // Supplied terminal fields are authoritative, including invalid values.
             // Omitted fields retain their streamed values.
             if let Some(call_id) = item.get("call_id") {
-                entry.0 = call_id.as_str().unwrap_or_default().to_string();
+                draft.call_id = call_id.as_str().unwrap_or_default().to_string();
             }
             if let Some(name) = item.get("name") {
-                entry.1 = name.as_str().unwrap_or_default().to_string();
+                draft.name = name.as_str().unwrap_or_default().to_string();
             }
             if let Some(arguments) = item.get("arguments") {
-                entry.2 = arguments.as_str().unwrap_or_default().to_string();
+                draft.arguments = arguments.as_str().unwrap_or_default().to_string();
             }
-            if !entry.0.is_empty() && !entry.1.is_empty() {
-                on_delta(ProviderStreamEvent::ToolCall(
-                    ToolCallStreamEvent::Finished {
-                        stream_id: &id,
-                        call_id: &entry.0,
-                        tool_name: &entry.1,
-                        arguments: &entry.2,
-                    },
-                ));
-            }
+            draft.finish(&id, on_delta);
         }
         "response.output_item.done" if ev["item"]["type"].as_str() == Some("reasoning") => {
             // The output-item boundary is authoritative. Summary-text done
@@ -586,37 +519,16 @@ fn apply_sse_event(
         }
         "response.function_call_arguments.delta" => {
             if let Some(item_id) = ev["item_id"].as_str() {
-                if let Some(entry) = state.tool_calls.get_mut(item_id) {
-                    if let Some(args) = ev["delta"].as_str() {
-                        if !args.is_empty() {
-                            entry.2.push_str(args);
-                            on_delta(ProviderStreamEvent::ToolCall(
-                                ToolCallStreamEvent::ArgsDelta {
-                                    stream_id: item_id,
-                                    call_id: (!entry.0.is_empty()).then_some(entry.0.as_str()),
-                                    tool_name: (!entry.1.is_empty()).then_some(entry.1.as_str()),
-                                    delta: args,
-                                },
-                            ));
-                        }
-                    }
+                if let Some(draft) = state.tool_calls.get_mut(item_id) {
+                    draft.push_arguments(item_id, ev["delta"].as_str().unwrap_or(""), on_delta);
                 }
             }
         }
         "response.function_call_arguments.done" => {
             if let Some(item_id) = ev["item_id"].as_str() {
-                if let Some(entry) = state.tool_calls.get_mut(item_id) {
-                    entry.2 = ev["arguments"].as_str().unwrap_or_default().to_string();
-                    if !entry.0.is_empty() && !entry.1.is_empty() {
-                        on_delta(ProviderStreamEvent::ToolCall(
-                            ToolCallStreamEvent::Finished {
-                                stream_id: item_id,
-                                call_id: &entry.0,
-                                tool_name: &entry.1,
-                                arguments: &entry.2,
-                            },
-                        ));
-                    }
+                if let Some(draft) = state.tool_calls.get_mut(item_id) {
+                    draft.arguments = ev["arguments"].as_str().unwrap_or_default().to_string();
+                    draft.finish(item_id, on_delta);
                 }
             }
         }
@@ -724,6 +636,7 @@ fn incomplete_ending(reason: &str) -> Result<Ending, ProviderError> {
 mod tests {
     use super::*;
     use crate::FunctionSchema;
+    use crate::ToolCallStreamEvent;
     use protocol::{Content, ContentPart, FunctionCall, Message, Role, ToolCall};
     use serde_json::json;
 
@@ -2034,156 +1947,62 @@ mod tests {
     }
 
     #[test]
-    fn sse_failed_rate_limit_sets_rate_limited_error() {
-        let mut state = StreamState::default();
+    fn sse_failed_events_are_classified() {
+        const CYBER: &str = "This request has been flagged for possible cybersecurity risk.";
         let resets_at = crate::unix_now() + 30;
-        step(
-            &mut state,
-            json!({
-                "type": "response.failed",
-                "response": {"error": {"code": "rate_limit_exceeded", "resets_at": resets_at}}
+        type Check = fn(&ProviderError, u64) -> bool;
+        let cases: [(serde_json::Value, Check); 11] = [
+            (
+                json!({"code": "rate_limit_exceeded", "resets_at": resets_at}),
+                |error, at| matches!(error, ProviderError::RateLimited { resets_at } if *resets_at == Some(at)),
+            ),
+            (
+                json!({"code": "rate_limit_exceeded", "message": "request rate exceeded"}),
+                |error, _| matches!(error, ProviderError::RateLimited { resets_at: None }),
+            ),
+            (
+                json!({"code": "rate_limit_exceeded", "message": "try again in 3600s"}),
+                |error, _| matches!(error, ProviderError::RateLimited { resets_at: Some(_) }),
+            ),
+            (json!({"type": "usage_limit_reached"}), |error, _| {
+                matches!(error, ProviderError::QuotaExceeded { .. })
             }),
-        );
-        match state.error.unwrap() {
-            ProviderError::RateLimited { resets_at: actual } => assert_eq!(actual, Some(resets_at)),
-            e => panic!("expected RateLimited, got {e:?}"),
-        }
-    }
-
-    #[test]
-    fn sse_failed_rate_limit_without_retry_time_stays_rate_limited() {
-        let mut state = StreamState::default();
-        step(
-            &mut state,
-            json!({
-                "type": "response.failed",
-                "response": {"error": {"code": "rate_limit_exceeded", "message": "request rate exceeded"}}
+            (
+                json!({"code": "insufficient_quota", "message": "nope"}),
+                |error, _| matches!(error, ProviderError::QuotaExceeded { .. }),
+            ),
+            (
+                json!({"code": "billing_not_active", "message": "nope"}),
+                |error, _| matches!(error, ProviderError::QuotaExceeded { .. }),
+            ),
+            (
+                json!({"code": "context_length_exceeded", "message": "too long"}),
+                |error, _| matches!(error, ProviderError::InvalidResponse(_)),
+            ),
+            (
+                json!({"code": "cyber_policy", "message": CYBER}),
+                |error, _| matches!(error, ProviderError::CyberPolicy { message } if message == CYBER),
+            ),
+            (json!({"code": "unknown", "message": CYBER}), |error, _| {
+                matches!(error, ProviderError::CyberPolicy { .. })
             }),
-        );
-        assert!(matches!(
-            state.error.unwrap(),
-            ProviderError::RateLimited { resets_at: None }
-        ));
-    }
-
-    #[test]
-    fn sse_failed_rate_limit_with_long_retry_window_stays_rate_limited() {
-        let mut state = StreamState::default();
-        step(
-            &mut state,
-            json!({
-                "type": "response.failed",
-                "response": {"error": {"code": "rate_limit_exceeded", "message": "try again in 3600s"}}
-            }),
-        );
-        assert!(matches!(
-            state.error.unwrap(),
-            ProviderError::RateLimited { resets_at: Some(_) }
-        ));
-    }
-
-    #[test]
-    fn sse_failed_usage_limit_reached_sets_quota_exceeded() {
-        let mut state = StreamState::default();
-        step(
-            &mut state,
-            json!({
-                "type": "response.failed",
-                "response": {"error": {"type": "usage_limit_reached"}}
-            }),
-        );
-        assert!(matches!(
-            state.error.unwrap(),
-            ProviderError::QuotaExceeded { .. }
-        ));
-    }
-
-    #[test]
-    fn sse_failed_quota_codes_set_quota_exceeded() {
-        for code in ["insufficient_quota", "billing_not_active"] {
+            (
+                json!({"code": "unknown", "message": "This content was flagged for possible cybersecurity risk."}),
+                |error, _| matches!(error, ProviderError::CyberPolicy { .. }),
+            ),
+            (
+                json!({"code": "wat", "message": "oops"}),
+                |error, _| matches!(error, ProviderError::InvalidResponse(message) if message == "upstream error event"),
+            ),
+        ];
+        for (error, expected) in cases {
             let mut state = StreamState::default();
             step(
                 &mut state,
-                json!({
-                    "type": "response.failed",
-                    "response": {"error": {"code": code, "message": "nope"}}
-                }),
+                json!({"type": "response.failed", "response": {"error": error}}),
             );
-            assert!(matches!(
-                state.error.unwrap(),
-                ProviderError::QuotaExceeded { .. }
-            ));
-        }
-    }
-
-    #[test]
-    fn sse_failed_context_length_sets_invalid_response() {
-        let mut state = StreamState::default();
-        step(
-            &mut state,
-            json!({
-                "type": "response.failed",
-                "response": {"error": {"code": "context_length_exceeded", "message": "too long"}}
-            }),
-        );
-        assert!(matches!(
-            state.error.unwrap(),
-            ProviderError::InvalidResponse(_)
-        ));
-    }
-
-    #[test]
-    fn sse_failed_cyber_policy_code_preserves_message() {
-        let mut state = StreamState::default();
-        step(
-            &mut state,
-            json!({
-                "type": "response.failed",
-                "response": {"error": {
-                    "code": "cyber_policy",
-                    "message": "This request has been flagged for possible cybersecurity risk."
-                }}
-            }),
-        );
-        assert!(matches!(
-            state.error.unwrap(),
-            ProviderError::CyberPolicy { message }
-                if message == "This request has been flagged for possible cybersecurity risk."
-        ));
-    }
-
-    #[test]
-    fn sse_failed_cyber_policy_message_is_classified_without_code() {
-        let mut state = StreamState::default();
-        step(
-            &mut state,
-            json!({
-                "type": "response.failed",
-                "response": {"error": {
-                    "code": "unknown",
-                    "message": "This content was flagged for possible cybersecurity risk."
-                }}
-            }),
-        );
-        assert!(matches!(
-            state.error.unwrap(),
-            ProviderError::CyberPolicy { .. }
-        ));
-    }
-
-    #[test]
-    fn sse_failed_unknown_code_is_terminal_and_sanitized() {
-        let mut state = StreamState::default();
-        step(
-            &mut state,
-            json!({
-                "type": "response.failed",
-                "response": {"error": {"code": "wat", "message": "oops"}}
-            }),
-        );
-        match state.error.unwrap() {
-            ProviderError::InvalidResponse(message) => assert_eq!(message, "upstream error event"),
-            e => panic!("expected InvalidResponse, got {e:?}"),
+            let actual = state.error.unwrap();
+            assert!(expected(&actual, resets_at), "{error}: {actual:?}");
         }
     }
 
@@ -2249,15 +2068,30 @@ mod tests {
             saw_completed: true,
             ..Default::default()
         };
-        state
-            .tool_calls
-            .insert("i1".into(), ("".into(), "name".into(), "{}".into()));
-        state
-            .tool_calls
-            .insert("i2".into(), ("c2".into(), "".into(), "{}".into()));
-        state
-            .tool_calls
-            .insert("i3".into(), ("c3".into(), "n3".into(), "{}".into()));
+        state.tool_calls.insert(
+            "i1".into(),
+            ToolCallDraft {
+                call_id: "".into(),
+                name: "name".into(),
+                arguments: "{}".into(),
+            },
+        );
+        state.tool_calls.insert(
+            "i2".into(),
+            ToolCallDraft {
+                call_id: "c2".into(),
+                name: "".into(),
+                arguments: "{}".into(),
+            },
+        );
+        state.tool_calls.insert(
+            "i3".into(),
+            ToolCallDraft {
+                call_id: "c3".into(),
+                name: "n3".into(),
+                arguments: "{}".into(),
+            },
+        );
         let r = state.finish().unwrap();
         assert_eq!(r.tool_calls.len(), 3);
         assert_eq!(r.tool_calls[2].id, "c3");

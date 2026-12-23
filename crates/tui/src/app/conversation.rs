@@ -2,19 +2,19 @@ use std::sync::{Arc, Mutex};
 
 use smelt_buffer::attachment::Attachment;
 use smelt_session::document::{
-    DocumentChange, HistoryMutation, MetadataMutation, TurnStateMutation, UsageMutation,
+    HistoryMutation, MetadataMutation, TurnStateMutation, UsageMutation,
 };
 use smelt_session::{ContextTokenIdentity, OpenSession, RuntimeSessionMetadata, SessionDocument};
 use smelt_transcript::transcript_model::BlockId;
 use smelt_view::picture::Image;
 
-use super::session_document::{StreamMutation, TranscriptChange, TranscriptMutation};
 use super::stream_reveal::{Baseline, StreamReveal};
 use super::transcript::TranscriptDocument;
+use super::transcript_mutation::{StreamMutation, TranscriptChange, TranscriptMutation};
 
 use super::{
-    agent::TurnLifecycle, transcript::ResumePreviewCache, CommittedTranscriptView,
-    SharedSessionState,
+    agent::CommandScope, transcript::ResumePreviewCache, CommittedTranscriptView,
+    SharedSessionState, TurnState,
 };
 
 /// Which channel of the response a delta streams into.
@@ -56,7 +56,7 @@ struct SummaryPart {
 /// Owns canonical conversation state and the runtime machinery that keeps its
 /// session, transcript, turn, and durable store projections aligned.
 pub(crate) struct ConversationRuntime {
-    pub(super) runtime: smelt_harness::session_host::SessionRuntime<TranscriptDocument>,
+    pub(crate) runtime: smelt_harness::session_host::SessionRuntime<TranscriptDocument>,
     committed_transcript_view: Option<CommittedTranscriptView>,
     parser: smelt_transcript::content::stream_parser::StreamParser,
     /// Paces the newest glyphs of streamed transcript blocks on screen.
@@ -73,12 +73,18 @@ pub(crate) struct ConversationRuntime {
     /// Earliest canonical suffix whose transcript projection must be rebuilt
     /// after live stream-parser blocks finish.
     pending_transcript_history_rebuild_from: Option<usize>,
-    resume_preview_cache: ResumePreviewCache,
+    pub(super) resume_previews: ResumePreviewCache,
     shared_session: Arc<Mutex<Option<SharedSessionState>>>,
     /// The program a resume command runs, resolved at startup: an in-place
     /// upgrade later renames the running binary.
     resume_program: String,
-    turn: TurnLifecycle,
+    /// The running turn, unless a dispatch borrowed it; `runtime.turns` keeps
+    /// its id.
+    active_turn: Option<TurnState>,
+    pub(crate) command: CommandScope,
+    /// The mode the running turn was last given.
+    pub(super) applied_mode: protocol::AgentMode,
+    pub(super) applied_reasoning_effort: protocol::ReasoningEffort,
     pub(super) submissions: super::agent::TurnSubmissions,
     ownership_recovery: super::session_load::OwnershipRecovery,
 }
@@ -86,9 +92,10 @@ pub(crate) struct ConversationRuntime {
 impl ConversationRuntime {
     pub(crate) fn new(
         open: OpenSession<TranscriptDocument>,
-        resume_preview_cache: ResumePreviewCache,
+        resume_previews: ResumePreviewCache,
         shared_session: Arc<Mutex<Option<SharedSessionState>>>,
-        turn: TurnLifecycle,
+        applied_mode: protocol::AgentMode,
+        applied_reasoning_effort: protocol::ReasoningEffort,
     ) -> Self {
         Self {
             runtime: smelt_harness::session_host::SessionRuntime::new(open),
@@ -101,10 +108,13 @@ impl ConversationRuntime {
             response_draft_blocks: Vec::new(),
             shown_pending: None,
             pending_transcript_history_rebuild_from: None,
-            resume_preview_cache,
+            resume_previews,
             shared_session,
             resume_program: resume_program(),
-            turn,
+            active_turn: None,
+            command: CommandScope::default(),
+            applied_mode,
+            applied_reasoning_effort,
             submissions: Default::default(),
             ownership_recovery: Default::default(),
         }
@@ -114,11 +124,11 @@ impl ConversationRuntime {
         self.runtime.open.session()
     }
 
-    fn document(&self) -> &SessionDocument<TranscriptDocument> {
+    pub(crate) fn document(&self) -> &SessionDocument<TranscriptDocument> {
         self.runtime.open.document()
     }
 
-    fn document_mut(&mut self) -> &mut SessionDocument<TranscriptDocument> {
+    pub(crate) fn document_mut(&mut self) -> &mut SessionDocument<TranscriptDocument> {
         self.runtime.open.document_mut()
     }
 
@@ -133,24 +143,19 @@ impl ConversationRuntime {
         session.reasoning_effort = Some(runtime.reasoning_effort.clone());
         session.model = runtime.active_model().map(|model| model.key.clone());
         session.fast_mode = Some(runtime.settings.fast_mode);
-        self.turn.set_applied_mode(runtime.mode.clone());
-        self.turn
-            .set_applied_reasoning_effort(runtime.reasoning_effort.clone());
+        self.applied_mode = runtime.mode.clone();
+        self.applied_reasoning_effort = runtime.reasoning_effort.clone();
     }
 
     pub(crate) fn transcript(&self) -> &TranscriptDocument {
         self.runtime.open.document().records()
     }
 
-    pub(crate) fn running_background_jobs(
-        &self,
-    ) -> Vec<smelt_transcript::transcript_model::RunningBackgroundJob> {
-        self.runtime
-            .open
-            .document()
-            .records()
-            .history()
-            .running_background_jobs()
+    /// The transcript, for laying it out, folding it and loading its windows.
+    /// Its blocks change through the methods of this type, which record what
+    /// the next save must write.
+    pub(crate) fn transcript_mut(&mut self) -> &mut TranscriptDocument {
+        self.runtime.open.document_mut().records_mut()
     }
 
     /// Records that the background work of call `id` ended.
@@ -180,10 +185,7 @@ impl ConversationRuntime {
         invocation_id: protocol::InvocationId,
     ) -> Option<smelt_transcript::transcript_content::TranscriptContent> {
         let block_id = self.parser.active_tool_block_id(invocation_id)?;
-        self.runtime
-            .open
-            .document()
-            .records()
+        self.transcript()
             .history()
             .tool_state(block_id)?
             .output
@@ -194,246 +196,16 @@ impl ConversationRuntime {
     pub(crate) fn promote_last_reasoning_summary(
         &mut self,
     ) -> Option<super::transcript::ReasoningSummarySnapshot> {
-        let id = self
-            .runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .history()
-            .last_transcript_block_id()?;
+        let id = self.transcript().history().last_transcript_block_id()?;
         if !self.response_draft_blocks.contains(&id) {
             return None;
         }
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .promote_last_reasoning_summary()
-    }
-
-    pub(crate) fn transcript_compaction_preview_id(
-        &self,
-    ) -> Option<smelt_transcript::transcript_model::BlockId> {
-        self.runtime
-            .open
-            .document()
-            .records()
-            .compaction_preview_id()
-    }
-
-    pub(crate) fn transcript_row_for_search_position(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-        viewport_rows: u16,
-        anchor: super::transcript::TranscriptSearchAnchor,
-    ) -> Option<crate::smelt_edit::RowIndex> {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .row_for_search_position(lua, width, viewport_rows, anchor)
-    }
-
-    pub(crate) fn activate_transcript_search_record_window(
-        &mut self,
-        width: u16,
-        block_idx: u64,
-        viewport_rows: u16,
-    ) -> bool {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .activate_record_window_for_block_idx(width, block_idx, viewport_rows)
-    }
-
-    pub(crate) fn transcript_search_block_at_row(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-        row: crate::smelt_edit::RowIndex,
-        forward: bool,
-    ) -> Option<smelt_transcript::transcript_model::BlockId> {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .block_id_at_or_before_row(lua, width, row, forward)
-    }
-
-    pub(crate) fn materialize_transcript_search_layout(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-        block_indices: Option<&[u64]>,
-    ) -> smelt_view::transcript_buf::TranscriptSearchLayout {
-        match block_indices {
-            Some(block_indices) => self
-                .runtime
-                .open
-                .document_mut()
-                .records_mut()
-                .materialize_exact_loaded_search_layout_for_blocks(lua, width, block_indices),
-            None => self
-                .runtime
-                .open
-                .document_mut()
-                .records_mut()
-                .materialize_exact_loaded_search_layout(lua, width),
-        }
-    }
-
-    pub(crate) fn transcript_search_total_rows(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-    ) -> crate::smelt_edit::RowIndex {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .total_rows(lua, width)
-    }
-
-    pub(crate) fn transcript_search_anchor_at_row(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-        row: crate::smelt_edit::RowIndex,
-    ) -> super::transcript::TranscriptSearchAnchor {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .search_anchor_at_row(lua, width, row)
-    }
-
-    pub(crate) fn transcript_search_matches_for_row_range(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-        theme: &crate::smelt_edit::Theme,
-        start: crate::smelt_edit::RowIndex,
-        count: crate::smelt_edit::RowIndex,
-        query: &str,
-    ) -> Vec<super::transcript::TranscriptSearchMatch> {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .search_matches_for_row_range(lua, width, theme, start, count, query)
-    }
-
-    pub(crate) fn build_transcript_rows(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-        theme: &crate::smelt_edit::Theme,
-    ) -> std::sync::Arc<Vec<String>> {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .build_rows(lua, width, theme)
-    }
-
-    pub(super) fn mark_transcript_position(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-        position: crate::smelt_edit::DocPosition,
-    ) -> super::transcript::PositionMark {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .mark_position(lua, width, position)
-    }
-
-    pub(super) fn mark_transcript_view(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-        marks: crate::smelt_edit::DocMarks,
-    ) -> super::transcript::ViewMarks {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .mark_view(lua, width, marks)
-    }
-
-    pub(super) fn transcript_view_marks_position(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-        marks: super::transcript::ViewMarks,
-    ) -> crate::smelt_edit::DocMarks {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .position_of_view_marks(lua, width, marks)
-    }
-
-    pub(super) fn transcript_position_of_mark(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-        mark: super::transcript::PositionMark,
-    ) -> crate::smelt_edit::DocPosition {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .position_of_mark(lua, width, mark)
-    }
-
-    pub(super) fn projected_transcript_search_match_row(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-        viewport_rows: u16,
-        matched: super::transcript::TranscriptSearchMatch,
-    ) -> Option<crate::smelt_edit::RowIndex> {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .projected_search_match_row(lua, width, viewport_rows, matched)
-    }
-
-    pub(super) fn resolve_transcript_search_range_anchor(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-        theme: &crate::smelt_edit::Theme,
-        anchor: super::transcript::TranscriptSearchRangeAnchor,
-    ) -> super::transcript::TranscriptSearchMatch {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .resolve_search_range_anchor(lua, width, theme, &anchor)
-    }
-
-    pub(crate) fn transcript_node_metadata_at_row(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-        row: crate::smelt_edit::RowIndex,
-    ) -> Option<smelt_view::transcript_buf::TranscriptNodeRow> {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .node_metadata_at_row(lua, width, row)
+        self.transcript_mut().promote_last_reasoning_summary()
     }
 
     /// The image tool block `id` shows, named after its file.
     pub(crate) fn transcript_tool_image(&self, id: BlockId) -> Option<Image> {
-        let history = self.runtime.open.document().records().history();
+        let history = self.transcript().history();
         let output = history.tool_state(id)?.output.as_deref()?;
         let content = output.content_field("image")?.clone();
         let path = output
@@ -449,12 +221,12 @@ impl ConversationRuntime {
 
     /// The image behind label `label` of user message block `id`.
     pub(crate) fn transcript_message_image(&self, id: BlockId, label: usize) -> Option<Image> {
-        let history = self.runtime.open.document().records().history();
+        let history = self.transcript().history();
         let (name, image) = history.block(id)?.labelled_image(label)?;
         let Some(smelt_core::BlockOrigin::History(item)) = history.block_origin(id) else {
             return None;
         };
-        let items = self.history_range(item..item + 1).ok()?;
+        let items = self.document().history_range(item..item + 1).ok()?;
         let protocol::HistoryItem::User { content, .. } = items.first()? else {
             return None;
         };
@@ -465,128 +237,6 @@ impl ConversationRuntime {
         )))
     }
 
-    /// The complete output transcript block `id` carries, if any.
-    pub(crate) fn transcript_block_output(
-        &self,
-        id: smelt_transcript::transcript_model::BlockId,
-    ) -> Option<smelt_transcript::transcript_model::BlockOutput<'_>> {
-        self.runtime
-            .open
-            .document()
-            .records()
-            .history()
-            .block_output(id)
-    }
-
-    pub(crate) fn fold_transcript_node_at_row(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-        row: crate::smelt_edit::RowIndex,
-        action: smelt_view::transcript_buf::FoldAction,
-        activation: smelt_view::transcript_buf::FoldActivation,
-    ) -> bool {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .fold_node_at_row(lua, width, row, action, activation)
-    }
-
-    pub(crate) fn fold_transcript_node(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-        id: smelt_view::transcript_scene::RenderNodeId,
-        action: smelt_view::transcript_buf::FoldAction,
-    ) -> bool {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .fold_node(lua, width, id, action)
-    }
-
-    pub(crate) fn fold_all_transcript_nodes(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-        action: smelt_view::transcript_buf::FoldAction,
-    ) -> bool {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .fold_all(lua, width, action)
-    }
-
-    pub(crate) fn fold_transcript_block_kind(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-        kind: &str,
-        action: smelt_view::transcript_buf::FoldAction,
-    ) -> bool {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .fold_block_kind(lua, width, kind, action)
-    }
-
-    pub(crate) fn materialize_transcript_block_snapshots(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-    ) -> Vec<super::transcript::TranscriptBlockSnapshot> {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .materialize_block_snapshots(lua, width)
-    }
-
-    pub(crate) fn transcript_block_jump(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-        from: super::transcript::TranscriptNavigationOrigin,
-        roles: &[&str],
-        direction: super::transcript::TranscriptNavigationDirection,
-        count: usize,
-    ) -> Option<super::transcript::TranscriptNavigationBlock> {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .block_jump(lua, width, from, roles, direction, count)
-    }
-
-    pub(crate) fn transcript_record_block_reveal_position(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-        record_index: usize,
-        row_offset: crate::smelt_edit::RowIndex,
-        viewport_rows: u16,
-    ) -> Option<super::transcript::TranscriptBlockRevealPosition> {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .record_block_reveal_position(lua, width, record_index, row_offset, viewport_rows)
-    }
-
-    pub(crate) fn drain_finished_transcript_blocks(
-        &mut self,
-    ) -> Vec<smelt_transcript::transcript_model::BlockId> {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .drain_finished_blocks()
-    }
-
     pub(crate) fn with_transcript_display_document<R>(
         &mut self,
         lua: &smelt_core::lua::runtime::LuaRuntime,
@@ -595,7 +245,7 @@ impl ConversationRuntime {
         f: impl FnOnce(&mut dyn crate::smelt_edit::DisplayDocument) -> R,
     ) -> R {
         let mut document = super::transcript::TranscriptDisplayDocument::new(
-            self.runtime.open.document_mut().records_mut(),
+            self.transcript_mut(),
             lua,
             width,
             theme,
@@ -603,380 +253,15 @@ impl ConversationRuntime {
         f(&mut document)
     }
 
-    pub(super) fn trace_retained_transcript_frame(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-        viewport_rows: u16,
-    ) {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .trace_retained_view_frame(lua, width, viewport_rows);
-    }
-
-    pub(super) fn reanchor_retained_transcript_viewport(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-        viewport_rows: u16,
-        scroll_top: crate::smelt_edit::RowIndex,
-    ) {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .reanchor_retained_viewport(lua, width, viewport_rows, scroll_top);
-    }
-
-    pub(super) fn prepare_transcript_window(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        theme: &std::sync::Arc<crate::smelt_edit::Theme>,
-        ui: &mut crate::smelt_edit::Ui,
-        request: crate::smelt_edit::MaterializeRequest,
-        search: Option<super::transcript::TranscriptSearchRangeAnchor>,
-    ) -> Option<super::transcript::TranscriptSearchMatch> {
-        super::render_loop::prepare_transcript_window(
-            self.runtime.open.document_mut().records_mut(),
-            lua,
-            theme,
-            ui,
-            request,
-            search,
-        )
-    }
-
-    pub(super) fn transcript_load_context_id(&self) -> u64 {
-        self.runtime.open.document().records().load_context_id()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn invalidate_transcript_layout_for_test(&mut self) {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .invalidate_layout_for_test();
-    }
-
-    pub(super) fn transcript_window_load_is_pending(&self) -> bool {
-        self.runtime
-            .open
-            .document()
-            .records()
-            .window_load_is_pending()
-    }
-
-    pub(super) fn take_pending_transcript_window_request(
-        &mut self,
-    ) -> Option<super::transcript_record_loader::TranscriptWindowRequest> {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .take_pending_window_request()
-    }
-
-    pub(super) fn install_transcript_window_load(
-        &mut self,
-        result: super::transcript_record_loader::TranscriptWindowLoadResult,
-    ) -> bool {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .install_window_load(result)
-    }
-
-    pub(crate) fn transcript_trace_anchor_at_row(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-        row: crate::smelt_edit::RowIndex,
-    ) -> super::transcript_scroll_trace::TranscriptTraceAnchor {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .trace_anchor_at_row(lua, width, row)
-    }
-
-    pub(crate) fn record_transcript_scroll_trace_event(
-        &mut self,
-        kind: impl Into<String>,
-        data: serde_json::Value,
-    ) {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .record_scroll_trace_event(kind, data);
-    }
-
-    pub(crate) fn prime_transcript_local_scroll_base(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        width: u16,
-        viewport_rows: u16,
-        scroll_top: crate::smelt_edit::RowIndex,
-    ) {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .prime_local_scroll_base(lua, width, viewport_rows, scroll_top);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn transcript_extent_store_read_count_for_harness(&self) -> usize {
-        self.runtime
-            .open
-            .document()
-            .records()
-            .extent_store_read_count_for_harness()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn reset_transcript_projection_counters_for_harness(&mut self) {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .reset_projection_counters_for_harness();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn transcript_projection_counters_for_harness(
-        &self,
-    ) -> smelt_view::transcript_buf::TranscriptProjectionCounters {
-        self.runtime
-            .open
-            .document()
-            .records()
-            .projection_counters_for_harness()
-    }
-
-    pub(crate) fn set_pending_transcript_projection(
-        &mut self,
-        intent: super::transcript_scroll_trace::TranscriptScrollIntent,
-        restore: super::transcript::TranscriptProjectionRestore,
-        local_scroll_top: Option<crate::smelt_edit::RowIndex>,
-    ) -> super::transcript_scroll_trace::TranscriptScrollIntent {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .set_pending_projection(intent, restore, local_scroll_top)
-    }
-
-    pub(crate) fn drop_pending_transcript_projection(&mut self) {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .drop_pending_projection();
-    }
-
-    pub(crate) fn set_next_transcript_scroll_trace_input(
-        &mut self,
-        input: super::transcript_scroll_trace::TranscriptScrollTraceRenderInput,
-    ) {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .set_next_scroll_trace_input(input);
-    }
-
-    pub(crate) fn clear_pending_transcript_local_scroll(&mut self) {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .clear_pending_local_scroll_top();
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn replace_transcript_document_for_harness(
-        &mut self,
-        transcript: super::transcript::TranscriptDocument,
-    ) {
-        *self.runtime.open.document_mut().records_mut() = transcript;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn replace_loaded_transcript_for_harness(
-        &mut self,
-        transcript: super::transcript::LoadedTranscript,
-    ) {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .replace_loaded_transcript(transcript);
-    }
-
-    /// Serves the pending transcript window load on the calling thread.
-    #[cfg(test)]
-    pub(crate) fn service_pending_transcript_window_load_for_test(&mut self) -> bool {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .service_pending_window_load_for_test()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn require_full_transcript_record_rewrite_for_harness(&mut self) {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .history_mut()
-            .require_full_record_rewrite();
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn set_transcript_store_for_harness(
-        &mut self,
-        store: Option<smelt_session::SessionStoreAddress>,
-    ) {
-        self.document_mut().set_store(store);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_transcript_memory_budget_for_harness(
-        &mut self,
-        budget: super::transcript::TranscriptMemoryBudget,
-    ) {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .set_memory_budget(budget);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn transcript_tail_state_for_harness(
-        &self,
-    ) -> Option<(usize, smelt_transcript::transcript_model::BlockId)> {
-        let history = self.runtime.open.document().records().history();
-        Some((history.window().len(), history.last_transcript_block_id()?))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn transcript_memory_snapshot_for_harness(
-        &self,
-    ) -> super::transcript::TranscriptMemorySnapshot {
-        self.runtime.open.document().records().memory_snapshot()
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn set_transcript_scroll_trace_for_harness(&mut self, enabled: bool) {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .set_scroll_trace_enabled(enabled);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_transcript_scroll_trace_timings_for_harness(&mut self, enabled: bool) {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .set_scroll_trace_timings_enabled(enabled);
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn take_transcript_scroll_trace_frames_for_harness(
-        &mut self,
-    ) -> Vec<super::transcript_scroll_trace::TranscriptScrollTraceFrame> {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .take_scroll_trace_frames()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn take_transcript_interaction_trace_events_for_harness(
-        &mut self,
-    ) -> Vec<super::transcript_scroll_trace::TranscriptInteractionTraceEvent> {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .take_scroll_trace_interaction_events()
-    }
-
-    pub(crate) fn live_session(&self) -> Option<&smelt_session::live::LiveSession> {
-        self.document().live_session()
-    }
-
-    pub(crate) fn has_live_session(&self) -> bool {
-        self.document().live_session().is_some()
-    }
-
-    pub(crate) fn document_revision(&self) -> u64 {
-        self.document().revision()
-    }
-
-    pub(crate) fn transcript_records_persisted(&self) -> bool {
-        self.document().records_persisted()
-    }
-
-    /// Captures model context; stored rows are read by request preparation.
-    pub(crate) fn model_history_read(&self) -> smelt_session::live::ModelHistoryRead {
-        self.document().model_history_read()
-    }
-
-    pub(crate) fn model_messages(&self) -> Result<Vec<protocol::Message>, String> {
-        self.document().model_messages()
-    }
-
-    pub(crate) fn clear_live_session(&mut self) {
-        self.document_mut().clear_live_session();
-    }
-
-    pub(crate) fn history_navigation(&self) -> &smelt_session::live::HistoryNavigation {
-        self.document().navigation()
-    }
-
-    pub(crate) fn install_loaded_full_session(
-        &mut self,
-        transcript: super::transcript::LoadedTranscript,
-        store_head: smelt_store::StoreHead,
-    ) {
-        let document = self.document_mut();
-        document.records_mut().replace_loaded_transcript(transcript);
-        document.install_loaded_full_session(store_head);
-        self.bind_transcript_store();
-    }
-
     pub(crate) fn install_loaded_store_session(
         &mut self,
         transcript: super::transcript::LoadedTranscript,
-        live_session: smelt_session::live::LiveSession,
+        history: smelt_session::history::SessionHistory,
         store_head: smelt_store::StoreHead,
     ) {
         let document = self.document_mut();
         document.records_mut().replace_loaded_transcript(transcript);
-        document.install_stored_history(Some(live_session), store_head);
-        self.bind_transcript_store();
-    }
-
-    pub(crate) fn install_materialized_transcript(
-        &mut self,
-        transcript: super::transcript::LoadedTranscript,
-        records_persisted: bool,
-    ) {
-        let document = self.document_mut();
-        document.records_mut().replace_loaded_transcript(transcript);
-        document.install_materialized_records(records_persisted);
+        document.install_stored_history(history, store_head);
         self.bind_transcript_store();
     }
 
@@ -999,54 +284,21 @@ impl ConversationRuntime {
         self.document_mut().records_mut().set_store_address(store);
     }
 
-    fn apply_history_mutation(&mut self, mutation: HistoryMutation) -> DocumentChange {
-        self.document_mut().apply_history(mutation)
-    }
-
     fn apply_transcript_mutation(&mut self, mutation: TranscriptMutation) -> TranscriptChange {
-        super::session_document::apply_transcript(self.document_mut(), mutation)
+        super::transcript_mutation::apply_transcript(self.document_mut(), mutation)
     }
 
     fn apply_stream_mutation(&mut self, mutation: StreamMutation) -> TranscriptChange {
-        super::session_document::apply_stream(
+        super::transcript_mutation::apply_stream(
             &mut self.parser,
             self.runtime.open.document_mut(),
             mutation,
         )
     }
 
-    fn apply_usage_mutation(&mut self, mutation: UsageMutation) -> DocumentChange {
-        self.document_mut().apply_usage(mutation)
-    }
-
-    fn apply_metadata_mutation(&mut self, mutation: MetadataMutation) -> DocumentChange {
-        self.document_mut().apply_metadata(mutation)
-    }
-
-    fn apply_turn_state_mutation(&mut self, mutation: TurnStateMutation) -> DocumentChange {
-        self.document_mut().apply_turn_state(mutation)
-    }
-
-    pub(crate) fn apply_history_append(
-        &mut self,
-        append: &protocol::HistoryAppend,
-        identity: ContextTokenIdentity,
-    ) -> Result<protocol::HistoryAppendResult, String> {
-        self.document_mut().apply_history_append(append, identity)
-    }
-
-    pub(crate) fn replace_history_from(
-        &mut self,
-        first_index: usize,
-        items: Vec<protocol::HistoryItem>,
-        identity: ContextTokenIdentity,
-    ) -> Result<smelt_session::document::HistorySplice, String> {
-        self.document_mut()
-            .replace_history_from(first_index, items, identity)
-    }
-
     pub(crate) fn append_history_item(&mut self, item: protocol::HistoryItem) -> usize {
-        self.apply_history_mutation(HistoryMutation::AppendItem { item })
+        self.document_mut()
+            .apply_history(HistoryMutation::AppendItem { item })
             .history_idx
             .expect("history append returns its canonical index")
     }
@@ -1056,13 +308,9 @@ impl ConversationRuntime {
         item: protocol::HistoryItem,
         block: Option<smelt_transcript::transcript_model::Block>,
     ) -> usize {
-        super::session_document::commit_request_item(self.document_mut(), item, block)
+        super::transcript_mutation::commit_request_item(self.document_mut(), item, block)
             .history_idx
             .expect("request history commit returns its canonical index")
-    }
-
-    pub(crate) fn history_user_turn_count_before(&self, index: usize) -> Result<usize, String> {
-        self.document().user_turn_count_before(index)
     }
 
     pub(crate) fn truncate_history(
@@ -1070,9 +318,10 @@ impl ConversationRuntime {
         index: usize,
         identity: ContextTokenIdentity,
     ) -> Result<Option<protocol::TurnMeta>, String> {
-        let user_turn_count = self.history_user_turn_count_before(index)?;
+        let user_turn_count = self.document().history().user_turn_count_before(index)?;
         Ok(self
-            .apply_history_mutation(HistoryMutation::TruncateFrom {
+            .document_mut()
+            .apply_history(HistoryMutation::TruncateFrom {
                 index,
                 user_turn_count: Some(user_turn_count),
                 identity,
@@ -1087,7 +336,7 @@ impl ConversationRuntime {
         keep_checkpoint_at_boundary: bool,
         identity: ContextTokenIdentity,
     ) -> Result<Option<protocol::TurnMeta>, String> {
-        let count = self.history_user_turn_count_before(index)?;
+        let count = self.document().history().user_turn_count_before(index)?;
         Ok(self.rewind_history_with_count(index, count, keep_checkpoint_at_boundary, identity))
     }
 
@@ -1106,65 +355,44 @@ impl ConversationRuntime {
         )
     }
 
-    pub(crate) fn prune_rewindable_state(
-        &mut self,
-        history_len: usize,
-        identity: ContextTokenIdentity,
-    ) -> Option<protocol::TurnMeta> {
-        self.apply_turn_state_mutation(TurnStateMutation::PruneRewindable {
-            history_len,
-            identity,
-        })
-        .turn_meta
-    }
-
     pub(crate) fn update_runtime_metadata(&mut self, metadata: RuntimeSessionMetadata) {
-        self.apply_metadata_mutation(MetadataMutation::UpdateRuntime {
-            updated_at_ms: metadata.updated_at_ms,
-            mode: metadata.mode,
-            reasoning_effort: metadata.reasoning_effort,
-            model: metadata.model,
-            fast_mode: metadata.fast_mode,
-        });
+        self.document_mut()
+            .apply_metadata(MetadataMutation::UpdateRuntime {
+                updated_at_ms: metadata.updated_at_ms,
+                mode: metadata.mode,
+                reasoning_effort: metadata.reasoning_effort,
+                model: metadata.model,
+                fast_mode: metadata.fast_mode,
+            });
     }
 
     pub(crate) fn set_title(&mut self, title: String, slug: String, snapshot_history_len: usize) {
-        self.apply_metadata_mutation(MetadataMutation::SetTitle {
-            title,
-            slug,
-            snapshot_history_len,
-        });
+        self.document_mut()
+            .apply_metadata(MetadataMutation::SetTitle {
+                title,
+                slug,
+                snapshot_history_len,
+            });
     }
 
     pub(crate) fn restore_metadata_after_rewind(&mut self, history_len: usize) {
-        self.apply_metadata_mutation(MetadataMutation::RestoreAfterRewind { history_len });
+        self.document_mut()
+            .apply_metadata(MetadataMutation::RestoreAfterRewind { history_len });
     }
 
     pub(crate) fn set_fast_mode(&mut self, enabled: bool) {
-        self.apply_metadata_mutation(MetadataMutation::SetFastMode { enabled });
+        self.document_mut()
+            .apply_metadata(MetadataMutation::SetFastMode { enabled });
     }
 
     pub(crate) fn set_cwd(&mut self, cwd: String) {
-        self.apply_metadata_mutation(MetadataMutation::SetCwd { cwd });
+        self.document_mut()
+            .apply_metadata(MetadataMutation::SetCwd { cwd });
     }
 
     pub(crate) fn set_checkpoint(&mut self, checkpoint: Option<smelt_session::ContextCheckpoint>) {
-        self.apply_turn_state_mutation(TurnStateMutation::SetCheckpoint { checkpoint });
-    }
-
-    pub(crate) fn install_context_checkpoint(
-        &mut self,
-        kind: String,
-        summary: String,
-        first_live_message_index: usize,
-        tokens_before: Option<u32>,
-    ) -> Result<bool, String> {
-        self.document_mut().install_context_checkpoint(
-            kind,
-            summary,
-            first_live_message_index,
-            tokens_before,
-        )
+        self.document_mut()
+            .apply_turn_state(TurnStateMutation::SetCheckpoint { checkpoint });
     }
 
     pub(super) fn append_accepted_block(
@@ -1268,7 +496,7 @@ impl ConversationRuntime {
     }
 
     pub(crate) fn clear_transcript(&mut self) {
-        self.clear_pending_history_appends();
+        self.runtime.pending.take();
         self.clear_pending_transcript_history_rebuild();
         self.apply_transcript_mutation(TranscriptMutation::Clear);
         self.clear_stream_parser();
@@ -1280,13 +508,7 @@ impl ConversationRuntime {
         arrived_at: std::time::Instant,
     ) -> Option<smelt_transcript::transcript_model::BlockId> {
         if summary == self.compaction_source {
-            if let Some(id) = self
-                .runtime
-                .open
-                .document_mut()
-                .records_mut()
-                .compaction_preview_id()
-            {
+            if let Some(id) = self.transcript().compaction_preview_id() {
                 return Some(id);
             }
         }
@@ -1294,12 +516,7 @@ impl ConversationRuntime {
             self.reveal.finish(&RevealKey::Compaction);
         }
         self.compaction_source.clone_from(&summary);
-        let existed = self
-            .runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .compaction_preview_id();
+        let existed = self.transcript().compaction_preview_id();
         let id = self
             .apply_transcript_mutation(TranscriptMutation::UpdateCompactionPreview { summary })
             .block_id?;
@@ -1351,13 +568,7 @@ impl ConversationRuntime {
         self.summary_parts.push(SummaryPart {
             id,
             block_id: previous.as_ref().map(|previous| previous.id),
-            after: self
-                .runtime
-                .open
-                .document_mut()
-                .records_mut()
-                .history()
-                .last_transcript_block_id(),
+            after: self.transcript().history().last_transcript_block_id(),
             draft: Some(SummaryDraft {
                 previous,
                 ..Default::default()
@@ -1431,7 +642,7 @@ impl ConversationRuntime {
             self.rewrite_block(id, block);
         } else {
             let predecessor = parts[..index].iter().rev().find_map(|part| part.block_id);
-            let history = self.runtime.open.document_mut().records_mut().history();
+            let history = self.transcript().history();
             let anchor = match (predecessor, part.after) {
                 (Some(predecessor), Some(after)) if history.is_before(predecessor, after) => {
                     Some(after)
@@ -1505,7 +716,7 @@ impl ConversationRuntime {
         delta: String,
         arrived_at: std::time::Instant,
     ) {
-        use super::session_document::StreamMutation;
+        use super::transcript_mutation::StreamMutation;
 
         if delta.is_empty() {
             return;
@@ -1525,8 +736,8 @@ impl ConversationRuntime {
         for id in self
             .runtime
             .open
-            .document_mut()
-            .records_mut()
+            .document()
+            .records()
             .history()
             .blocks_created_since(first)
         {
@@ -1669,7 +880,7 @@ impl ConversationRuntime {
     ) {
         let mut running = self
             .parser
-            .active_call_ids(self.runtime.open.document_mut().records_mut().history())
+            .active_call_ids(self.runtime.open.document().records().history())
             .peekable();
         if running.peek().is_none() {
             return;
@@ -1734,16 +945,11 @@ impl ConversationRuntime {
     /// Marks where the blocks of the next response change begin: every
     /// block created after it belongs to the response draft.
     pub(crate) fn response_draft_boundary(&self) -> BlockId {
-        self.runtime
-            .open
-            .document()
-            .records()
-            .history()
-            .next_block_id()
+        self.transcript().history().next_block_id()
     }
 
     pub(crate) fn track_response_draft_from(&mut self, first: BlockId) {
-        let history = self.runtime.open.document_mut().records_mut().history();
+        let history = self.runtime.open.document().records().history();
         self.response_draft_blocks
             .extend(history.blocks_created_since(first));
     }
@@ -1873,13 +1079,8 @@ impl ConversationRuntime {
         std::collections::HashMap<String, serde_json::Value>,
         bool,
     )> {
-        let smelt_transcript::transcript_model::Block::ToolDraft(draft) = self
-            .runtime
-            .open
-            .document()
-            .records()
-            .history()
-            .block(block_id)?
+        let smelt_transcript::transcript_model::Block::ToolDraft(draft) =
+            self.transcript().history().block(block_id)?
         else {
             return None;
         };
@@ -1912,58 +1113,23 @@ impl ConversationRuntime {
     }
 
     pub(crate) fn is_active(&self) -> bool {
-        self.turn.is_active()
+        self.active_turn.is_some()
     }
 
-    pub(crate) fn active(&self) -> Option<&super::TurnState> {
-        self.turn.active()
+    pub(crate) fn active(&self) -> Option<&TurnState> {
+        self.active_turn.as_ref()
     }
 
-    pub(crate) fn set_active(&mut self, turn: Option<super::TurnState>) {
+    pub(crate) fn set_active(&mut self, turn: Option<TurnState>) {
         self.runtime
             .turns
             .set_active(turn.as_ref().map(|turn| turn.turn_id));
-        self.turn.set_active(turn);
+        self.active_turn = turn;
     }
 
-    pub(crate) fn clear_active(&mut self) -> Option<super::TurnState> {
+    pub(crate) fn clear_active(&mut self) -> Option<TurnState> {
         self.runtime.turns.set_active(None);
-        self.turn.clear_active()
-    }
-
-    pub(crate) fn active_id(&self) -> Option<u64> {
-        self.runtime.turns.active_id()
-    }
-
-    pub(crate) fn next_turn_id(&self) -> u64 {
-        self.runtime.turns.next_id()
-    }
-
-    pub(crate) fn last_terminal_turn_id(&self) -> Option<u64> {
-        self.runtime.turns.last_terminal()
-    }
-
-    pub(crate) fn mark_terminal(&mut self, turn_id: u64) {
-        self.runtime.turns.mark_terminal(turn_id);
-    }
-
-    pub(crate) fn applied_mode(&self) -> &protocol::AgentMode {
-        self.turn.applied_mode()
-    }
-
-    pub(crate) fn set_applied_mode(&mut self, mode: protocol::AgentMode) {
-        self.turn.set_applied_mode(mode);
-    }
-
-    pub(crate) fn applied_reasoning_effort(&self) -> &protocol::ReasoningEffort {
-        self.turn.applied_reasoning_effort()
-    }
-
-    pub(crate) fn set_applied_reasoning_effort(
-        &mut self,
-        reasoning_effort: protocol::ReasoningEffort,
-    ) {
-        self.turn.set_applied_reasoning_effort(reasoning_effort);
+        self.active_turn.take()
     }
 
     pub(crate) fn queue_history_append(
@@ -1975,112 +1141,32 @@ impl ConversationRuntime {
             .queue(self.runtime.open.document(), append)
     }
 
-    pub(crate) fn pending_context_note(&self, name: &str) -> Option<Option<&str>> {
-        self.runtime.pending.context(name)
+    pub(crate) fn begin_dispatch(&mut self) -> Option<TurnState> {
+        self.active_turn.take()
     }
 
-    pub(crate) fn clear_pending_history_appends(&mut self) {
-        self.runtime.pending.take();
-    }
-
-    pub(crate) fn begin_dispatch(&mut self) -> Option<super::TurnState> {
-        self.turn.clear_active()
-    }
-
-    pub(crate) fn finish_dispatch(&mut self, turn: super::TurnState) {
-        if self.active_id() == Some(turn.turn_id) {
-            self.turn.set_active(Some(turn));
+    pub(crate) fn finish_dispatch(&mut self, turn: TurnState) {
+        if self.runtime.turns.active_id() == Some(turn.turn_id) {
+            self.active_turn = Some(turn);
         }
     }
 
     pub(crate) fn begin_prepared_turn(&mut self) {
         self.runtime.turns.prepare();
-        self.turn.command = Default::default();
-    }
-
-    pub(crate) fn set_turn_command(&mut self, command: super::agent::CommandScope) {
-        self.turn.command = command;
-    }
-
-    pub(crate) fn turn_command(&self) -> &super::agent::CommandScope {
-        &self.turn.command
-    }
-
-    pub(crate) fn clear_continuation(&mut self) {
-        self.runtime.turns.continuation = None;
-    }
-
-    pub(crate) fn turn_pause(&self) -> Option<super::agent::TurnPause> {
-        self.runtime.turns.pause
-    }
-
-    pub(crate) fn set_turn_pause(&mut self, pause: Option<super::agent::TurnPause>) {
-        self.runtime.turns.pause = pause;
-    }
-
-    pub(crate) fn continuation_token(&self) -> Option<u64> {
-        self.runtime.turns.continuation
-    }
-
-    pub(crate) fn consume_continuation(&mut self, token: u64) -> bool {
-        self.runtime.turns.consume_continuation(token)
-    }
-
-    pub(crate) fn invalidate_turn_callbacks(&mut self) {
-        self.runtime.turns.invalidate_callbacks();
-    }
-
-    pub(crate) fn cancel_generation(&self) -> u64 {
-        self.runtime.turns.cancel_generation()
+        self.command = CommandScope::default();
     }
 
     pub(crate) fn remove_pending_tool(&mut self, invocation_id: protocol::InvocationId) {
-        if let Some(turn) = self.turn.active_mut() {
+        if let Some(turn) = &mut self.active_turn {
             turn.pending
                 .retain(|tool| tool.invocation_id != invocation_id);
         }
     }
 
     pub(crate) fn clear_pending_tools(&mut self) {
-        if let Some(turn) = self.turn.active_mut() {
+        if let Some(turn) = &mut self.active_turn {
             turn.pending.clear();
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn install_live_session_for_harness(
-        &mut self,
-        live_session: smelt_session::live::LiveSession,
-    ) {
-        self.document_mut()
-            .install_live_session_for_test(live_session);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_history_resave_from_for_harness(&mut self, history_index: usize) {
-        self.document_mut()
-            .set_history_resave_from_for_test(history_index);
-    }
-
-    /// Makes the next session save fail with `error`.
-    #[cfg(test)]
-    pub(crate) fn inject_commit_failure(&self, error: smelt_store::StoreError) {
-        self.runtime.open.inject_commit_failure(error);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn install_session_for_harness(&mut self, session: smelt_session::Session) {
-        self.document_mut().replace_session(session);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_session_id_for_harness(&mut self, id: String) {
-        self.session_mut().id = id;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_session_mode_for_harness(&mut self, mode: Option<String>) {
-        self.session_mut().mode = mode;
     }
 
     #[cfg(test)]
@@ -2096,9 +1182,10 @@ impl ConversationRuntime {
 
     #[cfg(test)]
     pub(crate) fn set_context_token_baseline_for_harness(&mut self, tokens: Option<u32>) {
+        let history_len = self.history_len();
         let session = self.session_mut();
         session.context_tokens = tokens;
-        session.context_tokens_history_len = tokens.map(|_| session.history.len());
+        session.context_tokens_history_len = tokens.map(|_| history_len);
         if tokens.is_none() {
             session.display_context_tokens = None;
             session.display_context_token_identity = None;
@@ -2107,8 +1194,9 @@ impl ConversationRuntime {
 
     #[cfg(any(test, feature = "harness"))]
     pub(crate) fn replace_history_for_harness(&mut self, history: Vec<protocol::HistoryItem>) {
-        self.session_mut().history = history;
-        self.clear_live_session();
+        let store = self.runtime.open.store_address();
+        self.document_mut()
+            .set_history_for_test(smelt_session::history::SessionHistory::new(history, store));
     }
 
     #[cfg(any(test, feature = "harness"))]
@@ -2124,30 +1212,24 @@ impl ConversationRuntime {
         session.turn_metas.clear();
     }
 
-    pub(crate) fn pending_history_appends(&self) -> &[protocol::HistoryAppend] {
-        self.runtime.pending.appends()
-    }
-
-    pub(crate) fn pending_history_revision(&self) -> u64 {
-        self.runtime.pending.revision()
-    }
-
     /// Shows the deliveries that wait to join history after the transcript,
     /// in the order they will join it: staged notes first, then the notes the
     /// native session holds, which come in that order already.
     pub(crate) fn sync_pending_transcript(&mut self) {
-        let revision = self.pending_history_revision();
+        let revision = self.runtime.pending.revision();
         if self.shown_pending == Some((revision, self.shown_pending_count())) {
             return;
         }
         let staged = self
-            .pending_history_appends()
+            .runtime
+            .pending
+            .appends()
             .iter()
             .filter_map(|append| append.item.as_note());
         let blocks = protocol::in_arrival_runs(staged.collect(), |note| Some(*note))
             .into_iter()
-            .chain(self.held_native_notes())
-            .filter_map(super::history::delivery_block)
+            .chain(self.runtime.pending.held())
+            .filter_map(super::transcript_rebuild::delivery_block)
             .collect();
         self.apply_transcript_mutation(TranscriptMutation::SetPending { blocks });
         self.shown_pending = Some((revision, self.shown_pending_count()));
@@ -2155,28 +1237,6 @@ impl ConversationRuntime {
 
     fn shown_pending_count(&self) -> usize {
         self.transcript().history().pending_ids().len()
-    }
-
-    pub(crate) fn held_native_notes(&self) -> &[protocol::HistoryNote] {
-        self.runtime.pending.held()
-    }
-
-    pub(crate) fn set_held_native_notes(&mut self, notes: Vec<protocol::HistoryNote>) {
-        self.runtime.pending.set_held(notes);
-    }
-
-    pub(crate) fn release_held_native_note(&mut self, item: &protocol::HistoryItem) {
-        self.runtime.pending.release(item);
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn pending_history_append_count(&self) -> usize {
-        self.pending_history_appends().len()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn pending_continuation_token(&self) -> Option<u64> {
-        self.continuation_token()
     }
 
     #[cfg(any(test, feature = "harness"))]
@@ -2210,88 +1270,42 @@ impl ConversationRuntime {
     }
 
     pub(crate) fn clear_token_baseline(&mut self, identity: ContextTokenIdentity) {
-        self.apply_usage_mutation(UsageMutation::ClearTokenBaselineIfMismatched { identity });
-    }
-
-    pub(crate) fn clear_token_baseline_for_loaded_model(&mut self, identity: ContextTokenIdentity) {
         self.document_mut()
-            .clear_token_baseline_for_loaded_model(identity);
+            .apply_usage(UsageMutation::ClearTokenBaselineIfMismatched { identity });
     }
 
     pub(crate) fn tool_draft_state(&self, call_id: &str) -> (Option<String>, bool) {
         let Some(block_id) = self
             .parser
-            .tool_draft_block_for_call(self.runtime.open.document().records().history(), call_id)
+            .tool_draft_block_for_call(self.transcript().history(), call_id)
         else {
             return (None, false);
         };
-        let Some(smelt_transcript::transcript_model::Block::ToolDraft(draft)) = self
-            .runtime
-            .open
-            .document()
-            .records()
-            .history()
-            .block(block_id)
+        let Some(smelt_transcript::transcript_model::Block::ToolDraft(draft)) =
+            self.transcript().history().block(block_id)
         else {
             return (None, false);
         };
         (Some(draft.stream_id.clone()), draft.finished)
     }
 
-    pub(crate) fn next_transcript_refresh_at(&self) -> Option<std::time::Instant> {
-        self.runtime.open.document().records().next_refresh_at()
-    }
-
-    pub(crate) fn take_resume_preview(
-        &mut self,
-        key: &str,
-    ) -> Option<super::transcript::TranscriptDocument> {
-        self.resume_preview_cache.take(key)
-    }
-
-    pub(crate) fn resume_preview(
-        &self,
-        key: &str,
-    ) -> Option<&super::transcript::TranscriptDocument> {
-        self.resume_preview_cache.get(key)
-    }
-
-    pub(crate) fn store_resume_preview(
-        &mut self,
-        key: String,
-        view: super::transcript::TranscriptDocument,
-    ) {
-        self.resume_preview_cache.store(key, view);
-    }
-
     pub(crate) fn invalidate_transcript_theme(&mut self) {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .invalidate_theme();
-        self.resume_preview_cache.invalidate_theme();
+        self.transcript_mut().invalidate_theme();
+        self.resume_previews.invalidate_theme();
     }
 
     pub(crate) fn set_transcript_inline_options(
         &mut self,
         options: smelt_transcript::content::highlight::InlineOptions,
     ) {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .set_inline_options(options.clone());
-        self.resume_preview_cache.set_inline_options(options);
+        self.transcript_mut().set_inline_options(options.clone());
+        self.resume_previews.set_inline_options(options);
     }
 
     pub(crate) fn invalidate_transcript_renderer(&mut self, generation: u64, render_env_key: u64) {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
+        self.transcript_mut()
             .invalidate_renderer_if_changed(generation, render_env_key);
-        self.resume_preview_cache
+        self.resume_previews
             .invalidate_renderer_if_changed(generation, render_env_key);
     }
 
@@ -2307,29 +1321,9 @@ impl ConversationRuntime {
         self.document().history_len()
     }
 
-    pub(crate) fn history_is_empty(&self) -> bool {
-        self.document().history_is_empty()
-    }
-
-    pub(crate) fn history_range(
-        &self,
-        range: std::ops::Range<usize>,
-    ) -> Result<Vec<protocol::HistoryItem>, String> {
-        self.document().history_range(range)
-    }
-
-    pub(crate) fn history_range_read(
-        &self,
-        range: std::ops::Range<usize>,
-    ) -> smelt_session::live::HistoryRead {
-        self.document().history_range_read(range)
-    }
-
     pub(crate) fn has_resume_hint_messages(&self) -> bool {
         let document = self.document();
-        !document.history_is_empty()
-            || !document.records().is_empty()
-            || document.live_session().is_some()
+        document.is_stored() || document.history_len() > 0 || !document.records().is_empty()
     }
 
     /// The command that reopens this session, or `None` while there is
@@ -2441,7 +1435,7 @@ impl ConversationRuntime {
         self.ownership_recovery.cancel();
         let old_id = self.session().id.clone();
         self.runtime.reset(smelt_session::Session::new(pid, cwd));
-        self.turn.reset_session();
+        self.command = CommandScope::default();
         self.clear_shared_state();
         old_id
     }
@@ -2452,7 +1446,7 @@ impl ConversationRuntime {
     ) -> Option<String> {
         self.ownership_recovery.cancel();
         self.runtime.install_loaded(loaded);
-        self.turn.reset_session();
+        self.command = CommandScope::default();
         self.session().cwd.clone()
     }
 
@@ -2518,7 +1512,7 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.start_submitted_turn("initial request");
         let release = app.pause_persistence();
-        app.feed_one(crate::event_source::SourceEvent::engine(
+        app.feed_one(crate::app::test_harness::SourceEvent::engine(
             protocol::EngineEvent::Turn(protocol::TurnEvent::TextDelta {
                 delta: "captured streaming text α".into(),
             }),
@@ -2527,7 +1521,7 @@ mod tests {
         app.render_silent();
         app.save_session();
         assert!(!app.tui.conversation.document().has_uncaptured_work());
-        app.feed_one(crate::event_source::SourceEvent::engine(
+        app.feed_one(crate::app::test_harness::SourceEvent::engine(
             protocol::EngineEvent::Turn(protocol::TurnEvent::TextDelta {
                 delta: " newer text 界".into(),
             }),

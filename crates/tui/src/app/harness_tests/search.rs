@@ -61,29 +61,13 @@ fn sparse_search_app(count: u64, content: impl Fn(u64) -> String) -> TestApp {
         0, records,
     ));
     let sessions = app.core_probe().sessions.clone();
-    let head = sessions
+    sessions
         .store()
         .writer(&session_id)
         .unwrap()
         .commit(&smelt_session::store_identity(&session), &commit)
         .unwrap();
-    let store_address = sessions.address(session_id.clone());
-
-    let loaded =
-        crate::app::transcript::LoadedTranscript::tail_from_sqlite(store_address.clone(), 80, 16)
-            .expect("display-only transcript tail");
-    let resume = sessions
-        .load_resume(&session_id, 80, 16)
-        .expect("load sparse session");
-    assert_eq!(resume.head, head);
-    app.load_store_backed_session(
-        crate::app::session_document::StoreBackedSessionDocument::new(
-            resume.session,
-            loaded,
-            crate::app::history::store_backed_live_session_for_test(store_address, count as usize),
-            head,
-        ),
-    );
+    assert!(app.resume_session(&session_id));
     app.focus_transcript();
     app.configure_transcript_vim(true, VimMode::Normal);
     app.render_silent();
@@ -143,7 +127,7 @@ fn settle_search(app: &mut TestApp) {
     loop {
         app.render_silent();
         if app.tui.pending_transcript_search.is_none()
-            && !app.tui.conversation.transcript_window_load_is_pending()
+            && !app.tui.conversation.transcript().window_load_is_pending()
         {
             return;
         }
@@ -272,8 +256,6 @@ fn transcript_search_places_cursor_at_start_of_matched_grapheme() {
         .search_session()
         .unwrap()
         .current_range()
-        .unwrap()
-        .rows()
         .unwrap();
     assert_eq!(
         range.end.byte_col - range.start.byte_col,
@@ -353,7 +335,6 @@ fn transcript_search_previews_live_and_enter_confirms_without_moving_again() {
         .overlays_probe()
         .search_session()
         .and_then(|session| session.current_range())
-        .and_then(|range| range.rows())
         .expect("live search preview");
     assert_eq!(preview.start.row, preview_row);
 
@@ -429,7 +410,6 @@ fn transcript_search_previews_unloaded_match_before_enter() {
         .overlays_probe()
         .search_session()
         .and_then(|session| session.current_range())
-        .and_then(|range| range.rows())
         .expect("unloaded live search preview");
     let row = app
         .transcript_rows_and_breaks_range(matched.start.row, 1)
@@ -509,7 +489,7 @@ fn transcript_search_no_match_during_window_loads_restores_original_anchor() {
             }
         }
     }
-    assert!(app.tui.conversation.transcript_window_load_is_pending());
+    assert!(app.tui.conversation.transcript().window_load_is_pending());
 
     for event in held {
         app.handle_app_event(event);
@@ -540,7 +520,6 @@ fn transcript_search_ignores_results_for_an_older_query() {
         .overlays_probe()
         .search_session()
         .and_then(|session| session.current_range())
-        .and_then(|range| range.rows())
         .expect("latest live search result");
     let row = app
         .transcript_rows_and_breaks_range(matched.start.row, 1)
@@ -606,8 +585,6 @@ fn transcript_search_opens_status_input_and_repeats_matches() {
         .search_session()
         .unwrap()
         .current_range()
-        .unwrap()
-        .rows()
         .unwrap();
     assert_eq!(transcript_row_cursor_row(&app), first_match.start.row);
 
@@ -618,8 +595,6 @@ fn transcript_search_opens_status_input_and_repeats_matches() {
         .search_session()
         .unwrap()
         .current_range()
-        .unwrap()
-        .rows()
         .unwrap();
     assert_eq!(transcript_row_cursor_row(&app), next_match.start.row);
     assert!(next_match.start.row > first_match.start.row);
@@ -643,8 +618,6 @@ fn transcript_search_repeat_reaches_unloaded_sparse_matches() {
         .search_session()
         .unwrap()
         .current_range()
-        .unwrap()
-        .rows()
         .unwrap();
     let tail_row = app
         .transcript_rows_and_breaks_range(tail_match.start.row, 1)
@@ -663,8 +636,6 @@ fn transcript_search_repeat_reaches_unloaded_sparse_matches() {
         .search_session()
         .unwrap()
         .current_range()
-        .unwrap()
-        .rows()
         .unwrap();
     assert!(early_match.start.row < tail_match.start.row);
     assert_eq!(transcript_row_cursor_row(&app), early_match.start.row);
@@ -693,8 +664,6 @@ fn transcript_search_reverse_repeat_reaches_unloaded_sparse_matches() {
         .search_session()
         .unwrap()
         .current_range()
-        .unwrap()
-        .rows()
         .unwrap();
 
     app.type_char('N');
@@ -704,8 +673,6 @@ fn transcript_search_reverse_repeat_reaches_unloaded_sparse_matches() {
         .search_session()
         .unwrap()
         .current_range()
-        .unwrap()
-        .rows()
         .unwrap();
     assert!(early_match.start.row < tail_match.start.row);
     assert_eq!(transcript_row_cursor_row(&app), early_match.start.row);
@@ -736,8 +703,6 @@ fn transcript_search_reverse_repeat_returns_to_cached_sparse_match() {
         .search_session()
         .unwrap()
         .current_range()
-        .unwrap()
-        .rows()
         .unwrap();
     let early_row = app
         .transcript_rows_and_breaks_range(early_match.start.row, 1)
@@ -756,8 +721,6 @@ fn transcript_search_reverse_repeat_returns_to_cached_sparse_match() {
         .search_session()
         .unwrap()
         .current_range()
-        .unwrap()
-        .rows()
         .unwrap();
     assert!(tail_match.start.row > early_match.start.row);
     assert_eq!(transcript_row_cursor_row(&app), tail_match.start.row);
@@ -812,8 +775,6 @@ fn transcript_search_jump_keeps_match_below_top_overlay() {
         .unwrap()
         .current_range()
         .unwrap()
-        .rows()
-        .unwrap()
         .start
         .row;
     assert_eq!(transcript_row_cursor_row(&app), match_row);
@@ -840,8 +801,6 @@ fn transcript_search_jump_keeps_match_above_bottom_overlay() {
         .search_session()
         .unwrap()
         .current_range()
-        .unwrap()
-        .rows()
         .unwrap()
         .start
         .row;
@@ -981,7 +940,6 @@ fn transcript_search_finds_compacted_divider_label() {
         .overlays_probe()
         .search_session()
         .and_then(|session| session.current_range())
-        .and_then(|range| range.rows())
         .expect("compacted divider search match");
     let row = app
         .transcript_rows_and_breaks_range(range.start.row, 1)
@@ -1053,7 +1011,6 @@ fn transcript_search_finds_lua_rendered_collapsed_tool_detail() {
         .overlays_probe()
         .search_session()
         .and_then(|session| session.current_range())
-        .and_then(|range| range.rows())
         .expect("collapsed tool detail search match");
     let row = app
         .transcript_rows_and_breaks_range(range.start.row, 1)
@@ -1080,8 +1037,6 @@ fn backward_search_starts_from_previous_match() {
         .search_session()
         .unwrap()
         .current_range()
-        .unwrap()
-        .rows()
         .unwrap()
         .start
         .row;
@@ -1164,8 +1119,8 @@ fn viewer_search_ignores_non_selectable_spans() {
         .overlays_probe()
         .search_session()
         .unwrap()
-        .full_matches()
-        .is_empty());
+        .current_range()
+        .is_none());
     app.render_silent();
     let win = app.ui_probe().win(leaf).expect("overlay window");
     assert!(win.search_ranges().is_empty());
@@ -1174,9 +1129,8 @@ fn viewer_search_ignores_non_selectable_spans() {
     app.type_text("real");
     app.press(KeyCode::Enter);
     let session = app.overlays_probe().search_session().unwrap();
-    assert_eq!(session.full_matches().len(), 1);
     assert_eq!(
-        session.full_matches()[0].rows().unwrap().start.byte_col,
+        session.current_range().unwrap().start.byte_col,
         "chrome ".len()
     );
     app.render_silent();
@@ -1449,7 +1403,6 @@ fn current_needle(app: &mut TestApp) -> u64 {
         .overlays_probe()
         .search_session()
         .and_then(|session| session.current_range())
-        .and_then(|range| range.rows())
         .expect("a current match");
     let row = app
         .transcript_rows_and_breaks_range(range.start.row, 1)
@@ -1506,7 +1459,7 @@ fn transcript_search_star_skips_current_word_when_another_load_is_pending() {
         crate::app::search::SearchDirection::Forward,
         "distant".into(),
     );
-    assert!(app.tui.conversation.transcript_window_load_is_pending());
+    assert!(app.tui.conversation.transcript().window_load_is_pending());
     app.type_unsettled("*");
     settle_search(&mut app);
     assert_eq!(current_needle(&mut app), 998);
@@ -1524,7 +1477,7 @@ fn transcript_search_queues_reverse_after_the_first_unloaded_match() {
         crate::app::search::SearchDirection::Forward,
         "needle".into(),
     );
-    assert!(app.tui.conversation.transcript_window_load_is_pending());
+    assert!(app.tui.conversation.transcript().window_load_is_pending());
     app.type_unsettled("N");
     settle_search(&mut app);
     assert_eq!(current_needle(&mut app), 21);
@@ -1539,11 +1492,89 @@ fn transcript_search_repeats_pressed_during_window_loads_each_move_one_match() {
     while expected >= 5 {
         for _ in 0..5 {
             app.type_unsettled("n");
-            waited_on_load |= app.tui.conversation.transcript_window_load_is_pending();
+            waited_on_load |= app.tui.conversation.transcript().window_load_is_pending();
         }
         expected -= 5;
         settle_search(&mut app);
         assert_eq!(current_needle(&mut app), expected);
     }
     assert!(waited_on_load, "the walk never waited on a window load");
+}
+
+/// The transcript rows that a forward and a backward search for `query` from
+/// where the view is land on.
+fn transcript_search_rows(app: &mut TestApp, query: &str) -> Vec<Option<String>> {
+    [
+        crate::app::search::SearchDirection::Forward,
+        crate::app::search::SearchDirection::Backward,
+    ]
+    .into_iter()
+    .map(|direction| {
+        app.submit_search(crate::app::TRANSCRIPT_WIN, direction, query.to_string());
+        app.render_silent();
+        let row = app
+            .overlays_probe()
+            .search_session()
+            .and_then(|session| session.current_range())?
+            .start
+            .row;
+        app.transcript_rows_and_breaks_range(row, 1)
+            .into_text_rows()
+            .pop()
+    })
+    .collect()
+}
+
+#[test]
+fn unsaved_transcript_search_finds_rendered_text_and_blocks_never_saved() {
+    use smelt_transcript::transcript_model::Block;
+
+    let mut app = searchable_transcript_app();
+    app.push_transcript_block(Block::Text {
+        content: "the angle $\\alpha$ is small".into(),
+    });
+    for index in 0..40 {
+        app.push_transcript_block(Block::Text {
+            content: format!("filler {index}").into(),
+        });
+    }
+    app.push_transcript_block(Block::CompactionPreview {
+        summary: "recap in progress".into(),
+    });
+    app.render_silent();
+
+    for (query, expected) in [("α", "the angle α"), ("recap", "recap in progress")] {
+        for row in transcript_search_rows(&mut app, query) {
+            let row = row.unwrap_or_else(|| panic!("no match for {query:?}"));
+            assert!(row.contains(expected), "{query:?} matched {row:?}");
+        }
+    }
+    assert_eq!(
+        transcript_search_rows(&mut app, "absent words"),
+        [None, None]
+    );
+}
+
+#[test]
+fn transcript_search_without_a_readable_store_finds_the_loaded_blocks() {
+    let mut app = sparse_search_app(1000, |idx| match idx {
+        20 => "early needle".to_string(),
+        990 => "loaded needle".to_string(),
+        _ => format!("block {idx}"),
+    });
+    let store = app.core_probe().sessions.store().clone();
+    let session_id = app.session_snapshot().id.clone();
+    let database = store.database_path();
+    std::fs::remove_file(&database).unwrap();
+    std::fs::create_dir(&database).unwrap();
+    assert!(store.reader(&session_id).is_err());
+
+    for row in transcript_search_rows(&mut app, "needle") {
+        let row = row.expect("the loaded block matches");
+        assert!(row.contains("loaded needle"), "matched {row:?}");
+    }
+
+    app.type_char('/');
+    app.type_text("loaded nee");
+    wait_for_live_search(&mut app);
 }

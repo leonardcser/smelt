@@ -63,16 +63,7 @@ fn load_session(app: &mut TestApp) -> String {
     let session =
         smelt_session::Session::new(app.core_probe().env.pid(), app.core_probe().env.cwd());
     let id = session.id.clone();
-    app.load_store_backed_session(
-        crate::app::session_document::StoreBackedSessionDocument::new(
-            session,
-            crate::app::transcript::LoadedTranscript::full(
-                smelt_transcript::content::transcript::Transcript::new(),
-            ),
-            crate::app::history::live_session_for_test(id.clone(), 0),
-            smelt_store::StoreHead::default(),
-        ),
-    );
+    app.load_session(session);
     id
 }
 

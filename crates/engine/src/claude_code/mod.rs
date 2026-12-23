@@ -35,18 +35,18 @@ mod transcript;
 mod transport;
 mod usage;
 
-use crate::native::tools::{Finished, Next, SmeltTools};
-use crate::native::Session;
-use crate::native::{
-    edited_file, emit_complete, emit_error, history_items, imported_history, input_history,
+use crate::external::tools::{Next, SmeltTools};
+use crate::external::{
+    ask_reply, edited_file, emit_error, history_items, imported_history, input_history,
     is_continuation, until, Failure, CONTINUE_PROMPT,
 };
-use crate::{agent, EngineEventSender};
+use crate::external::{ExternalSession, Followup};
+use crate::{task, EngineEventSender};
 use futures_util::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
 use protocol::log;
 use protocol::{
-    Content, Decision, EngineEvent, HistoryItem, ModelError, ModelErrorKind, ReasoningEffort,
-    StartTurnInput, StartTurnPayload, SteerId, ToolEvaluation, UiCommand,
+    Content, Decision, EngineEvent, HistoryItem, ModelError, ReasoningEffort, StartTurnInput,
+    StartTurnPayload, SteerId, ToolEvaluation, UiCommand,
 };
 use serde_json::{json, Value};
 use smelt_llm::CancellationToken;
@@ -110,14 +110,7 @@ struct ControlReply {
     target: interaction::ReplyTarget,
 }
 
-type ToolCall = crate::native::tools::Call<ControlReply>;
-
-/// A message a turn sends Claude Code after its prompt: a steer of the host,
-/// which it may withdraw, or a note about the session.
-struct Followup {
-    steer: Option<SteerId>,
-    input: StartTurnInput,
-}
+type ToolCall = crate::external::tools::Call<ControlReply>;
 
 /// A smelt turn on the native session: one prompt and Claude Code's answer.
 struct OpenTurn {
@@ -248,7 +241,7 @@ impl Native<'_> {
 /// message on its stdin, so native context, caches, and background agents
 /// carry over between turns.
 struct Runtime<'a> {
-    session: Session<'a>,
+    session: ExternalSession<'a>,
     payload: StartTurnPayload,
     native: Native<'a>,
     catalog: catalog::Catalog,
@@ -269,7 +262,7 @@ struct Runtime<'a> {
     held_notes: Vec<protocol::HistoryNote>,
 }
 
-pub(crate) async fn run_session(session: Session<'_>, payload: StartTurnPayload) {
+pub(crate) async fn run_session(session: ExternalSession<'_>, payload: StartTurnPayload) {
     let mut runtime = Runtime {
         native: Native::new(session.tx, &payload),
         transcript: Transcript::new(
@@ -333,7 +326,6 @@ impl Runtime<'_> {
                     .as_deref()
                     .is_some_and(|id| self.native.agents.owns_call(id))
             })
-            && self.native.smelt_tools.core_idle()
     }
 
     /// Whether nothing native runs, background tasks included, which need
@@ -507,19 +499,19 @@ impl Runtime<'_> {
 
     fn background(&self, command: UiCommand) {
         let ctx = self.session.background_ctx();
-        match agent::AskTask::from_command(command) {
-            Ok(task) => match self.live_fork(&task) {
+        match command {
+            UiCommand::EngineAsk(task) => match self.live_fork(&task) {
                 Some(fork) => {
-                    let answerer = agent::Answerer::ClaudeCode {
+                    let answerer = task::Answerer::ClaudeCode {
                         cwd: self.session.config.cwd.clone(),
                         fork: Some(fork),
                     };
-                    agent::spawn_answer(task, answerer, &ctx);
+                    task::spawn_answer(*task, answerer, &ctx);
                 }
-                None => agent::spawn_ask_task(task, &ctx),
+                None => task::spawn_ask_task(*task, &ctx),
             },
-            Err(command) => {
-                agent::dispatch_background_cmd(*command, &ctx);
+            command => {
+                task::dispatch_background_cmd(command, &ctx);
             }
         }
     }
@@ -527,7 +519,7 @@ impl Runtime<'_> {
     /// Where a request that inherits the history forks the native session
     /// during a turn, which the session link does not hold yet: at its latest
     /// message. Claude Code closes the tool calls still running there.
-    fn live_fork(&self, task: &agent::AskTask) -> Option<session::ForkPoint> {
+    fn live_fork(&self, task: &protocol::AskTask) -> Option<session::ForkPoint> {
         if task.inherited.is_none()
             || self.turn.is_none()
             || self.payload.ephemeral
@@ -657,15 +649,11 @@ impl Runtime<'_> {
     /// at once, and those Claude Code holds once it confirms it dropped them.
     /// The others were committed, or ended with their turn.
     async fn withdraw(&mut self, ids: &[SteerId]) -> Result<(), String> {
-        let mut withdrawn = Vec::new();
-        self.deferred.retain(|followup| match followup.steer {
-            Some(id) if ids.contains(&id) => {
-                withdrawn.push(id);
-                false
-            }
-            _ => true,
-        });
-        self.withdrawn(withdrawn);
+        self.session.withdraw(
+            self.turn.as_ref().map(|turn| turn.id),
+            &mut self.deferred,
+            ids,
+        );
         let held: Vec<_> = self
             .held
             .iter()
@@ -680,19 +668,6 @@ impl Runtime<'_> {
             .await?;
         }
         Ok(())
-    }
-
-    /// Tells the host the steers of `ids` never join the conversation.
-    fn withdrawn(&self, ids: Vec<SteerId>) {
-        if let Some(turn) = self.turn.as_ref().filter(|_| !ids.is_empty()) {
-            let _ = self
-                .session
-                .tx
-                .send(EngineEvent::Turn(protocol::TurnEvent::Withdrawn {
-                    turn_id: turn.id,
-                    ids,
-                }));
-        }
     }
 
     /// Ends the open turn. Its follow-ups end with it: the host takes back
@@ -732,16 +707,7 @@ impl Runtime<'_> {
             session::invalidate(&self.payload.artifact_dir);
         }
         if let Some(turn) = self.close_turn() {
-            emit_complete(
-                self.session.tx,
-                turn.id,
-                self.session
-                    .config
-                    .clock
-                    .instant_now()
-                    .saturating_duration_since(turn.started),
-                true,
-            );
+            self.session.completed(turn.id, turn.started, true);
             self.transcript.route(self.session_tx());
         }
         self.session.forget_report();
@@ -869,16 +835,7 @@ impl Runtime<'_> {
         self.commit();
         // The host judges the finished turn by the session's work state.
         self.report();
-        emit_complete(
-            self.session.tx,
-            turn.id,
-            self.session
-                .config
-                .clock
-                .instant_now()
-                .saturating_duration_since(turn.started),
-            false,
-        );
+        self.session.completed(turn.id, turn.started, false);
         self.transcript.route(self.session_tx());
     }
 
@@ -941,16 +898,7 @@ impl Runtime<'_> {
         let released = self
             .release(error.as_ref().map(|failure| failure.message.as_str()))
             .await;
-        let turn = self.close_turn().map(|turn| {
-            (
-                turn.id,
-                self.session
-                    .config
-                    .clock
-                    .instant_now()
-                    .saturating_duration_since(turn.started),
-            )
-        });
+        let turn = self.close_turn().map(|turn| (turn.id, turn.started));
         self.session.end(turn, error, released);
     }
 
@@ -1010,7 +958,7 @@ impl Runtime<'_> {
                     UiCommand::StartTurn(payload)
                         if self.turn.is_none()
                             && payload.session_id == self.payload.session_id
-                            && crate::native::agent_of(&payload) == Some(smelt_llm::AgentKind::ClaudeCode) =>
+                            && crate::external::agent_of(&payload) == Some(smelt_llm::AgentKind::ClaudeCode) =>
                     {
                         self.payload = *payload;
                         if !self.open().await? {
@@ -1030,10 +978,9 @@ impl Runtime<'_> {
                     } else { self.native.monitor_notes = None; }
                 }
                 Some((gate, evaluation)) = self.native.gates.next(), if !self.native.gates.is_empty() => self.gated(gate, evaluation).await?,
-                finished = self.native.smelt_tools.finished() => match finished {
-                    Finished::Call(call, outcome) => self.tool_reply(call, outcome).await?,
-                    Finished::Core(event) => { let _ = self.live_tx().send(event); }
-                },
+                (call, outcome) = self.native.smelt_tools.finished() => {
+                    self.tool_reply(call, outcome).await?;
+                }
                 Some((request, input)) = self.native.plan_inputs.next(), if !self.native.plan_inputs.is_empty() => {
                     self.finish_interaction(request, input).await?;
                 }
@@ -1204,7 +1151,10 @@ impl Runtime<'_> {
                         at.filter(|_| frame["response"]["response"]["cancelled"] == true)
                     {
                         let (_, followup) = self.held.remove(at);
-                        self.withdrawn(followup.steer.into_iter().collect());
+                        self.session.withdrawn(
+                            self.turn.as_ref().map(|turn| turn.id),
+                            followup.steer.into_iter().collect(),
+                        );
                         if let Some(turn) = &mut self.turn {
                             if matches!(turn.stage, Stage::Steering) && self.held.is_empty() {
                                 turn.stage = Stage::Answered;
@@ -1446,25 +1396,11 @@ impl Runtime<'_> {
             }
             UiCommand::ToolResult {
                 request_id,
-                content,
-                is_error,
-                metadata,
-                display_content,
-                attachments,
+                outcome,
                 ..
             } => {
                 if let Some(call) = self.native.smelt_tools.ran(request_id) {
-                    self.tool_reply(
-                        call,
-                        protocol::ToolOutcome::from_parts(
-                            content,
-                            is_error,
-                            metadata,
-                            display_content,
-                            attachments,
-                        ),
-                    )
-                    .await?;
+                    self.tool_reply(call, outcome).await?;
                 }
             }
             UiCommand::UpdateAgentProjectContext(context) => {
@@ -1502,27 +1438,6 @@ impl Runtime<'_> {
                 self.payload.fast_mode = enabled;
                 self.sync_flags().await?;
             }
-            UiCommand::CallCoreTool {
-                request_id,
-                parent_invocation_id,
-                parent_call_id,
-                tool_name,
-                args,
-            } => self.native.smelt_tools.run_core(
-                request_id,
-                crate::nested_call(
-                    parent_invocation_id,
-                    parent_call_id,
-                    tool_name,
-                    args,
-                    smelt_kernel::TurnContext::new(
-                        self.payload.session_id.as_str(),
-                        self.payload.turn_id,
-                        self.native.smelt_tools.call_cancel(),
-                    ),
-                ),
-                self.session.core_tools,
-            ),
             UiCommand::AppendHistoryItem { .. } if self.turn.is_none() => {}
             // The note joins the conversation when Claude Code echoes it, so
             // the host shows it once the agent reads it.
@@ -1780,7 +1695,7 @@ impl Runtime<'_> {
             self.fail_action(action, idle);
             return Ok(());
         };
-        let id = format!("smelt-action-{}", agent::next_request_id());
+        let id = format!("smelt-action-{}", task::next_request_id());
         self.native.actions.insert(id.clone(), action);
         self.write(control(&id, request)).await
     }
@@ -1840,7 +1755,7 @@ impl Runtime<'_> {
                 let tx = self.session_tx();
                 self.native
                     .smelt_tools
-                    .run(call, &tx, &self.payload, self.session.core_tools);
+                    .run(call, &tx, &self.payload, self.session.mcp_tools);
             }
             Some(Next::Ask(id, call, metadata)) => {
                 let gate = Gate {
@@ -1917,7 +1832,7 @@ impl Runtime<'_> {
         }
         let call = tool_call(&self.payload.model_target.provider, name, &gate.args);
         let evaluation =
-            crate::native::evaluate(self.session.host, &self.payload, self.mode.clone(), call);
+            crate::external::evaluate(self.session.host, &self.payload, self.mode.clone(), call);
         self.native
             .gates
             .push(Box::pin(async move { (gate, evaluation.await) }));
@@ -1942,7 +1857,7 @@ impl Runtime<'_> {
                     .await
             }
             Decision::Ask => {
-                let id = agent::next_request_id();
+                let id = task::next_request_id();
                 self.request_approval(id, &gate, evaluation.metadata);
                 self.native.approvals.insert(id, gate);
                 Ok(())
@@ -2041,16 +1956,16 @@ impl Runtime<'_> {
     }
 
     async fn mcp_request(&mut self, control_id: &str, message: &Value) -> Result<(), String> {
-        let (id, name, args) = match crate::native::mcp::request(message, || self.tool_list()) {
-            crate::native::mcp::Request::Notification => {
+        let (id, name, args) = match crate::external::mcp::request(message, || self.tool_list()) {
+            crate::external::mcp::Request::Notification => {
                 return self.write(reply(control_id, json!({}))).await;
             }
-            crate::native::mcp::Request::Reply(response) => {
+            crate::external::mcp::Request::Reply(response) => {
                 return self
                     .write(reply(control_id, json!({ "mcp_response": response })))
                     .await;
             }
-            crate::native::mcp::Request::Call { id, name, args } => (id, name, args),
+            crate::external::mcp::Request::Call { id, name, args } => (id, name, args),
         };
         self.track_control(control_id, None)?;
         let (call_id, invocation_id) =
@@ -2106,7 +2021,7 @@ impl Runtime<'_> {
             .tools
             .iter()
             .any(|tool| tool.name == name && self.catalog.exposes(tool, &self.mode));
-        if exposed || self.session.core_tools.execution(name).is_some() {
+        if exposed || self.session.mcp_tools.execution(name).is_some() {
             self.request_evaluation(call);
             Ok(())
         } else {
@@ -2117,13 +2032,13 @@ impl Runtime<'_> {
 
     /// smelt tools the native agent sees through the "smelt" MCP server.
     fn tool_list(&self) -> Vec<Value> {
-        crate::native::mcp::tool_list(
+        crate::external::mcp::tool_list(
             self.payload
                 .tools
                 .iter()
                 .filter(|tool| self.catalog.exposes(tool, &self.mode)),
             &self.payload.tools,
-            self.session.core_tools,
+            self.session.mcp_tools,
         )
     }
 
@@ -2158,8 +2073,8 @@ pub fn tool_call(
     provider: &str,
     name: &str,
     args: &HashMap<String, Value>,
-) -> crate::native::NativeToolCall {
-    crate::native::NativeToolCall {
+) -> crate::external::NativeToolCall {
+    crate::external::NativeToolCall {
         provider: provider.into(),
         agent: smelt_llm::AgentKind::ClaudeCode,
         tool: name.into(),
@@ -2335,7 +2250,7 @@ impl UsageTracker {
 /// `fork`, or where the session link places that history.
 pub(crate) async fn ask(
     cwd: &std::path::Path,
-    task: &agent::AskTask,
+    task: &protocol::AskTask,
     fork: Option<ForkPoint>,
     tx: &EngineEventSender,
     cancel: &CancellationToken,
@@ -2344,25 +2259,11 @@ pub(crate) async fn ask(
         let inherited = task.inherited.as_ref()?;
         session::fork_point(&inherited.artifact_dir, cwd, &inherited.identity)
     });
-    match auxiliary(cwd, task, fork.as_ref(), tx, cancel).await {
-        Ok(answer) => {
-            let message =
-                protocol::Message::assistant(Some(Content::text(answer.text)), None, None);
-            if message.is_empty_answer() {
-                Err(ModelError::empty_answer(answer.stop_reason.as_deref()))
-            } else {
-                Ok(message)
-            }
-        }
-        Err(failure) => Err(ModelError {
-            kind: if cancel.is_cancelled() {
-                ModelErrorKind::Cancelled
-            } else {
-                failure.kind
-            },
-            message: failure.message,
-        }),
-    }
+    let answer = auxiliary(cwd, task, fork.as_ref(), tx, cancel).await;
+    ask_reply(
+        answer.map(|answer| (answer.text, answer.stop_reason)),
+        cancel,
+    )
 }
 
 /// The text an auxiliary request answered with, and why the model stopped.
@@ -2402,7 +2303,7 @@ impl AuxiliaryAnswer {
         }
     }
 
-    fn finish(mut self, task: &agent::AskTask, frame: &Value) -> Self {
+    fn finish(mut self, task: &protocol::AskTask, frame: &Value) -> Self {
         if let Some(reason) = frame["stop_reason"].as_str() {
             self.stop_reason = Some(reason.into());
         }
@@ -2437,7 +2338,7 @@ impl AuxiliaryAnswer {
 /// history. What the process lacks, that history or the request's earlier
 /// messages, comes first as a readable transcript, like for a native session
 /// that cannot resume.
-fn auxiliary_prompt(task: &agent::AskTask, fork: Option<&session::ForkPoint>) -> String {
+fn auxiliary_prompt(task: &protocol::AskTask, fork: Option<&session::ForkPoint>) -> String {
     let Some(inherited) = &task.inherited else {
         return json!({"messages":task.messages}).to_string();
     };
@@ -2465,7 +2366,7 @@ fn auxiliary_prompt(task: &agent::AskTask, fork: Option<&session::ForkPoint>) ->
 
 async fn auxiliary(
     cwd: &std::path::Path,
-    task: &agent::AskTask,
+    task: &protocol::AskTask,
     fork: Option<&session::ForkPoint>,
     tx: &EngineEventSender,
     cancel: &CancellationToken,

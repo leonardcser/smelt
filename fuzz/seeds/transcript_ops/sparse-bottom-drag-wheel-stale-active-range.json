@@ -4,110 +4,128 @@
   "width": 0,
   "height": 0,
   "ops": [
-    "UnsettledRender",
-    "UnsettledRender",
-    "UnsettledRender",
-    "UnsettledRender",
-    "UnsettledRender",
     {
-      "Reveal": {
-        "record": 31097
+      "RepeatSearch": {
+        "reverse": true
       }
     },
     {
-      "Reveal": {
-        "record": 31097
+      "RepeatSearch": {
+        "reverse": true
       }
     },
     {
-      "DragAutoscroll": {
-        "ticks": 15
+      "RepeatSearch": {
+        "reverse": true
       }
     },
     {
-      "DragAutoscroll": {
-        "ticks": 15
+      "RepeatSearch": {
+        "reverse": true
       }
     },
     {
-      "DragAutoscroll": {
-        "ticks": 15
-      }
-    },
-    {
-      "DragAutoscroll": {
-        "ticks": 15
-      }
-    },
-    {
-      "DragAutoscroll": {
-        "ticks": 15
-      }
-    },
-    {
-      "DragAutoscroll": {
-        "ticks": 15
-      }
-    },
-    {
-      "DragAutoscroll": {
-        "ticks": 15
-      }
-    },
-    {
-      "DragAutoscroll": {
-        "ticks": 15
-      }
-    },
-    {
-      "DragAutoscroll": {
-        "ticks": 15
-      }
-    },
-    {
-      "DragAutoscroll": {
-        "ticks": 15
-      }
-    },
-    {
-      "DragAutoscroll": {
-        "ticks": 15
-      }
-    },
-    {
-      "DragAutoscroll": {
-        "ticks": 15
-      }
-    },
-    {
-      "DragAutoscroll": {
-        "ticks": 15
-      }
-    },
-    "UnsettledRender",
-    {
-      "Reveal": {
-        "record": 31097
-      }
-    },
-    {
-      "Reveal": {
-        "record": 65401
-      }
-    },
-    {
-      "Reveal": {
-        "record": 31097
+      "Command": {
+        "kind": 121,
+        "repeat": 11
       }
     },
     {
       "Search": {
-        "record": 31077
+        "record": 31097
       }
     },
     {
-      "Reveal": {
-        "record": 1
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "WheelBurst": {
+        "down": true,
+        "row": 77,
+        "ticks": 1
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "RepeatSearch": {
+        "reverse": false
+      }
+    },
+    {
+      "Search": {
+        "record": 31097
+      }
+    },
+    {
+      "RepeatSearch": {
+        "reverse": true
+      }
+    },
+    {
+      "Search": {
+        "record": 31097
+      }
+    },
+    "FinishDrag",
+    {
+      "Search": {
+        "record": 377
       }
     }
   ]

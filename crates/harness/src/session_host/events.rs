@@ -17,7 +17,16 @@ pub enum Route {
 }
 
 pub fn apply<F: SessionFrontend>(frontend: &mut F, event: &EngineEvent) -> Route {
+    let mut route = Route::Report;
     if let EngineEvent::AgentOutput { event, .. } = event {
+        if matches!(
+            event.as_ref(),
+            EngineEvent::ToolDispatch { .. }
+                | EngineEvent::ToolEvaluationRequest { .. }
+                | EngineEvent::RequestPermission { .. }
+        ) {
+            route = Route::Internal;
+        }
         if let EngineEvent::Turn(TurnEvent::ToolFinished { invocation_id, .. })
         | EngineEvent::Turn(TurnEvent::ToolRejected { invocation_id, .. }) = event.as_ref()
         {
@@ -25,7 +34,7 @@ pub fn apply<F: SessionFrontend>(frontend: &mut F, event: &EngineEvent) -> Route
         }
     }
     if frontend.core().observe_agent_event(event) {
-        return Route::Report;
+        return route;
     }
     match event {
         EngineEvent::Turn(TurnEvent::ToolFinished { invocation_id, .. })
@@ -75,21 +84,6 @@ pub fn apply<F: SessionFrontend>(frontend: &mut F, event: &EngineEvent) -> Route
                 tool_name.clone(),
                 args.clone(),
                 mode.clone(),
-            );
-            Route::Internal
-        }
-        EngineEvent::CoreToolResult {
-            request_id,
-            content,
-            is_error,
-            metadata,
-        } => {
-            super::tools::resolve_core_tool(
-                frontend,
-                *request_id,
-                content.clone(),
-                *is_error,
-                metadata.clone(),
             );
             Route::Internal
         }

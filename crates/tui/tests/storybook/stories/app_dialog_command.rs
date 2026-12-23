@@ -841,14 +841,26 @@ app_story!(workspace_diff, |ctx| {
     ctx.assert_snapshot_named("backend_staged");
 });
 
+/// A session with one message, as the resume list shows it.
+fn stored_session(id: &str, title: &str, updated_at_ms: u64, cwd: &str) -> smelt_session::Session {
+    smelt_session::Session {
+        id: id.to_string(),
+        title: Some(title.to_string()),
+        first_user_message: Some(title.into()),
+        created_at_ms: updated_at_ms,
+        updated_at_ms,
+        history: vec![protocol::HistoryItem::user(protocol::Content::text(
+            "the saved conversation",
+        ))],
+        ..smelt_session::Session::new(1, cwd.into())
+    }
+}
+
 app_story!(resume_dialog, |ctx| {
     ctx.set_viewport(120, 18);
-    // /resume drives `smelt.session.list()`. Seed real `SessionMeta`
-    // fixtures through the app-owned session storage so the production
-    // list path returns them, then run the real command. Going
-    // through the typed struct (rather than hand-rolled JSON) means
-    // a `SessionMeta` field rename breaks compilation, not silently
-    // the snapshot.
+    // /resume drives `smelt.session.list()`. Seed real sessions through the
+    // app-owned session storage so the production list path returns them, then
+    // run the real command.
     //
     // `time_ago` reads `smelt.time.now_ms()` at dialog-open; patch it to
     // a fixed epoch so the rendered "5m / 2h / 3d" column is byte-stable.
@@ -878,7 +890,6 @@ app_story!(resume_dialog, |ctx| {
             root_old,
             "spike: notebook preview",
             now_ms - 5 * 86400 * 1000,
-            1_500_000,
             None::<&str>,
             &gone,
         ),
@@ -886,7 +897,6 @@ app_story!(resume_dialog, |ctx| {
             root_forked,
             "first pass at the resume picker",
             now_ms - 26 * 3600 * 1000,
-            87_654,
             None,
             &cwd,
         ),
@@ -894,7 +904,6 @@ app_story!(resume_dialog, |ctx| {
             fork_a,
             "fix prompt keybindings",
             now_ms - 7 * 3600 * 1000,
-            1_037_000,
             Some(root_forked),
             &cwd,
         ),
@@ -902,7 +911,6 @@ app_story!(resume_dialog, |ctx| {
             other,
             "draft the api changelog",
             now_ms - 3 * 3600 * 1000,
-            2_048,
             None,
             &elsewhere,
         ),
@@ -910,7 +918,6 @@ app_story!(resume_dialog, |ctx| {
             fork_b,
             "wire up the diff renderer",
             now_ms - 2 * 3600 * 1000,
-            4_096,
             Some(root_forked),
             &cwd,
         ),
@@ -918,33 +925,15 @@ app_story!(resume_dialog, |ctx| {
             nested,
             "investigate parser regression",
             now_ms - 5 * 60 * 1000,
-            12_345u64,
             Some(fork_b),
             &worktree,
         ),
     ];
-    for (id, title, ts, bytes, parent_id, dir) in entries {
-        let meta = smelt_session::SessionMeta {
-            id: id.to_string(),
-            title: Some(title.to_string()),
-            slug: None,
-            first_user_message: Some(title.into()),
-            created_at_ms: ts,
-            updated_at_ms: ts,
-            mode: None,
-            reasoning_effort: None,
-            model: None,
-            fast_mode: None,
-            cwd: Some(dir.clone()),
+    for (id, title, ts, parent_id, dir) in entries {
+        ctx.seed_session(&smelt_session::Session {
             parent_id: parent_id.map(str::to_string),
-            authoritative_context_tokens: None,
-            display_context_tokens: None,
-            history_len: None,
-            checkpoint: None,
-            checkpoint_events: Default::default(),
-            text_bytes: Some(bytes),
-        };
-        ctx.write_session_meta(&meta);
+            ..stored_session(id, title, ts, dir)
+        });
     }
     ctx.run_command("resume");
     ctx.settle_tasks();
@@ -989,26 +978,7 @@ app_story!(resume_delete_confirms, |ctx| {
         ("a".repeat(64), "keep this session", 1_000),
         ("b".repeat(64), "drop this session", 2_000),
     ] {
-        ctx.write_session_meta(&smelt_session::SessionMeta {
-            id,
-            title: Some(title.to_string()),
-            slug: None,
-            first_user_message: Some(title.into()),
-            created_at_ms: ts,
-            updated_at_ms: ts,
-            mode: None,
-            reasoning_effort: None,
-            model: None,
-            fast_mode: None,
-            cwd: Some(cwd.clone()),
-            parent_id: None,
-            authoritative_context_tokens: None,
-            display_context_tokens: None,
-            history_len: None,
-            checkpoint: None,
-            checkpoint_events: Default::default(),
-            text_bytes: Some(100),
-        });
+        ctx.seed_session(&stored_session(&id, title, ts, &cwd));
     }
     ctx.run_lua(
         r#"

@@ -5,7 +5,7 @@ use smelt_core::lua::lua_type::LuaType;
 use smelt_core::lua::{doc::Tier, module::LuaMod};
 use smelt_transcript::content::references::{
     extract,
-    recent::{Cache, Query},
+    recent::{Cache, Hit, Query, Window},
     Format, Reference, Target,
 };
 use std::sync::{Arc, Mutex};
@@ -92,6 +92,22 @@ fn row(lua: &Lua, r: Reference) -> LuaResult<LuaTable> {
     Ok(t)
 }
 
+/// Transcript references as Lua rows.
+struct Rows(Vec<Hit>);
+
+impl IntoLua for Rows {
+    fn into_lua(self, lua: &Lua) -> LuaResult<LuaValue> {
+        let rows = lua.create_table_with_capacity(self.0.len(), 0)?;
+        for hit in self.0 {
+            let t = row(lua, hit.reference)?;
+            t.raw_set("source", Source::from(hit.source))?;
+            t.raw_set("tool", hit.tool)?;
+            rows.raw_push(t)?;
+        }
+        Ok(LuaValue::Table(rows))
+    }
+}
+
 pub(super) fn register_text(lua: &Lua, smelt: &LuaTable) -> LuaResult<()> {
     let m = LuaMod::extend(lua, smelt.get("text")?, "smelt.text", Tier::Host);
     m.private_fn(
@@ -123,49 +139,34 @@ pub(super) fn register_transcript(
         Tier::UiHost,
     );
     let _ = Options::lua_type();
-    let sink = shared.core.resume_sink();
+    let shared = Arc::clone(&shared.core);
     let cache = Arc::new(Mutex::new(Cache::default()));
     m.private_live_only_fn(
-        "__start_references",
-        &["id", "opts"],
-        move |_, (id, opts): (u64, Option<Options>)| {
+        "__references",
+        &["opts"],
+        move |_, opts: Option<Options>| {
             let query = opts.unwrap_or_default().into();
             let previous = std::mem::take(&mut *cache.lock().unwrap());
-            let (mut window, store) = crate::lua::with_conversation_host(|host| {
-                host.transcript_reference_window(query, previous)
+            let (mut window, store) = crate::lua::with_app(|app| {
+                let doc = app.conversation.transcript();
+                let window = Window::capture(
+                    doc.history(),
+                    &app.conversation.session().id,
+                    query,
+                    previous,
+                );
+                (window, doc.store_address().cloned())
             })?;
             let cache = cache.clone();
-            sink.clone().spawn_blocking_with(id, move || {
-                let read = if window.needs_storage() {
-                    store.map_or(Ok(()), |addr| {
-                        addr.reader()
-                            .map_err(|e| e.to_string())
-                            .and_then(|reader| window.fill(&reader))
-                    })
-                } else {
-                    Ok(())
-                };
-                let result = read.map(|_| {
-                    let (hits, updated) = window.lookup();
-                    *cache.lock().unwrap() = updated;
-                    hits
-                });
-                move |lua: &Lua| -> LuaResult<LuaValue> {
-                    let hits = match result {
-                        Ok(hits) => hits,
-                        Err(err) => return err.into_lua(lua),
-                    };
-                    let rows = lua.create_table_with_capacity(hits.len(), 0)?;
-                    for hit in hits {
-                        let t = row(lua, hit.reference)?;
-                        t.raw_set("source", Source::from(hit.source))?;
-                        t.raw_set("tool", hit.tool)?;
-                        rows.raw_push(t)?;
-                    }
-                    Ok(LuaValue::Table(rows))
+            Ok(shared.start_blocking(move || {
+                if let Some(store) = store.filter(|_| window.needs_storage()) {
+                    let reader = store.reader().map_err(|error| error.to_string())?;
+                    window.fill(&reader)?;
                 }
-            });
-            Ok(())
+                let (hits, updated) = window.lookup();
+                *cache.lock().unwrap() = updated;
+                Ok(Rows(hits))
+            }))
         },
     )
 }

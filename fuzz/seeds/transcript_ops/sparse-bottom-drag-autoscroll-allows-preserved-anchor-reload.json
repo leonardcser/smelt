@@ -1,0 +1,36 @@
+{
+  "records": 45,
+  "fixture": 1,
+  "width": 45,
+  "height": 13,
+  "ops": [
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "DragAutoscroll": {
+        "ticks": 15
+      }
+    },
+    {
+      "DragAutoscroll": {
+        "ticks": 15
+      }
+    },
+    {
+      "DragAutoscroll": {
+        "ticks": 15
+      }
+    },
+    {
+      "DragAutoscroll": {
+        "ticks": 15
+      }
+    }
+  ]
+}

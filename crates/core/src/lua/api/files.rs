@@ -102,7 +102,7 @@ fn judge_files(lua: &Lua, shared: &LuaShared, scope: &SearchScope, source: Searc
         core.workspace_files.inline_budget()
     })
     .flatten();
-    let filters = shared.hooks.file_filter.snapshot_for(lua, "");
+    let filters = shared.hooks.file_filter.snapshot(lua);
     if filters.is_empty() || !shared.is_live() {
         return;
     }
@@ -255,7 +255,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         &["filter"],
         move |lua, filter: LuaCallback<(LuaFile,), Option<bool>>| -> LuaResult<LuaReg> {
             let registry = &filter_context.hooks.file_filter;
-            let id = registry.register(lua, filter.into_inner(), "")?;
+            let id = registry.register(lua, filter.into_inner())?;
             Ok(registry.reg_for(id))
         },
     )?;

@@ -29,8 +29,10 @@ mod composition;
 mod cwd;
 mod dialogs;
 mod diff;
+mod display_tools;
 mod editor_windows;
 mod error_queue;
+mod export;
 mod file_finder;
 mod file_rules;
 mod gallery;
@@ -42,8 +44,8 @@ mod keymaps;
 mod layout;
 mod lua_api_contracts;
 mod lua_reload;
-mod misc;
 mod mouse;
+mod notifications;
 mod paint;
 mod persistence;
 mod picker;
@@ -51,15 +53,23 @@ mod process_status;
 mod prompt;
 mod resize;
 mod resources;
+mod resume;
 mod row_presentation;
+mod sandbox;
 mod scroll_geometry;
 mod search;
 mod session_context;
 mod settings;
 mod standalone;
+mod streaming;
 mod theme;
+mod titles;
+mod tool_drafts;
 mod transcript_details;
 mod transcript_folds;
+mod transcript_navigation;
+mod transcript_scroll;
+mod transcript_selection;
 mod ui_api;
 mod ui_pills;
 mod vim;
@@ -67,16 +77,11 @@ mod vim;
 fn ask_messages(cmds: Vec<protocol::UiCommand>) -> Vec<(String, Vec<protocol::Message>)> {
     cmds.into_iter()
         .filter_map(|cmd| match cmd {
-            protocol::UiCommand::EngineAsk {
-                system,
-                messages,
-                inherited,
-                ..
-            } => Some((
-                system,
-                match inherited {
-                    Some(inherited) => inherited.messages(messages),
-                    None => messages,
+            protocol::UiCommand::EngineAsk(ask) => Some((
+                ask.system,
+                match ask.inherited {
+                    Some(inherited) => inherited.messages(ask.messages),
+                    None => ask.messages,
                 },
             )),
             _ => None,
@@ -88,10 +93,7 @@ fn ask_messages(cmds: Vec<protocol::UiCommand>) -> Vec<(String, Vec<protocol::Me
 fn is_compaction_ask(command: &protocol::UiCommand) -> bool {
     matches!(
         command,
-        protocol::UiCommand::EngineAsk {
-            reply: protocol::AskReply::Summary(_),
-            ..
-        }
+        protocol::UiCommand::EngineAsk(ask) if matches!(ask.reply, protocol::AskReply::Summary(_))
     )
 }
 
@@ -151,7 +153,7 @@ fn publish_history_delta(app: &mut TestApp, kind: HistoryDeltaKind) {
 fn engine_ask_ids(cmds: Vec<protocol::UiCommand>) -> Vec<u64> {
     cmds.into_iter()
         .filter_map(|cmd| match cmd {
-            protocol::UiCommand::EngineAsk { id, .. } => Some(id),
+            protocol::UiCommand::EngineAsk(ask) => Some(ask.id),
             _ => None,
         })
         .collect()
@@ -365,7 +367,7 @@ fn seek_transcript_viewport_to_row(app: &mut TestApp, row: crate::smelt_edit::Ro
     let before = app.transcript_window().scroll_top;
     app.record_transcript_scroll_intent(
         "test_seek",
-        crate::app::transcript_scroll_trace::TranscriptScrollIntent::ApproximateRowSeek(row),
+        crate::app::transcript_scroll::TranscriptScrollIntent::ApproximateRowSeek(row),
         before,
     );
     app.pin_transcript_scroll(row);
@@ -405,14 +407,18 @@ fn pin_transcript_viewport_to_line_containing(app: &mut TestApp, needle: &str) {
 }
 
 fn move_transcript_cursor_to_row(app: &mut TestApp, row: crate::smelt_edit::RowIndex) {
-    execute_transcript_viewer_command(app, crate::smelt_edit::DocumentCommand::goto_row(row));
+    let command = crate::smelt_edit::DocumentCommand::Move {
+        motion: crate::smelt_edit::Motion::BufferStart,
+        count: Some(row as usize + 1),
+    };
+    execute_transcript_viewer_command(app, command);
     app.render_silent();
 }
 
 fn transcript_viewport_top_line(app: &TestApp) -> String {
     let win = app.transcript_window();
     let buf = app.ui_probe().buf(win.buf).expect("transcript buffer");
-    let local_row = win.local_visual_row(win.scroll_top()) as usize;
+    let local_row = win.local_row(win.scroll_top()) as usize;
     buf.get_line(local_row).unwrap_or_default().to_string()
 }
 

@@ -1,7 +1,7 @@
 //! Headless log output. Respects `NO_COLOR`, `TERM=dumb`, `FORCE_COLOR`, and
 //! the `--color` CLI flag. Color capability is resolved once process-wide.
 
-use crate::session::SessionOutput;
+use protocol::EngineEvent;
 use std::io::IsTerminal;
 use std::sync::OnceLock;
 
@@ -47,7 +47,7 @@ impl HeadlessSink {
         Self { format, verbose }
     }
 
-    pub(super) fn emit_json(&self, ev: &SessionOutput) {
+    pub(super) fn emit_json(&self, ev: &EngineEvent) {
         println!("{}", serde_json::to_string(ev).unwrap());
     }
 

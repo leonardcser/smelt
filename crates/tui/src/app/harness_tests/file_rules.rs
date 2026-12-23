@@ -204,7 +204,10 @@ fn agent_searches_follow_their_own_rules() {
     app.wait_for_tool_result("glob");
     let listed = app.actions().iter().find_map(|action| match action {
         Action::EngineSend(command) => match command.as_ref() {
-            protocol::UiCommand::ToolResult { content, .. } => Some(content.clone()),
+            protocol::UiCommand::ToolResult {
+                outcome: protocol::ToolOutcome { content, .. },
+                ..
+            } => Some(content.clone()),
             _ => None,
         },
         _ => None,

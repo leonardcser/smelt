@@ -39,9 +39,7 @@ pub(crate) fn classify_provider_error(e: &ProviderError) -> ModelErrorKind {
                 ModelErrorKind::InvalidResponse
             }
         }
-        ProviderError::Auth(_) | ProviderError::NotFound(_) | ProviderError::MaxRetries => {
-            ModelErrorKind::Other
-        }
+        ProviderError::Auth(_) | ProviderError::NotFound(_) => ModelErrorKind::Other,
     }
 }
 

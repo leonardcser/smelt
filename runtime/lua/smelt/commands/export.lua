@@ -1,6 +1,6 @@
 -- Built-in /export command. Copy conversation markdown to clipboard or write to a file.
 
-local kit = require("smelt.widgets.choices")
+local choices = require("smelt.widgets.choices")
 
 local TARGET = smelt.ui.declare("export")
 
@@ -121,7 +121,7 @@ smelt.cmd.register("export", function()
 
   smelt.spawn(function()
     local path = default_export_path(info)
-    local options = kit.choices({
+    local options = choices.choices({
       { label = "copy to clipboard", desc = "markdown" },
       { label = "write to file", desc = path:match("([^/]+)$") or path },
     })

@@ -40,9 +40,10 @@ fn lua_transcript_detail_apis_load_sparse_windows_without_retaining_them() {
         }
     }
     app.save_session_and_flush();
-    let loaded = crate::app::history::load_transcript_tail_from_sqlite_id(
-        &app.core_probe().sessions,
-        &app.session_snapshot().id,
+    let loaded = crate::app::transcript::LoadedTranscript::stored_tail(
+        app.core_probe()
+            .sessions
+            .address(app.session_snapshot().id.clone()),
         100,
         32,
     )

@@ -1,4 +1,4 @@
-use crate::{McpManager, McpToolDef};
+use crate::McpManager;
 use futures_util::future::BoxFuture;
 use protocol::{ToolExecutionMode, ToolOutcome};
 use serde_json::Value;
@@ -16,13 +16,6 @@ impl McpTools {
     /// asks the manager, so a `/reload` that changes servers shows at once.
     pub fn new(manager: Arc<McpManager>) -> Self {
         Self { manager }
-    }
-
-    fn def_for(&self, name: &str) -> Option<McpToolDef> {
-        self.manager
-            .tool_defs()
-            .into_iter()
-            .find(|d| d.qualified_name() == name)
     }
 }
 
@@ -42,21 +35,16 @@ impl Tools for McpTools {
     }
 
     fn execution(&self, name: &str) -> Option<ToolExecutionMode> {
-        self.def_for(name).map(|_| ToolExecutionMode::Concurrent)
+        self.manager
+            .tool(name)
+            .map(|_| ToolExecutionMode::Concurrent)
     }
 
     fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, smelt_kernel::ToolResult> {
         Box::pin(async move {
-            let Some(def) = self.def_for(&call.name) else {
-                return ToolOutcome::error(format!("tool not found: {}", call.name)).into();
-            };
             let args =
                 serde_json::to_value(&call.args).unwrap_or(Value::Object(Default::default()));
-            match self
-                .manager
-                .call_tool(&def.server_name, &def.tool_name, args, def.timeout)
-                .await
-            {
+            match self.manager.call(&call.name, args).await {
                 Ok(output) => ToolOutcome {
                     attachments: output.attachments,
                     ..ToolOutcome::ok(output.text)

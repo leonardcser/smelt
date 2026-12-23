@@ -4,6 +4,9 @@ use lua_doc_derive::{LuaAlias, LuaOpts};
 use mlua::prelude::*;
 use smelt_core::lua::doc::Tier;
 use smelt_core::lua::module::LuaMod;
+use std::sync::Arc;
+
+use super::text::LuaPrediction;
 
 #[derive(Debug, LuaOpts)]
 #[lua(name = "smelt.history.MatchOpts")]
@@ -70,23 +73,21 @@ pub(super) fn register(
         "Return the prompt history as an array of strings, oldest first. Mirrors what the up-arrow recall in the input bar walks through.",
         &[],
         |lua, ()| -> LuaResult<mlua::Table> {
-            crate::lua::try_with_conversation_host(|host| lua.create_sequence_from(host.prompt_history().entries()))
+            crate::lua::try_with_app(|app| lua.create_sequence_from(app.prompt.history.entries()))
                 .unwrap_or_else(|| lua.create_table())
         },
     )?;
     m.private_declaration_fn("count", &[], |_, ()| {
-        Ok(
-            crate::lua::try_with_conversation_host(|host| host.prompt_history().entries().len())
-                .unwrap_or_default(),
-        )
+        Ok(crate::lua::try_with_app(|app| app.prompt.history.entries().len()).unwrap_or_default())
     })?;
     m.declaration_fn(
         "entry",
         "Return one original prompt by its 1-based history index, or nil if out of range.",
         &["index"],
         |lua, index: usize| {
-            crate::lua::try_with_conversation_host(|host| {
-                host.prompt_history()
+            crate::lua::try_with_app(|app| {
+                app.prompt
+                    .history
                     .entries()
                     .nth(index.checked_sub(1)?)
                     .map(|entry| lua.create_string(entry))
@@ -95,47 +96,34 @@ pub(super) fn register(
             .transpose()
         },
     )?;
-    let sink = shared.core.resume_sink();
+    let continuations = Arc::clone(&shared.core);
     m.private_live_only_fn(
-        "__start_continuations",
-        &["task_id", "prefix", "limit", "max_bytes"],
-        move |_, (task_id, prefix, limit, max_bytes): (u64, String, Option<usize>, Option<usize>)| {
-            let lookup = crate::lua::with_conversation_host(|host| {
-                host.prompt_history().continuations(
+        "__continuations",
+        &["prefix", "limit", "max_bytes"],
+        move |_, (prefix, limit, max_bytes): (String, Option<usize>, Option<usize>)| {
+            let lookup = crate::lua::with_app(|app| {
+                app.prompt.history.continuations(
                     prefix,
                     limit.unwrap_or(50),
                     max_bytes.unwrap_or(usize::MAX),
                 )
             })?;
-            sink.clone().spawn_blocking_with(task_id, move || {
-                let rows = lookup();
-                move |lua: &Lua| rows.into_lua(lua)
-            });
-            Ok(())
+            Ok(continuations.start_blocking(move || Ok(lookup())))
         },
     )?;
-    let sink = shared.core.resume_sink();
-    m.private_live_only_fn(
-        "__start_complete",
-        &["task_id", "text"],
-        move |_, (task_id, text): (u64, String)| {
-            let predict =
-                crate::lua::with_conversation_host(|host| host.prompt_history().complete(text))?;
-            sink.clone().spawn_blocking_with(task_id, move || {
-                let hit = predict();
-                move |lua: &Lua| super::text::prediction(lua, hit)
-            });
-            Ok(())
-        },
-    )?;
+    let complete = Arc::clone(&shared.core);
+    m.private_live_only_fn("__complete", &["text"], move |_, text: String| {
+        let predict = crate::lua::with_app(|app| app.prompt.history.complete(text))?;
+        Ok(complete.start_blocking(move || Ok(predict().map(LuaPrediction))))
+    })?;
     m.declaration_fn(
         "search",
         "Return up to `limit` (default: all) 1-based history indices, best first. Literal matches require every query word in any order. Exact prompts and complete prefixes rank first. A visible whole word beats an incomplete prefix. Word starts rank above substrings, then short forms of a single word on the first line (`cmit` for `commit`). Prefer visible phrases and complete words before recency. Uppercase letters make the query case-sensitive. An empty query lists the newest distinct prompts.",
         &["query", "limit"],
         |_, (query, limit): (String, Option<usize>)| -> LuaResult<Vec<usize>> {
             let limit = limit.unwrap_or(usize::MAX);
-            Ok(crate::lua::try_with_conversation_host(|host| {
-                host.prompt_history().search_index().matches(&query, limit).map(|hit| hit.index + 1).collect()
+            Ok(crate::lua::try_with_app(|app| {
+                app.prompt.history.search_index().matches(&query, limit).map(|hit| hit.index + 1).collect()
             }).unwrap_or_default())
         },
     )?;
@@ -145,8 +133,8 @@ pub(super) fn register(
         &["query", "opts"],
         |lua, (query, opts): (String, Option<MatchOpts>)| -> LuaResult<Vec<HistoryMatch>> {
             let limit = opts.and_then(|opts| opts.limit).unwrap_or(50);
-            crate::lua::try_with_conversation_host(|host| {
-                host.prompt_history().search_index().matches(&query, limit).map(|hit| Ok(HistoryMatch {
+            crate::lua::try_with_app(|app| {
+                app.prompt.history.search_index().matches(&query, limit).map(|hit| Ok(HistoryMatch {
                     text: lua.create_string(hit.text)?,
                     index: hit.index + 1,
                     frequency: hit.frequency,

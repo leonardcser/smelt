@@ -2,7 +2,7 @@
 local frame = require("smelt.chrome.frame")
 local glyphs = require("smelt.chrome.glyphs")
 local rows = require("smelt.widgets.rows")
-local kit = require("smelt.widgets.panes")
+local panes = require("smelt.widgets.panes")
 local ui = smelt.ui
 local compose = ui.composer("subagents", { root = { "list", "preview" } }, "overlay")
 local TRANSCRIPT = ui.declare("subagents.transcript")
@@ -98,7 +98,7 @@ end
 -- it has run while running, else how it ended.
 local function state(run)
   local entry = STATES[run.status] or STATES.queued
-  if entry[1] == "running" then return "running", run.elapsed_ms and kit.duration(run.elapsed_ms) or "running" end
+  if entry[1] == "running" then return "running", run.elapsed_ms and panes.duration(run.elapsed_ms) or "running" end
   return entry[1], entry[2]
 end
 
@@ -187,7 +187,7 @@ local function show_transcript(browser, parent_id, run)
     hints = function()
       local hints = { { "esc", "back" } }
       if ACTIVE[run.status] then hints[#hints + 1] = { action = "stop", mode = "i" } end
-      hints[#hints + 1] = kit.KEYS
+      hints[#hints + 1] = panes.KEYS
       return hints
     end,
     panels = { { pane.win, height = "fill" } },

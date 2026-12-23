@@ -1,3 +1,4 @@
+use super::transcript::LoadedTranscript;
 use smelt_session::writer::ClosePolicy;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -146,11 +147,22 @@ impl Drop for SessionOperationRuntime {
     }
 }
 
+/// A stored session, read and ready to become the open one. Its history stays
+/// in the store.
+/// What a stored session shows.
+pub(crate) enum StoredTranscript {
+    /// A window of the records saved with it.
+    Records(Box<LoadedTranscript>),
+    /// The session with its history, when a frontend without a transcript saved
+    /// it. Lua words its tool calls, so the app builds the transcript.
+    History(Box<smelt_session::Session>),
+}
+
 pub(super) struct PreparedSessionLoad {
-    session: smelt_session::Session,
-    live_session: smelt_session::live::LiveSession,
-    head: smelt_store::StoreHead,
-    transcript: crate::app::transcript::LoadedTranscript,
+    pub(super) session: smelt_session::Session,
+    pub(super) history: smelt_session::history::SessionHistory,
+    pub(super) head: smelt_store::StoreHead,
+    pub(super) transcript: StoredTranscript,
     layout: (u16, u16),
 }
 
@@ -178,15 +190,6 @@ impl PreparedSessionLoad {
             }
         }
         prepare_session_load(sessions, &self.session.id, width, target_rows, cancelled)
-    }
-
-    fn finish(self) -> crate::app::session_document::StoreBackedSessionDocument {
-        crate::app::session_document::StoreBackedSessionDocument::new(
-            self.session,
-            self.transcript,
-            self.live_session,
-            self.head,
-        )
     }
 }
 
@@ -407,7 +410,7 @@ pub(super) fn prepare_session_load(
     if cancelled() {
         return Err("session load cancelled".into());
     }
-    let live_session = resume.live_history();
+    let history = resume.history();
     let smelt_session::SessionStoreResume {
         session,
         address,
@@ -415,16 +418,20 @@ pub(super) fn prepare_session_load(
         transcript_record_tail,
         ..
     } = resume;
-    // Without records the transcript is rebuilt from the history once loaded.
-    let transcript = if head.transcript_record_count.get() == 0 {
-        crate::app::transcript::LoadedTranscript::empty_from_store(address)
+    let transcript = if head.transcript_record_count.get() > 0 {
+        let loaded = LoadedTranscript::from_record_slice(transcript_record_tail, address)
+            .ok_or_else(|| format!("session {id:?} has no stored transcript records"))?;
+        StoredTranscript::Records(Box::new(loaded))
+    } else if head.history_len.get() > 0 {
+        let mut unrecorded = session.clone();
+        unrecorded.history = history.range(0..head.history_len.as_usize())?;
+        StoredTranscript::History(Box::new(unrecorded))
     } else {
-        crate::app::transcript::LoadedTranscript::from_record_slice(transcript_record_tail, address)
-            .ok_or_else(|| format!("session {id:?} has no stored transcript records"))?
+        StoredTranscript::Records(Box::new(LoadedTranscript::empty_from_store(address)))
     };
     Ok(PreparedSessionLoad {
         session,
-        live_session,
+        history,
         head,
         transcript,
         layout: (width, target_rows),
@@ -539,8 +546,7 @@ impl super::TuiApp {
         };
         match outcome {
             Ok(recovered) => {
-                let document = recovered.prepared.finish();
-                if !self.load_store_backed_session_with_writer(document, Some(recovered.writer)) {
+                if !self.replace_session(recovered.prepared, Some(recovered.writer)) {
                     self.conversation
                         .mark_read_only("failed to restore session writer".into());
                     return;
@@ -588,7 +594,7 @@ impl super::TuiApp {
         let generation = self.session_load.supersede();
         let source = ForkSource {
             id: self.conversation.session().id.clone(),
-            revision: self.conversation.document_revision(),
+            revision: self.conversation.document().revision(),
         };
         let events = self.platform.app_event_sender();
         move |outcome| {
@@ -623,7 +629,7 @@ impl super::TuiApp {
         let generation = self.session_load.supersede();
         self.session_load.adoption = Some(SessionAdoption {
             generation,
-            source_revision: self.conversation.document_revision(),
+            source_revision: self.conversation.document().revision(),
             busy: self.busy_stack.push_token("archiving history".into()),
             target_id: archive.session.id.clone(),
             preparation: Some(SessionPreparation::Archive(Box::new(archive))),
@@ -646,7 +652,7 @@ impl super::TuiApp {
     }
 
     pub(super) fn install_prepared_session_load(&mut self, prepared: PreparedSessionLoad) -> bool {
-        if !self.load_store_backed_session(prepared.finish()) {
+        if !self.replace_session(prepared, None) {
             return false;
         }
         self.finish_loaded_transcript();
@@ -669,7 +675,7 @@ impl super::TuiApp {
                 let adoption = self.session_load.adoption.take().expect("session adoption");
                 adoption.busy.release();
                 self.session_load.pending.set(false);
-                if adoption.source_revision != self.conversation.document_revision() {
+                if adoption.source_revision != self.conversation.document().revision() {
                     self.restore_session_writer();
                     self.notify_session_load_error(
                         "session changed while loading; resume cancelled".into(),
@@ -691,7 +697,7 @@ impl super::TuiApp {
                         self.cancel_live_search(false);
                         self.lua.cancel_session_tasks();
                         self.finish_session_replacement();
-                        self.adopt_store_backed_session(prepared.finish(), None);
+                        self.adopt_session(prepared, None);
                         self.finish_loaded_transcript();
                         if let Some(source) = forked_from {
                             self.publish_history_delta(super::history::HistoryDeltaKind::Forked);
@@ -727,7 +733,7 @@ impl super::TuiApp {
         self.invalidate_notices(super::NoticeInvalidation::SessionLoading);
         self.session_load.adoption = Some(SessionAdoption {
             generation: result.generation,
-            source_revision: self.conversation.document_revision(),
+            source_revision: self.conversation.document().revision(),
             busy: self.busy_stack.push_token("loading session".into()),
             target_id: result.id,
             preparation: Some(SessionPreparation::Refresh(prepared)),
@@ -757,14 +763,14 @@ impl super::TuiApp {
         };
         let current = self.session_load.operations.is_current(adoption.generation);
         let changed = !matches!(adoption.stage, SessionAdoptionStage::Settling)
-            && adoption.source_revision != self.conversation.document_revision();
+            && adoption.source_revision != self.conversation.document().revision();
         let cancelled = !current || changed;
         // A fork holds the changes a read-only source could not save, up to
         // the revision it copied.
         let forked = adoption
             .forked_from
             .as_ref()
-            .is_some_and(|source| source.revision == self.conversation.document_revision());
+            .is_some_and(|source| source.revision == self.conversation.document().revision());
         let close_policy = if forked && self.session_is_read_only() {
             ClosePolicy::AllowUnsaved
         } else {
@@ -776,7 +782,7 @@ impl super::TuiApp {
                     Ok(())
                 } else {
                     self.save_session();
-                    adoption.source_revision = self.conversation.document_revision();
+                    adoption.source_revision = self.conversation.document().revision();
                     adoption.stage = SessionAdoptionStage::Flushing {
                         deadline: self.core.clock.instant_now()
                             + smelt_session::writer::DEFAULT_PERSISTENCE_DEADLINE,

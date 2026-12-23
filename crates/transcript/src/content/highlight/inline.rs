@@ -3,7 +3,7 @@
 
 use crate::buffer::{SpanAction, SpanMeta};
 use crate::content::actions::{action_for_destination, inline_file_reference, url_action};
-use crate::content::builder::{display_width, LineBuilder};
+use crate::content::builder::LineBuilder;
 use crate::content::file_icons::{self, FileIcon, FileIconOptions};
 use crate::content::inline_line::{BreakPolicy, InlineLine, InlineRun};
 use crate::content::ColumnAlignment;
@@ -12,66 +12,16 @@ use crate::theme::{intern, HlGroup};
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use std::{borrow::Cow, ops::Range};
 
-/// Render a markdown table. `alignments` may be empty (defaults to left for all
-/// columns) or shorter than the column count (missing entries default to left).
-/// `width` is the column budget available when no [`crate::content::BoxContext`] surrounds the
-/// table; ignored otherwise.
+/// Render a markdown table within `width` columns. `alignments` may be empty
+/// (defaults to left for all columns) or shorter than the column count (missing
+/// entries default to left). `prepare` adjusts parsed cell spans for the final
+/// assigned cell width; measurement and rendering must use the same callback.
 pub fn render_markdown_table(
     out: &mut LineBuilder,
     rows: &[Vec<String>],
     alignments: &[ColumnAlignment],
     width: usize,
     dim: bool,
-    bctx: Option<&super::super::BoxContext>,
-    indent: &str,
-) -> u16 {
-    render_markdown_table_with_options(
-        out,
-        rows,
-        alignments,
-        width,
-        dim,
-        bctx,
-        indent,
-        &InlineOptions::default(),
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn render_markdown_table_with_options(
-    out: &mut LineBuilder,
-    rows: &[Vec<String>],
-    alignments: &[ColumnAlignment],
-    width: usize,
-    dim: bool,
-    bctx: Option<&super::super::BoxContext>,
-    indent: &str,
-    options: &InlineOptions,
-) -> u16 {
-    render_markdown_table_with_prepare(
-        out,
-        rows,
-        alignments,
-        width,
-        dim,
-        bctx,
-        indent,
-        options,
-        &mut |_, _| {},
-    )
-}
-
-/// Prepare parsed cell spans using the final assigned cell width. The same
-/// preparation callback must be used for measurement and rendering.
-#[allow(clippy::too_many_arguments)]
-pub fn render_markdown_table_with_prepare(
-    out: &mut LineBuilder,
-    rows: &[Vec<String>],
-    alignments: &[ColumnAlignment],
-    width: usize,
-    dim: bool,
-    bctx: Option<&super::super::BoxContext>,
-    indent: &str,
     options: &InlineOptions,
     prepare: &mut dyn FnMut(&mut [InlineSpan], usize),
 ) -> u16 {
@@ -83,103 +33,36 @@ pub fn render_markdown_table_with_prepare(
         return 0;
     }
 
-    let max_table = markdown_table_width(width, bctx, indent);
     let align_for = |c: usize| alignments.get(c).copied().unwrap_or_default();
 
     let start = out.line_count();
-    let Some(col_widths) = fit_column_widths(rows, num_cols, max_table, options) else {
-        let rendered =
-            render_table_stacked(out, rows, max_table, dim, bctx, indent, options, prepare);
+    let Some(col_widths) = fit_column_widths(rows, num_cols, width, options) else {
+        let rendered = render_table_stacked(out, rows, width, dim, options, prepare);
         out.stamp_chrome_delimited_block(start);
         return rendered;
     };
 
     let mut total_rows = 0u16;
-    total_rows += render_border(out, &col_widths, bctx, indent, "┏", "┳", "┓");
+    total_rows += render_border(out, &col_widths, "┏", "┳", "┓");
     if let Some(header) = rows.first() {
-        total_rows += render_table_row(
-            out,
-            header,
-            &col_widths,
-            align_for,
-            dim,
-            bctx,
-            indent,
-            options,
-            prepare,
-        );
-        total_rows += render_border(out, &col_widths, bctx, indent, "┣", "╋", "┫");
+        total_rows += render_table_row(out, header, &col_widths, align_for, dim, options, prepare);
+        total_rows += render_border(out, &col_widths, "┣", "╋", "┫");
     }
     for row in rows.iter().skip(1) {
-        total_rows += render_table_row(
-            out,
-            row,
-            &col_widths,
-            align_for,
-            dim,
-            bctx,
-            indent,
-            options,
-            prepare,
-        );
+        total_rows += render_table_row(out, row, &col_widths, align_for, dim, options, prepare);
     }
-    total_rows += render_border(out, &col_widths, bctx, indent, "┗", "┻", "┛");
+    total_rows += render_border(out, &col_widths, "┗", "┻", "┛");
     out.stamp_chrome_delimited_block(start);
     total_rows
 }
 
 pub fn measure_markdown_table(
     rows: &[Vec<String>],
-    alignments: &[ColumnAlignment],
     width: usize,
     dim: bool,
-    bctx: Option<&super::super::BoxContext>,
-    indent: &str,
-) -> u16 {
-    measure_markdown_table_with_options(
-        rows,
-        alignments,
-        width,
-        dim,
-        bctx,
-        indent,
-        &InlineOptions::default(),
-    )
-}
-
-pub fn measure_markdown_table_with_options(
-    rows: &[Vec<String>],
-    alignments: &[ColumnAlignment],
-    width: usize,
-    dim: bool,
-    bctx: Option<&super::super::BoxContext>,
-    indent: &str,
-    options: &InlineOptions,
-) -> u16 {
-    measure_markdown_table_with_prepare(
-        rows,
-        alignments,
-        width,
-        dim,
-        bctx,
-        indent,
-        options,
-        &mut |_, _| {},
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn measure_markdown_table_with_prepare(
-    rows: &[Vec<String>],
-    alignments: &[ColumnAlignment],
-    width: usize,
-    dim: bool,
-    bctx: Option<&super::super::BoxContext>,
-    indent: &str,
     options: &InlineOptions,
     prepare: &mut dyn FnMut(&mut [InlineSpan], usize),
 ) -> u16 {
-    let _ = alignments;
     if rows.is_empty() {
         return 0;
     }
@@ -188,9 +71,8 @@ pub fn measure_markdown_table_with_prepare(
         return 0;
     }
 
-    let max_table = markdown_table_width(width, bctx, indent);
-    let Some(col_widths) = fit_column_widths(rows, num_cols, max_table, options) else {
-        return measure_table_stacked(rows, max_table, dim, options, prepare);
+    let Some(col_widths) = fit_column_widths(rows, num_cols, width, options) else {
+        return measure_table_stacked(rows, width, dim, options, prepare);
     };
 
     let header_rows = rows
@@ -203,17 +85,6 @@ pub fn measure_markdown_table_with_prepare(
         .map(|row| measure_table_row(row, &col_widths, dim, options, prepare))
         .sum();
     header_rows.saturating_add(body_rows).saturating_add(3) // top border, header separator, bottom border
-}
-
-fn markdown_table_width(
-    width: usize,
-    bctx: Option<&super::super::BoxContext>,
-    indent: &str,
-) -> usize {
-    match bctx {
-        Some(b) => b.inner_w,
-        None => width.saturating_sub(display_width(indent)),
-    }
 }
 
 fn measure_table_row(
@@ -297,7 +168,7 @@ fn cell_rows(
     options: &InlineOptions,
     prepare: &mut dyn FnMut(&mut [InlineSpan], usize),
 ) -> Vec<Vec<InlineSpan>> {
-    let mut spans = parse_inline_spans_with_options(text, dim, options);
+    let mut spans = parse_inline_spans(text, dim, options);
     prepare(&mut spans, max_width);
     wrap_inline_spans(&spans, max_width)
 }
@@ -351,63 +222,27 @@ fn fit_column_widths(
     Some(widths)
 }
 
-fn render_row_prefix(out: &mut LineBuilder, bctx: Option<&super::super::BoxContext>, indent: &str) {
-    if let Some(b) = bctx {
-        b.print_left(out);
-    } else if !indent.is_empty() {
-        out.print_gutter(indent);
-    }
-}
-
-fn render_row_suffix(
-    out: &mut LineBuilder,
-    bctx: Option<&super::super::BoxContext>,
-    line_cols: usize,
-) {
-    if let Some(b) = bctx {
-        b.print_right(out, line_cols);
-    }
-    out.newline();
-}
-
-fn render_border(
-    out: &mut LineBuilder,
-    widths: &[usize],
-    bctx: Option<&super::super::BoxContext>,
-    indent: &str,
-    l: &str,
-    j: &str,
-    r: &str,
-) -> u16 {
-    render_row_prefix(out, bctx, indent);
+fn render_border(out: &mut LineBuilder, widths: &[usize], l: &str, j: &str, r: &str) -> u16 {
     out.push_dim();
     out.print_gutter(l);
-    let mut line_cols = 1;
     for (c, width) in widths.iter().enumerate() {
-        let seg = width + 2;
-        out.print_gutter(&"━".repeat(seg));
-        line_cols += seg;
+        out.print_gutter(&"━".repeat(width + 2));
         if c + 1 < widths.len() {
             out.print_gutter(j);
-            line_cols += 1;
         }
     }
     out.print_gutter(r);
-    line_cols += 1;
     out.pop_style();
-    render_row_suffix(out, bctx, line_cols);
+    out.newline();
     1
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_table_row(
     out: &mut LineBuilder,
     row: &[String],
     widths: &[usize],
     align_for: impl Fn(usize) -> ColumnAlignment,
     dim: bool,
-    bctx: Option<&super::super::BoxContext>,
-    indent: &str,
     options: &InlineOptions,
     prepare: &mut dyn FnMut(&mut [InlineSpan], usize),
 ) -> u16 {
@@ -415,8 +250,7 @@ fn render_table_row(
         .iter()
         .enumerate()
         .map(|(c, cell)| {
-            wrap_cell_spans(
-                out,
+            cell_rows(
                 cell,
                 widths.get(c).copied().unwrap_or(0),
                 dim,
@@ -428,11 +262,9 @@ fn render_table_row(
     let height = wrapped.iter().map(|w| w.len()).max().unwrap_or(1);
 
     for vline in 0..height {
-        render_row_prefix(out, bctx, indent);
         out.push_dim();
         out.print_gutter("┃");
         out.pop_style();
-        let mut line_cols = 1;
         for (c, width) in widths.iter().enumerate() {
             let spans: &[InlineSpan] = wrapped
                 .get(c)
@@ -457,9 +289,8 @@ fn render_table_row(
             out.push_dim();
             out.print_gutter("┃");
             out.pop_style();
-            line_cols += width + 3; // " content pad ┃"
         }
-        render_row_suffix(out, bctx, line_cols);
+        out.newline();
     }
     height as u16
 }
@@ -511,7 +342,7 @@ impl StackedLayout {
 
 /// Cells taken by the widest grapheme of a cell after inline markdown lowering.
 fn widest_grapheme(text: &str, options: &InlineOptions) -> usize {
-    parse_inline_spans_with_options(text, false, options)
+    parse_inline_spans(text, false, options)
         .iter()
         .flat_map(|span| {
             smelt_buffer::cell_width::graphemes(&span.text)
@@ -524,14 +355,11 @@ fn widest_grapheme(text: &str, options: &InlineOptions) -> usize {
 /// Stacked fallback: each data row becomes "Header  value" lines, used when
 /// the table is too wide. The layout is still width-bounded; otherwise the
 /// fallback itself creates horizontal overflow in pre-formatted panes.
-#[allow(clippy::too_many_arguments)]
 fn render_table_stacked(
     out: &mut LineBuilder,
     rows: &[Vec<String>],
     max_table: usize,
     dim: bool,
-    bctx: Option<&super::super::BoxContext>,
-    indent: &str,
     options: &InlineOptions,
     prepare: &mut dyn FnMut(&mut [InlineSpan], usize),
 ) -> u16 {
@@ -539,8 +367,6 @@ fn render_table_stacked(
         Some(h) => h,
         None => return 0,
     };
-    out.mark_wrapped();
-
     let StackedLayout {
         label_width,
         label_value_indent,
@@ -553,12 +379,7 @@ fn render_table_stacked(
     let mut total_rows = 0u16;
     for (ri, row) in rows.iter().skip(1).enumerate() {
         if ri > 0 {
-            if bctx.is_some() {
-                render_row_prefix(out, bctx, indent);
-                render_row_suffix(out, bctx, 0);
-            } else {
-                out.newline();
-            }
+            out.newline();
             total_rows += 1;
         }
         for (c, cell) in row.iter().enumerate() {
@@ -566,9 +387,8 @@ fn render_table_stacked(
             if side_by_side {
                 let label_visual = inline_visual_width(label, options);
                 let pad = label_width.saturating_sub(label_visual);
-                let wrapped = wrap_cell_spans(out, cell, value_width, dim, options, prepare);
+                let wrapped = cell_rows(cell, value_width, dim, options, prepare);
                 for (li, spans) in wrapped.iter().enumerate() {
-                    render_row_prefix(out, bctx, indent);
                     if li == 0 {
                         out.print_gutter("  ");
                         emit_table_label(out, label, dim, options);
@@ -580,32 +400,29 @@ fn render_table_stacked(
                         out.print_gutter(&" ".repeat(label_value_indent));
                     }
                     emit_inline_spans(out, spans);
-                    let line_cols = label_value_indent + inline_spans_width(spans);
-                    render_row_suffix(out, bctx, line_cols);
+                    out.newline();
                     total_rows += 1;
                 }
             } else {
                 if !label.is_empty() {
-                    let labels = wrap_cell_spans(out, label, text_width, dim, options, prepare);
+                    let labels = cell_rows(label, text_width, dim, options, prepare);
                     for spans in &labels {
-                        render_row_prefix(out, bctx, indent);
                         if inner_indent > 0 {
                             out.print_gutter(&" ".repeat(inner_indent));
                         }
                         emit_table_label_spans(out, spans, dim);
-                        render_row_suffix(out, bctx, inner_indent + inline_spans_width(spans));
+                        out.newline();
                         total_rows += 1;
                     }
                 }
 
-                let wrapped = wrap_cell_spans(out, cell, text_width, dim, options, prepare);
+                let wrapped = cell_rows(cell, text_width, dim, options, prepare);
                 for spans in &wrapped {
-                    render_row_prefix(out, bctx, indent);
                     if inner_indent > 0 {
                         out.print_gutter(&" ".repeat(inner_indent));
                     }
                     emit_inline_spans(out, spans);
-                    render_row_suffix(out, bctx, inner_indent + inline_spans_width(spans));
+                    out.newline();
                     total_rows += 1;
                 }
             }
@@ -614,23 +431,8 @@ fn render_table_stacked(
     total_rows
 }
 
-fn wrap_cell_spans(
-    out: &mut LineBuilder,
-    text: &str,
-    max_width: usize,
-    dim: bool,
-    options: &InlineOptions,
-    prepare: &mut dyn FnMut(&mut [InlineSpan], usize),
-) -> Vec<Vec<InlineSpan>> {
-    let rows = cell_rows(text, max_width, dim, options, prepare);
-    if rows.len() > 1 {
-        out.mark_wrapped();
-    }
-    rows
-}
-
 fn emit_table_label(out: &mut LineBuilder, label: &str, dim: bool, options: &InlineOptions) {
-    let spans = parse_inline_spans_with_options(label, dim, options);
+    let spans = parse_inline_spans(label, dim, options);
     emit_table_label_spans(out, &spans, dim);
 }
 
@@ -664,14 +466,14 @@ fn emit_table_label_spans(out: &mut LineBuilder, spans: &[InlineSpan], dim: bool
 /// Visual width of a cell after inline markdown lowering, including any file
 /// icon prefixes enabled through [`InlineOptions`].
 fn inline_visual_width(text: &str, options: &InlineOptions) -> usize {
-    inline_spans_width(&parse_inline_spans_with_options(text, false, options))
+    inline_spans_width(&parse_inline_spans(text, false, options))
 }
 
 /// Visual width of the longest unwrappable segment; used for minimum column
 /// widths. Inline code counts as one segment so columns avoid splitting it.
 fn min_visual_width(text: &str, options: &InlineOptions) -> usize {
     InlineLine::new(
-        parse_inline_spans_with_options(text, false, options)
+        parse_inline_spans(text, false, options)
             .into_iter()
             .map(|span| {
                 let policy = if span.style.code {
@@ -688,7 +490,7 @@ fn min_visual_width(text: &str, options: &InlineOptions) -> usize {
 
 #[cfg(test)]
 fn strip_markdown_markers(text: &str) -> String {
-    parse_inline_spans(text, false)
+    parse_inline_spans(text, false, &InlineOptions::default())
         .into_iter()
         .map(|span| span.text)
         .collect()
@@ -754,15 +556,7 @@ impl InlineSpan {
     }
 }
 
-pub fn parse_inline_spans(text: &str, dim: bool) -> Vec<InlineSpan> {
-    parse_inline_spans_with_options(text, dim, &InlineOptions::default())
-}
-
-pub fn parse_inline_spans_with_options(
-    text: &str,
-    dim: bool,
-    options: &InlineOptions,
-) -> Vec<InlineSpan> {
+pub fn parse_inline_spans(text: &str, dim: bool, options: &InlineOptions) -> Vec<InlineSpan> {
     if text.is_empty() {
         return Vec::new();
     }
@@ -861,94 +655,8 @@ fn escaped_math_delimiter(source: &str, offset: usize) -> bool {
         == 1
 }
 
-pub fn lower_inline_events<'a>(
-    events: impl IntoIterator<Item = (Event<'a>, Range<usize>)>,
-    dim: bool,
-) -> Vec<InlineSpan> {
-    lower_inline_events_with_options(events, dim, &InlineOptions::default())
-}
-
-pub fn lower_inline_events_with_options<'a>(
-    events: impl IntoIterator<Item = (Event<'a>, Range<usize>)>,
-    dim: bool,
-    options: &InlineOptions,
-) -> Vec<InlineSpan> {
-    let mut styles = vec![InlineStyle {
-        dim,
-        ..Default::default()
-    }];
-    let mut out = Vec::new();
-    let mut link_stack = Vec::new();
-
-    for (event, _) in events {
-        match event {
-            Event::Start(tag) => {
-                if let Some(link) = pending_link(&tag, options) {
-                    link_stack.push(link);
-                }
-                push_tag_style(&mut styles, tag);
-            }
-            Event::End(TagEnd::Link) => {
-                if styles.len() > 1 {
-                    styles.pop();
-                }
-                if let Some(link) = link_stack.pop() {
-                    if link.emit_suffix {
-                        push_link_suffix(
-                            &mut out,
-                            &link.destination,
-                            *styles.last().unwrap(),
-                            options,
-                        );
-                    }
-                }
-            }
-            Event::End(_) if styles.len() > 1 => {
-                styles.pop();
-            }
-            event => lower_inline_event(
-                event,
-                &mut out,
-                &styles,
-                link_stack.last().and_then(|link| link.action.as_ref()),
-                options,
-                None,
-            ),
-        }
-    }
-
-    out
-}
-
 pub fn lower_inline_event_lines<'a>(
-    events: impl IntoIterator<Item = (Event<'a>, Range<usize>)>,
-    line_ranges: &[Range<usize>],
-    dim: bool,
-) -> Vec<Vec<InlineSpan>> {
-    lower_inline_event_lines_with_options(events, line_ranges, dim, &InlineOptions::default())
-}
-
-pub fn lower_inline_event_lines_with_options<'a>(
-    events: impl IntoIterator<Item = (Event<'a>, Range<usize>)>,
-    line_ranges: &[Range<usize>],
-    dim: bool,
-    options: &InlineOptions,
-) -> Vec<Vec<InlineSpan>> {
-    lower_inline_event_lines_from_source(None, events, line_ranges, dim, options)
-}
-
-pub fn lower_inline_event_lines_with_source<'a>(
     source: &str,
-    events: impl IntoIterator<Item = (Event<'a>, Range<usize>)>,
-    line_ranges: &[Range<usize>],
-    dim: bool,
-    options: &InlineOptions,
-) -> Vec<Vec<InlineSpan>> {
-    lower_inline_event_lines_from_source(Some(source), events, line_ranges, dim, options)
-}
-
-fn lower_inline_event_lines_from_source<'a>(
-    source: Option<&str>,
     events: impl IntoIterator<Item = (Event<'a>, Range<usize>)>,
     line_ranges: &[Range<usize>],
     dim: bool,
@@ -1000,7 +708,7 @@ fn lower_inline_event_lines_from_source<'a>(
                         &styles,
                         link_stack.last().and_then(|(link, _)| link.action.as_ref()),
                         options,
-                        source.map(|source| smelt_buffer::text::slice(source, range.clone())),
+                        Some(smelt_buffer::text::slice(source, range.clone())),
                     );
                     if let Some((_, link_line_index)) = link_stack.last_mut() {
                         *link_line_index = Some(line_index);
@@ -1438,9 +1146,8 @@ pub fn inline_spans_width(spans: &[InlineSpan]) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::builder::test_util::render_test;
+    use super::super::super::builder::{display_width, test_util::render_test};
     use super::*;
-    use crate::content::BoxContext;
     use std::path::{Path, PathBuf};
 
     fn file_icon_options(enabled: bool, base_dir: Option<PathBuf>) -> InlineOptions {
@@ -1448,6 +1155,17 @@ mod tests {
             file_icons: FileIconOptions::new(enabled, false, false, base_dir),
             math_graphics: false,
         }
+    }
+
+    fn render_table(
+        out: &mut LineBuilder,
+        rows: &[Vec<String>],
+        alignments: &[ColumnAlignment],
+        width: usize,
+        dim: bool,
+    ) -> u16 {
+        let options = InlineOptions::default();
+        render_markdown_table(out, rows, alignments, width, dim, &options, &mut |_, _| {})
     }
 
     fn expected_icon_text(path: &Path, options: &InlineOptions) -> String {
@@ -1464,7 +1182,7 @@ mod tests {
     /// Tags: "plain", "bold", "italic", "bi" (bold+italic), "code",
     /// "strike", "link". Adjacent spans with the same style are merged.
     fn parse(text: &str) -> Vec<(&'static str, String)> {
-        parse_inline_spans(text, false)
+        parse_inline_spans(text, false, &InlineOptions::default())
             .into_iter()
             .filter(|s| !s.text.is_empty())
             .map(|s| (tag_for(&s.style), s.text))
@@ -1527,7 +1245,7 @@ mod tests {
         std::fs::write(&file, "fn main() {}\n").unwrap();
         let path = file.to_string_lossy();
         let options = file_icon_options(true, Some(dir.path().to_path_buf()));
-        let spans = parse_inline_spans_with_options(&format!("`{path}`"), false, &options);
+        let spans = parse_inline_spans(&format!("`{path}`"), false, &options);
 
         assert_eq!(spans.len(), 2);
         assert_eq!(spans[0].text, expected_icon_text(&file, &options));
@@ -1557,7 +1275,7 @@ mod tests {
     fn inline_code_workspace_relative_file_gets_icon() {
         let cwd = std::env::current_dir().unwrap();
         let options = file_icon_options(true, Some(cwd));
-        let spans = parse_inline_spans_with_options("`Cargo.toml`", false, &options);
+        let spans = parse_inline_spans("`Cargo.toml`", false, &options);
 
         assert_eq!(spans.len(), 2);
         assert_eq!(
@@ -1575,7 +1293,7 @@ mod tests {
         std::fs::write(&file, "print('hi')\n").unwrap();
         let text = format!("{}:12:3", file.display());
         let options = file_icon_options(true, Some(dir.path().to_path_buf()));
-        let spans = parse_inline_spans_with_options(&format!("`{text}`"), false, &options);
+        let spans = parse_inline_spans(&format!("`{text}`"), false, &options);
 
         assert_eq!(spans.len(), 2);
         assert_eq!(spans[0].text, expected_icon_text(&file, &options));
@@ -1598,7 +1316,7 @@ mod tests {
         std::fs::write(&file, "fn main() {}\n").unwrap();
         let text = format!("{}:226-240", file.display());
         let options = file_icon_options(true, Some(dir.path().to_path_buf()));
-        let spans = parse_inline_spans_with_options(&format!("`{text}`"), false, &options);
+        let spans = parse_inline_spans(&format!("`{text}`"), false, &options);
 
         assert_eq!(spans.len(), 2);
         assert_eq!(spans[0].text, expected_icon_text(&file, &options));
@@ -1619,7 +1337,7 @@ mod tests {
     fn inline_code_file_icons_are_setting_gated() {
         let cwd = std::env::current_dir().unwrap();
         let options = file_icon_options(false, Some(cwd));
-        let spans = parse_inline_spans_with_options("`Cargo.toml`", false, &options);
+        let spans = parse_inline_spans("`Cargo.toml`", false, &options);
 
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].text, "Cargo.toml");
@@ -1783,7 +1501,11 @@ mod tests {
             vec![c("Google"), p(" ("), l("https://www.google.com"), p(")")]
         );
 
-        let spans = parse_inline_spans("[`Google`](https://www.google.com)", false);
+        let spans = parse_inline_spans(
+            "[`Google`](https://www.google.com)",
+            false,
+            &InlineOptions::default(),
+        );
         assert_eq!(
             spans[0].meta.action,
             Some(SpanAction::OpenUrl("https://www.google.com".into()))
@@ -1792,7 +1514,11 @@ mod tests {
 
     #[test]
     fn inline_code_url_and_email_are_actionable_links() {
-        let url = parse_inline_spans("`https://example.test/path`", false);
+        let url = parse_inline_spans(
+            "`https://example.test/path`",
+            false,
+            &InlineOptions::default(),
+        );
         assert_eq!(url.len(), 1);
         assert_eq!(tag_for(&url[0].style), "link");
         assert_eq!(
@@ -1800,7 +1526,7 @@ mod tests {
             Some(SpanAction::OpenUrl("https://example.test/path".into()))
         );
 
-        let email = parse_inline_spans("`dev@example.test`", false);
+        let email = parse_inline_spans("`dev@example.test`", false, &InlineOptions::default());
         assert_eq!(email.len(), 1);
         assert_eq!(tag_for(&email[0].style), "link");
         assert_eq!(
@@ -1811,7 +1537,11 @@ mod tests {
 
     #[test]
     fn markdown_link_destination_gets_action_metadata() {
-        let spans = parse_inline_spans("[site](https://example.test)", false);
+        let spans = parse_inline_spans(
+            "[site](https://example.test)",
+            false,
+            &InlineOptions::default(),
+        );
         let text = spans
             .iter()
             .find(|span| span.text == "site")
@@ -1839,7 +1569,7 @@ mod tests {
         let file = dir.path().join("lib.rs");
         std::fs::write(&file, "fn main() {}\n").unwrap();
         let options = file_icon_options(false, Some(dir.path().to_path_buf()));
-        let spans = parse_inline_spans_with_options("[source](lib.rs:4)", false, &options);
+        let spans = parse_inline_spans("[source](lib.rs:4)", false, &options);
         let text = spans
             .iter()
             .find(|span| span.text == "source")
@@ -1875,7 +1605,11 @@ mod tests {
         let file = dir.path().join("has space.rs");
         std::fs::write(&file, "fn main() {}\n").unwrap();
         let destination = url::Url::from_file_path(&file).unwrap().to_string();
-        let spans = parse_inline_spans(&format!("[source]({destination}:8:2)"), false);
+        let spans = parse_inline_spans(
+            &format!("[source]({destination}:8:2)"),
+            false,
+            &InlineOptions::default(),
+        );
         let text = spans
             .iter()
             .find(|span| span.text == "source")
@@ -1940,11 +1674,10 @@ mod tests {
         lang: &str,
         width: usize,
         dim: bool,
-        bctx: Option<&BoxContext>,
         fence: bool,
     ) -> u16 {
         let block = crate::content::code_block::parse_code_block(lines, lang);
-        super::super::syntax::render_code_block(out, &block, width, dim, bctx, fence)
+        super::super::syntax::render_code_block(out, &block, width, dim, fence)
     }
 
     /// Source-text for fenced code blocks stores raw code for contained copies
@@ -1953,7 +1686,7 @@ mod tests {
     fn render_code_block_with_fence_attaches_source_text_per_line() {
         let lines = ["let x = 1;", "let y = 2;", "let z = 3;"];
         let block = render_test(80, |sink| {
-            render_code_block(sink, &lines, "rust", 80, false, None, true);
+            render_code_block(sink, &lines, "rust", 80, false, true);
         });
         assert_eq!(block.lines.len(), 3);
         assert_eq!(block.lines[0].source_text.as_deref(), Some("let x = 1;"));
@@ -1976,7 +1709,7 @@ mod tests {
     #[test]
     fn render_code_block_single_line_wraps_with_both_fences() {
         let block = render_test(80, |sink| {
-            render_code_block(sink, &["let x = 1;"], "rust", 80, false, None, true);
+            render_code_block(sink, &["let x = 1;"], "rust", 80, false, true);
         });
         assert_eq!(block.lines.len(), 1);
         assert_eq!(block.lines[0].source_text.as_deref(), Some("let x = 1;"));
@@ -1991,7 +1724,7 @@ mod tests {
         // Block::CodeLine streaming path: no fences, but each line
         // still gets its raw source so partial selections preserve it.
         let block = render_test(80, |sink| {
-            render_code_block(sink, &["let x = 1;"], "rust", 80, false, None, false);
+            render_code_block(sink, &["let x = 1;"], "rust", 80, false, false);
         });
         assert_eq!(block.lines.len(), 1);
         assert_eq!(block.lines[0].source_text.as_deref(), Some("let x = 1;"));
@@ -2007,7 +1740,7 @@ mod tests {
 
     #[test]
     fn parse_inline_spans_flattens_bold_and_code_with_styles() {
-        let spans = parse_inline_spans("**a** `b`", false);
+        let spans = parse_inline_spans("**a** `b`", false, &InlineOptions::default());
         let texts: Vec<&str> = spans.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(texts, vec!["a", " ", "b"]);
         assert!(spans[0].style.bold);
@@ -2017,7 +1750,7 @@ mod tests {
 
     #[test]
     fn parse_inline_spans_propagates_dim_flag_to_every_span() {
-        let spans = parse_inline_spans("**a** *b*", true);
+        let spans = parse_inline_spans("**a** *b*", true, &InlineOptions::default());
         assert!(!spans.is_empty());
         for s in &spans {
             assert!(s.style.dim);
@@ -2028,7 +1761,7 @@ mod tests {
     fn parse_inline_spans_skips_empty_text_nodes() {
         // Adjacent delimiters can produce empty Text nodes internally;
         // they must not surface as zero-width spans.
-        let spans = parse_inline_spans("**a**b", false);
+        let spans = parse_inline_spans("**a**b", false, &InlineOptions::default());
         for s in &spans {
             assert!(!s.text.is_empty());
         }
@@ -2086,7 +1819,7 @@ mod tests {
 
     #[test]
     fn wrap_inline_spans_wraps_on_word_boundaries() {
-        let spans = parse_inline_spans("alpha beta gamma delta", false);
+        let spans = parse_inline_spans("alpha beta gamma delta", false, &InlineOptions::default());
         let rows = wrap_inline_spans(&spans, 12);
         let texts = rows_to_text(&rows);
         let joined: String = texts.join("|");
@@ -2121,7 +1854,7 @@ mod tests {
 
     #[test]
     fn wrap_inline_spans_preserves_style_across_wrap_breaks() {
-        let spans = parse_inline_spans("**aaaa bbbb cccc**", false);
+        let spans = parse_inline_spans("**aaaa bbbb cccc**", false, &InlineOptions::default());
         let rows = wrap_inline_spans(&spans, 6);
         assert!(rows.len() >= 2);
         for row in &rows {
@@ -2133,7 +1866,7 @@ mod tests {
 
     #[test]
     fn emit_inline_spans_renders_styled_text_into_buffer() {
-        let spans = parse_inline_spans("**bold** plain", false);
+        let spans = parse_inline_spans("**bold** plain", false, &InlineOptions::default());
         let block = render_test(80, |out| emit_inline_spans(out, &spans));
         assert_eq!(block.lines.len(), 1);
         let line = &block.lines[0];
@@ -2153,7 +1886,7 @@ mod tests {
     fn render_markdown_table_empty_rows_returns_zero() {
         let mut total = 0u16;
         render_test(80, |out| {
-            total = render_markdown_table(out, &[], &[], 80, false, None, "");
+            total = render_table(out, &[], &[], 80, false);
         });
         assert_eq!(total, 0);
     }
@@ -2163,7 +1896,7 @@ mod tests {
         let mut total = 0u16;
         let rows: Vec<Vec<String>> = vec![vec![], vec![]];
         render_test(80, |out| {
-            total = render_markdown_table(out, &rows, &[], 80, false, None, "");
+            total = render_table(out, &rows, &[], 80, false);
         });
         assert_eq!(total, 0);
     }
@@ -2175,7 +1908,7 @@ mod tests {
             vec!["a".to_string(), "b".to_string()],
         ];
         let block = render_test(80, |out| {
-            render_markdown_table(out, &rows, &[], 80, false, None, "");
+            render_table(out, &rows, &[], 80, false);
         });
         let joined: String = block
             .lines
@@ -2201,7 +1934,7 @@ mod tests {
     fn render_markdown_table_keeps_streaming_grapheme_fragments_aligned() {
         let rows = vec![vec!["H".to_string()], vec!["👩\u{200d}".to_string()]];
         let block = render_test(80, |out| {
-            render_markdown_table(out, &rows, &[], 80, false, None, "");
+            render_table(out, &rows, &[], 80, false);
         });
         let widths: Vec<_> = block
             .lines
@@ -2214,52 +1947,24 @@ mod tests {
     }
 
     #[test]
-    fn render_markdown_table_with_indent_prefixes_each_row() {
-        let rows = vec![vec!["H".to_string()], vec!["v".to_string()]];
-        let block = render_test(80, |out| {
-            render_markdown_table(out, &rows, &[], 80, false, None, "  ");
-        });
-        // Indent prefixes the borders/rows.
-        for line in &block.lines {
-            if !line.text.is_empty() {
-                assert!(
-                    line.text.starts_with("  "),
-                    "expected indent prefix; got {:?}",
-                    line.text
-                );
-            }
-        }
-    }
-
-    #[test]
     fn render_markdown_table_dim_passes_through() {
         let rows = vec![vec!["H".to_string()], vec!["v".to_string()]];
         let block = render_test(80, |out| {
-            render_markdown_table(out, &rows, &[], 80, true, None, "");
+            render_table(out, &rows, &[], 80, true);
         });
         // Dim shouldn't crash and should still produce table output.
         assert!(block.lines.len() >= 4);
     }
 
-    fn narrow_bctx(inner_w: usize) -> super::super::super::BoxContext {
-        super::super::super::BoxContext {
-            left: "",
-            right: "",
-            group: HlGroup::default(),
-            inner_w,
-        }
-    }
-
     #[test]
     fn render_markdown_table_shrinks_wide_columns_to_fit_width() {
-        // Wide content + narrow BoxContext forces column shrinking; table
+        // Wide content in a narrow table forces column shrinking; table
         // should still render the box (not stack), with extra visual rows
         // because cell contents wrap.
         let long = "alpha beta gamma delta epsilon zeta eta theta".to_string();
         let rows = vec![vec!["Col".to_string()], vec![long.clone()]];
-        let bctx = narrow_bctx(30);
         let block = render_test(80, |out| {
-            render_markdown_table(out, &rows, &[], 80, false, Some(&bctx), "");
+            render_table(out, &rows, &[], 30, false);
         });
         let joined: String = block
             .lines
@@ -2283,9 +1988,8 @@ mod tests {
                 "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(),
             ],
         ];
-        let bctx = narrow_bctx(10);
         let block = render_test(80, |out| {
-            render_markdown_table(out, &rows, &[], 80, false, Some(&bctx), "");
+            render_table(out, &rows, &[], 10, false);
         });
         let joined: String = block
             .lines
@@ -2305,10 +2009,9 @@ mod tests {
             vec!["xxxxxxxxxxxxxxxxxxxxxxxxxxxx".to_string(), "y".to_string()],
             vec!["zzzzzzzzzzzzzzzzzzzzzzzzzzzz".to_string(), "w".to_string()],
         ];
-        let bctx = narrow_bctx(8);
         let mut total = 0u16;
         render_test(80, |out| {
-            total = render_markdown_table(out, &rows, &[], 80, false, Some(&bctx), "");
+            total = render_table(out, &rows, &[], 8, false);
         });
         assert!(total > 0);
     }
@@ -2330,7 +2033,7 @@ mod tests {
             ],
         ];
         let block = render_test(24, |out| {
-            render_markdown_table(out, &rows, &[], 24, false, None, "");
+            render_table(out, &rows, &[], 24, false);
         });
         let joined: String = block
             .lines
@@ -2361,9 +2064,8 @@ mod tests {
                 "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(),
             ],
         ];
-        let bctx = narrow_bctx(10);
         let block = render_test(80, |out| {
-            render_markdown_table(out, &rows, &[], 80, false, Some(&bctx), "");
+            render_table(out, &rows, &[], 10, false);
         });
         for line in &block.lines {
             let width = display_width(&line.text);
@@ -2381,9 +2083,8 @@ mod tests {
             vec!["Header".to_string()],
             vec!["**abcdefghijklmnop**".to_string()],
         ];
-        let bctx = narrow_bctx(8);
         let block = render_test(80, |out| {
-            render_markdown_table(out, &rows, &[], 80, false, Some(&bctx), "");
+            render_table(out, &rows, &[], 8, false);
         });
         let joined: String = block
             .lines
@@ -2415,7 +2116,7 @@ mod tests {
             vec!["**bold**".to_string(), "*italic*".to_string()],
         ];
         let block = render_test(80, |out| {
-            render_markdown_table(out, &rows, &[], 80, false, None, "");
+            render_table(out, &rows, &[], 80, false);
         });
         // The stripped form (without markers) appears in the output, and
         // some span carries the inline style.
@@ -2451,7 +2152,7 @@ mod tests {
         let rows = vec![vec!["File".to_string()], vec!["`main.rs`".to_string()]];
 
         let block = render_test(74, |out| {
-            render_markdown_table_with_options(out, &rows, &[], 74, false, None, "", &options);
+            render_markdown_table(out, &rows, &[], 74, false, &options, &mut |_, _| {});
         });
         let top_width = display_width(
             &block
@@ -2509,7 +2210,7 @@ mod tests {
         ];
 
         let block = render_test(60, |out| {
-            render_markdown_table_with_options(out, &rows, &[], 60, false, None, "", &options);
+            render_markdown_table(out, &rows, &[], 60, false, &options, &mut |_, _| {});
         });
         let widths: Vec<usize> = block
             .lines
@@ -2531,7 +2232,7 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "fn main() {}\n").unwrap();
         let options = file_icon_options(true, Some(dir.path().to_path_buf()));
-        let spans = parse_inline_spans_with_options(
+        let spans = parse_inline_spans(
             "`crates/tui/src/content/transcript_buf.rs`",
             false,
             &options,
@@ -2561,7 +2262,7 @@ mod tests {
             ColumnAlignment::Right,
         ];
         let block = render_test(80, |out| {
-            render_markdown_table(out, &rows, &aligns, 80, false, None, "");
+            render_table(out, &rows, &aligns, 80, false);
         });
         let data_row = block
             .lines
@@ -2581,7 +2282,7 @@ mod tests {
             vec!["a".to_string(), "b".to_string()],
         ];
         let block = render_test(80, |out| {
-            render_markdown_table(out, &rows, &[], 80, false, None, "");
+            render_table(out, &rows, &[], 80, false);
         });
         // Every span that prints a border glyph must have no bg set.
         for line in &block.lines {

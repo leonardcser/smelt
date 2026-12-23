@@ -1,6 +1,6 @@
 use crate::app::{
-    CommandAction, ContextWindowRequest, ContextWindowUpdate, EventOutcome, NotificationOperation,
-    QueueStage, QueuedInput, TuiApp,
+    ContextWindowRequest, ContextWindowUpdate, EventOutcome, NotificationOperation, QueueStage,
+    QueuedInput, TuiApp,
 };
 #[cfg(test)]
 use protocol::Content;
@@ -83,22 +83,6 @@ pub(crate) struct ExecHandle {
     pub sink: ShellSink,
 }
 
-pub(crate) enum CommandEffect {
-    Continue,
-    QuitApp,
-    CloseFocusedContext,
-    QuitFocusedContextOrApp,
-    RunCommand {
-        name: String,
-        arg: Option<String>,
-        ctx: CommandContext,
-    },
-    StartShell {
-        script: String,
-        sink: ShellSink,
-    },
-}
-
 pub(crate) fn prompt_quit_alias(line: &str) -> bool {
     let ParsedCommand::Ex { name, bang: _, arg } = parse_command_line(line) else {
         return false;
@@ -118,101 +102,51 @@ fn parse_for_context<'a>(line: &'a str, ctx: CommandContext) -> ParsedCommand<'a
     parse_command_line(line)
 }
 
-impl CommandEffect {
-    fn from_parsed(parsed: ParsedCommand<'_>, ctx: CommandContext) -> Self {
-        match parsed {
-            ParsedCommand::Shell { script, sink } => {
-                let sink = match (ctx.source, sink) {
-                    (CommandSource::Prompt, ShellSink::Command) => ShellSink::Transcript,
-                    _ => sink,
-                };
-                Self::StartShell {
-                    script: script.to_string(),
-                    sink,
-                }
-            }
-            ParsedCommand::Slash { name, arg } => Self::RunCommand {
-                name: name.to_string(),
-                arg: arg.map(str::to_string),
-                ctx,
-            },
-            ParsedCommand::Ex { name, bang: _, arg } => ex_command_effect(name, arg, ctx),
-            ParsedCommand::Empty | ParsedCommand::Bare { .. } => Self::Continue,
-        }
-    }
-}
-
-fn ex_command_effect(name: &str, arg: Option<&str>, ctx: CommandContext) -> CommandEffect {
-    let name = smelt_buffer::text::trim_whitespace(name);
-    match name {
-        "q" | "quit" | "wq" | "x" => CommandEffect::QuitFocusedContextOrApp,
-        "qa" | "qall" | "quitall" => CommandEffect::QuitApp,
-        "close" => CommandEffect::CloseFocusedContext,
-        "e" => CommandEffect::RunCommand {
-            name: "edit".into(),
-            arg: arg.map(str::to_owned),
-            ctx,
-        },
-        _ => CommandEffect::RunCommand {
-            name: name.to_string(),
-            arg: arg.map(str::to_string),
-            ctx,
-        },
-    }
-}
-
-pub(crate) fn run_command_with_context(
-    app: &mut TuiApp,
-    line: &str,
-    ctx: CommandContext,
-) -> CommandAction {
-    let _perf = smelt_perf::perf::begin("cmd:dispatch");
-    let parsed = parse_for_context(line, ctx);
-    if let ParsedCommand::Ex { name, bang, arg } = parsed {
-        let lua = app.lua.execution();
-        if crate::lua::scope_app(app, || lua.dispatch_ex(name, bang, arg)) {
-            return CommandAction::Continue;
-        }
-    }
-    let effect = CommandEffect::from_parsed(parsed, ctx);
-    app.apply_command_effect(effect)
-}
-
 enum ModeNotePolicy {
     Append,
     Suppress,
 }
 
 impl TuiApp {
-    pub(crate) fn apply_command_effect(&mut self, effect: CommandEffect) -> CommandAction {
-        match effect {
-            CommandEffect::Continue => CommandAction::Continue,
-            CommandEffect::QuitApp => {
-                self.pending_quit |= self.confirm_quit();
-                CommandAction::Continue
+    /// Run a line typed into the prompt or the cmdline, or given by Lua.
+    pub(crate) fn run_command_line(&mut self, line: &str, ctx: CommandContext) {
+        let _perf = smelt_perf::perf::begin("cmd:dispatch");
+        match parse_for_context(line, ctx) {
+            ParsedCommand::Empty | ParsedCommand::Bare { .. } => {}
+            ParsedCommand::Shell { script, sink } => {
+                let sink = match ctx.source {
+                    CommandSource::Prompt => ShellSink::Transcript,
+                    CommandSource::Cmdline | CommandSource::Lua => sink,
+                };
+                if !self.prompt.input.skip_shell_escape() {
+                    self.start_shell_escape(script, sink);
+                }
             }
-            CommandEffect::CloseFocusedContext => {
+            ParsedCommand::Slash { name, arg } => self.run_command_by_name(name, arg, ctx),
+            ParsedCommand::Ex { name, bang, arg } => {
+                let lua = self.lua.execution();
+                if !crate::lua::scope_app(self, || lua.dispatch_ex(name, bang, arg)) {
+                    self.run_ex_command(name, arg, ctx);
+                }
+            }
+        }
+    }
+
+    fn run_ex_command(&mut self, name: &str, arg: Option<&str>, ctx: CommandContext) {
+        match smelt_buffer::text::trim_whitespace(name) {
+            "q" | "quit" | "wq" | "x" => self.quit_focused_context_or_app(),
+            "qa" | "qall" | "quitall" => {
+                if self.confirm_quit() {
+                    self.request_quit(None);
+                }
+            }
+            "close" => {
                 if !self.close_focused_context() {
                     self.notify_error("no focused window to close".into());
                 }
-                CommandAction::Continue
             }
-            CommandEffect::QuitFocusedContextOrApp => {
-                self.quit_focused_context_or_app();
-                CommandAction::Continue
-            }
-            CommandEffect::RunCommand { name, arg, ctx } => {
-                self.run_command_by_name(&name, arg.as_deref(), ctx)
-            }
-            CommandEffect::StartShell { script, sink } => {
-                if self.prompt.skip_shell_escape() {
-                    return CommandAction::Continue;
-                }
-                match self.start_shell_escape_with_sink(&script, sink) {
-                    Some(handle) => CommandAction::Exec(handle),
-                    None => CommandAction::Continue,
-                }
-            }
+            "e" => self.run_command_by_name("edit", arg, ctx),
+            name => self.run_command_by_name(name, arg, ctx),
         }
     }
 
@@ -225,14 +159,14 @@ impl TuiApp {
         name: &str,
         arg: Option<&str>,
         ctx: CommandContext,
-    ) -> CommandAction {
+    ) {
         let sent_at_ms = ctx
             .sent_at_ms
             .or_else(smelt_core::lua::current_command_sent_at_ms)
             .unwrap_or_else(|| protocol::clock::unix_time_ms(self.core.clock.as_ref()));
         let name = name.to_string();
         let arg = arg.map(str::to_string);
-        let next_turn_id = self.conversation.next_turn_id();
+        let next_turn_id = self.conversation.runtime.turns.next_id();
         self.core
             .signals
             .emit_dyn("cmd_pre", std::rc::Rc::new(name.clone()));
@@ -244,7 +178,7 @@ impl TuiApp {
                 lua.run_command_with_queue_target(
                     &lua_name,
                     arg,
-                    ctx.queue_target.into(),
+                    ctx.queue_target,
                     Some(sent_at_ms),
                 );
             });
@@ -260,15 +194,14 @@ impl TuiApp {
             .emit_dyn("cmd_post", std::rc::Rc::new(name));
         self.drain_signals_pending();
         self.flush_lua_callbacks();
-        if self.conversation.next_turn_id() == next_turn_id {
+        if self.conversation.runtime.turns.next_id() == next_turn_id {
             self.invalidate_prompt_prediction();
         }
-        CommandAction::Continue
     }
 
     pub(crate) fn quit_focused_context_or_app(&mut self) {
-        if !self.close_focused_context() {
-            self.pending_quit |= self.confirm_quit();
+        if !self.close_focused_context() && self.confirm_quit() {
+            self.request_quit(None);
         }
     }
 
@@ -282,28 +215,7 @@ impl TuiApp {
 
     /// Run after committing the submitted prompt so handlers can open prompt-owned UI.
     pub(crate) fn run_prompt_command(&mut self, line: &str, sent_at_ms: u64) {
-        if let CommandAction::Exec(handle) = run_command_with_context(
-            self,
-            line,
-            CommandContext::prompt().with_sent_at_ms(sent_at_ms),
-        ) {
-            self.overlays.install_execution(handle);
-        }
-    }
-
-    fn run_command_with_queue_target(
-        &mut self,
-        input: &str,
-        queue_target: QueueStage,
-        sent_at_ms: u64,
-    ) -> CommandAction {
-        run_command_with_context(
-            self,
-            input,
-            CommandContext::prompt()
-                .with_queue_target(queue_target)
-                .with_sent_at_ms(sent_at_ms),
-        )
+        self.run_command_line(line, CommandContext::prompt().with_sent_at_ms(sent_at_ms));
     }
 
     /// Attempt to execute a command mid-run. Returns the outcome, or `None`
@@ -314,13 +226,14 @@ impl TuiApp {
         queue_target: QueueStage,
         sent_at_ms: u64,
     ) -> Option<EventOutcome> {
-        let is_from_paste = self.prompt.skip_shell_escape();
+        let ctx = CommandContext::prompt()
+            .with_queue_target(queue_target)
+            .with_sent_at_ms(sent_at_ms);
+        let is_from_paste = self.prompt.input.skip_shell_escape();
 
         if input.starts_with('!') && !is_from_paste {
-            return match self.run_command_with_queue_target(input, queue_target, sent_at_ms) {
-                CommandAction::Exec(handle) => Some(EventOutcome::Exec(handle)),
-                CommandAction::Continue => Some(EventOutcome::Noop),
-            };
+            self.run_command_line(input, ctx);
+            return Some(EventOutcome::Noop);
         }
 
         if prompt_quit_alias(input) {
@@ -343,54 +256,30 @@ impl TuiApp {
                 return Some(EventOutcome::Noop);
             }
         };
-        let normalized = input.to_string();
         match busy {
             smelt_core::lua::CommandBusyBehavior::QueueCommand => {
-                let queued = QueuedInput::command(normalized, sent_at_ms);
+                let queued = QueuedInput::command(input.to_string(), sent_at_ms);
                 self.queue_explicit_submission(queued, queue_target);
-                return Some(EventOutcome::Noop);
-            }
-            smelt_core::lua::CommandBusyBehavior::QueueRequest => {
-                return match self.run_command_with_queue_target(
-                    &normalized,
-                    queue_target,
-                    sent_at_ms,
-                ) {
-                    CommandAction::Exec(handle) => Some(EventOutcome::Exec(handle)),
-                    CommandAction::Continue => Some(EventOutcome::Noop),
-                };
             }
             smelt_core::lua::CommandBusyBehavior::Reject => {
                 self.notify_error(format!("cannot run /{name} while agent is working"));
-                return Some(EventOutcome::Noop);
             }
-            smelt_core::lua::CommandBusyBehavior::Run => {}
+            smelt_core::lua::CommandBusyBehavior::QueueRequest
+            | smelt_core::lua::CommandBusyBehavior::Run => self.run_command_line(input, ctx),
         }
-
-        match self.run_command_with_queue_target(&normalized, queue_target, sent_at_ms) {
-            CommandAction::Exec(handle) => Some(EventOutcome::Exec(handle)),
-            CommandAction::Continue => Some(EventOutcome::Noop),
-        }
+        Some(EventOutcome::Noop)
     }
 
-    /// Spawn a supervised shell job. Returns a handle for streaming bounded
-    /// output and terminating the containment boundary on Ctrl+C.
-    pub(crate) fn start_shell_escape(&mut self, raw: &str) -> Option<ExecHandle> {
-        self.start_shell_escape_with_sink(raw, ShellSink::Transcript)
-    }
-
-    pub(crate) fn start_shell_escape_with_sink(
-        &mut self,
-        raw: &str,
-        sink: ShellSink,
-    ) -> Option<ExecHandle> {
+    /// Spawn a supervised shell job. Its bounded output streams to `sink`, and
+    /// Ctrl+C terminates its containment boundary.
+    pub(crate) fn start_shell_escape(&mut self, raw: &str, sink: ShellSink) {
         let cmd = smelt_buffer::text::trim_whitespace(raw);
         if cmd.is_empty() {
-            return None;
+            return;
         }
         if self.overlays.execution_is_running() {
             self.notify_error("a shell command is already running".into());
-            return None;
+            return;
         }
         match sink {
             ShellSink::Transcript => {
@@ -437,13 +326,22 @@ impl TuiApp {
             });
         });
 
-        Some(ExecHandle { rx, kill, sink })
+        self.overlays
+            .install_execution(ExecHandle { rx, kill, sink });
     }
 
     fn warn_if_recent_write_failed(&mut self, choice: &str, result: std::io::Result<()>) {
         if let Err(error) = result {
             self.notify_warn(format!("failed to remember {choice}: {error}"));
         }
+    }
+
+    pub(crate) fn apply_model_ref(&mut self, name: &str) -> Result<(), String> {
+        let key = smelt_core::config::resolve_model_ref(&self.core.config.available_models, name)
+            .map(|model| model.key.clone())
+            .map_err(|error| error.to_string())?;
+        self.apply_model(&key, true);
+        Ok(())
     }
 
     /// Switch to a model by key. No-op if the key is not found.
@@ -536,6 +434,7 @@ impl TuiApp {
             self.conversation.clear_token_baseline(identity);
         } else {
             self.conversation
+                .document_mut()
                 .clear_token_baseline_for_loaded_model(identity);
         }
         self.request_context_window(ContextWindowRequest::Reconcile);
@@ -828,7 +727,9 @@ mod tests {
 
     fn pending_mode_appends(app: &crate::app::TuiApp) -> Vec<&protocol::HistoryAppend> {
         app.conversation
-            .pending_history_appends()
+            .runtime
+            .pending
+            .appends()
             .iter()
             .filter(|append| {
                 append.coalescing_note_kind() == Some(protocol::HistoryNoteKind::ModeChange)
@@ -839,9 +740,7 @@ mod tests {
     fn normal_app() -> crate::app::test_harness::TestApp {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.tui.core.config.mode = AgentMode::parse("read").unwrap();
-        app.tui
-            .conversation
-            .set_session_mode_for_harness(Some("read".into()));
+        app.tui.conversation.document_mut().session_mut().mode = Some("read".into());
         app
     }
 
@@ -1059,7 +958,7 @@ mod tests {
 
     /// Lets the choices made during a turn settle and reach the engine.
     fn settle(app: &mut crate::app::test_harness::TestApp) {
-        app.feed_one(crate::event_source::SourceEvent::Tick(
+        app.feed_one(crate::app::test_harness::SourceEvent::Tick(
             crate::app::runtime_sync::SETTLE.as_millis() as u64,
         ));
     }
@@ -1069,7 +968,7 @@ mod tests {
         history: Vec<protocol::HistoryItem>,
     ) {
         app.tui.conversation.replace_history_for_harness(history);
-        app.restore_screen();
+        app.show_history();
     }
 
     #[test]
@@ -1082,7 +981,7 @@ mod tests {
         settle(&mut app);
         assert!(mode_blocks(&app.tui).is_empty());
 
-        app.feed_one(crate::event_source::SourceEvent::engine(
+        app.feed_one(crate::app::test_harness::SourceEvent::engine(
             protocol::EngineEvent::Turn(protocol::TurnEvent::HistoryUpdated {
                 turn_id: 1,
                 update: protocol::HistoryDelta::new(
@@ -1116,7 +1015,7 @@ mod tests {
             .expect("the settled mode reaches the engine");
         assert!(mode_blocks(&app.tui).is_empty());
 
-        app.feed_one(crate::event_source::SourceEvent::engine(
+        app.feed_one(crate::app::test_harness::SourceEvent::engine(
             protocol::EngineEvent::Turn(protocol::TurnEvent::HistoryAppended {
                 turn_id: 1,
                 delta: protocol::HistoryDelta::new(1, vec![item]),
@@ -1138,7 +1037,7 @@ mod tests {
         app.tui.set_mode(AgentMode::parse("yolo").unwrap(), false);
         settle(&mut app);
 
-        app.feed_one(crate::event_source::SourceEvent::engine(
+        app.feed_one(crate::app::test_harness::SourceEvent::engine(
             protocol::EngineEvent::Turn(protocol::TurnEvent::HistoryUpdated {
                 turn_id: 1,
                 update: protocol::HistoryDelta::new(
@@ -1215,9 +1114,9 @@ mod tests {
         let step = crate::app::runtime_sync::SETTLE.as_millis() as u64 / 2;
 
         app.tui.set_mode(AgentMode::parse("write").unwrap(), false);
-        app.feed_one(crate::event_source::SourceEvent::Tick(step));
+        app.feed_one(crate::app::test_harness::SourceEvent::Tick(step));
         app.tui.set_mode(AgentMode::parse("yolo").unwrap(), false);
-        app.feed_one(crate::event_source::SourceEvent::Tick(step));
+        app.feed_one(crate::app::test_harness::SourceEvent::Tick(step));
         assert_eq!(app.tui.core.config.mode.as_str(), "yolo");
         assert_eq!(mode_sends(&app.drain_engine_sends()), (vec![], vec![]));
 
@@ -1540,8 +1439,9 @@ mod tests {
         assert!(app
             .tui
             .conversation
-            .session()
-            .history
+            .document()
+            .history()
+            .items()
             .iter()
             .all(|item| item.note_kind() != Some(protocol::HistoryNoteKind::ModeChange)));
     }
@@ -1557,7 +1457,9 @@ mod tests {
         let before = app
             .tui
             .conversation
-            .pending_history_appends()
+            .runtime
+            .pending
+            .appends()
             .iter()
             .map(|append| append.item.clone())
             .collect::<Vec<_>>();
@@ -1567,7 +1469,9 @@ mod tests {
         let after_apply = app
             .tui
             .conversation
-            .pending_history_appends()
+            .runtime
+            .pending
+            .appends()
             .iter()
             .map(|append| append.item.clone())
             .collect::<Vec<_>>();
@@ -1587,7 +1491,9 @@ mod tests {
         let after_normal = app
             .tui
             .conversation
-            .pending_history_appends()
+            .runtime
+            .pending
+            .appends()
             .iter()
             .map(|append| append.item.clone())
             .collect::<Vec<_>>();
@@ -1615,12 +1521,12 @@ mod tests {
 
         app.tui.set_mode(AgentMode::parse("write").unwrap(), false);
         settle(&mut app);
-        assert_eq!(app.tui.conversation.pending_history_appends().len(), 1);
+        assert_eq!(app.tui.conversation.runtime.pending.appends().len(), 1);
 
         app.discard_turn(crate::app::TurnEnd::Cancelled);
-        assert_eq!(app.tui.conversation.pending_history_appends().len(), 1);
+        assert_eq!(app.tui.conversation.runtime.pending.appends().len(), 1);
         assert_eq!(
-            app.tui.conversation.pending_history_appends()[0].mode(),
+            app.tui.conversation.runtime.pending.appends()[0].mode(),
             Some("write")
         );
 
@@ -1628,21 +1534,23 @@ mod tests {
         assert_eq!(
             app.tui
                 .conversation
-                .session()
-                .history
+                .document()
+                .history()
+                .items()
                 .last()
                 .and_then(protocol::HistoryItem::as_note)
                 .and_then(protocol::HistoryNote::mode),
             Some("write")
         );
-        app.restore_screen();
+        app.show_history();
 
         assert_eq!(mode_blocks(&app.tui), vec!["now in write mode"]);
         assert_eq!(
             app.tui
                 .conversation
-                .session()
-                .history
+                .document()
+                .history()
+                .items()
                 .last()
                 .and_then(protocol::HistoryItem::as_note)
                 .and_then(protocol::HistoryNote::mode),
@@ -1656,7 +1564,7 @@ mod tests {
 
         app.tui.set_mode(AgentMode::parse("write").unwrap(), false);
 
-        assert!(app.tui.conversation.session().history.is_empty());
+        assert!(app.tui.conversation.document().history().items().is_empty());
         assert!(mode_blocks(&app.tui).is_empty());
     }
 
@@ -1680,7 +1588,7 @@ mod tests {
 
         assert!(mode_blocks(&app.tui).is_empty());
         assert_eq!(
-            app.tui.conversation.session().history,
+            app.tui.conversation.document().history().items(),
             vec![protocol::HistoryItem::note(protocol::HistoryNote::context(
                 "Current working directory: /tmp.",
             ))]
@@ -1705,7 +1613,7 @@ mod tests {
             .conversation
             .append_history_item(assistant("third reply"));
         app.tui.sync_session_snapshot();
-        app.restore_screen();
+        app.show_history();
         let second_turn = app.tui.rewind_turns().unwrap()[1].history_idx;
 
         let restored = app.rewind_to_history(second_turn).expect("second turn");
@@ -1723,15 +1631,13 @@ mod tests {
         let mut app = normal_app();
         set_history(&mut app, vec![user("first"), assistant("first reply")]);
         app.tui.set_mode(AgentMode::parse("write").unwrap(), false);
-        app.tui
-            .conversation
-            .set_session_mode_for_harness(Some("write".into()));
+        app.tui.conversation.document_mut().session_mut().mode = Some("write".into());
         app.tui.conversation.append_history_item(user("second"));
         app.tui
             .conversation
             .append_history_item(assistant("second reply"));
         app.tui.sync_session_snapshot();
-        app.restore_screen();
+        app.show_history();
         let first_turn = app.tui.rewind_turns().unwrap()[0].history_idx;
 
         let restored = app.rewind_to_history(first_turn).expect("first turn");
@@ -1750,7 +1656,7 @@ mod tests {
             .conversation
             .append_history_item(assistant("second reply"));
         app.tui.sync_session_snapshot();
-        app.restore_screen();
+        app.show_history();
         let second_turn = app.tui.rewind_turns().unwrap()[1].history_idx;
 
         app.rewind_to_history(second_turn);
@@ -1760,8 +1666,9 @@ mod tests {
         assert!(app
             .tui
             .conversation
-            .session()
-            .history
+            .document()
+            .history()
+            .items()
             .iter()
             .all(|item| item.note_kind() != Some(protocol::HistoryNoteKind::ModeChange)));
     }
@@ -1777,16 +1684,13 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder()
             .with_cwd(&shell_cwd)
             .build_with_test_environment_guard(&environment_guard);
-        let mut handle = app
-            .tui
-            .start_shell_escape("pwd")
-            .expect("shell escape starts");
+        app.tui.start_shell_escape("pwd", ShellSink::Transcript);
         environment_guard
             .set_current_dir(&later_cwd)
             .expect("move process cwd after submission");
 
         let mut output = Vec::new();
-        while let Some(event) = handle.rx.recv().await {
+        while let Some(event) = app.tui.overlays.next_execution_event().await {
             match event {
                 ExecEvent::Output(line) => output.push(line),
                 ExecEvent::Done {
@@ -1807,13 +1711,13 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shell_escape_preserves_unicode_and_replaces_invalid_utf8() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
-        let mut handle = app
-            .tui
-            .start_shell_escape("printf 'besta\\314\\210tigt\\n\\377x\\n'")
-            .expect("shell escape starts");
+        app.tui.start_shell_escape(
+            "printf 'besta\\314\\210tigt\\n\\377x\\n'",
+            ShellSink::Transcript,
+        );
 
         let mut output = Vec::new();
-        while let Some(event) = handle.rx.recv().await {
+        while let Some(event) = app.tui.overlays.next_execution_event().await {
             match event {
                 ExecEvent::Output(line) => output.push(line),
                 ExecEvent::Done {

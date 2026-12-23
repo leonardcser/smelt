@@ -5,17 +5,20 @@
   "height": 0,
   "ops": [
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
-    "FollowTail",
-    "FollowTail",
     {
-      "Wheel": {
-        "down": false,
-        "row": 0,
-        "ticks": 0
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 0
       }
     }
   ]

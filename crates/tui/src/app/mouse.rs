@@ -1,6 +1,6 @@
 //! Mouse event handling: wheel scrolling, drag-select, scrollbar drag, cell-click hit-testing.
 
-use crate::app::transcript_scroll_trace::TranscriptScrollIntent;
+use crate::app::transcript_scroll::TranscriptScrollIntent;
 use crate::app::{AppFocus, EventOutcome, TuiApp};
 use crate::content::layout::HitRegion;
 use crate::smelt_edit::{ChromeOwner, HitTarget, RowIndex, WinId};
@@ -21,17 +21,6 @@ pub(crate) fn is_scroll_event(kind: MouseEventKind) -> bool {
 /// promotion and yank-on-release.
 pub(crate) fn is_left_down(kind: MouseEventKind) -> bool {
     matches!(kind, MouseEventKind::Down(MouseButton::Left))
-}
-
-/// Inspect the capture state immediately before and after `Ui::dispatch_event`.
-/// Either edge counts: capture starts on Down, while Up clears it during
-/// dispatch.
-pub(crate) fn is_scrollbar_capture_transition(
-    before: Option<HitTarget>,
-    after: Option<HitTarget>,
-) -> bool {
-    matches!(before, Some(HitTarget::Scrollbar { .. }))
-        || matches!(after, Some(HitTarget::Scrollbar { .. }))
 }
 
 /// Compute the new [`AppFocus`] for a left-down click landing in `region`.
@@ -116,7 +105,6 @@ impl TuiApp {
                     let event = crate::smelt_edit::WinEvent::Wheel;
                     if self.ui.has_win_event(leaf, event) {
                         self.fire_pointer_event(leaf, event, me, None);
-                        return EventOutcome::Redraw;
                     }
                 }
                 return EventOutcome::Noop;
@@ -130,7 +118,7 @@ impl TuiApp {
                 self.ui
                     .dispatch_event(crate::smelt_edit::Event::Mouse(me), &mut |_, _, _| {});
                 self.pin_well_known_horizontal_scroll();
-                return EventOutcome::Redraw;
+                return EventOutcome::Noop;
             }
         };
         let rows = {
@@ -147,7 +135,7 @@ impl TuiApp {
             return EventOutcome::Noop;
         }
         self.pin_well_known_horizontal_scroll();
-        EventOutcome::Redraw
+        EventOutcome::Noop
     }
 
     pub(crate) fn tick_drag_autoscroll_with_transcript_intent(&mut self) -> bool {
@@ -311,7 +299,7 @@ impl TuiApp {
             let now = self.core.clock.instant_now();
             if let Some(owner) = self.ui.reset_size_on_double_click(me.column, me.row, now) {
                 self.refresh_resized_layout(owner);
-                return EventOutcome::Redraw;
+                return EventOutcome::Noop;
             }
             self.dismiss_popup_on_press_outside(me.column, me.row);
         }
@@ -325,7 +313,7 @@ impl TuiApp {
                     None,
                     Some(title),
                 );
-                return EventOutcome::Redraw;
+                return EventOutcome::Noop;
             }
         }
 
@@ -347,7 +335,7 @@ impl TuiApp {
             if let Some(scroll_input) = scroll_input {
                 self.apply_transcript_scroll_input(scroll_input);
             }
-            return EventOutcome::Redraw;
+            return EventOutcome::Noop;
         }
         if matches!(
             self.ui
@@ -365,10 +353,6 @@ impl TuiApp {
                     }
                 }
                 self.refresh_resized_layout(owner);
-                return EventOutcome::Redraw;
-            }
-            if is_scrollbar_capture_transition(cap_before, cap_after) {
-                return EventOutcome::Redraw;
             }
             return EventOutcome::Noop;
         }
@@ -434,7 +418,7 @@ impl TuiApp {
                 self.fire_pointer_event(leaf, ev, me, is_down.then_some(count));
             }
             let HitTarget::Window(win) = target else {
-                return EventOutcome::Redraw;
+                return EventOutcome::Noop;
             };
             if win == crate::app::PROMPT_WIN {
                 if is_down && self.ui.active_modal().is_none() {
@@ -468,7 +452,7 @@ impl TuiApp {
                     if let Some(pos) = self.document_view_position_at_mouse_for_win(win, me) {
                         self.set_document_cursor(win, pos);
                         if self.open_at_cursor(win) {
-                            return EventOutcome::Redraw;
+                            return EventOutcome::Noop;
                         }
                     }
                 }
@@ -512,11 +496,7 @@ impl TuiApp {
                     if is_down {
                         self.ui.cancel_pointer_interaction();
                     }
-                    return if self.click_focus_of(win).is_some() {
-                        EventOutcome::Redraw
-                    } else {
-                        EventOutcome::Noop
-                    };
+                    return EventOutcome::Noop;
                 }
                 if is_down
                     && self
@@ -537,13 +517,9 @@ impl TuiApp {
                     .filter(|_| self.ui.active_modal().is_none())
                 {
                     self.focus_window(target);
-                    self.ui.cancel_pointer_interaction();
-                    return EventOutcome::Redraw;
                 }
                 self.ui.cancel_pointer_interaction();
-                return EventOutcome::Noop;
             }
-            return EventOutcome::Redraw;
         }
 
         EventOutcome::Noop
@@ -699,16 +675,11 @@ impl TuiApp {
         use crate::smelt_edit::WinEvent;
         // Motion without a button means the release happened outside the
         // terminal, so the drag is over.
-        let released = matches!(self.ui.capture(), Some(HitTarget::Chrome { .. }));
-        if released {
+        if matches!(self.ui.capture(), Some(HitTarget::Chrome { .. })) {
             self.ui.cancel_pointer_interaction();
         }
         if !self.wants_pointer_motion() {
-            return if released {
-                EventOutcome::Redraw
-            } else {
-                EventOutcome::Noop
-            };
+            return EventOutcome::Noop;
         }
         let target = self
             .ui
@@ -726,7 +697,7 @@ impl TuiApp {
         if let Some(leaf) = target {
             self.fire_pointer_event(leaf, WinEvent::PointerMove, me, None);
         }
-        EventOutcome::Redraw
+        EventOutcome::Noop
     }
 
     pub(crate) fn yank_to_clipboard(&mut self, out: crate::smelt_edit::CopyOutput) {
@@ -753,7 +724,11 @@ impl TuiApp {
     /// the system clipboard while keeping raw markers in the kill ring for
     /// vim paste-back).
     fn handle_prompt_mouse(&mut self, me: MouseEvent, click_count: u8) {
-        let Some(vp) = crate::smelt_edit::UiHost::viewport_for(self, crate::app::PROMPT_WIN) else {
+        let Some(vp) = self
+            .ui
+            .win(crate::app::PROMPT_WIN)
+            .and_then(|win| win.viewport)
+        else {
             return;
         };
         let usable = vp.content_width as usize;
@@ -825,7 +800,7 @@ impl TuiApp {
         crate::smelt_edit::Status,
         Option<crate::smelt_edit::CopyOutput>,
     ) {
-        let Some(viewport) = crate::smelt_edit::UiHost::viewport_for(self, win) else {
+        let Some(viewport) = self.ui.win(win).and_then(|win| win.viewport) else {
             return (crate::smelt_edit::Status::Ignored, None);
         };
         let Some(buf_id) = self.ui.win(win).map(|w| w.buf) else {
@@ -863,86 +838,6 @@ impl TuiApp {
         let out = crate::smelt_edit::CopyOutput::same(text);
         let out = if out.is_empty() { None } else { Some(out) };
         (status, out)
-    }
-
-    /// Drive a transcript-pane mouse event through `Window::handle_mouse`.
-    /// On `MouseUp`, returns the yanked range as `CopyOutput` via `Buffer::copy_range` -
-    /// the transcript's `BufferCopy` impl walks the latest snapshot so `copy_as`
-    /// substitutions, soft-wrap merging, and non-selectable cells are honored.
-    #[cfg(test)]
-    fn handle_content_mouse(
-        &mut self,
-        me: MouseEvent,
-        click_count: u8,
-    ) -> Option<crate::smelt_edit::CopyOutput> {
-        let viewport = crate::smelt_edit::UiHost::viewport_for(self, crate::app::TRANSCRIPT_WIN)?;
-        let win_id = self.well_known.transcript;
-        let buf_id = self.transcript_win().buf;
-        let needs_breaks = match me.kind {
-            MouseEventKind::Down(_) => click_count >= 2,
-            MouseEventKind::Drag(_) => {
-                let w = self.transcript_win();
-                w.has_drag_anchor()
-            }
-            _ => false,
-        };
-        let (has_rows, soft, hard) = {
-            let buf = self.ui.buf(buf_id)?;
-            let has_rows = !buf.lines().is_empty();
-            let (soft, hard) = if needs_breaks {
-                projected_buf_breaks(buf)
-            } else {
-                (Vec::new(), Vec::new())
-            };
-            (has_rows, soft, hard)
-        };
-        if !has_rows {
-            return None;
-        }
-
-        if self.transcript_win().has_materialized_rows() {
-            let now = self.core.clock.instant_now();
-            let range = {
-                let (win, buf) = self.ui.win_and_buf_mut(win_id, buf_id);
-                let (_, range) =
-                    win.expect("transcript window")
-                        .handle_row_mouse(buf?, me, click_count, now);
-                range?
-            };
-            let out =
-                self.copy_document_rows(win_id, crate::smelt_edit::RowsCopy::selection(range))?;
-            return if out.clipboard.is_empty() && out.kill_ring.is_empty() {
-                None
-            } else {
-                Some(out)
-            };
-        }
-
-        // Breaks only matter for word/line selection and word/line-anchored drags.
-        // They must come from the same projected buffer that mouse selection reads;
-        // rematerializing full transcript breaks can describe a different generation
-        // and produce stale byte offsets.
-
-        let range = {
-            let mouse_ctx = crate::smelt_edit::MouseCtx {
-                soft_breaks: &soft,
-                hard_breaks: &hard,
-                viewport,
-                click_count,
-            };
-            let (win, buf) = self.ui.win_and_buf_mut(win_id, buf_id);
-            let (_, range) = win
-                .expect("transcript window")
-                .handle_mouse(buf?, me, mouse_ctx);
-            range?
-        };
-        let buf = self.ui.buf(buf_id)?;
-        let out = buf.copy_range(range.0..range.1);
-        if out.is_empty() {
-            None
-        } else {
-            Some(out)
-        }
     }
 }
 
@@ -986,22 +881,6 @@ mod tests {
         assert!(!is_left_down(MouseEventKind::Down(MouseButton::Right)));
         assert!(!is_left_down(MouseEventKind::Down(MouseButton::Middle)));
         assert!(!is_left_down(MouseEventKind::Drag(MouseButton::Left)));
-    }
-
-    // ── is_scrollbar_capture_transition ─────────────────────────────────
-
-    fn other_win() -> WinId {
-        WinId(9999)
-    }
-
-    #[test]
-    fn scrollbar_transition_detects_capture_before_or_after_dispatch() {
-        let captured = Some(HitTarget::Scrollbar { owner: other_win() });
-        assert!(!is_scrollbar_capture_transition(None, None));
-        // `Up` clears capture during dispatch.
-        assert!(is_scrollbar_capture_transition(captured, None));
-        // `Down` establishes capture during dispatch.
-        assert!(is_scrollbar_capture_transition(None, captured));
     }
 
     // ── focus_for_region_click ───────────────────────────────────────────
@@ -1153,19 +1032,6 @@ mod tests {
     }
 
     #[test]
-    fn prompt_top_bar_chrome_click_focuses_prompt_without_selecting() {
-        let mut app = app_with_seeded_prompt_top_bar();
-        let down = left_down(4, 0);
-
-        app.handle_mouse(down);
-
-        assert_eq!(app.app_focus, AppFocus::Prompt);
-        assert_eq!(app.ui.focus(), Some(crate::app::PROMPT_WIN));
-        assert!(app.ui.drag_capture_window().is_none());
-        assert!(app.core.clipboard.kill_ring.current().text().is_empty());
-    }
-
-    #[test]
     fn prompt_top_bar_selectable_text_drag_copies_and_focuses_prompt() {
         let mut app = app_with_seeded_prompt_top_bar();
 
@@ -1173,9 +1039,8 @@ mod tests {
             .ui
             .named_win("smelt.prompt.top")
             .expect("prompt top bar window");
-        let viewport =
-            crate::smelt_edit::UiHost::viewport_for(&app, top).expect("prompt top bar viewport");
         let win = app.ui.win(top).expect("prompt top bar window");
+        let viewport = win.viewport.expect("prompt top bar viewport");
         let buf = app.ui.buf(win.buf).expect("prompt top bar buffer");
         let hit = win.text_hit_at_mouse(buf, left_down(0, 0), viewport);
         assert!(
@@ -1484,7 +1349,7 @@ mod tests {
             Some(click_row - vp.rect.y),
             "scroll_top={} local_scroll={} cursor_abs={} cursor_local={} cursor_col={} rows={:?}",
             win.scroll_top(),
-            win.local_visual_row(win.scroll_top()),
+            win.local_row(win.scroll_top()),
             win.cursor_abs_row(),
             win.cursor_row(),
             win.cursor_col(),
@@ -1630,7 +1495,9 @@ mod tests {
 
         app.record_transcript_scroll_intent(
             "page_down",
-            TranscriptScrollIntent::PageDelta { pages: 1 },
+            TranscriptScrollIntent::UserDelta {
+                rows: viewport_rows as isize,
+            },
             start_top,
         );
         app.render_normal_to(&mut std::io::sink());
@@ -1780,7 +1647,7 @@ mod tests {
             (0..vp.rect.height)
                 .find_map(|rel| {
                     let local = win
-                        .local_visual_row(top.saturating_add(rel as crate::smelt_edit::RowIndex))
+                        .local_row(top.saturating_add(rel as crate::smelt_edit::RowIndex))
                         as usize;
                     let line = buf.get_line(local)?;
                     line.starts_with("line ").then(|| (rel, line.to_string()))
@@ -1894,7 +1761,7 @@ mod tests {
             (0..vp.rect.height)
                 .find_map(|rel| {
                     let local = win
-                        .local_visual_row(top.saturating_add(rel as crate::smelt_edit::RowIndex))
+                        .local_row(top.saturating_add(rel as crate::smelt_edit::RowIndex))
                         as usize;
                     let line = buf.get_line(local)?;
                     line.starts_with("line ").then(|| (rel, line.to_string()))
@@ -1963,7 +1830,7 @@ mod tests {
                     .is_some_and(|line| line.contains("before"))
             })
             .unwrap();
-        let local_top = win.local_visual_row(top) as usize;
+        let local_top = win.local_row(top) as usize;
         let row_at = |local: usize| viewport.rect.y + (local - local_top) as u16;
         let column = viewport.rect.x + viewport.gutter_width + 2;
         let down = MouseEvent {
@@ -1977,119 +1844,16 @@ mod tests {
             row: row_at(math_row),
             ..down
         };
-        app.handle_content_mouse(down, 1);
-        app.handle_content_mouse(drag, 1);
-        let copied = app
-            .handle_content_mouse(
-                MouseEvent {
-                    kind: MouseEventKind::Up(MouseButton::Left),
-                    ..drag
-                },
-                1,
-            )
-            .expect("mouse drag copies text");
-        assert!(copied.clipboard.contains(source), "{:?}", copied.clipboard);
-        assert!(!copied.clipboard.contains('\u{10eeee}'));
-    }
-
-    #[test]
-    fn transcript_click_uses_local_row_in_tail_projection() {
-        let mut app = crate::app::test_harness::TestApp::builder().build().tui;
-        let buf_id = app.transcript_win().buf;
-        {
-            let buf = app.ui.buf_mut(buf_id).expect("transcript buffer");
-            buf.set_all_lines(vec!["alpha".into(), ">>>>target".into()]);
-            buf.add_highlight_group_with_meta(
-                1,
-                0,
-                4,
-                smelt_core::theme::intern("Normal"),
-                smelt_core::buffer::SpanMeta::unselectable(),
-            );
-        }
-
-        let viewport = crate::smelt_edit::WindowViewport::new(
-            crate::smelt_edit::Rect::new(3, 5, 40, 2),
-            40,
-            22,
-            20,
-            None,
-        );
-        {
-            let win = app
-                .ui
-                .win_mut(crate::app::TRANSCRIPT_WIN)
-                .expect("transcript window");
-            win.set_materialized_rows(20, 2, 22);
-            win.pin_scroll(20);
-            win.scroll_left = 0;
-            win.viewport = Some(viewport);
-        }
-
-        let down = MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            row: viewport.rect.y,
-            column: viewport.rect.x,
-            modifiers: crossterm::event::KeyModifiers::NONE,
-        };
         let up = MouseEvent {
             kind: MouseEventKind::Up(MouseButton::Left),
-            ..down
+            ..drag
         };
-
-        app.handle_content_mouse(down, 1);
-        app.handle_content_mouse(up, 1);
-
-        let win = app.transcript_win();
-        assert_eq!(win.cursor_abs_row(), 20);
-        assert_eq!(win.cursor_col(), 0);
-    }
-
-    #[test]
-    fn prompt_triple_click_yanks_only_clicked_source_line() {
-        let mut app = crate::app::test_harness::TestApp::builder().build().tui;
-        let source = "first line\nsecond line\nthird line";
-        {
-            let buf = app
-                .ui
-                .buf_mut(crate::app::PROMPT_EDIT_BUF)
-                .expect("prompt edit buffer");
-            buf.set_source(source.into());
-            buf.ensure_rendered_at(80);
-        }
-        let viewport = crate::smelt_edit::WindowViewport::new(
-            crate::smelt_edit::Rect::new(0, 0, 80, 5),
-            80,
-            3,
-            0,
-            None,
-        );
-        app.ui
-            .win_mut(crate::app::PROMPT_WIN)
-            .expect("prompt window")
-            .viewport = Some(viewport);
-
-        for (row, expected) in [(0, "first line"), (1, "second line"), (2, "third line")] {
-            app.handle_prompt_mouse(
-                MouseEvent {
-                    kind: MouseEventKind::Down(MouseButton::Left),
-                    row,
-                    column: 2,
-                    modifiers: crossterm::event::KeyModifiers::NONE,
-                },
-                3,
-            );
-            app.handle_prompt_mouse(
-                MouseEvent {
-                    kind: MouseEventKind::Up(MouseButton::Left),
-                    row,
-                    column: 2,
-                    modifiers: crossterm::event::KeyModifiers::NONE,
-                },
-                3,
-            );
-
-            assert_eq!(app.core.clipboard.kill_ring.current().text(), expected);
-        }
+        app.handle_mouse(down);
+        app.handle_mouse(drag);
+        app.handle_mouse(up);
+        let copied = app.core.clipboard.kill_ring.last_clipboard_write();
+        let copied = copied.expect("mouse drag copies text");
+        assert!(copied.contains(source), "{copied:?}");
+        assert!(!copied.contains('\u{10eeee}'));
     }
 }

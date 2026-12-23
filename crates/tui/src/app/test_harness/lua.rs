@@ -97,28 +97,6 @@ impl TestApp {
         }
     }
 
-    /// Waits for a Lua task to send an engine ask with response format `format`.
-    pub(crate) fn wait_for_engine_ask(&mut self, format: &str) -> u64 {
-        let deadline = super::wait_deadline();
-        loop {
-            let ask = self.actions.iter().find_map(|action| match action {
-                Action::EngineSend(command) => match command.as_ref() {
-                    protocol::UiCommand::EngineAsk {
-                        id,
-                        response_format: Some(response_format),
-                        ..
-                    } if response_format.name == format => Some(*id),
-                    _ => None,
-                },
-                _ => None,
-            });
-            if let Some(id) = ask {
-                return id;
-            }
-            self.advance_lua(deadline, &format!("{format} ask"));
-        }
-    }
-
     /// Wait until the host answers tool evaluation `request_id` and return its answer.
     pub fn wait_for_tool_evaluation(&mut self, request_id: u64) -> protocol::ToolEvaluation {
         let deadline = super::wait_deadline();
@@ -519,8 +497,8 @@ impl TestApp {
 
         let hooks = &core.hooks;
         let check_reg = |reg_label: &str, reg: &smelt_core::lua::HookRegistry| {
-            reg.for_each_entry(|id, name, h| {
-                check(&format!("{reg_label}[{id} name={name:?}]"), h);
+            reg.for_each_entry(|id, h| {
+                check(&format!("{reg_label}[{id}]"), h);
             });
         };
         check_reg("hooks.response", &hooks.response);

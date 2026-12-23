@@ -1,16 +1,26 @@
 use crate::prompt::HOST_INSTRUCTIONS;
+use smelt_llm::AgentKind;
+
+/// What smelt adds to the agent, and which of its own tools smelt shows.
+fn introduction(agent: AgentKind) -> &'static str {
+    match agent {
+        AgentKind::ClaudeCode => "You are running inside smelt through the Claude Code agent. Use your native tools for coding, shell commands, search, questions, and planning. The smelt MCP server adds application capabilities and explicitly configured custom replacements. AskUserQuestion and ExitPlanMode are connected to smelt's native UI. Use smelt's workspace tools rather than a shell cd to change smelt's workspace binding. Claude Code owns native context management and native background tasks; smelt job IDs belong only to smelt-managed jobs.",
+        AgentKind::Acp => "You are running inside smelt, which drives you through the Agent Client Protocol. Use your own tools for coding, shell commands, search, questions, and planning. The smelt MCP server, when connected, adds application capabilities and explicitly configured custom replacements. Use smelt's workspace tools rather than a shell cd to change smelt's workspace binding. You own your context management and background tasks; smelt job IDs belong only to smelt-managed jobs.",
+    }
+}
 
 /// Compose host additions without inserting smelt's model-agent persona or tool
 /// conventions into a native agent's preset. An explicit override replaces only
 /// that preset; application invariants and registered additions remain in force.
 pub fn build_native_system_prompt(
+    agent: AgentKind,
     override_prompt: Option<&str>,
     instructions: Option<&protocol::Instructions>,
     skills: Option<&str>,
     fragments: &[String],
 ) -> protocol::NativeSystemPrompt {
     let mut sections = vec![
-        "You are running inside smelt through the Claude Code agent. Use your native tools for coding, shell commands, search, questions, and planning. The smelt MCP server adds application capabilities and explicitly configured custom replacements. AskUserQuestion and ExitPlanMode are connected to smelt's native UI. Use smelt's workspace tools rather than a shell cd to change smelt's workspace binding. Claude Code owns native context management and native background tasks; smelt job IDs belong only to smelt-managed jobs.".to_owned(),
+        introduction(agent).to_owned(),
         HOST_INSTRUCTIONS.trim().to_owned(),
     ];
     for section in [
@@ -42,6 +52,7 @@ mod tests {
     fn native_preset_and_explicit_override_keep_host_and_plugin_rules_separate() {
         for replacement in [None, Some("custom native persona")] {
             let prompt = build_native_system_prompt(
+                AgentKind::ClaudeCode,
                 replacement,
                 Some(&protocol::Instructions {
                     text: "project rules".into(),
@@ -67,6 +78,17 @@ mod tests {
                 .append
                 .contains("edit_file and write_file refuse existing files"));
             assert!(!prompt.append.contains("custom native persona"));
+        }
+    }
+
+    #[test]
+    fn each_agent_is_told_only_about_its_own_host() {
+        let append = |agent| build_native_system_prompt(agent, None, None, None, &[]).append;
+        assert!(append(AgentKind::ClaudeCode).contains("through the Claude Code agent"));
+        let acp = append(AgentKind::Acp);
+        assert!(acp.contains("Agent Client Protocol"));
+        for claude_code in ["Claude Code", "AskUserQuestion", "ExitPlanMode"] {
+            assert!(!acp.contains(claude_code), "{claude_code}");
         }
     }
 }

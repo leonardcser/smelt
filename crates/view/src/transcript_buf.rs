@@ -137,26 +137,6 @@ pub struct TranscriptProjectionCounters {
     pub max_range_materialized_rows: usize,
 }
 
-#[cfg(any(test, feature = "harness"))]
-thread_local! {
-    static FULL_LAYOUT_BUFFER_RENDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(any(test, feature = "harness"))]
-pub(super) fn record_full_layout_buffer_render() {
-    FULL_LAYOUT_BUFFER_RENDERS.with(|count| count.set(count.get().saturating_add(1)));
-}
-
-#[cfg(test)]
-fn reset_full_layout_buffer_renders() {
-    FULL_LAYOUT_BUFFER_RENDERS.with(|count| count.set(0));
-}
-
-#[cfg(test)]
-fn full_layout_buffer_renders() -> usize {
-    FULL_LAYOUT_BUFFER_RENDERS.with(|count| count.get())
-}
-
 struct CachedRows {
     rows: Arc<Vec<String>>,
     generation: u64,
@@ -172,20 +152,29 @@ fn cached_rows_retained_bytes(rows: &Arc<Vec<String>>) -> usize {
         .saturating_add(rows.iter().map(String::capacity).sum::<usize>())
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct RowIndexKey {
     width: u16,
     renderer_generation: u64,
     render_env_key: u64,
     presentation_generation: u64,
-    base_key: LayoutKey,
+}
+
+impl RowIndexKey {
+    fn same_renderer(self, other: Self) -> bool {
+        self.renderer_generation == other.renderer_generation
+            && self.render_env_key == other.render_env_key
+    }
+
+    /// Whether rows laid out for `other` have the same heights.
+    fn same_layout(self, other: Self) -> bool {
+        self.width == other.width && self.same_renderer(other)
+    }
 }
 
 #[derive(Clone)]
 struct DisplayRowIndexEntry {
-    width: u16,
-    renderer_generation: u64,
-    render_env_key: u64,
+    key: RowIndexKey,
     nodes: Vec<DisplayRowIndexNode>,
 }
 
@@ -206,33 +195,14 @@ impl DisplayRowIndexEntry {
     }
 }
 
-impl RowIndexKey {
-    fn new(
-        width: u16,
-        renderer_generation: u64,
-        render_env_key: u64,
-        presentation_generation: u64,
-    ) -> Self {
-        Self {
-            width,
-            renderer_generation,
-            render_env_key,
-            presentation_generation,
-            base_key: base_layout_key(width),
-        }
-    }
-}
-
 #[derive(Default)]
 struct TranscriptHeightIndex {
     nodes: Vec<TranscriptHeightNode>,
     prefix_rows: Vec<RowIndex>,
     prefix_dirty_from: Option<usize>,
+    /// Scene revision and key the nodes were built for.
     generation: u64,
-    renderer_generation: u64,
-    render_env_key: u64,
-    presentation_generation: u64,
-    width: u16,
+    key: RowIndexKey,
 }
 
 struct TranscriptHeightNode {
@@ -248,52 +218,54 @@ impl TranscriptHeightNode {
     }
 }
 
-impl TranscriptHeightIndex {
-    fn is_current(&self, plan: &TranscriptScene, key: RowIndexKey) -> bool {
-        self.generation == plan.revision
-            && self.renderer_generation == key.renderer_generation
-            && self.render_env_key == key.render_env_key
-            && self.presentation_generation == key.presentation_generation
-            && self.width == key.width
-            && self.nodes.len() == plan.len()
+/// What the nodes of a height index are built from.
+#[derive(Clone, Copy)]
+struct NodeInputs<'a> {
+    history: &'a BlockHistory,
+    hints: &'a RowHints,
+    scene: &'a TranscriptScene,
+    policy: &'a TranscriptDefaultViewPolicy,
+    presentation: &'a TranscriptPresentationState,
+    key: RowIndexKey,
+}
+
+impl NodeInputs<'_> {
+    fn node_key(&self, index: usize) -> Option<NodeLayoutKey> {
+        self.scene.node_key(
+            self.policy,
+            self.history,
+            self.presentation,
+            index,
+            base_layout_key(self.key.width),
+        )
     }
 
-    fn rebuild_if_stale(
-        &mut self,
-        history: &BlockHistory,
-        hints: &RowHints,
-        plan: &TranscriptScene,
-        policy: &TranscriptDefaultViewPolicy,
-        presentation: &TranscriptPresentationState,
-        key: RowIndexKey,
-    ) {
-        let gen = plan.revision;
-        if self.generation == gen
-            && self.renderer_generation == key.renderer_generation
-            && self.render_env_key == key.render_env_key
-            && self.presentation_generation == key.presentation_generation
-            && self.width == key.width
-        {
+    fn estimated_height(&self, index: usize, key: NodeLayoutKey) -> RowIndex {
+        estimate_node_height(self.history, self.hints, self.scene, index, key)
+    }
+}
+
+impl TranscriptHeightIndex {
+    fn is_current(&self, scene: &TranscriptScene, key: RowIndexKey) -> bool {
+        self.generation == scene.revision && self.key == key && self.nodes.len() == scene.len()
+    }
+
+    fn rebuild_if_stale(&mut self, inputs: NodeInputs<'_>) {
+        let NodeInputs { scene, key, .. } = inputs;
+        if self.generation == scene.revision && self.key == key {
             return;
         }
 
-        let keep_measurements = self.renderer_generation == key.renderer_generation
-            && self.render_env_key == key.render_env_key
-            && self.width == key.width;
-        let old_nodes = if keep_measurements {
+        let old_nodes = if self.key.same_layout(key) {
             std::mem::take(&mut self.nodes)
         } else {
             Vec::new()
         };
         self.nodes.clear();
         self.nodes
-            .reserve(plan.len().saturating_add(TRANSCRIPT_APPEND_HEADROOM));
-        for index in 0..plan.len() {
-            let Some(id) = plan.node_id(index) else {
-                continue;
-            };
-            let Some(node_key) = plan.node_key(policy, history, presentation, index, key.base_key)
-            else {
+            .reserve(scene.len().saturating_add(TRANSCRIPT_APPEND_HEADROOM));
+        for index in 0..scene.len() {
+            let Some((id, node_key)) = scene.node_id(index).zip(inputs.node_key(index)) else {
                 continue;
             };
             let old_same_index = old_nodes.get(index).filter(|node| node.id == id);
@@ -305,7 +277,7 @@ impl TranscriptHeightIndex {
                         .find(|node| node.id == id)
                         .map(TranscriptHeightNode::measured_or_estimated_height)
                 })
-                .unwrap_or_else(|| estimate_node_height(history, hints, plan, index, node_key));
+                .unwrap_or_else(|| inputs.estimated_height(index, node_key));
             let same_previous = index == 0
                 || old_nodes
                     .get(index.saturating_sub(1))
@@ -321,11 +293,8 @@ impl TranscriptHeightIndex {
                 exact_height,
             });
         }
-        self.generation = gen;
-        self.renderer_generation = key.renderer_generation;
-        self.render_env_key = key.render_env_key;
-        self.presentation_generation = key.presentation_generation;
-        self.width = key.width;
+        self.generation = scene.revision;
+        self.key = key;
         self.rebuild_prefix_rows();
     }
 
@@ -342,10 +311,10 @@ impl TranscriptHeightIndex {
     }
 
     fn invalidate_for_width(&mut self, width: u16) {
-        if self.width == width {
+        if self.key.width == width {
             return;
         }
-        self.width = width;
+        self.key.width = width;
         if self.nodes.is_empty() {
             self.prefix_dirty_from = None;
             return;
@@ -360,186 +329,111 @@ impl TranscriptHeightIndex {
 
     /// Reuse an unchanged index, or keep the scene's stable prefix and
     /// rebuild only the nodes after it.
-    fn try_reuse_or_extend(
-        &mut self,
-        history: &BlockHistory,
-        hints: &RowHints,
-        plan: &TranscriptScene,
-        policy: &TranscriptDefaultViewPolicy,
-        presentation: &TranscriptPresentationState,
-        key: RowIndexKey,
-    ) -> bool {
-        let old_len = self.nodes.len();
-        if self.renderer_generation != key.renderer_generation
-            || self.render_env_key != key.render_env_key
+    fn try_reuse_or_extend(&mut self, inputs: NodeInputs<'_>) -> bool {
+        let NodeInputs { scene, key, .. } = inputs;
+        if !self.key.same_renderer(key)
+            || self.key.presentation_generation != key.presentation_generation
         {
             return false;
         }
-        if old_len == plan.len()
-            && self.generation == plan.revision
-            && self.renderer_generation == key.renderer_generation
-            && self.render_env_key == key.render_env_key
-            && self.presentation_generation == key.presentation_generation
-            && self.width == key.width
-        {
-            return true;
-        }
-        if old_len == plan.len()
-            && self.generation == plan.revision
-            && self.renderer_generation == key.renderer_generation
-            && self.render_env_key == key.render_env_key
-            && self.presentation_generation == key.presentation_generation
-        {
+        if self.generation == scene.revision && self.nodes.len() == scene.len() {
             self.invalidate_for_width(key.width);
             return true;
         }
-        if self.width == key.width && self.presentation_generation == key.presentation_generation {
-            if let Some((prefix_len, prefix_revision)) = plan.stable_prefix() {
-                if old_len >= prefix_len && self.generation == prefix_revision {
-                    self.nodes.truncate(prefix_len);
-                    for index in prefix_len..plan.len() {
-                        let Some(id) = plan.node_id(index) else {
-                            return false;
-                        };
-                        let Some(node_key) =
-                            plan.node_key(policy, history, presentation, index, key.base_key)
-                        else {
-                            return false;
-                        };
-                        self.nodes.push(TranscriptHeightNode {
-                            id,
-                            key: node_key,
-                            estimated_height: estimate_node_height(
-                                history, hints, plan, index, node_key,
-                            ),
-                            exact_height: None,
-                        });
-                    }
-                    self.generation = plan.revision;
-                    self.renderer_generation = key.renderer_generation;
-                    self.render_env_key = key.render_env_key;
-                    self.presentation_generation = key.presentation_generation;
-                    self.mark_prefix_dirty_from(prefix_len);
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn apply_changed_blocks(
-        &mut self,
-        history: &BlockHistory,
-        hints: &RowHints,
-        plan: &TranscriptScene,
-        policy: &TranscriptDefaultViewPolicy,
-        presentation: &TranscriptPresentationState,
-        key: RowIndexKey,
-        block_ids: &HashSet<BlockId>,
-    ) -> bool {
-        if self.renderer_generation != key.renderer_generation
-            || self.render_env_key != key.render_env_key
-            || self.presentation_generation != key.presentation_generation
-            || self.width != key.width
-            || self.nodes.len() != plan.len()
+        let Some((prefix_len, prefix_revision)) = scene.stable_prefix() else {
+            return false;
+        };
+        if self.key.width != key.width
+            || self.nodes.len() < prefix_len
+            || self.generation != prefix_revision
         {
             return false;
         }
-
-        let mut changed_indices = Vec::with_capacity(block_ids.len());
-        for id in block_ids {
-            let Some(index) = plan.index_for_block(*id) else {
+        self.nodes.truncate(prefix_len);
+        for index in prefix_len..scene.len() {
+            let Some((id, node_key)) = scene.node_id(index).zip(inputs.node_key(index)) else {
                 return false;
             };
-            changed_indices.push(index);
+            self.nodes.push(TranscriptHeightNode {
+                id,
+                key: node_key,
+                estimated_height: inputs.estimated_height(index, node_key),
+                exact_height: None,
+            });
         }
-        if !self.reset_nodes(
-            history,
-            hints,
-            plan,
-            policy,
-            presentation,
-            key,
-            changed_indices,
-        ) {
+        self.generation = scene.revision;
+        self.mark_prefix_dirty_from(prefix_len);
+        true
+    }
+
+    fn apply_changed_blocks(
+        &mut self,
+        inputs: NodeInputs<'_>,
+        block_ids: &HashSet<BlockId>,
+    ) -> bool {
+        let scene = inputs.scene;
+        if self.key != inputs.key || self.nodes.len() != scene.len() {
             return false;
         }
-        self.generation = plan.revision;
+        let Some(changed) = block_ids
+            .iter()
+            .map(|id| scene.index_for_block(*id))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        if !self.reset_nodes(inputs, changed) {
+            return false;
+        }
+        self.generation = scene.revision;
         true
     }
 
     /// Brings a current index up to a newer presentation generation by
     /// re-estimating only the nodes whose view state changed.
-    fn apply_presentation_changes(
-        &mut self,
-        history: &BlockHistory,
-        hints: &RowHints,
-        plan: &TranscriptScene,
-        policy: &TranscriptDefaultViewPolicy,
-        presentation: &TranscriptPresentationState,
-        key: RowIndexKey,
-    ) -> bool {
-        if self.presentation_generation == key.presentation_generation {
+    fn apply_presentation_changes(&mut self, inputs: NodeInputs<'_>) -> bool {
+        let NodeInputs { scene, key, .. } = inputs;
+        if self.key.presentation_generation == key.presentation_generation {
             return true;
         }
-        if self.generation != plan.revision
-            || self.renderer_generation != key.renderer_generation
-            || self.render_env_key != key.render_env_key
-            || self.width != key.width
-            || self.nodes.len() != plan.len()
+        if self.generation != scene.revision
+            || !self.key.same_layout(key)
+            || self.nodes.len() != scene.len()
         {
             return false;
         }
-        let Some(changed) = presentation.changed_since(self.presentation_generation) else {
+        let Some(changed) = inputs
+            .presentation
+            .changed_since(self.key.presentation_generation)
+            .and_then(|changed| {
+                changed
+                    .into_iter()
+                    .map(|id| scene.index_of(id))
+                    .collect::<Option<Vec<_>>>()
+            })
+        else {
             return false;
         };
-        let mut changed_indices = Vec::new();
-        for id in changed {
-            let Some(index) = plan.index_of(id) else {
-                return false;
-            };
-            changed_indices.push(index);
-        }
-        if !self.reset_nodes(
-            history,
-            hints,
-            plan,
-            policy,
-            presentation,
-            key,
-            changed_indices,
-        ) {
+        if !self.reset_nodes(inputs, changed) {
             return false;
         }
-        self.presentation_generation = key.presentation_generation;
+        self.key = key;
         true
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn reset_nodes(
-        &mut self,
-        history: &BlockHistory,
-        hints: &RowHints,
-        plan: &TranscriptScene,
-        policy: &TranscriptDefaultViewPolicy,
-        presentation: &TranscriptPresentationState,
-        key: RowIndexKey,
-        mut changed_indices: Vec<usize>,
-    ) -> bool {
+    fn reset_nodes(&mut self, inputs: NodeInputs<'_>, mut changed_indices: Vec<usize>) -> bool {
         changed_indices.sort_unstable();
         changed_indices.dedup();
         let mut dirty_from = None;
         for index in changed_indices {
-            let Some(node_key) = plan.node_key(policy, history, presentation, index, key.base_key)
-            else {
+            let Some(node_key) = inputs.node_key(index) else {
                 return false;
             };
-            let estimated_height = estimate_node_height(history, hints, plan, index, node_key);
+            let estimated_height = inputs.estimated_height(index, node_key);
             let Some(node) = self.nodes.get_mut(index) else {
                 return false;
             };
-            if Some(node.id) != plan.node_id(index) {
+            if Some(node.id) != inputs.scene.node_id(index) {
                 return false;
             }
             node.key = node_key;
@@ -548,8 +442,7 @@ impl TranscriptHeightIndex {
 
             let next_index = index.saturating_add(1);
             if let Some(next) = self.nodes.get_mut(next_index) {
-                next.estimated_height =
-                    estimate_node_height(history, hints, plan, next_index, next.key);
+                next.estimated_height = inputs.estimated_height(next_index, next.key);
                 next.exact_height = None;
             }
             dirty_from = Some(dirty_from.map_or(index, |dirty: usize| dirty.min(index)));
@@ -616,19 +509,6 @@ impl TranscriptHeightIndex {
         )
     }
 
-    fn search_layout_hash(&self, projection_generation: u64) -> u64 {
-        smelt_transcript::hash::hash_serializable(&(
-            projection_generation,
-            self.generation,
-            self.renderer_generation,
-            self.render_env_key,
-            self.presentation_generation,
-            self.width,
-            self.nodes.len(),
-            self.total_rows(),
-        ))
-    }
-
     fn start_index_for_row(&self, row: RowIndex) -> usize {
         let idx = self.prefix_rows.partition_point(|prefix| *prefix <= row);
         idx.saturating_sub(1).min(self.nodes.len())
@@ -679,52 +559,27 @@ impl TranscriptHeightIndex {
         first..end
     }
 
-    fn hydrate_from_cache(
-        &mut self,
-        history: &BlockHistory,
-        plan: &TranscriptScene,
-        policy: &TranscriptDefaultViewPolicy,
-        presentation: &TranscriptPresentationState,
-        entry: &DisplayRowIndexEntry,
-        key: RowIndexKey,
-    ) -> bool {
-        if entry.renderer_generation != key.renderer_generation
-            || entry.render_env_key != key.render_env_key
-            || entry.width != key.width
-        {
-            return false;
-        }
-        if entry.nodes.len() != plan.len() {
+    fn hydrate_from_cache(&mut self, inputs: NodeInputs<'_>, entry: &DisplayRowIndexEntry) -> bool {
+        let scene = inputs.scene;
+        if entry.nodes.len() != scene.len() {
             return false;
         }
         let mut nodes = Vec::with_capacity(entry.nodes.len());
         for (index, cached) in entry.nodes.iter().enumerate() {
-            let Some(id) = plan.node_id(index) else {
-                return false;
-            };
-            if cached.id != id {
-                return false;
-            }
-            let Some(node_key) = plan.node_key(policy, history, presentation, index, key.base_key)
-            else {
-                return false;
-            };
-            if cached.key != node_key {
+            if Some(cached.id) != scene.node_id(index) || Some(cached.key) != inputs.node_key(index)
+            {
                 return false;
             }
             nodes.push(TranscriptHeightNode {
-                id,
-                key: node_key,
+                id: cached.id,
+                key: cached.key,
                 estimated_height: cached.exact_height,
                 exact_height: Some(cached.exact_height),
             });
         }
         self.nodes = nodes;
-        self.generation = plan.revision;
-        self.renderer_generation = key.renderer_generation;
-        self.render_env_key = key.render_env_key;
-        self.presentation_generation = key.presentation_generation;
-        self.width = key.width;
+        self.generation = scene.revision;
+        self.key = inputs.key;
         self.rebuild_prefix_rows();
         true
     }
@@ -734,9 +589,7 @@ impl TranscriptHeightIndex {
             return None;
         }
         Some(DisplayRowIndexEntry {
-            width: self.width,
-            renderer_generation: self.renderer_generation,
-            render_env_key: self.render_env_key,
+            key: self.key,
             nodes: self
                 .nodes
                 .iter()
@@ -919,19 +772,6 @@ struct LayoutEntry {
     rows: RowIndex,
 }
 
-#[derive(Clone, Debug)]
-pub struct TranscriptSearchLayout {
-    pub generation: u64,
-    pub entries: Vec<TranscriptSearchLayoutEntry>,
-}
-
-#[derive(Clone, Debug)]
-pub struct TranscriptSearchLayoutEntry {
-    pub block_ids: Vec<BlockId>,
-    pub first_row: RowIndex,
-    pub rows: RowIndex,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ProjectKey {
     generation: u64,
@@ -940,12 +780,7 @@ struct ProjectKey {
     render_env_key: u64,
     presentation_generation: u64,
     row_generation: u64,
-    mode: ProjectionMode,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ProjectionMode {
-    Visible { viewport_rows: u16 },
+    viewport_rows: u16,
 }
 
 #[derive(Clone, Copy)]
@@ -1029,7 +864,6 @@ pub struct TranscriptNodeRow {
     pub rows: RowIndex,
     pub row_offset: RowIndex,
     pub view_state: ViewState,
-    pub explicit_fold_target: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1157,26 +991,11 @@ impl TranscriptNodeRow {
     pub fn can_activate(self, activation: FoldActivation) -> bool {
         match activation {
             FoldActivation::AnyNodeRow => true,
-            FoldActivation::ExplicitTargetOnly => self.explicit_fold_target,
+            FoldActivation::ExplicitTargetOnly => {
+                matches!(self.view_state, ViewState::Collapsed | ViewState::Peek)
+            }
         }
     }
-}
-
-fn is_explicit_fold_target(view_state: ViewState, row_offset: RowIndex, rows: RowIndex) -> bool {
-    match view_state {
-        ViewState::Collapsed | ViewState::Peek => true,
-        ViewState::TrimmedHead { .. } => row_offset.saturating_add(1) == rows,
-        ViewState::TrimmedTail { .. } => row_offset == 0,
-        ViewState::Expanded | ViewState::Hidden => false,
-    }
-}
-
-fn layout_view_state(
-    _id: RenderNodeId,
-    _view_state: ViewState,
-    _history: &BlockHistory,
-) -> ViewState {
-    ViewState::Expanded
 }
 
 impl ProjectionPlan {
@@ -1193,8 +1012,10 @@ impl ProjectionPlan {
     }
 }
 
+/// Where a projection puts the top of the viewport. Only the rows around it
+/// are materialized.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ScrollAnchor {
+pub enum ScrollTarget {
     ExactRow(RowIndex),
     StableRowDelta {
         row: RowIndex,
@@ -1204,60 +1025,24 @@ pub enum ScrollAnchor {
     Tail,
 }
 
-impl ScrollAnchor {
+impl ScrollTarget {
+    pub fn stable_row_delta(
+        row: RowIndex,
+        anchor: Option<TranscriptRowAnchor>,
+        delta: isize,
+    ) -> Self {
+        Self::StableRowDelta {
+            row,
+            anchor: anchor.map(StableRowAnchor::from),
+            delta,
+        }
+    }
+
     fn as_scroll_top(self) -> RowIndex {
         match self {
             Self::ExactRow(row) => row,
             Self::StableRowDelta { row, delta, .. } => add_signed_row(row, delta),
             Self::Tail => RowIndex::MAX,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ScrollTarget {
-    /// Materialize only the visible window around the anchor.
-    Visible(ScrollAnchor),
-}
-
-impl ScrollTarget {
-    pub fn visible_row(row: RowIndex) -> Self {
-        Self::Visible(ScrollAnchor::ExactRow(row))
-    }
-
-    pub fn visible_stable_row_delta(
-        row: RowIndex,
-        anchor: Option<TranscriptRowAnchor>,
-        delta: isize,
-    ) -> Self {
-        Self::visible_stable_anchor_delta(row, anchor.map(StableRowAnchor::from), delta)
-    }
-
-    pub fn visible_stable_anchor_delta(
-        row: RowIndex,
-        anchor: Option<StableRowAnchor>,
-        delta: isize,
-    ) -> Self {
-        Self::Visible(ScrollAnchor::StableRowDelta { row, anchor, delta })
-    }
-
-    pub fn visible_tail() -> Self {
-        Self::Visible(ScrollAnchor::Tail)
-    }
-
-    fn anchor(self) -> ScrollAnchor {
-        match self {
-            Self::Visible(anchor) => anchor,
-        }
-    }
-
-    fn as_scroll_top(self) -> RowIndex {
-        self.anchor().as_scroll_top()
-    }
-
-    fn mode(self, viewport_rows: u16) -> ProjectionMode {
-        match self {
-            Self::Visible(_) => ProjectionMode::Visible { viewport_rows },
         }
     }
 }
@@ -1412,7 +1197,7 @@ fn estimate_node_height(
             .max(1),
         None => 1,
     };
-    let rows = key.view_state.measured_height(rows as u64) as RowIndex;
+    let rows = key.view_state.estimated_rows(rows as u64) as RowIndex;
     let gap = plan.rendered_node_gap(history, index, rows as usize) as RowIndex;
     gap.saturating_add(rows).max(1)
 }
@@ -1461,11 +1246,10 @@ fn upsert_row_index_entry(
     retained_bytes: usize,
 ) -> usize {
     let entry_bytes = entry.retained_bytes();
-    if let Some(existing) = entries.iter_mut().find(|existing| {
-        existing.width == entry.width
-            && existing.renderer_generation == entry.renderer_generation
-            && existing.render_env_key == entry.render_env_key
-    }) {
+    if let Some(existing) = entries
+        .iter_mut()
+        .find(|existing| existing.key.same_layout(entry.key))
+    {
         let old_bytes = existing.retained_bytes();
         *existing = entry;
         retained_bytes
@@ -1475,38 +1259,6 @@ fn upsert_row_index_entry(
         entries.push_back(entry);
         retained_bytes.saturating_add(entry_bytes)
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_cached_layout_to_buffer(
-    layout_cache: &LayoutCache,
-    id: RenderNodeId,
-    key: NodeLayoutKey,
-    renderer_generation: u64,
-    render_env_key: u64,
-    theme: &Theme,
-    history: &BlockHistory,
-    inline_options: &InlineOptions,
-) -> Option<(Buffer, usize)> {
-    let layout = layout_cache.get(id, key, renderer_generation, render_env_key)?;
-    #[cfg(any(test, feature = "harness"))]
-    record_full_layout_buffer_render();
-    let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
-    let outcome = {
-        let _perf = smelt_perf::perf::begin("transcript:layout_cache:render_full_to_buffer");
-        render_block_into(
-            &mut buf,
-            layout,
-            RenderCtx {
-                width: key.width,
-                view_state: layout_view_state(id, key.view_state, history),
-                theme,
-                history: Some(history),
-                inline_options: inline_options.clone(),
-            },
-        )
-    };
-    Some((buf, outcome.line_count))
 }
 
 impl Default for TranscriptProjection {
@@ -1718,7 +1470,7 @@ impl TranscriptProjection {
         let active = &self.measurements.active;
         let scene = &self.transcript_scene;
         (
-            active.width,
+            active.key.width,
             active.nodes.iter().filter_map(move |node| {
                 Some((scene.node(scene.index_of(node.id)?)?, node.exact_height))
             }),
@@ -1767,7 +1519,7 @@ impl TranscriptProjection {
     /// Renderer generation and render environment key the active heights were measured with.
     pub fn measured_renderer(&self) -> (u64, u64) {
         let active = &self.measurements.active;
-        (active.renderer_generation, active.render_env_key)
+        (active.key.renderer_generation, active.key.render_env_key)
     }
 
     pub fn height_suffix_is_exact(&self, anchor: TranscriptRowAnchor) -> bool {
@@ -1889,7 +1641,7 @@ impl TranscriptProjection {
             history,
             &self.presentation,
             index,
-            base_layout_key(self.measurements.active.width),
+            base_layout_key(self.measurements.active.key.width),
         ) else {
             return;
         };
@@ -2017,24 +1769,19 @@ impl TranscriptProjection {
     fn try_hydrate_row_index(
         active: &mut TranscriptHeightIndex,
         entries: &VecDeque<DisplayRowIndexEntry>,
-        history: &BlockHistory,
-        plan: &TranscriptScene,
-        policy: &TranscriptDefaultViewPolicy,
-        presentation: &TranscriptPresentationState,
-        key: RowIndexKey,
+        inputs: NodeInputs<'_>,
     ) -> bool {
-        if active.is_current(plan, key) {
+        if active.is_current(inputs.scene, inputs.key) {
             return true;
         }
-        let Some(entry) = entries.iter().find(|entry| {
-            entry.width == key.width
-                && entry.renderer_generation == key.renderer_generation
-                && entry.render_env_key == key.render_env_key
-        }) else {
+        let Some(entry) = entries
+            .iter()
+            .find(|entry| entry.key.same_layout(inputs.key))
+        else {
             smelt_perf::perf::record_value("transcript:row_index_cache:miss", 1);
             return false;
         };
-        let hydrated = active.hydrate_from_cache(history, plan, policy, presentation, entry, key);
+        let hydrated = active.hydrate_from_cache(inputs, entry);
         smelt_perf::perf::record_value(
             if hydrated {
                 "transcript:row_index_cache:hydrated"
@@ -2088,12 +1835,12 @@ impl TranscriptProjection {
         self.invalidate_renderer_if_changed(renderer_generation, render_env_key);
         self.gc_if_stale(env.lua, history, width);
         self.expire_due_refreshes(env.refresh_now);
-        let row_key = RowIndexKey::new(
+        let row_key = RowIndexKey {
             width,
             renderer_generation,
             render_env_key,
-            self.presentation.generation(),
-        );
+            presentation_generation: self.presentation.generation(),
+        };
         if self.update_active_index(history, row_key) {
             self.measurements.active.refresh_prefix_rows();
         }
@@ -2103,62 +1850,30 @@ impl TranscriptProjection {
     /// Updates the active height index for `row_key`, patching changed nodes
     /// when possible. Returns whether the existing index was reused.
     fn update_active_index(&mut self, history: &BlockHistory, row_key: RowIndexKey) -> bool {
-        let plan = &self.transcript_scene;
-        let active = &mut self.measurements.active;
-        let presentation_current = active.apply_presentation_changes(
+        let inputs = NodeInputs {
             history,
-            &self.row_hints,
-            plan,
-            &self.default_view_policy,
-            &self.presentation,
-            row_key,
-        );
+            hints: &self.row_hints,
+            scene: &self.transcript_scene,
+            policy: &self.default_view_policy,
+            presentation: &self.presentation,
+            key: row_key,
+        };
+        let active = &mut self.measurements.active;
+        let presentation_current = active.apply_presentation_changes(inputs);
         let changed_blocks = std::mem::take(&mut self.pending_changed_blocks);
         let patched_index = presentation_current
             && !changed_blocks.is_empty()
-            && active.apply_changed_blocks(
-                history,
-                &self.row_hints,
-                plan,
-                &self.default_view_policy,
-                &self.presentation,
-                row_key,
-                &changed_blocks,
-            );
-        let hydrated_index = !patched_index
-            && Self::try_hydrate_row_index(
-                active,
-                &self.measurements.entries,
-                history,
-                plan,
-                &self.default_view_policy,
-                &self.presentation,
-                row_key,
-            );
+            && active.apply_changed_blocks(inputs, &changed_blocks);
         let reused_index = patched_index
-            || hydrated_index
-            || active.try_reuse_or_extend(
-                history,
-                &self.row_hints,
-                plan,
-                &self.default_view_policy,
-                &self.presentation,
-                row_key,
-            );
+            || Self::try_hydrate_row_index(active, &self.measurements.entries, inputs)
+            || active.try_reuse_or_extend(inputs);
         smelt_perf::perf::record_value(
             "transcript:prepare_row_index:reused_index",
             u64::from(reused_index),
         );
         if !reused_index {
             let _perf = smelt_perf::perf::begin("transcript:prepare_row_index:rebuild_index");
-            active.rebuild_if_stale(
-                history,
-                &self.row_hints,
-                plan,
-                &self.default_view_policy,
-                &self.presentation,
-                row_key,
-            );
+            active.rebuild_if_stale(inputs);
         }
         reused_index
     }
@@ -2382,7 +2097,6 @@ impl TranscriptProjection {
             render_env_key,
             MeasureCtx {
                 width: key.width,
-                view_state: layout_view_state(id, key.view_state, history),
                 inline_options: self.inline_options.clone(),
             },
         ) else {
@@ -2440,46 +2154,6 @@ impl TranscriptProjection {
             running_total = running_total.saturating_add(rows);
         }
         layout
-    }
-
-    fn search_layout(&self, generation: u64, history: &BlockHistory) -> TranscriptSearchLayout {
-        let indices = 0..self.measurements.active.nodes.len();
-        self.search_layout_for_node_indices(generation, history, indices)
-    }
-
-    fn search_layout_for_node_indices(
-        &self,
-        generation: u64,
-        history: &BlockHistory,
-        indices: impl IntoIterator<Item = usize>,
-    ) -> TranscriptSearchLayout {
-        let mut entries = Vec::new();
-        for i in indices {
-            let Some(measured_node) = self.measurements.active.nodes.get(i) else {
-                continue;
-            };
-            let height = measured_node.measured_or_estimated_height();
-            let gap = (self
-                .transcript_scene
-                .rendered_node_gap(history, i, height as usize) as RowIndex)
-                .min(height);
-            let first_row = self.measurements.active.prefix_row(i).saturating_add(gap);
-            let rows = height.saturating_sub(gap);
-            let mut block_ids = Vec::new();
-            self.transcript_scene
-                .push_block_ids_for_node(i, &mut block_ids);
-            if !block_ids.is_empty() {
-                entries.push(TranscriptSearchLayoutEntry {
-                    block_ids,
-                    first_row,
-                    rows,
-                });
-            }
-        }
-        TranscriptSearchLayout {
-            generation,
-            entries,
-        }
     }
 
     pub fn prepare_layout(
@@ -2551,7 +2225,6 @@ impl TranscriptProjection {
             history,
             index,
         )?;
-        let explicit_fold_target = is_explicit_fold_target(view_state, row_offset, rows);
         Some(TranscriptNodeRow {
             id: node.id,
             index,
@@ -2559,7 +2232,6 @@ impl TranscriptProjection {
             rows,
             row_offset,
             view_state,
-            explicit_fold_target,
         })
     }
 
@@ -2946,7 +2618,6 @@ impl TranscriptProjection {
     /// layout is still at `width`.
     pub fn block_row_position(
         &self,
-        history: &BlockHistory,
         width: u16,
         block_id: BlockId,
         row_offset: RowIndex,
@@ -2954,7 +2625,7 @@ impl TranscriptProjection {
         if self.active_width != width {
             return None;
         }
-        let (block_buf, rendered_rows) = self.render_block_text(history, block_id)?;
+        let (block_buf, rendered_rows) = self.render_block_text(block_id)?;
         Some(row_position::row_position(
             &block_buf,
             rendered_rows,
@@ -2966,7 +2637,6 @@ impl TranscriptProjection {
     /// byte column, while the active layout is still at `width`.
     pub fn block_text_offset(
         &self,
-        history: &BlockHistory,
         width: u16,
         block_id: BlockId,
         position: smelt_edit::DocPosition,
@@ -2974,7 +2644,7 @@ impl TranscriptProjection {
         if self.active_width != width {
             return None;
         }
-        let (block_buf, rendered_rows) = self.render_block_text(history, block_id)?;
+        let (block_buf, rendered_rows) = self.render_block_text(block_id)?;
         Some(block_text_offset_in(
             &block_text_chars(&block_buf, rendered_rows),
             position,
@@ -3053,7 +2723,7 @@ impl TranscriptProjection {
         let _ = self.exactify_node_range(env, history, index..index.saturating_add(1));
         self.measurements.remember_active();
         let result = self
-            .render_block_text(history, block_id)
+            .render_block_text(block_id)
             .map(|(buf, rows)| read(&buf, rows));
         self.layout_cache.set_pinned_nodes(std::iter::empty());
         result
@@ -3061,35 +2731,39 @@ impl TranscriptProjection {
 
     /// Renders a block's cached layout for text measurement. Display offsets
     /// count selectable text, which styling never changes, so no theme applies.
-    fn render_block_text(
-        &self,
-        history: &BlockHistory,
-        block_id: BlockId,
-    ) -> Option<(Buffer, usize)> {
+    fn render_block_text(&self, block_id: BlockId) -> Option<(Buffer, usize)> {
         let node = self
             .measurements
             .active
             .nodes
             .get(self.measurements.active.block_index(block_id)?)
             .filter(|node| node.id == RenderNodeId::Block(block_id))?;
-        render_cached_layout_to_buffer(
-            &self.layout_cache,
+        let layout = self.layout_cache.get(
             node.id,
             node.key,
-            self.measurements.active.renderer_generation,
-            self.measurements.active.render_env_key,
-            &Theme::default(),
-            history,
-            &self.inline_options,
-        )
+            self.measurements.active.key.renderer_generation,
+            self.measurements.active.key.render_env_key,
+        )?;
+        let _perf = smelt_perf::perf::begin("transcript:render_block_text");
+        let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
+        let rows = render_block_into(
+            &mut buf,
+            layout,
+            RenderCtx {
+                width: node.key.width,
+                theme: &Theme::default(),
+                inline_options: self.inline_options.clone(),
+            },
+        );
+        Some((buf, rows))
     }
 
     fn target_anchor(&self, scroll_target: ScrollTarget) -> Option<ProjectionAnchor> {
         match scroll_target {
-            ScrollTarget::Visible(ScrollAnchor::StableRowDelta { row, anchor, .. }) => anchor
+            ScrollTarget::StableRowDelta { row, anchor, .. } => anchor
                 .map(|anchor| anchor.0)
                 .or_else(|| self.exact_row_anchor_for(row)),
-            ScrollTarget::Visible(ScrollAnchor::ExactRow(_) | ScrollAnchor::Tail) => None,
+            ScrollTarget::ExactRow(_) | ScrollTarget::Tail => None,
         }
     }
 
@@ -3119,7 +2793,6 @@ impl TranscriptProjection {
             width,
             env.renderer_generation,
             env.render_env_key,
-            scroll_target,
             viewport_rows,
         );
         self.plan_projection_progressive(
@@ -3141,7 +2814,6 @@ impl TranscriptProjection {
         width: u16,
         renderer_generation: u64,
         render_env_key: u64,
-        scroll_target: ScrollTarget,
         viewport_rows: u16,
     ) -> ProjectKey {
         ProjectKey {
@@ -3151,7 +2823,7 @@ impl TranscriptProjection {
             render_env_key,
             presentation_generation: self.presentation.generation(),
             row_generation: self.projection_generation,
-            mode: scroll_target.mode(viewport_rows),
+            viewport_rows,
         }
     }
 
@@ -3161,7 +2833,7 @@ impl TranscriptProjection {
         history: &BlockHistory,
         mut request: ProjectionRequest,
     ) -> ProjectionPlan {
-        if let (Some(anchor), ScrollTarget::Visible(ScrollAnchor::StableRowDelta { delta, .. })) =
+        if let (Some(anchor), ScrollTarget::StableRowDelta { delta, .. }) =
             (request.target.anchor, request.target.requested)
         {
             self.exactify_stable_row_delta_path(env.clone(), history, anchor, delta);
@@ -3190,7 +2862,6 @@ impl TranscriptProjection {
                 request.key.width,
                 env.renderer_generation,
                 env.render_env_key,
-                request.target.requested,
                 request.viewport_rows,
             );
             let refined = self.plan_projection_from_prepared(history, &request);
@@ -3260,9 +2931,9 @@ impl TranscriptProjection {
             .target
             .anchor
             .and_then(|anchor| self.scroll_top_for_anchor(history, anchor))
-            .map(|row| match request.target.requested.anchor() {
-                ScrollAnchor::StableRowDelta { delta, .. } => add_signed_row(row, delta),
-                ScrollAnchor::ExactRow(_) | ScrollAnchor::Tail => row,
+            .map(|row| match request.target.requested {
+                ScrollTarget::StableRowDelta { delta, .. } => add_signed_row(row, delta),
+                ScrollTarget::ExactRow(_) | ScrollTarget::Tail => row,
             })
             .unwrap_or_else(|| request.target.requested.as_scroll_top());
         let scroll_top = clamp_scroll(requested_scroll_top, total_rows, request.viewport_rows);
@@ -3272,14 +2943,12 @@ impl TranscriptProjection {
         // preloaded so nearby scrolls can reuse the materialized buffer.
         let preload_rows = visible_rows / 2;
         let row_window = match request.target.requested {
-            ScrollTarget::Visible(
-                ScrollAnchor::ExactRow(_) | ScrollAnchor::StableRowDelta { .. },
-            ) => {
+            ScrollTarget::ExactRow(_) | ScrollTarget::StableRowDelta { .. } => {
                 let start = scroll_top.saturating_sub(preload_rows);
                 let end = viewport_end.saturating_add(preload_rows).min(total_rows);
                 start..end
             }
-            ScrollTarget::Visible(ScrollAnchor::Tail) => {
+            ScrollTarget::Tail => {
                 let start = scroll_top.saturating_sub(preload_rows);
                 start..total_rows
             }
@@ -3330,7 +2999,7 @@ impl TranscriptProjection {
             || key.render_env_key != env.render_env_key
             || key.presentation_generation != self.presentation.generation()
             || key.row_generation != self.projection_generation
-            || key.mode != (ProjectionMode::Visible { viewport_rows })
+            || key.viewport_rows != viewport_rows
             || self.transcript_scene.history_generation != history.generation()
             || self.transcript_scene.group_generation != lua.transcript_group_generation()
             || handle.rows.row_base != self.visible.row_base
@@ -3475,7 +3144,6 @@ impl TranscriptProjection {
                 plan.key.width,
                 current_env.renderer_generation,
                 current_env.render_env_key,
-                plan.target.requested,
                 plan.viewport_rows,
             );
             plan = self.plan_projection_progressive(
@@ -3500,13 +3168,9 @@ impl TranscriptProjection {
             return out;
         }
 
-        match plan.target.requested {
-            ScrollTarget::Visible(_) => {
-                let out = self.project_visible_range(lua, buf, history, theme, &plan);
-                debug_assert_materialized_viewport(out, plan.viewport_rows);
-                out
-            }
-        }
+        let out = self.project_visible_range(lua, buf, history, theme, &plan);
+        debug_assert_materialized_viewport(out, plan.viewport_rows);
+        out
     }
 
     fn reuse_visible_projection_for_row(
@@ -3518,14 +3182,7 @@ impl TranscriptProjection {
         planned_total_rows: RowIndex,
     ) -> Option<MaterializedRows> {
         let prev = self.last_project_key()?;
-        if prev.generation != key.generation
-            || prev.width != key.width
-            || prev.renderer_generation != key.renderer_generation
-            || prev.render_env_key != key.render_env_key
-            || prev.presentation_generation != key.presentation_generation
-            || prev.row_generation != key.row_generation
-            || prev.mode != key.mode
-        {
+        if prev != key {
             return None;
         }
 
@@ -3706,8 +3363,8 @@ impl TranscriptProjection {
         row_clip: Option<&std::ops::Range<RowIndex>>,
         rows: &mut ProjectRows<'_>,
     ) {
-        let renderer_generation = self.measurements.active.renderer_generation;
-        let render_env_key = self.measurements.active.render_env_key;
+        let renderer_generation = self.measurements.active.key.renderer_generation;
+        let render_env_key = self.measurements.active.key.render_env_key;
         let node_start = self.measurements.active.prefix_row(block_index);
         let exact_rows = self
             .measurements
@@ -3771,9 +3428,7 @@ impl TranscriptProjection {
                 render_env_key,
                 RenderCtx {
                     width: key.width,
-                    view_state: layout_view_state(id, key.view_state, history),
                     theme,
-                    history: Some(history),
                     inline_options,
                 },
                 row_to_usize(local_row_start),
@@ -3842,48 +3497,33 @@ impl TranscriptProjection {
         layout
     }
 
-    pub fn materialize_search_layout(
+    /// The rows of the node that shows block `id`, below the node's gap.
+    /// Measures only that node.
+    pub fn measured_block_rows(
         &mut self,
         lua: &smelt_core::lua::runtime::LuaRuntime,
         history: &mut BlockHistory,
         width: u16,
-    ) -> TranscriptSearchLayout {
-        let env = TranscriptRenderEnv::with_inline_options(lua, self.inline_options.clone());
-        self.prepare_row_index_with_env(env, history, width);
-        let generation = self
-            .measurements
-            .active
-            .search_layout_hash(self.projection_generation);
-        self.search_layout(generation, history)
-    }
-
-    pub fn materialize_search_layout_for_blocks(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        history: &mut BlockHistory,
-        width: u16,
-        block_indices: &[u64],
-    ) -> TranscriptSearchLayout {
+        id: BlockId,
+    ) -> Option<std::ops::Range<RowIndex>> {
         let env = TranscriptRenderEnv::with_inline_options(lua, self.inline_options.clone());
         self.prepare_row_index_with_env(env.clone(), history, width);
-        let mut seen = HashSet::new();
-        let indices = block_indices
-            .iter()
-            .filter_map(|idx| self.transcript_scene.index_for_block(BlockId::new(*idx)))
-            .filter(|index| seen.insert(*index))
-            .collect::<Vec<_>>();
+        let index = self.transcript_scene.index_for_block(id);
         self.layout_cache.set_pinned_nodes(
-            indices
-                .iter()
-                .filter_map(|index| self.transcript_scene.node(*index).map(RenderNode::id)),
+            index
+                .and_then(|index| self.transcript_scene.node(index))
+                .map(RenderNode::id),
         );
-        let _ = self.exactify_node_indices(env, history, indices.clone());
+        let index = index?;
+        self.exactify_node_indices(env, history, [index]);
         self.measurements.remember_active();
-        let generation = self
-            .measurements
-            .active
-            .search_layout_hash(self.projection_generation);
-        self.search_layout_for_node_indices(generation, history, indices)
+        let active = &self.measurements.active;
+        let height = active.nodes.get(index)?.measured_or_estimated_height();
+        let gap = self
+            .transcript_scene
+            .rendered_node_gap(history, index, height as usize) as RowIndex;
+        let first_row = active.prefix_row(index);
+        Some(first_row.saturating_add(gap.min(height))..first_row.saturating_add(height))
     }
 
     pub fn block_id_at_or_before_row(
@@ -3918,8 +3558,8 @@ impl TranscriptProjection {
         let materialized = self.collect_nodes_range(
             TranscriptRenderEnv::with_renderer(
                 lua,
-                self.measurements.active.renderer_generation,
-                self.measurements.active.render_env_key,
+                self.measurements.active.key.renderer_generation,
+                self.measurements.active.key.render_env_key,
             ),
             history,
             theme,
@@ -3967,48 +3607,18 @@ impl TranscriptProjection {
             "transcript:build_rows:blocks",
             history.window().len() as u64,
         );
-        let row_key = RowIndexKey::new(
-            width,
-            renderer_generation,
-            render_env_key,
-            self.presentation.generation(),
+        self.rebuild_row_index_with_env(env.clone(), history, width);
+        let materialized = self.collect_nodes_range(
+            env,
+            history,
+            theme,
+            0..self.measurements.active.nodes.len(),
+            None,
+            RenderedBufferRebuild::default(),
+            Vec::new(),
+            Vec::new(),
         );
-        self.update_active_index(history, row_key);
-        let mut rows: Vec<String> = Vec::new();
-        let block_indices = 0..self.measurements.active.nodes.len();
-        self.ensure_node_indices(env, history, block_indices.clone());
-        for i in block_indices {
-            let Some(node) = self.measurements.active.nodes.get(i) else {
-                continue;
-            };
-            let id = node.id;
-            let bkey = node.key;
-            let Some((block_buf, block_rows)) = render_cached_layout_to_buffer(
-                &self.layout_cache,
-                id,
-                bkey,
-                renderer_generation,
-                render_env_key,
-                theme,
-                history,
-                &self.inline_options,
-            ) else {
-                continue;
-            };
-            let gap = self
-                .transcript_scene
-                .rendered_node_gap(history, i, block_rows);
-            self.set_exact_height(i, (gap as usize).saturating_add(block_rows) as RowIndex);
-            for _ in 0..gap {
-                rows.push(String::new());
-            }
-            for r in 0..block_rows {
-                rows.push(block_buf.get_line(r).unwrap_or("").to_string());
-            }
-        }
-        self.measurements.active.refresh_prefix_rows();
-        self.measurements.remember_active();
-        let rows = Arc::new(rows);
+        let rows = Arc::new(materialized.rebuild.lines);
         let retained = cached_rows_retained_bytes(&rows);
         if retained <= self.full_rows_budget {
             self.visible.full_rows = Some(CachedRows {
@@ -4079,8 +3689,8 @@ impl TranscriptProjection {
         let materialized = self.collect_nodes_range(
             TranscriptRenderEnv::with_renderer(
                 lua,
-                self.measurements.active.renderer_generation,
-                self.measurements.active.render_env_key,
+                self.measurements.active.key.renderer_generation,
+                self.measurements.active.key.render_env_key,
             ),
             history,
             theme,
@@ -4196,8 +3806,8 @@ impl TranscriptProjection {
 
         let renderer_env = TranscriptRenderEnv::with_renderer(
             lua,
-            self.measurements.active.renderer_generation,
-            self.measurements.active.render_env_key,
+            self.measurements.active.key.renderer_generation,
+            self.measurements.active.key.render_env_key,
         );
         let mut start = node_range.start;
         while start < node_range.end {
@@ -4428,9 +4038,11 @@ pub mod tests {
     fn measurement_index_cache_evicts_oldest_entry_with_tracked_bytes() {
         fn entry(width: u16, block_id: u64) -> DisplayRowIndexEntry {
             DisplayRowIndexEntry {
-                width,
-                renderer_generation: 1,
-                render_env_key: 0,
+                key: RowIndexKey {
+                    width,
+                    renderer_generation: 1,
+                    ..RowIndexKey::default()
+                },
                 nodes: vec![DisplayRowIndexNode {
                     id: RenderNodeId::Block(BlockId::new(block_id)),
                     key: LayoutKey {
@@ -4455,7 +4067,7 @@ pub mod tests {
         store.enforce_budget();
 
         assert_eq!(store.entries.len(), 1);
-        assert_eq!(store.entries[0].width, 100);
+        assert_eq!(store.entries[0].key.width, 100);
         assert_eq!(store.retained_bytes(), store.entries[0].retained_bytes());
     }
 
@@ -4704,7 +4316,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_tail(),
+            ScrollTarget::Tail,
             20,
         );
         assert!(first.total_rows > 0);
@@ -4726,7 +4338,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_tail(),
+            ScrollTarget::Tail,
             20,
         );
         let counters = projection.counters();
@@ -4897,8 +4509,9 @@ pub mod tests {
         let mut projection = TranscriptProjection::new();
         let mut buf = Buffer::new(smelt_edit::BufId(12), Default::default());
         let total_rows = projection.estimated_total_rows(&lua, &mut transcript.history, 80);
-        reset_full_layout_buffer_renders();
 
+        smelt_perf::perf::clear();
+        smelt_perf::perf::set_enabled(true);
         let rows = project_with_lua(
             &mut projection,
             &lua,
@@ -4906,14 +4519,22 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_row(total_rows / 2),
+            ScrollTarget::ExactRow(total_rows / 2),
             24,
         );
+        let full_renders = smelt_perf::perf::snapshot()
+            .durations
+            .iter()
+            .filter(|row| row.label == "transcript:render_block_text")
+            .map(|row| row.count)
+            .sum::<usize>();
+        smelt_perf::perf::set_enabled(false);
+        smelt_perf::perf::clear();
 
         assert!(rows.materialized_rows > 0);
+        assert_eq!(projection.counters().full_row_builds, 0);
         assert_eq!(
-            full_layout_buffer_renders(),
-            0,
+            full_renders, 0,
             "exact-row scrolling should not fully re-render a large block just to build row anchors"
         );
     }
@@ -4960,14 +4581,7 @@ pub mod tests {
         let theme = Theme::default();
         let mut projection = TranscriptProjection::new();
         let mut buf = Buffer::new(smelt_edit::BufId(99), Default::default());
-        projection.project(
-            &mut buf,
-            history,
-            80,
-            &theme,
-            ScrollTarget::visible_row(0),
-            80,
-        );
+        projection.project(&mut buf, history, 80, &theme, ScrollTarget::ExactRow(0), 80);
         snapshot(&buf)
     }
 
@@ -4986,7 +4600,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_row(0),
+            ScrollTarget::ExactRow(0),
             80,
         );
 
@@ -5011,7 +4625,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_row(0),
+            ScrollTarget::ExactRow(0),
             80,
         );
         assert!(buf.lines().iter().any(|line| line == "three"));
@@ -5036,7 +4650,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_row(0),
+            ScrollTarget::ExactRow(0),
             80,
         );
         assert_eq!(buf.line_count(), 3);
@@ -5044,7 +4658,7 @@ pub mod tests {
         let node = projection
             .node_metadata_at_row(&lua, &mut transcript.history, 80, 1)
             .expect("collapsed block row");
-        assert!(node.explicit_fold_target);
+        assert!(node.can_activate(FoldActivation::ExplicitTargetOnly));
     }
 
     #[test]
@@ -5120,7 +4734,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_row(0),
+            ScrollTarget::ExactRow(0),
             80,
         );
         assert!(buf
@@ -5147,7 +4761,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_row(0),
+            ScrollTarget::ExactRow(0),
             80,
         );
         assert!(buf
@@ -5170,7 +4784,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_row(0),
+            ScrollTarget::ExactRow(0),
             80,
         );
         assert!(buf
@@ -5228,33 +4842,6 @@ pub mod tests {
             .node_metadata_at_row(&lua, &mut transcript.history, 80, 0)
             .expect("first thinking node");
         assert_eq!(first.view_state, ViewState::Collapsed);
-    }
-
-    #[test]
-    fn explicit_fold_targets_are_limited_to_affordance_rows() {
-        assert!(!is_explicit_fold_target(ViewState::Expanded, 0, 3));
-        assert!(is_explicit_fold_target(ViewState::Collapsed, 0, 2));
-        assert!(is_explicit_fold_target(ViewState::Collapsed, 1, 2));
-        assert!(!is_explicit_fold_target(
-            ViewState::TrimmedHead { keep: 2 },
-            0,
-            3
-        ));
-        assert!(is_explicit_fold_target(
-            ViewState::TrimmedHead { keep: 2 },
-            2,
-            3
-        ));
-        assert!(is_explicit_fold_target(
-            ViewState::TrimmedTail { keep: 2 },
-            0,
-            3
-        ));
-        assert!(!is_explicit_fold_target(
-            ViewState::TrimmedTail { keep: 2 },
-            1,
-            3
-        ));
     }
 
     #[test]
@@ -5327,7 +4914,7 @@ pub mod tests {
             &lua,
             &mut transcript.history,
             80,
-            ScrollTarget::visible_row(0),
+            ScrollTarget::ExactRow(0),
             10,
         );
         lua.lua
@@ -5366,7 +4953,7 @@ pub mod tests {
             &lua,
             &mut transcript.history,
             80,
-            ScrollTarget::visible_row(5),
+            ScrollTarget::ExactRow(5),
             5,
         );
         let rows =
@@ -5401,7 +4988,7 @@ pub mod tests {
             &lua,
             &mut transcript.history,
             80,
-            ScrollTarget::visible_row(5),
+            ScrollTarget::ExactRow(5),
             5,
         );
         let rows =
@@ -5446,7 +5033,7 @@ pub mod tests {
             &lua,
             &mut transcript.history,
             80,
-            ScrollTarget::visible_row(0),
+            ScrollTarget::ExactRow(0),
             5,
         );
         let rows =
@@ -5488,7 +5075,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_row(0),
+            ScrollTarget::ExactRow(0),
             80,
         );
 
@@ -5498,7 +5085,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_row(0),
+            ScrollTarget::ExactRow(0),
             80,
         );
 
@@ -5540,7 +5127,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_row(0),
+            ScrollTarget::ExactRow(0),
             80,
         );
         let before = snapshot(&buf);
@@ -5557,7 +5144,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_row(0),
+            ScrollTarget::ExactRow(0),
             80,
         );
 
@@ -6043,7 +5630,8 @@ pub mod tests {
         let mut projection = TranscriptProjection::new();
 
         let layout = projection.materialize_block_layout(&lua, &mut transcript.history, 80);
-        let search_layout = projection.materialize_search_layout(&lua, &mut transcript.history, 80);
+        let rows = [first, second]
+            .map(|id| projection.measured_block_rows(&lua, &mut transcript.history, 80, id));
 
         assert!(matches!(
             projection.transcript_scene.nodes.as_slice(),
@@ -6055,10 +5643,8 @@ pub mod tests {
         assert_eq!(layout[0].1, layout[1].1);
         assert_eq!(layout[0].2, layout[1].2);
         assert!(layout[0].2 > 0);
-        assert_eq!(search_layout.entries.len(), 1);
-        assert_eq!(search_layout.entries[0].block_ids, vec![first, second]);
-        assert_eq!(search_layout.entries[0].first_row, layout[0].1);
-        assert_eq!(search_layout.entries[0].rows, layout[0].2);
+        let group_rows = layout[0].1..layout[0].1 + layout[0].2;
+        assert_eq!(rows, [Some(group_rows.clone()), Some(group_rows)]);
     }
 
     #[test]
@@ -6377,10 +5963,10 @@ pub mod tests {
                 render_env_key: 0,
                 presentation_generation: 0,
                 row_generation: 0,
-                mode: ProjectionMode::Visible { viewport_rows: 3 },
+                viewport_rows: 3,
             },
             target: ResolvedProjectionTarget {
-                requested: ScrollTarget::visible_row(105),
+                requested: ScrollTarget::ExactRow(105),
                 anchor: Some(anchor),
             },
             viewport_rows: 3,
@@ -6480,7 +6066,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_row(125),
+            ScrollTarget::ExactRow(125),
             40,
         );
 
@@ -6559,7 +6145,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_row(66_515),
+            ScrollTarget::ExactRow(66_515),
             13,
         );
 
@@ -6581,40 +6167,30 @@ pub mod tests {
     }
 
     #[test]
-    fn search_layout_uses_estimates_without_measuring_every_block() {
+    fn block_rows_are_measured_without_measuring_other_blocks() {
         let mut transcript = Transcript::new();
         for i in 0..100 {
             transcript.push(Block::Text {
                 content: format!("line {i} alpha").into(),
             });
         }
+        let lua = test_lua();
         let mut projection = TranscriptProjection::new();
 
-        let layout = projection.materialize_search_layout(&test_lua(), &mut transcript.history, 80);
-
-        assert_eq!(layout.entries.len(), 100);
-        assert!(layout.entries.iter().any(|entry| entry.first_row > 0));
-        let counters = projection.counters();
-        assert_eq!(counters.full_row_builds, 0);
-        assert_eq!(counters.layout_cache, 0);
-        assert_eq!(counters.exact_height_measured_blocks, 0);
-
-        projection.reset_counters();
-        let candidate_layout = projection.materialize_search_layout_for_blocks(
-            &test_lua(),
-            &mut transcript.history,
-            80,
-            &[3, 77],
-        );
-        assert_eq!(candidate_layout.entries.len(), 2);
-        assert_eq!(candidate_layout.entries[0].block_ids, vec![BlockId::new(3)]);
+        for id in [3, 77].map(BlockId::new) {
+            let rows = projection
+                .measured_block_rows(&lua, &mut transcript.history, 80, id)
+                .expect("a loaded block has rows");
+            assert!(rows.start > 0);
+            assert_eq!(rows.end - rows.start, 1);
+        }
         assert_eq!(
-            candidate_layout.entries[1].block_ids,
-            vec![BlockId::new(77)]
+            projection.measured_block_rows(&lua, &mut transcript.history, 80, BlockId::new(100)),
+            None
         );
+
         let counters = projection.counters();
         assert_eq!(counters.full_row_builds, 0);
-        assert_eq!(counters.layout_cache, 2);
         assert_eq!(counters.exact_height_measured_blocks, 2);
     }
 
@@ -6854,7 +6430,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_tail(),
+            ScrollTarget::Tail,
             12,
         );
         projection.reset_counters();
@@ -6864,7 +6440,7 @@ pub mod tests {
             &mut transcript.history,
             40,
             &theme,
-            ScrollTarget::visible_tail(),
+            ScrollTarget::Tail,
             12,
         );
 
@@ -7010,7 +6586,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_tail(),
+            ScrollTarget::Tail,
             20,
         );
         assert!(snapshot(&buf)
@@ -7029,7 +6605,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_tail(),
+            ScrollTarget::Tail,
             20,
         );
 
@@ -7274,7 +6850,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_tail(),
+            ScrollTarget::Tail,
             5,
         );
 
@@ -7309,7 +6885,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_row(0),
+            ScrollTarget::ExactRow(0),
             viewport_rows,
         );
         assert!(
@@ -7323,7 +6899,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_tail(),
+            ScrollTarget::Tail,
             viewport_rows,
         );
         assert!(
@@ -7353,7 +6929,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_row(0),
+            ScrollTarget::ExactRow(0),
             10,
         );
         let expected = full_buf.lines()[5..12].to_vec();
@@ -7388,7 +6964,7 @@ pub mod tests {
             &mut transcript.history,
             18,
             &theme,
-            ScrollTarget::visible_row(0),
+            ScrollTarget::ExactRow(0),
             20,
         );
         let mut range_projection = TranscriptProjection::new();
@@ -7428,7 +7004,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_tail(),
+            ScrollTarget::Tail,
             5,
         );
 
@@ -7463,7 +7039,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_tail(),
+            ScrollTarget::Tail,
             10,
         );
 
@@ -7485,7 +7061,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_row(target),
+            ScrollTarget::ExactRow(target),
             10,
         );
 
@@ -7524,7 +7100,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_row(scroll_top),
+            ScrollTarget::ExactRow(scroll_top),
             8,
         );
 
@@ -7570,7 +7146,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_row(scroll_top),
+            ScrollTarget::ExactRow(scroll_top),
             viewport_rows,
         );
 
@@ -7614,7 +7190,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_row(anchor_row),
+            ScrollTarget::ExactRow(anchor_row),
             5,
         );
         assert!(buf.lines().iter().any(|line| line == "block 10 line 0"));
@@ -7631,7 +7207,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_row(anchor_row),
+            ScrollTarget::ExactRow(anchor_row),
             5,
         );
 
@@ -7656,7 +7232,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_tail(),
+            ScrollTarget::Tail,
             5,
         );
 
@@ -7666,7 +7242,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_tail(),
+            ScrollTarget::Tail,
             5,
         );
 
@@ -7690,7 +7266,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_tail(),
+            ScrollTarget::Tail,
             5,
         );
 
@@ -7701,7 +7277,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_tail(),
+            ScrollTarget::Tail,
             5,
         );
 
@@ -7736,7 +7312,7 @@ pub mod tests {
             &mut first.history,
             80,
             &theme,
-            ScrollTarget::visible_tail(),
+            ScrollTarget::Tail,
             5,
         );
         second_projection.project(
@@ -7744,7 +7320,7 @@ pub mod tests {
             &mut second.history,
             80,
             &theme,
-            ScrollTarget::visible_tail(),
+            ScrollTarget::Tail,
             5,
         );
 
@@ -7753,7 +7329,7 @@ pub mod tests {
             &mut first.history,
             80,
             &theme,
-            ScrollTarget::visible_tail(),
+            ScrollTarget::Tail,
             5,
         );
 
@@ -7781,7 +7357,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_tail(),
+            ScrollTarget::Tail,
             5,
         );
         let visible_count = projection.visible_block_layout().count();
@@ -7817,7 +7393,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_tail(),
+            ScrollTarget::Tail,
             5,
         );
         assert_eq!(tail.total_rows, 439);
@@ -7833,7 +7409,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_row(0),
+            ScrollTarget::ExactRow(0),
             5,
         );
         assert_eq!(top.row_base, 0);
@@ -7871,7 +7447,7 @@ pub mod tests {
             &mut transcript.history,
             old_width,
             &theme,
-            ScrollTarget::visible_row(anchor_row),
+            ScrollTarget::ExactRow(anchor_row),
             viewport_rows,
         );
         let before_local = row_to_usize(before.clamped_scroll.saturating_sub(before.row_base));
@@ -7884,7 +7460,7 @@ pub mod tests {
             &mut transcript.history,
             new_width,
             &theme,
-            ScrollTarget::visible_row(anchor_row),
+            ScrollTarget::ExactRow(anchor_row),
             viewport_rows,
         );
         let after_local = row_to_usize(after.clamped_scroll.saturating_sub(after.row_base));
@@ -7901,7 +7477,7 @@ pub mod tests {
             &mut transcript.history,
             old_width,
             &theme,
-            ScrollTarget::visible_row(after.clamped_scroll),
+            ScrollTarget::ExactRow(after.clamped_scroll),
             viewport_rows,
         );
         let widened_local = row_to_usize(widened.clamped_scroll.saturating_sub(widened.row_base));
@@ -7939,7 +7515,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_row(anchor_row),
+            ScrollTarget::ExactRow(anchor_row),
             5,
         );
         assert!(buf.lines().iter().any(|line| line.contains("block 10")));
@@ -7949,7 +7525,7 @@ pub mod tests {
             &mut transcript.history,
             24,
             &theme,
-            ScrollTarget::visible_stable_row_delta(anchor_row, None, 0),
+            ScrollTarget::stable_row_delta(anchor_row, None, 0),
             5,
         );
         assert!(buf.lines().iter().any(|line| line.contains("block 10")));
@@ -8095,7 +7671,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_row(0),
+            ScrollTarget::ExactRow(0),
             80,
         );
         buf
@@ -8183,7 +7759,7 @@ pub mod tests {
             &mut transcript.history,
             80,
             &theme,
-            ScrollTarget::visible_row(0),
+            ScrollTarget::ExactRow(0),
             80,
         );
 
@@ -8212,7 +7788,7 @@ pub mod tests {
             &mut transcript.history,
             40,
             &theme,
-            ScrollTarget::visible_row(0),
+            ScrollTarget::ExactRow(0),
             80,
         );
 
@@ -8315,7 +7891,7 @@ pub mod tests {
         );
         assert_eq!(
             display.hard_breaks(),
-            smelt_edit::hard_breaks_for_lines(&rows)
+            smelt_edit::hard_breaks_for_text(&rows.join("\n"))
         );
     }
 
@@ -8333,7 +7909,7 @@ pub mod tests {
             &mut transcript.history,
             40,
             &theme,
-            ScrollTarget::visible_row(0),
+            ScrollTarget::ExactRow(0),
             80,
         );
 
@@ -8357,7 +7933,7 @@ pub mod tests {
             &mut transcript.history,
             40,
             &theme,
-            ScrollTarget::visible_row(0),
+            ScrollTarget::ExactRow(0),
             80,
         );
 
@@ -8399,7 +7975,7 @@ pub mod tests {
             &mut transcript.history,
             24,
             &theme,
-            ScrollTarget::visible_row(0),
+            ScrollTarget::ExactRow(0),
             80,
         );
 

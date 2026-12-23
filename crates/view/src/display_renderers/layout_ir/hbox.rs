@@ -10,7 +10,7 @@ pub(super) fn solve_ir_hbox_widths(
         .iter()
         .map(|item| intrinsic_layout_width(&item.layout, total_width))
         .collect();
-    solve_hbox_widths_with_fit(&constraints, &fit_widths, total_width)
+    solve_hbox_widths(&constraints, &fit_widths, total_width)
 }
 
 // `Constraint::Fit` uses renderer-defined intrinsic widths. Most leaves can
@@ -46,7 +46,7 @@ pub(super) fn intrinsic_layout_width(layout: &LayoutIr, total_width: u16) -> u16
 fn intrinsic_leaf_width(leaf: &IrLeaf, total_width: u16) -> u16 {
     match leaf {
         IrLeaf::Content(spec) => match spec.render {
-            ContentRenderSpec::Markdown { .. } => {
+            ContentRenderSpec::Markdown { .. } | ContentRenderSpec::Code { .. } => {
                 intrinsic_content_width(&spec.content, total_width)
             }
             _ => total_width,
@@ -70,20 +70,8 @@ fn intrinsic_leaf_width(leaf: &IrLeaf, total_width: u16) -> u16 {
         IrLeaf::Line(spec) => smelt_buffer::cell_width::joined_text_width_u16(
             spec.spans.iter().map(|span| span.text.as_str()),
         ),
-        IrLeaf::Markdown(spec) => spec
-            .content
-            .lines()
-            .map(display_width_u16)
-            .max()
-            .unwrap_or(0),
-        IrLeaf::Code(spec) => spec
-            .content
-            .lines()
-            .map(display_width_u16)
-            .max()
-            .unwrap_or(0),
         IrLeaf::Separator(spec) => styled_spans_width(&spec.label).min(u16::MAX as usize) as u16,
-        IrLeaf::Image(_) | IrLeaf::SourceView(_) => total_width,
+        IrLeaf::Image(_) | IrLeaf::Diff(_) => total_width,
     }
 }
 
@@ -112,7 +100,7 @@ const HBOX_PADDING: &str = "                                                    
 #[derive(Default)]
 struct HboxScratch {
     buffers: Vec<Buffer>,
-    outcomes: Vec<Outcome>,
+    line_counts: Vec<usize>,
     highlights: Vec<Span>,
 }
 
@@ -125,7 +113,7 @@ fn take_hbox_scratch() -> HboxScratch {
 }
 
 fn recycle_hbox_scratch(mut scratch: HboxScratch) {
-    scratch.outcomes.clear();
+    scratch.line_counts.clear();
     scratch.highlights.clear();
     if scratch.buffers.len() > MAX_HBOX_SCRATCH_COLUMNS
         || scratch
@@ -162,7 +150,6 @@ pub(super) fn emit_hbox_cell(
 ) {
     let fill = row.and_then(|row| buf.decoration_at(row).fill_bg);
     let emitted = row.map_or(0, |row| {
-        let row = u16::try_from(row).expect("hbox output row is terminal-bounded");
         emit_buffer_row_clipped_with_scratch(buf, row, width, out, None, fill, highlights)
     });
     out.unstyled(|out| {
@@ -188,41 +175,18 @@ fn print_hbox_padding(out: &mut LineBuilder<'_>, mut cells: u16) {
 pub(super) fn render_ir_hbox(
     out: &mut LineBuilder,
     items: &[smelt_transcript::content::block_layout::HboxItem<IrLeaf>],
-    total_width: u16,
     row_start: usize,
     row_count: usize,
     gutter: Option<&GutterSpec>,
-    history: Option<&BlockHistory>,
     inline_options: &InlineOptions,
-    measurement: RenderMeasurement<'_>,
+    measured: &MeasuredLayout,
 ) -> u16 {
-    let computed_widths;
-    let (widths, measured_children, total_rows) = match measurement {
-        RenderMeasurement::Complete => {
-            computed_widths = solve_ir_hbox_widths(items, total_width);
-            let rows = items
-                .iter()
-                .zip(computed_widths.iter().copied())
-                .filter(|(_, child_width)| *child_width > 0)
-                .map(|(item, child_width)| {
-                    measure_layout_ir_full(&item.layout, child_width, inline_options)
-                })
-                .max()
-                .unwrap_or(0);
-            (computed_widths.as_slice(), None, rows)
-        }
-        RenderMeasurement::Measured(measured) => {
-            let widths = measured
-                .hbox_widths()
-                .expect("measured layout must match its hbox");
-            let children = measured
-                .children()
-                .expect("measured layout must match its hbox");
-            assert_eq!(widths.len(), items.len(), "measured hbox width count");
-            assert_eq!(children.len(), items.len(), "measured hbox child count");
-            (widths, Some(children), measured.rows())
-        }
+    let MeasuredLayoutKind::Hbox { widths, children } = &measured.kind else {
+        unreachable!("measured layout must match its hbox")
     };
+    assert_eq!(widths.len(), items.len(), "measured hbox width count");
+    assert_eq!(children.len(), items.len(), "measured hbox child count");
+    let total_rows = measured.rows();
     let end = row_start.saturating_add(row_count).min(total_rows);
     let render_count = end.saturating_sub(row_start);
     if render_count == 0 {
@@ -238,7 +202,7 @@ pub(super) fn render_ir_hbox(
                 .buffers
                 .push(Buffer::new(BufId(id), BufCreateOpts::default()));
         }
-        scratch.outcomes.clear();
+        scratch.line_counts.clear();
         scratch
     };
     {
@@ -246,10 +210,10 @@ pub(super) fn render_ir_hbox(
         for (idx, item) in items.iter().enumerate() {
             let col_width = widths.get(idx).copied().unwrap_or(0);
             if col_width == 0 {
-                scratch.outcomes.push(Outcome::default());
+                scratch.line_counts.push(0);
                 continue;
             }
-            let outcome = {
+            let line_count = {
                 let _child_perf = smelt_perf::perf::begin(match &item.layout {
                     BlockLayout::Leaf(IrLeaf::Runs(_)) => "render:layout:hbox:runs",
                     BlockLayout::Leaf(IrLeaf::Line(_)) => "render:layout:hbox:line",
@@ -257,22 +221,19 @@ pub(super) fn render_ir_hbox(
                 });
                 let buffer = &mut scratch.buffers[idx];
                 out.nested_replacing(buffer, col_width, |column| {
-                    render_layout_ir_range_measured(
+                    render_layout_ir_range(
                         column,
                         &item.layout,
+                        &children[idx],
                         col_width,
                         row_start,
                         render_count,
                         None,
-                        history,
                         inline_options,
-                        measured_children.map_or(RenderMeasurement::Complete, |children| {
-                            RenderMeasurement::Measured(&children[idx])
-                        }),
                     );
                 })
             };
-            scratch.outcomes.push(outcome);
+            scratch.line_counts.push(line_count);
         }
     }
 
@@ -288,14 +249,14 @@ pub(super) fn render_ir_hbox(
                 if col_width == 0 {
                     continue;
                 }
-                let outcome = scratch.outcomes[idx];
-                if idx == copy_owner && row < outcome.line_count {
+                let line_count = scratch.line_counts[idx];
+                if idx == copy_owner && row < line_count {
                     apply_temp_decoration(out, &scratch.buffers[idx], row, false);
                 }
                 emit_hbox_cell(
                     out,
                     &scratch.buffers[idx],
-                    (row < outcome.line_count).then_some(row),
+                    (row < line_count).then_some(row),
                     col_width,
                     &mut scratch.highlights,
                 );

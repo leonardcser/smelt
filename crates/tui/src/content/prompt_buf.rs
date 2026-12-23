@@ -73,7 +73,6 @@ mod tests {
                 style: crate::smelt_edit::grid::Style::default(),
             },
             theme,
-            vim_mode: crate::smelt_edit::VimMode::Insert,
             now: std::time::Instant::now(),
         };
         win.render(&buf, &mut slice, &ctx);

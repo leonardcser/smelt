@@ -10,7 +10,7 @@
 use crate::history::Json;
 use arbitrary::Arbitrary;
 use bytes::Bytes;
-use engine::{EngineConfig, EngineHandle, HostCallbacks};
+use engine::{EngineConfig, EngineHandle};
 use protocol::clock::VirtualClock;
 use protocol::{
     AgentMode, Content, Decision, EngineEvent, HistoryItem, InvocationId, ModelConfig,
@@ -556,7 +556,6 @@ impl Sim {
             SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000),
         ));
         let config = EngineConfig {
-            host_callbacks: HostCallbacks::Disabled,
             transport: Some(Arc::new(ScriptedTransport {
                 wire: Arc::clone(&wire),
             })),
@@ -863,11 +862,11 @@ impl Sim {
                     request_id,
                     invocation_id,
                     call_id,
-                    content: "simulated output".into(),
-                    is_error: outcome % 2 == 1,
-                    metadata: None,
-                    display_content: Vec::new(),
-                    attachments: Vec::new(),
+                    outcome: protocol::ToolOutcome::new(
+                        "simulated output".into(),
+                        outcome % 2 == 1,
+                        None,
+                    ),
                 });
             }
         }

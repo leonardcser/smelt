@@ -2,6 +2,7 @@
 //! keeps its own payload (for example, editor state for a withdrawn input).
 
 use protocol::{StartTurnInput, SteerId};
+use smelt_core::lua::QueueStage;
 use std::collections::VecDeque;
 
 pub const MAX_QUEUED_MESSAGES: usize = 64;
@@ -11,37 +12,6 @@ pub enum RequestRoute {
     Steer,
     WaitForRetry,
     NextTurn,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum QueueStage {
-    Request,
-    Turn,
-}
-
-impl QueueStage {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Request => "request",
-            Self::Turn => "turn",
-        }
-    }
-
-    pub fn from_command_target(target: smelt_core::lua::CommandQueueTarget) -> Self {
-        match target {
-            smelt_core::lua::CommandQueueTarget::Request => Self::Request,
-            smelt_core::lua::CommandQueueTarget::Turn => Self::Turn,
-        }
-    }
-}
-
-impl From<QueueStage> for smelt_core::lua::CommandQueueTarget {
-    fn from(stage: QueueStage) -> Self {
-        match stage {
-            QueueStage::Request => Self::Request,
-            QueueStage::Turn => Self::Turn,
-        }
-    }
 }
 
 /// A client may queue an input that can start a turn but cannot join one.

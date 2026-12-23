@@ -1,10 +1,10 @@
 -- Context inspection is local: it never adds a message or makes a model request.
 
 local glyphs = require("smelt.chrome.glyphs")
-local kit = require("smelt.widgets.rows")
+local rows = require("smelt.widgets.rows")
 
 local TARGET = smelt.ui.declare("context", { host = "viewer", panels = { "grid" } })
-local MUTED = kit.MUTED
+local MUTED = rows.MUTED
 local TOP_TOOLS = 5
 
 local function tokens(bytes) return math.ceil(bytes / 4) end
@@ -84,13 +84,13 @@ local function context_lines(data, window, width)
   local scale = math.max(total, capacity or 0, 1)
   local bar_w = math.min(width, 64)
   local cells = split(groups, scale, bar_w)
-  local lines = { bar_line(groups, cells), bar_line(groups, cells), kit.blank() }
+  local lines = { bar_line(groups, cells), bar_line(groups, cells), rows.blank() }
 
   for _, g in ipairs(groups) do
     if g.bytes > 0 or g.free then
-      lines[#lines + 1] = kit.cells(width, {
+      lines[#lines + 1] = rows.cells(width, {
         { text = g.free and glyphs.shade or glyphs.block, style = g.free and { fg = "SmeltSeparator" } or g.style },
-        { text = g.name, w = kit.LABEL, style = MUTED },
+        { text = g.name, w = rows.LABEL, style = MUTED },
         { text = fmt(g.bytes), w = 7, align = "right" },
         { text = percent(g.bytes, scale), w = 4, align = "right", style = MUTED },
       })
@@ -101,16 +101,16 @@ local function context_lines(data, window, width)
   for _, t in ipairs(data.tools or {}) do tools[#tools + 1] = t end
   table.sort(tools, function(a, b) return a.bytes > b.bytes end)
   if #tools > 0 then
-    lines[#lines + 1] = kit.blank()
-    lines[#lines + 1] = kit.section("largest tools", width)
+    lines[#lines + 1] = rows.blank()
+    lines[#lines + 1] = rows.section("largest tools", width)
     for i = 1, math.min(TOP_TOOLS, #tools) do
-      lines[#lines + 1] = kit.cells(width, {
-        { text = tools[i].name, w = math.max(kit.LABEL + 2, math.min(28, width - 9)), style = MUTED },
+      lines[#lines + 1] = rows.cells(width, {
+        { text = tools[i].name, w = math.max(rows.LABEL + 2, math.min(28, width - 9)), style = MUTED },
         { text = fmt(tools[i].bytes), w = 7, align = "right" },
       })
     end
     if #tools > TOP_TOOLS then
-      lines[#lines + 1] = kit.note(string.format("%d more", #tools - TOP_TOOLS))
+      lines[#lines + 1] = rows.note(string.format("%d more", #tools - TOP_TOOLS))
     end
   end
   return lines
@@ -141,7 +141,7 @@ smelt.cmd.register("context", function()
     context = summary(data, window),
     hints = { { "q", "close" }, { "f1", "keys" } },
     panels = { { function()
-      return (kit.body(function(width) return context_lines(data, window, width) end))
+      return (rows.body(function(width) return context_lines(data, window, width) end))
     end, name = "grid" } },
     scope = "dialog.view",
   })

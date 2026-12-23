@@ -5,8 +5,9 @@
   "height": 121,
   "ops": [
     {
-      "Reveal": {
-        "record": 65066
+      "Command": {
+        "kind": 42,
+        "repeat": 11
       }
     },
     {

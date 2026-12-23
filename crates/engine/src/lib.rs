@@ -1,20 +1,20 @@
 pub mod acp;
-mod agent;
 pub mod claude_code;
+mod external;
 pub mod host;
-mod native;
 mod native_prompt;
 mod prompt;
 mod request_log;
-pub use native::stdio::{AgentLauncher, AgentPipes};
-pub use native::NativeToolCall;
+pub use external::stdio::{AgentLauncher, AgentPipes};
+pub use external::NativeToolCall;
 pub use native_prompt::build_native_system_prompt;
 pub use prompt::{
     assemble_system_prompt, build_system_prompt, SystemPromptBehavior, SystemPromptCapabilities,
     HOST_INSTRUCTIONS,
 };
+pub mod quota;
+mod task;
 mod turn;
-pub mod usage;
 
 pub use host::{HostCall, RequestReply};
 use protocol::TurnEvent;
@@ -53,17 +53,7 @@ pub async fn fetch_context_window(
     provider.fetch_context_window(model).await
 }
 
-/// Whether the frontend services callbacks emitted by the engine.
-/// Disabled callbacks fail immediately so the engine can use their fallback
-/// without waiting for a frontend that only consumes protocol events.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HostCallbacks {
-    Enabled,
-    Disabled,
-}
-
 pub struct EngineConfig {
-    pub host_callbacks: HostCallbacks,
     pub cwd: PathBuf,
     /// Source of monotonic + wall-clock time. Production uses
     /// [`protocol::clock::RealClock`]; deterministic-simulation harnesses inject a
@@ -84,7 +74,6 @@ pub struct EngineConfig {
 impl EngineConfig {
     pub fn new(cwd: PathBuf, clock: Arc<dyn protocol::clock::Clock>) -> Self {
         Self {
-            host_callbacks: HostCallbacks::Enabled,
             cwd,
             clock,
             transport: None,
@@ -170,14 +159,10 @@ impl EngineEventSender {
 #[derive(Clone)]
 pub(crate) struct HostCallSender {
     output_tx: mpsc::UnboundedSender<EngineOutput>,
-    enabled: bool,
 }
 
 impl HostCallSender {
     pub(crate) fn send(&self, call: HostCall) -> Result<(), Box<HostCall>> {
-        if !self.enabled {
-            return Err(Box::new(call));
-        }
         self.output_tx
             .send(EngineOutput::HostCall(call))
             .map_err(|error| match error.0 {
@@ -187,9 +172,7 @@ impl HostCallSender {
     }
 }
 
-pub(crate) fn output_channel(
-    host_callbacks: HostCallbacks,
-) -> (
+pub(crate) fn output_channel() -> (
     EngineEventSender,
     HostCallSender,
     mpsc::UnboundedReceiver<EngineOutput>,
@@ -200,10 +183,7 @@ pub(crate) fn output_channel(
             output_tx: output_tx.clone(),
             route: None,
         },
-        HostCallSender {
-            output_tx,
-            enabled: host_callbacks == HostCallbacks::Enabled,
-        },
+        HostCallSender { output_tx },
         output_rx,
     )
 }
@@ -294,7 +274,7 @@ impl EngineHandle {
     /// output arrives.
     pub fn idle() -> Self {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-        let (event_tx, _, output_rx) = output_channel(HostCallbacks::Disabled);
+        let (event_tx, _, output_rx) = output_channel();
         EngineHandle {
             cmd_tx,
             event_tx,
@@ -312,7 +292,7 @@ impl EngineHandle {
         EngineOutputInjector,
     ) {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-        let (event_tx, host_tx, output_rx) = output_channel(HostCallbacks::Enabled);
+        let (event_tx, host_tx, output_rx) = output_channel();
         let handle = EngineHandle {
             cmd_tx,
             event_tx: event_tx.clone(),
@@ -360,46 +340,13 @@ impl EventInjector {
     }
 }
 
-/// Runs `call` of a core tool. A tool that went away answers as an error.
-pub(crate) async fn run_core_tool(
-    tools: &dyn smelt_kernel::Tools,
-    call: smelt_kernel::ToolCall,
-) -> protocol::ToolOutcome {
-    if tools.execution(&call.name).is_none() {
-        return protocol::ToolOutcome::error(format!("tool not found: {}", call.name));
-    }
-    if tools.is_terminal(&call.name) {
-        return protocol::ToolOutcome::error("terminal tools require a direct model call");
-    }
-    tools.call(&call).await.into_outcome()
-}
-
-/// The call a running frontend tool makes of a core tool.
-pub(crate) fn nested_call(
-    parent_invocation_id: protocol::InvocationId,
-    parent_call_id: String,
-    name: String,
-    args: std::collections::HashMap<String, serde_json::Value>,
-    context: smelt_kernel::TurnContext,
-) -> smelt_kernel::ToolCall {
-    smelt_kernel::ToolCall {
-        invocation_id: parent_invocation_id,
-        call_id: parent_call_id,
-        name,
-        args,
-        called_at_ms: 0,
-        context,
-        output: smelt_kernel::OutputSink::discard(),
-    }
-}
-
 /// Start the engine. Must be called from within a tokio runtime.
-pub fn start(config: EngineConfig, core_tools: Box<dyn smelt_kernel::Tools>) -> EngineHandle {
+pub fn start(config: EngineConfig, mcp_tools: Box<dyn smelt_kernel::Tools>) -> EngineHandle {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-    let (event_tx, host_tx, output_rx) = output_channel(config.host_callbacks);
-    let task = tokio::spawn(agent::engine_task(
+    let (event_tx, host_tx, output_rx) = output_channel();
+    let task = tokio::spawn(task::engine_task(
         config,
-        core_tools,
+        mcp_tools,
         cmd_rx,
         event_tx.clone(),
         host_tx,
@@ -479,25 +426,6 @@ mod tests {
         assert!(matches!(
             handle.recv_output().await,
             Some(EngineOutput::HostCall(HostCall::PrepareRequest { .. }))
-        ));
-    }
-
-    #[test]
-    fn disabled_host_calls_are_rejected_before_queueing() {
-        let (_event_tx, host_tx, mut output_rx) = output_channel(HostCallbacks::Disabled);
-        let (reply, _reply_rx) = tokio::sync::oneshot::channel();
-
-        assert!(host_tx
-            .send(HostCall::PrepareRequest {
-                turn_id: 1,
-                messages: smelt_kernel::PreparedRequestMessages::new(Vec::new(), 0),
-                estimated_tokens: 0,
-                reply,
-            })
-            .is_err());
-        assert!(matches!(
-            output_rx.try_recv(),
-            Err(mpsc::error::TryRecvError::Empty)
         ));
     }
 

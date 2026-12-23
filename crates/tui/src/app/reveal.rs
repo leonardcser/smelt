@@ -1,6 +1,4 @@
-use serde_json::json;
-
-use crate::app::transcript_scroll_trace::TranscriptScrollIntent;
+use crate::app::transcript_scroll::TranscriptScrollIntent;
 use crate::app::TuiApp;
 use crate::smelt_edit::{DocPosition, RowIndex, WinId};
 
@@ -68,31 +66,6 @@ impl TuiApp {
         else {
             return;
         };
-        let trace_reveal = leaf == crate::app::TRANSCRIPT_WIN
-            && self.conversation.transcript().scroll_trace_enabled();
-        if trace_reveal {
-            let anchor = self.conversation.transcript_trace_anchor_at_row(
-                &self.lua,
-                viewport_width,
-                position.row,
-            );
-            self.conversation.record_transcript_scroll_trace_event(
-                "reveal_before",
-                json!({
-                    "position_row": position.row,
-                    "position_byte_col": position.byte_col,
-                    "position_anchor": format!("{:?}", anchor),
-                    "cursor": opts.cursor,
-                    "top_padding": opts.top_padding,
-                    "bottom_padding": opts.bottom_padding,
-                    "has_scroll_intent": opts.transcript_scroll_intent.is_some(),
-                    "window_scroll_before": self.transcript_scroll_top(),
-                    "viewport_rows": viewport_rows,
-                    "viewport_width": viewport_width,
-                    "is_row_backed": is_row_backed,
-                }),
-            );
-        }
         let transcript_projection =
             leaf == crate::app::TRANSCRIPT_WIN && opts.transcript_scroll_intent.is_some();
         let window_scroll_before = transcript_projection.then(|| self.transcript_scroll_top());
@@ -179,7 +152,7 @@ impl TuiApp {
         if let (Some(window_scroll_before), Some((target_scroll, target_screen_row))) =
             (window_scroll_before, projection_target)
         {
-            let anchor = self.conversation.transcript_trace_anchor_at_row(
+            let anchor = self.conversation.transcript_mut().viewport_anchor_at_row(
                 &self.lua,
                 viewport_width,
                 position.row,
@@ -194,23 +167,6 @@ impl TuiApp {
                 window_scroll_before,
                 crate::app::transcript::TranscriptProjectionRestore::default(),
                 Some(target_scroll),
-            );
-        }
-
-        if trace_reveal {
-            let anchor = self.conversation.transcript_trace_anchor_at_row(
-                &self.lua,
-                viewport_width,
-                position.row,
-            );
-            self.conversation.record_transcript_scroll_trace_event(
-                "reveal_after",
-                json!({
-                    "position_row": position.row,
-                    "position_byte_col": position.byte_col,
-                    "position_anchor": format!("{:?}", anchor),
-                    "window_scroll_after": self.transcript_scroll_top(),
-                }),
             );
         }
     }

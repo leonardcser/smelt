@@ -1,12 +1,11 @@
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::thread;
 use std::time::Instant;
 
+use super::latest_worker::{LatestWorker, Mailbox};
 use super::search::{RowSearch, SearchRenderSession};
+use super::session_load::StoredTranscript;
 use super::transcript::{LoadedTranscript, TranscriptDocument, TranscriptStoreAddress};
 use super::transcript_record_loader::{TranscriptWindowLoadResult, TranscriptWindowRequest};
-use super::transcript_scroll_trace::TranscriptScrollIntent;
+use super::transcript_scroll::TranscriptScrollIntent;
 use smelt_transcript::code_search::Pattern;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -52,14 +51,13 @@ enum SessionPreviewWorkerOperation {
 }
 
 struct SessionPreviewWorkerRequest {
-    worker_generation: u64,
     preview_generation: u64,
     operation: SessionPreviewWorkerOperation,
 }
 
 pub(crate) enum SessionPreviewWorkerOutcome {
-    /// The initial record window, or `None` when there is no saved transcript.
-    Loaded(Option<Box<LoadedTranscript>>),
+    /// `None` when the session is missing or empty.
+    Loaded(Option<StoredTranscript>),
     /// The session's store could not be read or decoded.
     Unreadable,
     WindowLoaded(Box<TranscriptWindowLoadResult>),
@@ -87,93 +85,33 @@ impl std::fmt::Debug for SessionPreviewWorkerResult {
     }
 }
 
+type SessionPreviewWorker = LatestWorker<SessionPreviewWorkerRequest>;
+
+fn spawn_session_preview_worker(
+    event_tx: tokio::sync::mpsc::UnboundedSender<super::AppEvent>,
+) -> SessionPreviewWorker {
+    LatestWorker::start("smelt-session-preview", move |mailbox| {
+        session_preview_worker_loop(&mailbox, &event_tx)
+    })
+}
+
+/// The reader of the last previewed session, kept open between requests.
 #[derive(Default)]
-struct SessionPreviewWorkerState {
-    pending: Option<SessionPreviewWorkerRequest>,
-    shutdown: bool,
-}
+struct RetainedReader(Option<(TranscriptStoreAddress, smelt_store::SessionReader)>);
 
-struct SessionPreviewWorkerShared {
-    state: Mutex<SessionPreviewWorkerState>,
-    changed: Condvar,
-    latest_generation: AtomicU64,
-    #[cfg(test)]
-    delay_ms: AtomicU64,
-    #[cfg(test)]
-    open_count: AtomicU64,
-}
-
-struct SessionPreviewWorker {
-    shared: Arc<SessionPreviewWorkerShared>,
-    thread: Option<thread::JoinHandle<()>>,
-}
-
-impl SessionPreviewWorker {
-    fn spawn(event_tx: tokio::sync::mpsc::UnboundedSender<super::AppEvent>) -> Self {
-        let shared = Arc::new(SessionPreviewWorkerShared {
-            state: Mutex::new(SessionPreviewWorkerState::default()),
-            changed: Condvar::new(),
-            latest_generation: AtomicU64::new(0),
-            #[cfg(test)]
-            delay_ms: AtomicU64::new(0),
-            #[cfg(test)]
-            open_count: AtomicU64::new(0),
-        });
-        let worker_shared = Arc::clone(&shared);
-        let thread = thread::Builder::new()
-            .name("smelt-session-preview".into())
-            .spawn(move || session_preview_worker_loop(worker_shared, event_tx))
-            .expect("failed to spawn session preview worker");
-        Self {
-            shared,
-            thread: Some(thread),
-        }
-    }
-
-    fn request(&self, mut request: SessionPreviewWorkerRequest) {
-        let generation = self.shared.latest_generation.fetch_add(1, Ordering::AcqRel) + 1;
-        request.worker_generation = generation;
-        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.pending = Some(request);
-        self.shared.changed.notify_one();
-    }
-
-    fn cancel(&self) {
-        self.shared.latest_generation.fetch_add(1, Ordering::AcqRel);
-        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.pending = None;
-        self.shared.changed.notify_one();
-    }
-
-    fn is_current(&self, result: &SessionPreviewWorkerResult) -> bool {
-        self.shared.latest_generation.load(Ordering::Acquire) == result.worker_generation
-    }
-
-    #[cfg(test)]
-    fn set_delay(&self, delay: std::time::Duration) {
-        self.shared.delay_ms.store(
-            u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
-            Ordering::Release,
-        );
-    }
-
-    #[cfg(test)]
-    fn open_count(&self) -> u64 {
-        self.shared.open_count.load(Ordering::Acquire)
-    }
-}
-
-impl Drop for SessionPreviewWorker {
-    fn drop(&mut self) {
-        self.shared.latest_generation.fetch_add(1, Ordering::AcqRel);
-        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.shutdown = true;
-        state.pending = None;
-        self.shared.changed.notify_one();
-        drop(state);
-        if let Some(thread) = self.thread.take() {
-            super::join_background_worker(thread);
-        }
+impl RetainedReader {
+    fn get(
+        &mut self,
+        address: &TranscriptStoreAddress,
+    ) -> smelt_store::Result<&smelt_store::SessionReader> {
+        let retained = match self.0.take() {
+            Some(retained) if retained.0 == *address => retained,
+            _ => {
+                smelt_perf::perf::record_value("session_preview:reader_opened", 1);
+                (address.clone(), address.reader()?)
+            }
+        };
+        Ok(&self.0.insert(retained).1)
     }
 }
 
@@ -365,9 +303,8 @@ impl SessionPreviewRuntime {
     ) {
         let worker = self
             .worker
-            .get_or_insert_with(|| SessionPreviewWorker::spawn(event_tx));
+            .get_or_insert_with(|| spawn_session_preview_worker(event_tx));
         worker.request(SessionPreviewWorkerRequest {
-            worker_generation: 0,
             preview_generation,
             operation,
         });
@@ -390,47 +327,11 @@ impl SessionPreviewRuntime {
 }
 
 fn session_preview_worker_loop(
-    shared: Arc<SessionPreviewWorkerShared>,
-    event_tx: tokio::sync::mpsc::UnboundedSender<super::AppEvent>,
+    mailbox: &Mailbox<SessionPreviewWorkerRequest>,
+    event_tx: &tokio::sync::mpsc::UnboundedSender<super::AppEvent>,
 ) {
-    let mut retained_reader: Option<(TranscriptStoreAddress, smelt_store::SessionReader)> = None;
-    loop {
-        let request = {
-            let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-            while state.pending.is_none() && !state.shutdown {
-                state = shared
-                    .changed
-                    .wait(state)
-                    .unwrap_or_else(|e| e.into_inner());
-            }
-            if state.shutdown {
-                return;
-            }
-            state
-                .pending
-                .take()
-                .expect("pending session preview request")
-        };
-        let cancelled =
-            || shared.latest_generation.load(Ordering::Acquire) != request.worker_generation;
-        #[cfg(test)]
-        {
-            let mut remaining = shared.delay_ms.load(Ordering::Acquire);
-            while remaining > 0 {
-                if cancelled() {
-                    break;
-                }
-                let sleep_ms = remaining.min(5);
-                thread::sleep(std::time::Duration::from_millis(sleep_ms));
-                remaining -= sleep_ms;
-            }
-        }
-        if cancelled() {
-            continue;
-        }
-
-        #[cfg(test)]
-        let retained_address_before = retained_reader.as_ref().map(|(address, _)| address.clone());
+    let mut retained_reader = RetainedReader::default();
+    while let Some((token, request)) = mailbox.recv() {
         let outcome = match request.operation {
             SessionPreviewWorkerOperation::Load {
                 sessions,
@@ -445,27 +346,17 @@ fn session_preview_worker_loop(
                 width,
                 height,
                 &mut retained_reader,
-                &cancelled,
+                &|| token.cancelled(),
             ) {
-                Ok(loaded) => SessionPreviewWorkerOutcome::Loaded(loaded.map(Box::new)),
+                Ok(loaded) => SessionPreviewWorkerOutcome::Loaded(loaded),
                 Err(PreviewUnreadable) => SessionPreviewWorkerOutcome::Unreadable,
             },
             SessionPreviewWorkerOperation::LoadWindow(request) => {
                 let started_at = Instant::now();
-                let needs_open = retained_reader
-                    .as_ref()
-                    .is_none_or(|(address, _)| address != &request.store_address);
-                if needs_open {
-                    retained_reader = request
-                        .store_address
-                        .reader()
-                        .ok()
-                        .map(|reader| (request.store_address.clone(), reader));
-                }
                 let window = retained_reader
-                    .as_ref()
-                    .filter(|(address, _)| address == &request.store_address)
-                    .and_then(|(_, reader)| {
+                    .get(&request.store_address)
+                    .ok()
+                    .and_then(|reader| {
                         super::transcript_record_loader::read_window(reader, &request)
                     });
                 SessionPreviewWorkerOutcome::WindowLoaded(Box::new(
@@ -473,19 +364,13 @@ fn session_preview_worker_loop(
                 ))
             }
         };
-        #[cfg(test)]
-        if retained_reader.as_ref().map(|(address, _)| address) != retained_address_before.as_ref()
-            && retained_reader.is_some()
-        {
-            shared.open_count.fetch_add(1, Ordering::AcqRel);
-        }
-        if cancelled() {
+        if token.cancelled() {
             continue;
         }
         if event_tx
             .send(super::AppEvent::SessionPreviewCompleted(
                 SessionPreviewWorkerResult {
-                    worker_generation: request.worker_generation,
+                    worker_generation: token.generation,
                     preview_generation: request.preview_generation,
                     outcome,
                 },
@@ -500,74 +385,59 @@ fn session_preview_worker_loop(
 /// A session whose store exists but cannot be read or decoded.
 struct PreviewUnreadable;
 
-/// Open at the matching message or tail, or `None` when missing, with no saved
-/// transcript, or the load was cancelled.
+/// Open at the matching message or tail, or `None` when missing, empty, or the
+/// load was cancelled.
 fn load_session_preview(
     sessions: &smelt_session::SessionStorage,
     id: &str,
     history_idx: Option<usize>,
     width: u16,
     height: u16,
-    retained_reader: &mut Option<(TranscriptStoreAddress, smelt_store::SessionReader)>,
+    retained_reader: &mut RetainedReader,
     cancelled: &dyn Fn() -> bool,
-) -> Result<Option<LoadedTranscript>, PreviewUnreadable> {
+) -> Result<Option<StoredTranscript>, PreviewUnreadable> {
     let Ok(address) = sessions.resolve(id) else {
         return Ok(None);
     };
     if cancelled() {
         return Ok(None);
     }
-    let needs_open = retained_reader
-        .as_ref()
-        .is_none_or(|(current, _)| current != &address);
-    if needs_open {
-        let reader = address.reader().map_err(|_| PreviewUnreadable)?;
-        *retained_reader = Some((address.clone(), reader));
-    }
-    let Some((_, reader)) = retained_reader.as_ref() else {
-        return Ok(None);
-    };
+    let reader = retained_reader
+        .get(&address)
+        .map_err(|_| PreviewUnreadable)?;
     let total_count = reader
         .head()
         .map_err(|_| PreviewUnreadable)?
         .transcript_record_count
         .as_usize();
-    let slice = if let Some(idx) = history_idx {
-        let Some(record) = reader
+    if total_count == 0 {
+        let session = sessions.load_full(id).map_err(|_| PreviewUnreadable)?;
+        let shown = !session.history.is_empty() && !cancelled();
+        return Ok(shown.then_some(StoredTranscript::History(Box::new(session))));
+    }
+    let record = match history_idx {
+        Some(idx) => reader
             .transcript_record_index_for_history_idx(idx as u64)
-            .map_err(|_| PreviewUnreadable)?
-        else {
-            // Older sessions can have indexed messages but no rendered records.
-            let Some(text) = reader
-                .conversation_item_text(idx as u64)
-                .map_err(|_| PreviewUnreadable)?
-            else {
-                return Ok(None);
-            };
-            let mut transcript = smelt_transcript::content::transcript::Transcript::new();
-            transcript.push_with_origin(
-                smelt_core::Block::Text {
-                    content: text.into(),
-                },
-                smelt_core::BlockOrigin::History(idx),
-            );
-            return Ok(Some(LoadedTranscript::full(transcript)));
-        };
-        let radius = usize::from(height.max(1));
-        let range = record.saturating_sub(radius)..record + radius + 1;
-        reader.transcript_record_slice_with_total(range.into(), total_count)
-    } else if total_count > 0 {
-        let target_rows = super::transcript::record_tail_target_rows(height);
-        reader.transcript_tail_for_rows_with_total(total_count, width, target_rows)
-    } else {
-        return Ok(None);
+            .map_err(|_| PreviewUnreadable)?,
+        None => None,
+    };
+    let slice = match record {
+        Some(record) => {
+            let radius = usize::from(height.max(1));
+            let range = record.saturating_sub(radius)..record + radius + 1;
+            reader.transcript_record_slice_with_total(range.into(), total_count)
+        }
+        None => {
+            let target_rows = super::transcript::record_tail_target_rows(height);
+            reader.transcript_tail_for_rows_with_total(total_count, width, target_rows)
+        }
     }
     .map_err(|_| PreviewUnreadable)?;
     if cancelled() {
         return Ok(None);
     }
     LoadedTranscript::from_record_slice(slice, address)
-        .map(Some)
+        .map(|loaded| Some(StoredTranscript::Records(Box::new(loaded))))
         .ok_or(PreviewUnreadable)
 }
 
@@ -596,22 +466,17 @@ impl TranscriptDocument {
         query: RowSearch<'_>,
     ) -> Option<TranscriptScrollIntent> {
         let (record_index, block_id) = self.message_block(idx)?;
-        let layout = self.materialize_exact_loaded_search_layout_for_blocks(
-            lua,
-            render.width,
-            &[block_id.get()],
-        );
         let padding = u64::from(render.height / 3);
-        for entry in layout.entries.into_iter().rev() {
+        if let Some(rows) = self.measured_block_rows(lua, render.width, block_id) {
             let display = self.exact_or_gap_display_rows_for_range(
                 lua,
                 render.width,
                 theme,
-                entry.first_row,
-                entry.rows,
+                rows.start,
+                rows.end - rows.start,
             );
             for (offset, row) in display.rows.iter().enumerate().rev() {
-                let index = entry.first_row + offset as u64;
+                let index = rows.start + offset as u64;
                 if let Some(hit) = query.matches(row, index).last() {
                     return Some(TranscriptScrollIntent::SearchJump {
                         anchor: self.search_anchor_at_row(lua, render.width, index),
@@ -672,63 +537,12 @@ impl super::TuiApp {
         }
         let mut cached = self
             .conversation
-            .take_resume_preview(&active.render.cache_key);
+            .resume_previews
+            .take(&active.render.cache_key);
         if let PreviewTarget::Match(idx) = active.target {
             cached = cached.filter(|view| view.message_block(idx).is_some());
         }
-        if let Some(child) = self.core.agents.by_session(&active.render.id) {
-            let revision = (child.session.id.clone(), child.revision);
-            if self.session_preview.live_revision.as_ref() != Some(&revision) || cached.is_none() {
-                if !self
-                    .session_preview
-                    .live_history
-                    .as_ref()
-                    .is_some_and(|built| built.is_for(child))
-                    || cached.is_none()
-                {
-                    let transcript = super::history::build_agent_transcript(
-                        &self.lua,
-                        &child.info.task,
-                        &child.session,
-                    );
-                    self.session_preview.live_history_records = transcript.history.record_count();
-                    cached = Some(TranscriptDocument::from_transcript(transcript));
-                    self.session_preview.live_history = Some(LiveHistory::of(child));
-                }
-                let transcript = cached.as_mut().expect("live history is materialized");
-                transcript.truncate_records(self.session_preview.live_history_records);
-                if !child.streaming_reasoning.is_empty() {
-                    transcript.push(smelt_core::Block::Thinking {
-                        title: None,
-                        summary_titles: Vec::new(),
-                        content: child.streaming_reasoning.clone().into(),
-                        kind: protocol::ReasoningKind::Raw,
-                    });
-                }
-                if !child.streaming_text.is_empty() {
-                    transcript.push(smelt_core::Block::Text {
-                        content: child.streaming_text.clone().into(),
-                    });
-                }
-                for tool in &child.live_tools {
-                    transcript.push_tool_call(
-                        smelt_core::Block::ToolCall {
-                            call_id: tool.call_id.clone(),
-                            name: tool.name.clone(),
-                            summary: self.lua.tool_summary(&tool.name, &tool.args),
-                            args: tool.args.clone().into(),
-                        },
-                        tool.state.clone(),
-                    );
-                }
-                if let Some(error) = &child.info.error {
-                    transcript.push(smelt_core::Block::Text {
-                        content: format!("Agent: {error}").into(),
-                    });
-                }
-                self.session_preview.live_revision = Some(revision);
-            }
-        }
+        let cached = self.with_live_agent_output(&active.render.id, cached);
         smelt_perf::perf::record_value(
             "session:render_preview_into:cache_hit",
             u64::from(cached.is_some()),
@@ -757,6 +571,79 @@ impl super::TuiApp {
             },
         );
         SessionPreviewRenderOutcome::Pending
+    }
+
+    /// The preview of a running agent's session, brought up to its latest
+    /// output. `cached` as it is for any other session.
+    fn with_live_agent_output(
+        &mut self,
+        session_id: &str,
+        cached: Option<TranscriptDocument>,
+    ) -> Option<TranscriptDocument> {
+        let Some(agent) = self.core.agents.by_session(session_id) else {
+            return cached;
+        };
+        let revision = (agent.session.id.clone(), agent.revision);
+        let mut cached = cached;
+        if cached.is_some() && self.session_preview.live_revision.as_ref() == Some(&revision) {
+            return cached;
+        }
+        let reasoning = agent.streaming_reasoning.clone();
+        let text = agent.streaming_text.clone();
+        let tools = agent.live_tools.clone();
+        let error = agent.info.error.clone();
+        let lua = self.lua.execution();
+        if cached.is_none()
+            || !self
+                .session_preview
+                .live_history
+                .as_ref()
+                .is_some_and(|built| built.is_for(agent))
+        {
+            let built = LiveHistory::of(agent);
+            let session = agent.session.clone();
+            let transcript = crate::lua::scope_app(self, || {
+                super::transcript_rebuild::build_agent_transcript(&lua, &built.task, &session)
+            });
+            self.session_preview.live_history_records = transcript.history.record_count();
+            self.session_preview.live_history = Some(built);
+            cached = Some(TranscriptDocument::from_transcript(transcript));
+        }
+        let transcript = cached.as_mut().expect("live history is materialized");
+        transcript.truncate_records(self.session_preview.live_history_records);
+        if !reasoning.is_empty() {
+            transcript.push(smelt_core::Block::Thinking {
+                title: None,
+                summary_titles: Vec::new(),
+                content: reasoning.into(),
+                kind: protocol::ReasoningKind::Raw,
+            });
+        }
+        if !text.is_empty() {
+            transcript.push(smelt_core::Block::Text {
+                content: text.into(),
+            });
+        }
+        crate::lua::scope_app(self, || {
+            for tool in tools {
+                transcript.push_tool_call(
+                    smelt_core::Block::ToolCall {
+                        summary: lua.tool_summary(&tool.name, &tool.args),
+                        call_id: tool.call_id,
+                        name: tool.name,
+                        args: tool.args.into(),
+                    },
+                    tool.state,
+                );
+            }
+        });
+        if let Some(error) = error {
+            transcript.push(smelt_core::Block::Text {
+                content: format!("Agent: {error}").into(),
+            });
+        }
+        self.session_preview.live_revision = Some(revision);
+        cached
     }
 
     fn continue_session_preview(
@@ -807,7 +694,8 @@ impl super::TuiApp {
             Err(_) => {
                 let request = view.take_pending_window_request_for_preview();
                 self.conversation
-                    .store_resume_preview(active.render.cache_key.clone(), view);
+                    .resume_previews
+                    .store(active.render.cache_key.clone(), view);
                 if let Some(request) = request {
                     self.session_preview.active = Some(active.clone());
                     self.request_session_preview_worker(
@@ -824,7 +712,8 @@ impl super::TuiApp {
             let Some(target) = self.ui.buf_mut(active.render.buffer) else {
                 self.session_preview.finish(active.generation);
                 self.conversation
-                    .store_resume_preview(active.render.cache_key, view);
+                    .resume_previews
+                    .store(active.render.cache_key, view);
                 return SessionPreviewRenderOutcome::Pending;
             };
             view.take_pending_projection_restore();
@@ -850,7 +739,8 @@ impl super::TuiApp {
         self.session_preview
             .set_binding_state(&active.render.cache_key, SessionPreviewBindingState::Ready);
         self.conversation
-            .store_resume_preview(active.render.cache_key, view);
+            .resume_previews
+            .store(active.render.cache_key, view);
         self.session_preview.finish(active.generation);
         SessionPreviewRenderOutcome::Ready(output)
     }
@@ -870,7 +760,7 @@ impl super::TuiApp {
         f: impl FnOnce(&mut dyn crate::smelt_edit::DisplayDocument) -> R,
     ) -> Option<R> {
         let render = self.session_preview.render_for_window(window)?;
-        let mut view = self.conversation.take_resume_preview(&render.cache_key)?;
+        let mut view = self.conversation.resume_previews.take(&render.cache_key)?;
         let mut document = super::transcript::TranscriptDisplayDocument::new(
             &mut view,
             &self.lua,
@@ -879,7 +769,8 @@ impl super::TuiApp {
         );
         let result = f(&mut document);
         self.conversation
-            .store_resume_preview(render.cache_key, view);
+            .resume_previews
+            .store(render.cache_key, view);
         Some(result)
     }
 
@@ -892,13 +783,13 @@ impl super::TuiApp {
         window: crate::smelt_edit::WinId,
     ) -> Option<&super::transcript::TranscriptDocument> {
         let cache_key = self.session_preview.cache_key_for_window(window)?;
-        self.conversation.resume_preview(cache_key)
+        self.conversation.resume_previews.get(cache_key)
     }
 
     pub(crate) fn navigate_session_preview(
         &mut self,
         window: crate::smelt_edit::WinId,
-        intent: crate::app::transcript_scroll_trace::TranscriptScrollIntent,
+        intent: crate::app::transcript_scroll::TranscriptScrollIntent,
     ) -> bool {
         if !self.session_preview_is_attached_to(window) {
             return false;
@@ -906,14 +797,15 @@ impl super::TuiApp {
         let Some(render) = self.session_preview.render_for_window(window) else {
             return false;
         };
-        let Some(mut view) = self.conversation.take_resume_preview(&render.cache_key) else {
+        let Some(mut view) = self.conversation.resume_previews.take(&render.cache_key) else {
             return self.session_preview.active_for(&render.cache_key);
         };
         // The projection reports where the move ends up.
         self.session_preview.set_at_tail(&render.cache_key, false);
         view.set_pending_scroll_intent(intent);
         self.conversation
-            .store_resume_preview(render.cache_key.clone(), view);
+            .resume_previews
+            .store(render.cache_key.clone(), view);
         if self.session_preview.active_for(&render.cache_key) {
             return true;
         }
@@ -921,7 +813,8 @@ impl super::TuiApp {
         let active = self.session_preview.begin(render);
         let Some(view) = self
             .conversation
-            .take_resume_preview(&active.render.cache_key)
+            .resume_previews
+            .take(&active.render.cache_key)
         else {
             self.session_preview.finish(active.generation);
             return true;
@@ -951,7 +844,7 @@ impl super::TuiApp {
             .session_preview
             .worker
             .as_ref()
-            .is_some_and(|worker| worker.is_current(&result))
+            .is_some_and(|worker| worker.is_current(result.worker_generation))
         {
             return;
         }
@@ -963,10 +856,18 @@ impl super::TuiApp {
         }
 
         let outcome = match result.outcome {
-            SessionPreviewWorkerOutcome::Loaded(Some(loaded)) => self.continue_session_preview(
-                active.clone(),
-                TranscriptDocument::from_deferred_loaded_transcript(*loaded),
-            ),
+            SessionPreviewWorkerOutcome::Loaded(Some(content)) => {
+                let loaded = match content {
+                    StoredTranscript::Records(loaded) => *loaded,
+                    StoredTranscript::History(session) => {
+                        LoadedTranscript::full(self.build_transcript(&session))
+                    }
+                };
+                self.continue_session_preview(
+                    active.clone(),
+                    TranscriptDocument::from_deferred_loaded_transcript(loaded),
+                )
+            }
             SessionPreviewWorkerOutcome::Loaded(None) => {
                 self.session_preview.finish(active.generation);
                 self.session_preview.set_binding_state(
@@ -988,7 +889,8 @@ impl super::TuiApp {
                 let complete = loaded.window.is_some();
                 let Some(mut view) = self
                     .conversation
-                    .take_resume_preview(&active.render.cache_key)
+                    .resume_previews
+                    .take(&active.render.cache_key)
                 else {
                     self.session_preview.finish(active.generation);
                     return;
@@ -996,7 +898,8 @@ impl super::TuiApp {
                 view.install_window_load(loaded);
                 if !complete {
                     self.conversation
-                        .store_resume_preview(active.render.cache_key.clone(), view);
+                        .resume_previews
+                        .store(active.render.cache_key.clone(), view);
                     self.session_preview.finish(active.generation);
                     self.install_unavailable_session_preview(&active);
                     self.request_session_preview_redraw();
@@ -1064,7 +967,7 @@ impl super::TuiApp {
         let event_tx = self.platform.app_event_sender();
         self.session_preview
             .worker
-            .get_or_insert_with(|| SessionPreviewWorker::spawn(event_tx))
+            .get_or_insert_with(|| spawn_session_preview_worker(event_tx))
             .set_delay(delay);
     }
 }
@@ -1196,7 +1099,6 @@ mod tests {
         height: u16,
     ) -> SessionPreviewWorkerRequest {
         SessionPreviewWorkerRequest {
-            worker_generation: 0,
             preview_generation,
             operation: SessionPreviewWorkerOperation::Load {
                 sessions,
@@ -1221,7 +1123,7 @@ mod tests {
                         Instant::now() < deadline,
                         "session preview worker timed out"
                     );
-                    thread::sleep(std::time::Duration::from_millis(1));
+                    std::thread::sleep(std::time::Duration::from_millis(1));
                 }
                 Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
                     panic!("session preview worker disconnected")
@@ -1231,15 +1133,15 @@ mod tests {
     }
 
     #[test]
-    fn worker_rejects_a_session_without_transcript_records() {
+    fn worker_reports_no_content_for_an_empty_session() {
         let root = tempfile::tempdir().expect("preview state root");
         let storage = smelt_session::SessionStorage::new(root.path().to_path_buf());
         let session_id = "f".repeat(64);
         let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
         session.id.clone_from(&session_id);
-        storage.save(&session).expect("save recordless session");
+        storage.save(&session).expect("save empty session");
         let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
-        let worker = SessionPreviewWorker::spawn(event_tx);
+        let worker = spawn_session_preview_worker(event_tx);
 
         worker.request(load_request(1, storage, session_id, 80, 20));
         let result = receive_preview_event(&mut event_rx);
@@ -1256,18 +1158,21 @@ mod tests {
         let (first_storage, first_id) = seed_session(&root.path().join("first"), 'a');
         let (second_storage, second_id) = seed_session(&root.path().join("second"), 'b');
         let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
-        let worker = SessionPreviewWorker::spawn(event_tx);
+        let worker = spawn_session_preview_worker(event_tx);
         worker.set_delay(std::time::Duration::from_millis(60));
         worker.request(load_request(1, first_storage, first_id, 80, 20));
-        thread::sleep(std::time::Duration::from_millis(10));
+        std::thread::sleep(std::time::Duration::from_millis(10));
         worker.request(load_request(2, second_storage, second_id.clone(), 80, 20));
 
         let result = receive_preview_event(&mut event_rx);
 
-        assert!(worker.is_current(&result));
+        assert!(worker.is_current(result.worker_generation));
         assert_eq!(result.preview_generation, 2);
         let SessionPreviewWorkerOutcome::Loaded(Some(loaded)) = result.outcome else {
             panic!("latest preview selection did not load")
+        };
+        let StoredTranscript::Records(loaded) = loaded else {
+            panic!("a session with records should load them")
         };
         assert_eq!(
             loaded
@@ -1276,7 +1181,7 @@ mod tests {
                 .map(|address| &address.session_id),
             Some(&second_id)
         );
-        thread::sleep(std::time::Duration::from_millis(80));
+        std::thread::sleep(std::time::Duration::from_millis(80));
         assert!(matches!(
             event_rx.try_recv(),
             Err(tokio::sync::mpsc::error::TryRecvError::Empty)
@@ -1288,21 +1193,21 @@ mod tests {
         let root = tempfile::tempdir().expect("preview state root");
         let (storage, session_id) = seed_session(root.path(), 'c');
         let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
-        let worker = SessionPreviewWorker::spawn(event_tx);
+        let worker = spawn_session_preview_worker(event_tx);
         worker.set_delay(std::time::Duration::from_millis(60));
         worker.request(load_request(7, storage.clone(), session_id.clone(), 24, 4));
-        thread::sleep(std::time::Duration::from_millis(10));
+        std::thread::sleep(std::time::Duration::from_millis(10));
         worker.request(load_request(8, storage, session_id, 120, 40));
 
         let result = receive_preview_event(&mut event_rx);
 
-        assert!(worker.is_current(&result));
+        assert!(worker.is_current(result.worker_generation));
         assert_eq!(result.preview_generation, 8);
         assert!(matches!(
             result.outcome,
             SessionPreviewWorkerOutcome::Loaded(Some(_))
         ));
-        thread::sleep(std::time::Duration::from_millis(80));
+        std::thread::sleep(std::time::Duration::from_millis(80));
         assert!(matches!(
             event_rx.try_recv(),
             Err(tokio::sync::mpsc::error::TryRecvError::Empty)
@@ -1314,7 +1219,9 @@ mod tests {
         let root = tempfile::tempdir().expect("preview state root");
         let (storage, session_id) = seed_session(root.path(), 'd');
         let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
-        let worker = SessionPreviewWorker::spawn(event_tx);
+        let worker = spawn_session_preview_worker(event_tx);
+        smelt_perf::perf::set_enabled(true);
+        smelt_perf::perf::clear();
 
         worker.request(load_request(
             11,
@@ -1324,12 +1231,18 @@ mod tests {
             20,
         ));
         let first = receive_preview_event(&mut event_rx);
-        assert!(worker.is_current(&first));
+        assert!(worker.is_current(first.worker_generation));
         worker.request(load_request(12, storage, session_id, 100, 30));
         let second = receive_preview_event(&mut event_rx);
 
-        assert!(worker.is_current(&second));
-        assert_eq!(worker.open_count(), 1);
+        assert!(worker.is_current(second.worker_generation));
+        smelt_perf::perf::set_enabled(false);
+        let opened = smelt_perf::perf::snapshot()
+            .values
+            .iter()
+            .find(|row| row.label == "session_preview:reader_opened")
+            .map_or(0, |row| row.count);
+        assert_eq!(opened, 1);
         assert!(matches!(
             first.outcome,
             SessionPreviewWorkerOutcome::Loaded(Some(_))

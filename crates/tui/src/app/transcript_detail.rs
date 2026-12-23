@@ -25,7 +25,7 @@ impl TuiApp {
         kind: TranscriptDetailKind,
         callback: mlua::Function,
     ) {
-        let load_context_id = self.conversation.transcript_load_context_id();
+        let load_context_id = self.conversation.transcript().load_context_id();
         self.transcript_detail
             .pending
             .push(PendingTranscriptDetail {
@@ -40,7 +40,7 @@ impl TuiApp {
     pub(super) fn complete_pending_transcript_details(&mut self) {
         let pending = std::mem::take(&mut self.transcript_detail.pending);
         for detail in pending {
-            if detail.load_context_id != self.conversation.transcript_load_context_id()
+            if detail.load_context_id != self.conversation.transcript().load_context_id()
                 || detail.lua_generation != self.lua.id
             {
                 continue;

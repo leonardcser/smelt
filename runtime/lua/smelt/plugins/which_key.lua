@@ -6,7 +6,7 @@
 
 local glyphs = require("smelt.chrome.glyphs")
 local spans = require("smelt.widgets.spans")
-local kit = require("smelt.widgets.hud")
+local hud = require("smelt.widgets.hud")
 
 local M = {}
 
@@ -28,7 +28,7 @@ local function entries(pending)
       list[#list + 1] = entry
     end
     if row.suffix == row.key then
-      entry.desc = kit.lower_first(row.desc or "keymap")
+      entry.desc = hud.lower_first(row.desc or "keymap")
     else
       entry.longer = entry.longer + 1
     end
@@ -96,7 +96,7 @@ end
 
 local state = { list = {}, pending = "" }
 
-local host = kit.host({
+local host = hud.host({
   name = "which_key",
   title = "keys",
   context = function() return state.label end,

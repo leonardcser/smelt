@@ -25,7 +25,7 @@ mod wire;
 
 use crate::history::Json;
 use arbitrary::Arbitrary;
-use engine::{EngineConfig, EngineHandle, EngineOutput, HostCall, HostCallbacks};
+use engine::{EngineConfig, EngineHandle, EngineOutput, HostCall};
 use protocol::clock::VirtualClock;
 use protocol::{
     AgentMode, Content, ContentPart, Decision, EngineEvent, HistoryAppend, HistoryAppendPolicy,
@@ -559,7 +559,6 @@ impl Sim {
         ));
         let launcher = Arc::new(Launcher::default());
         let config = EngineConfig {
-            host_callbacks: HostCallbacks::Enabled,
             transport: Some(Arc::new(NoProvider)),
             agent_launcher: Some(launcher.clone()),
             ..EngineConfig::new(cwd, clock.clone())
@@ -910,11 +909,11 @@ impl Sim {
                 request_id,
                 invocation_id,
                 call_id,
-                content: "simulated output".into(),
-                is_error: outcome % 2 == 1,
-                metadata: None,
-                display_content: Vec::new(),
-                attachments: Vec::new(),
+                outcome: protocol::ToolOutcome::new(
+                    "simulated output".into(),
+                    outcome % 2 == 1,
+                    None,
+                ),
             }),
         }
     }

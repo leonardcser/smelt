@@ -482,34 +482,14 @@ fn fast_mode_is_restored_per_loaded_session() {
 
     let mut enabled =
         smelt_session::Session::new(app.core_probe().env.pid(), app.core_probe().env.cwd());
-    enabled.id = "fast-enabled".into();
     enabled.fast_mode = Some(true);
-    app.load_store_backed_session(
-        crate::app::session_document::StoreBackedSessionDocument::new(
-            enabled,
-            crate::app::transcript::LoadedTranscript::full(
-                smelt_transcript::content::transcript::Transcript::new(),
-            ),
-            crate::app::history::live_session_for_test("fast-enabled".into(), 0),
-            smelt_store::StoreHead::default(),
-        ),
-    );
+    app.load_session(enabled);
     assert!(app.fast_mode());
 
     let mut disabled =
         smelt_session::Session::new(app.core_probe().env.pid(), app.core_probe().env.cwd());
-    disabled.id = "fast-disabled".into();
     disabled.fast_mode = Some(false);
-    app.load_store_backed_session(
-        crate::app::session_document::StoreBackedSessionDocument::new(
-            disabled,
-            crate::app::transcript::LoadedTranscript::full(
-                smelt_transcript::content::transcript::Transcript::new(),
-            ),
-            crate::app::history::live_session_for_test("fast-disabled".into(), 0),
-            smelt_store::StoreHead::default(),
-        ),
-    );
+    app.load_session(disabled);
     assert!(!app.fast_mode());
     assert!(!app.core_probe().config.settings.fast_mode);
 }
@@ -818,7 +798,8 @@ fn request_queue_bindings_steer_running_turn() {
 }
 
 fn start_stalled_web_search(app: &mut TestApp) {
-    assert!(app.run_lua(r#"smelt.http.__start_get = function() end"#));
+    assert!(app
+        .run_lua(r#"smelt.http.get = function() return smelt.task.external(function() end) end"#));
     app.start_turn(1);
     app.feed_one(SourceEvent::engine(EngineEvent::ToolDispatch {
         invocation_id: protocol::InvocationId::new(91),
@@ -1335,7 +1316,7 @@ fn stale_prompt_prediction_response_after_submit_is_ignored() {
     publish_input_submit(&mut app, "Run the focused test first");
     respond_ask_with_text(&mut app, prediction_id, "Run cargo test");
 
-    let prompt = app.well_known_probe().prompt;
+    let prompt = crate::app::PROMPT_WIN;
     assert_eq!(app.placeholder_text(prompt), None);
 }
 
@@ -1415,7 +1396,7 @@ fn predictions_quote_the_conversation_to_predict_the_user() {
         .drain_engine_sends()
         .into_iter()
         .find_map(|cmd| match cmd {
-            protocol::UiCommand::EngineAsk { messages, .. } => Some(messages),
+            protocol::UiCommand::EngineAsk(ask) => Some(ask.messages),
             _ => None,
         })
         .expect("prediction ask");
@@ -1711,7 +1692,7 @@ fn stale_prompt_prediction_response_after_custom_command_is_ignored() {
 
     respond_ask_with_text(&mut app, prediction_id, "Run cargo test");
 
-    let prompt = app.well_known_probe().prompt;
+    let prompt = crate::app::PROMPT_WIN;
     assert_eq!(app.placeholder_text(prompt), None);
 }
 
@@ -1940,6 +1921,17 @@ fn auto_unstash_respects_a_plugin_borrowing_the_prompt() {
 }
 
 #[test]
+fn quit_submitted_from_lua_during_a_turn_quits() {
+    let mut app = TestApp::builder().build();
+    app.start_turn(1);
+
+    assert!(app.run_lua(r#"smelt.prompt.submit(":quit")"#));
+
+    assert!(app.tui.quit_is_pending());
+    assert!(!app.agent_running());
+}
+
+#[test]
 fn stash_can_be_restored_on_an_empty_submit_instead_of_continuing() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.insert_image_attachment("shot.png".into(), "data:image/png;base64,SHOT".into());
@@ -2056,6 +2048,13 @@ fn prompt_top_bar_chrome_click_focuses_prompt_without_selecting() {
     assert_eq!(app.state().app_focus, AppFocus::Prompt);
     assert_eq!(app.ui_probe().focus(), Some(crate::app::PROMPT_WIN));
     assert!(!app.ui_probe().any_drag_active());
+    assert!(app
+        .core_probe()
+        .clipboard
+        .kill_ring
+        .current()
+        .text()
+        .is_empty());
 }
 
 #[test]
@@ -3315,7 +3314,7 @@ fn typing_renders_while_history_lookup_is_pending() {
     let (started, waiting) = std::sync::mpsc::channel();
     let (release, resume) = std::sync::mpsc::channel();
     let ui = std::thread::current().id();
-    app.tui.prompt.history().before_next_lookup(move || {
+    app.tui.prompt.history.before_next_lookup(move || {
         assert_ne!(std::thread::current().id(), ui);
         started.send(()).unwrap();
         resume.recv_timeout(Duration::from_secs(5)).unwrap();

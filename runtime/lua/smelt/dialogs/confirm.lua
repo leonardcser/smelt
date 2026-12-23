@@ -4,7 +4,7 @@
 local frame = require("smelt.chrome.frame")
 local glyphs = require("smelt.chrome.glyphs")
 local hints = require("smelt.chrome.hints")
-local kit = require("smelt.widgets.choices")
+local choices = require("smelt.widgets.choices")
 
 local TARGET = smelt.ui.declare("confirm")
 
@@ -86,13 +86,13 @@ local function header_lines(req)
   end
   while #lines > 0 and lines[#lines][1].text == "" do lines[#lines] = nil end
   if #lines == 1 then
-    table.insert(lines[1], 1, { text = req.tool_name .. ": ", style = kit.MUTED })
+    table.insert(lines[1], 1, { text = req.tool_name .. ": ", style = choices.MUTED })
   else
-    table.insert(lines, 1, { { text = req.tool_name, style = kit.MUTED } })
+    table.insert(lines, 1, { { text = req.tool_name, style = choices.MUTED } })
   end
   local desc = args.description
   if type(desc) == "string" and desc ~= "" then
-    lines[#lines + 1] = { { text = desc, style = kit.MUTED } }
+    lines[#lines + 1] = { { text = desc, style = choices.MUTED } }
   end
   return lines
 end
@@ -111,10 +111,10 @@ function smelt.confirm.open(request)
   local items, decisions = build_options(req)
   local warn = warning(req)
 
-  local header_leaf = kit.text(header_lines(req))
+  local header_leaf = choices.text(header_lines(req))
   local preview_leaf = has_preview
     and smelt.ui.text({ buf = preview_buf, wrap = false, pad_left = 0, pad_right = 0 }) or nil
-  local warning_leaf = warn and kit.text({ { { text = glyphs.warn .. " " .. warn, style = { fg = "WarningMsg" } } } })
+  local warning_leaf = warn and choices.text({ { { text = glyphs.warn .. " " .. warn, style = { fg = "WarningMsg" } } } })
 
   -- Reason input is built first so the options' on_submit can read its
   -- text when the user decides with text already typed.
@@ -134,7 +134,7 @@ function smelt.confirm.open(request)
     return text ~= "" and text or nil
   end
 
-  local options = kit.decision(items, {
+  local options = choices.decision(items, {
     subject = header_leaf,
     preview = preview_leaf,
     on_submit = function(index)
@@ -167,7 +167,7 @@ function smelt.confirm.open(request)
   -- the preview, shrinks and scrolls first, and at one row each the last rows
   -- go first. The dashed rule under a preview already sets the options apart.
   local function under_preview(node)
-    return has_preview and { node, height = "fit" } or kit.spaced(node)
+    return has_preview and { node, height = "fit" } or choices.spaced(node)
   end
   local rows = { { smelt.ui.slot(TARGET, { panels = panels }), height = "fit" } }
   if warning_leaf then
@@ -176,7 +176,7 @@ function smelt.confirm.open(request)
   else
     rows[#rows + 1] = under_preview(options:node())
   end
-  rows[#rows + 1] = kit.spaced(smelt.ui.leaf(reason_leaf))
+  rows[#rows + 1] = choices.spaced(smelt.ui.leaf(reason_leaf))
 
   local resolved_reg
   handle = smelt.dialog.new({

@@ -1,14 +1,13 @@
-//! A resumed session whose durable history stays in the store: reads go to
-//! the store for stored rows and to memory for the rest.
+//! The history of an open session. Items the store holds durably can leave
+//! memory; reads then take them from the store and the rest from memory.
 
-use crate::{ContextCheckpoint, Session, SessionStoreAddress};
+use crate::{ContextCheckpoint, SessionStoreAddress};
 use protocol::{history_item_message_count, HistoryItem};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
 
-struct LiveStoreReader(smelt_store::SessionReader);
+struct HistoryReader(smelt_store::SessionReader);
 
-impl LiveStoreReader {
+impl HistoryReader {
     fn read_history_items_range(
         &self,
         range: Range<usize>,
@@ -104,7 +103,7 @@ pub fn rewind_label(item: &HistoryItem) -> Option<String> {
     Some(smelt_text::slice(&label, 0..REWIND_LABEL_BYTES).to_owned())
 }
 
-/// Mode preparation separates live lookup from the indexed stored reads it needs.
+/// Mode preparation separates lookup in memory from the indexed stored reads it needs.
 #[derive(Clone, Debug)]
 pub enum EffectiveModePlan {
     Ready(String),
@@ -277,35 +276,37 @@ impl HistoryNavigation {
     }
 }
 
-/// The history of an open session: a durable stored prefix and an unsaved suffix.
-/// Model context and navigation read stored ranges without retaining the archive.
-#[derive(Clone, Debug)]
-pub struct LiveSession {
-    id: String,
-    artifact_dir: PathBuf,
-    pub store_address: Option<SessionStoreAddress>,
-    /// History index of `live_history[0]`. Earlier items are only in the store.
-    pub live_start: usize,
-    live_history: Vec<HistoryItem>,
+/// The history of an open session: a prefix only the store holds, then the
+/// items in memory. Model context and navigation read stored ranges without
+/// loading the prefix.
+#[derive(Clone, Debug, Default)]
+pub struct SessionHistory {
+    /// Where the session is saved, if it is.
+    store: Option<SessionStoreAddress>,
+    /// History index of `items[0]`. Earlier items are only in the store.
+    start: usize,
+    items: Vec<HistoryItem>,
     navigation: HistoryNavigation,
 }
 
-impl LiveSession {
-    /// A session whose first `history_len` items, holding `user_turn_count`
-    /// user turns, are only in the store.
-    pub fn from_parts(
-        id: String,
-        artifact_dir: PathBuf,
-        store_address: Option<SessionStoreAddress>,
-        history_len: usize,
-        user_turn_count: usize,
-    ) -> Self {
+impl SessionHistory {
+    /// A history held in memory whole, until `store` holds its items durably.
+    pub fn new(items: Vec<HistoryItem>, store: Option<SessionStoreAddress>) -> Self {
         Self {
-            id,
-            artifact_dir,
-            store_address,
-            live_start: history_len,
-            live_history: Vec::new(),
+            store,
+            start: 0,
+            navigation: HistoryNavigation::from_history(&items),
+            items,
+        }
+    }
+
+    /// The first `len` items, holding `user_turn_count` user turns, that
+    /// `store` holds durably.
+    pub fn stored(store: SessionStoreAddress, len: usize, user_turn_count: usize) -> Self {
+        Self {
+            store: Some(store),
+            start: len,
+            items: Vec::new(),
             navigation: HistoryNavigation {
                 stored_user_count: user_turn_count,
                 ..Default::default()
@@ -313,68 +314,56 @@ impl LiveSession {
         }
     }
 
-    /// A session whose first `history_len` items are durable in `address`.
-    pub fn from_store(
-        address: SessionStoreAddress,
-        history_len: usize,
-        user_turn_count: usize,
-    ) -> Self {
-        Self::from_parts(
-            address.session_id.clone(),
-            address.artifact_dir(),
-            Some(address),
-            history_len,
-            user_turn_count,
-        )
+    pub fn store(&self) -> Option<&SessionStoreAddress> {
+        self.store.as_ref()
     }
 
-    pub fn id(&self) -> &str {
-        &self.id
+    /// The history index of the first item in memory.
+    pub fn start(&self) -> usize {
+        self.start
     }
 
-    pub fn artifact_dir(&self) -> &Path {
-        &self.artifact_dir
+    /// The items in memory.
+    pub fn items(&self) -> &[HistoryItem] {
+        &self.items
     }
 
-    pub fn history_len(&self) -> usize {
-        self.live_start.saturating_add(self.live_history.len())
+    /// The item at `index`, if it is in memory.
+    pub fn item(&self, index: usize) -> Option<&HistoryItem> {
+        self.items.get(index.checked_sub(self.start)?)
+    }
+
+    pub fn len(&self) -> usize {
+        self.start + self.items.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.history_len() == 0
+        self.len() == 0
     }
 
-    pub fn live_suffix_len(&self) -> usize {
-        self.live_history.len()
+    /// How many provider messages the history makes, while all of it is in
+    /// memory.
+    pub fn message_count(&self) -> Option<usize> {
+        (self.start == 0).then(|| self.navigation.materialized_message_count(self.len()))
     }
 
-    pub fn append_history(&mut self, item: HistoryItem) -> usize {
-        let idx = self.history_len();
-        if self.live_history.is_empty() {
-            self.live_start = idx;
-        }
-        self.navigation.append(idx, &item);
-        self.live_history.push(item);
-        idx
-    }
-
-    pub fn live_history(&self) -> &[HistoryItem] {
-        &self.live_history
+    pub fn push(&mut self, item: HistoryItem) -> usize {
+        let index = self.len();
+        self.navigation.append(index, &item);
+        self.items.push(item);
+        index
     }
 
     pub fn navigation(&self) -> &HistoryNavigation {
         &self.navigation
     }
 
-    /// A count covered by live navigation needs no storage preparation.
+    /// A count covered by the navigation in memory needs no storage preparation.
     pub fn local_user_turn_count_before(&self, end: usize) -> Option<usize> {
         if end == 0 {
             return Some(0);
         }
-        (end >= self.live_start).then(|| {
-            self.navigation
-                .user_turn_count_before(end.min(self.history_len()))
-        })
+        (end >= self.start).then(|| self.navigation.user_turn_count_before(end.min(self.len())))
     }
 
     /// Explicit synchronous mutations use a bounded stored lookup when the prefix is cold.
@@ -390,60 +379,66 @@ impl LiveSession {
         usize::try_from(count).map_err(|_| "session user count exceeds platform limits".into())
     }
 
-    /// Stored-prefix truncation requires its count prepared before any mutation.
-    pub fn truncate_from(&mut self, index: usize, user_turn_count: Option<usize>) {
-        let index = index.min(self.history_len());
+    /// Keeps the first `len` items. Truncating the stored prefix needs its
+    /// `user_turn_count`, read beforehand.
+    pub fn truncate(&mut self, len: usize, user_turn_count: Option<usize>) {
+        let len = len.min(self.len());
         let count = self
-            .local_user_turn_count_before(index)
+            .local_user_turn_count_before(len)
             .or(user_turn_count)
             .expect("stored truncation requires a prepared user count");
-        self.navigation.truncate(index);
-        if index >= self.live_start {
-            self.live_history.truncate(index - self.live_start);
+        self.navigation.truncate(len);
+        if len >= self.start {
+            self.items.truncate(len - self.start);
         } else {
             self.navigation.stored_user_count = count;
-            self.live_start = index;
-            self.live_history.clear();
+            self.start = len;
+            self.items.clear();
         }
         debug_assert_eq!(self.navigation.user_turn_count(), count);
     }
 
-    /// Drops items before `index` from memory. They must already be stored.
-    pub fn release_before(&mut self, index: usize) {
-        let index = index.min(self.history_len());
-        if index <= self.live_start {
+    /// The store holds the items before `index` durably: drops them from
+    /// memory. A history without a store keeps them.
+    pub(crate) fn release_before(&mut self, index: usize) {
+        let index = index.min(self.len());
+        if self.store.is_none() || index <= self.start {
             return;
         }
         self.navigation.compact(index);
-        self.live_history.drain(..index - self.live_start);
-        self.live_start = index;
+        self.items.drain(..index - self.start);
+        self.start = index;
     }
 
-    pub fn history_range(&self, range: Range<usize>) -> Result<Vec<HistoryItem>, String> {
-        self.history_range_read(range).read()
+    pub fn range(&self, range: Range<usize>) -> Result<Vec<HistoryItem>, String> {
+        self.range_read(range).read()
     }
 
-    /// Captures `history_range(range)`, to finish where storage reads may block.
-    pub fn history_range_read(&self, range: Range<usize>) -> HistoryRead {
-        let end = range.end.min(self.history_len());
+    /// Captures `range(range)`, to finish where storage reads may block.
+    pub fn range_read(&self, range: Range<usize>) -> HistoryRead {
+        let end = range.end.min(self.len());
         let start = range.start.min(end);
-        let stored_end = end.min(self.live_start);
-        let live_start = start.max(self.live_start);
-        let live = if live_start < end {
-            self.live_history[live_start - self.live_start..end - self.live_start].to_vec()
+        let stored_end = end.min(self.start);
+        let loaded_from = start.max(self.start);
+        let loaded = if loaded_from < end {
+            self.items[loaded_from - self.start..end - self.start].to_vec()
         } else {
             Vec::new()
         };
         HistoryRead {
-            stored: (start < stored_end)
-                .then(|| (self.stored(), StoredHistory::Range(start..stored_end))),
-            live,
+            stored: (start < stored_end).then(|| {
+                (
+                    self.stored_prefix().clone(),
+                    StoredHistory::Range(start..stored_end),
+                )
+            }),
+            loaded,
         }
     }
 
-    /// Captures `history_tail(max_items, max_bytes)`, to finish where storage
+    /// Captures the newest `max_items` items within `max_bytes`, to finish where storage
     /// reads may block.
-    pub fn history_tail_read(
+    pub fn tail_read(
         &self,
         max_items: usize,
         max_bytes: Option<usize>,
@@ -452,15 +447,15 @@ impl LiveSession {
         if max_items == 0 {
             return Ok(read);
         }
-        let live = select_history_tail(&self.live_history, max_items, max_bytes)?;
-        read.live = self.live_history[live.start..].to_vec();
-        if !live.budget.limit_reached() && read.live.len() < max_items && self.live_start > 0 {
+        let loaded = select_history_tail(&self.items, max_items, max_bytes)?;
+        read.loaded = self.items[loaded.start..].to_vec();
+        if !loaded.budget.limit_reached() && read.loaded.len() < max_items && self.start > 0 {
             read.stored = Some((
-                self.stored(),
+                self.stored_prefix().clone(),
                 StoredHistory::Tail {
-                    end: self.live_start,
-                    max_items: max_items - read.live.len(),
-                    max_bytes: live.budget.remaining_bytes(),
+                    end: self.start,
+                    max_items: max_items - read.loaded.len(),
+                    max_bytes: loaded.budget.remaining_bytes(),
                 },
             ));
         }
@@ -475,64 +470,62 @@ impl LiveSession {
     }
 
     fn last_note_projection(&self) -> Result<Option<protocol::HistoryNoteProjection>, String> {
-        if let Some(item) = self.live_history.last() {
+        if let Some(item) = self.items.last() {
             return Ok(item.as_note().map(|note| protocol::HistoryNoteProjection {
                 kind: note.kind(),
                 mode: note.mode().map(str::to_string),
             }));
         }
-        if self.live_start == 0 {
+        if self.start == 0 {
             return Ok(None);
         }
         self.open_store()?
-            .history_note_projection_at(self.live_start - 1)
+            .history_note_projection_at(self.start - 1)
             .map_err(|err| format!("read final session history note: {err}"))
     }
 
     fn last_context_note_index(&self, name: &str) -> Result<Option<usize>, String> {
-        if let Some(index) = self.live_history.iter().rposition(|item| {
+        if let Some(index) = self.items.iter().rposition(|item| {
             item.as_note().and_then(protocol::HistoryNote::context_name) == Some(name)
         }) {
-            return Ok(Some(self.live_start.saturating_add(index)));
+            return Ok(Some(self.start.saturating_add(index)));
         }
-        if self.live_start == 0 {
+        if self.start == 0 {
             return Ok(None);
         }
         self.open_store()?
-            .history_last_context_note_index_before(self.live_start, name)
+            .history_last_context_note_index_before(self.start, name)
             .map_err(|err| format!("find session context note: {err}"))
     }
 
     fn history_item_matches(&self, index: usize, item: &HistoryItem) -> Result<bool, String> {
-        if index >= self.live_start {
-            return Ok(self.live_history.get(index - self.live_start) == Some(item));
+        if index >= self.start {
+            return Ok(self.items.get(index - self.start) == Some(item));
         }
-        Ok(self.history_range(index..index.saturating_add(1))?.first() == Some(item))
+        Ok(self.range(index..index.saturating_add(1))?.first() == Some(item))
     }
 
     pub fn any_transcript_visible_before(&self, end: usize) -> Result<bool, String> {
-        let end = end.min(self.history_len());
-        let stored_end = end.min(self.live_start);
-        if stored_end > 0
-            && self
-                .open_store()?
-                .history_any_transcript_visible_before(stored_end)
-                .map_err(|err| format!("read session history visibility: {err}"))?
+        let end = end.min(self.len());
+        let loaded_end = end.saturating_sub(self.start);
+        if self.items[..loaded_end]
+            .iter()
+            .any(HistoryItem::is_transcript_visible)
         {
             return Ok(true);
         }
-        let live_end = end.saturating_sub(self.live_start);
-        Ok(self.live_history[..live_end]
-            .iter()
-            .any(HistoryItem::is_transcript_visible))
+        let stored_end = end.min(self.start);
+        if stored_end == 0 {
+            return Ok(false);
+        }
+        self.open_store()?
+            .history_any_transcript_visible_before(stored_end)
+            .map_err(|err| format!("read session history visibility: {err}"))
     }
 
     pub fn effective_mode_plan(&self, hist_idx: usize, fallback: &str) -> EffectiveModePlan {
-        self.navigation.effective_mode_plan(
-            hist_idx.min(self.history_len()),
-            self.live_start,
-            fallback,
-        )
+        self.navigation
+            .effective_mode_plan(hist_idx.min(self.len()), self.start, fallback)
     }
 
     pub fn effective_mode_at(&self, hist_idx: usize, fallback: &str) -> Result<String, String> {
@@ -550,15 +543,15 @@ impl LiveSession {
     pub fn model_context_start(&self, checkpoint: Option<&ContextCheckpoint>) -> usize {
         checkpoint
             .map_or(0, |checkpoint| checkpoint.first_live_index)
-            .min(self.history_len())
+            .min(self.len())
     }
 
     /// Captures provider history without reading the durable prefix on the caller.
     pub fn model_history_read(&self, checkpoint: Option<&ContextCheckpoint>) -> ModelHistoryRead {
         ModelHistoryRead {
-            stored: (self.live_start > 0).then(|| self.stored()),
-            live_start: self.live_start,
-            live: self.live_history.clone(),
+            stored: (self.start > 0).then(|| self.stored_prefix().clone()),
+            loaded_from: self.start,
+            loaded: self.items.clone(),
             start: self.model_context_start(checkpoint),
             summary: checkpoint.map(|checkpoint| checkpoint.summary.clone()),
         }
@@ -590,11 +583,11 @@ impl LiveSession {
 
         const SCAN_CHUNK_ITEMS: usize = 128;
         let mut history_index = first_history_index;
-        while history_index < self.history_len() {
+        while history_index < self.len() {
             let chunk_end = history_index
                 .saturating_add(SCAN_CHUNK_ITEMS)
-                .min(self.history_len());
-            let rows = self.history_range(history_index..chunk_end)?;
+                .min(self.len());
+            let rows = self.range(history_index..chunk_end)?;
             for item in &rows {
                 if first_live_message_index == message_index {
                     return Ok(Some(history_index));
@@ -612,60 +605,35 @@ impl LiveSession {
             }
         }
 
-        Ok((first_live_message_index == message_index).then_some(self.history_len()))
+        Ok((first_live_message_index == message_index).then_some(self.len()))
     }
 
-    pub fn materialize_full_session(
-        &self,
-        template: &Session,
-        reason: &'static str,
-    ) -> Result<Session, String> {
-        smelt_perf::perf::record_value("session:full_materialized", 1);
-        smelt_perf::perf::record_value(reason, 1);
-        let mut session = template.clone();
-        session.history = self.history_range(0..self.history_len())?;
-        Ok(session)
+    fn open_store(&self) -> Result<HistoryReader, String> {
+        open_store(self.stored_prefix())
     }
 
-    fn open_store(&self) -> Result<LiveStoreReader, String> {
-        open_store(self.store_address.as_ref(), self.id())
-    }
-
-    fn stored(&self) -> StoredSession {
-        StoredSession {
-            session_id: self.id().to_owned(),
-            store: self.store_address.clone(),
-        }
+    /// The store that holds the items before `start`.
+    fn stored_prefix(&self) -> &SessionStoreAddress {
+        self.store
+            .as_ref()
+            .expect("a history without a store is in memory")
     }
 }
 
-fn open_store(store: Option<&SessionStoreAddress>, id: &str) -> Result<LiveStoreReader, String> {
-    let _perf = smelt_perf::perf::begin("session:live_store:open");
-    let store = store.ok_or_else(|| format!("session {id} has no storage root"))?;
+fn open_store(store: &SessionStoreAddress) -> Result<HistoryReader, String> {
+    let _perf = smelt_perf::perf::begin("session:history:open_store");
     store
         .reader()
-        .map(LiveStoreReader)
+        .map(HistoryReader)
         .map_err(|error| format!("open session {}: {error}", store.session_id))
 }
 
-/// A history read captured from a live session. Rows still in memory are
+/// A read captured from a session's history. Rows still in memory are
 /// copied, so the rest can be read from storage on any thread.
 pub struct HistoryRead {
     /// The part that precedes the rows in memory.
-    stored: Option<(StoredSession, StoredHistory)>,
-    live: Vec<HistoryItem>,
-}
-
-/// The store of a live session, to open on another thread.
-struct StoredSession {
-    session_id: String,
-    store: Option<SessionStoreAddress>,
-}
-
-impl StoredSession {
-    fn open(&self) -> Result<LiveStoreReader, String> {
-        open_store(self.store.as_ref(), &self.session_id)
-    }
+    stored: Option<(SessionStoreAddress, StoredHistory)>,
+    loaded: Vec<HistoryItem>,
 }
 
 enum StoredHistory {
@@ -681,7 +649,7 @@ impl HistoryRead {
     pub fn loaded(items: Vec<HistoryItem>) -> Self {
         Self {
             stored: None,
-            live: items,
+            loaded: items,
         }
     }
 
@@ -691,9 +659,9 @@ impl HistoryRead {
 
     pub fn read(self) -> Result<Vec<HistoryItem>, String> {
         let Some((stored, part)) = self.stored else {
-            return Ok(self.live);
+            return Ok(self.loaded);
         };
-        let db = stored.open()?;
+        let db = open_store(&stored)?;
         let mut items = match part {
             StoredHistory::Range(range) => {
                 let items = db
@@ -718,7 +686,7 @@ impl HistoryRead {
                 .read_history_items_tail(end, max_items, max_bytes)
                 .map_err(|err| format!("read session history tail: {err}"))?,
         };
-        items.extend(self.live);
+        items.extend(self.loaded);
         Ok(items)
     }
 }
@@ -731,14 +699,14 @@ pub enum TurnHistoryForm {
     Identity,
 }
 
-/// A turn's model history, captured from a live session. Rows still in memory
+/// A turn's model history, captured from a session's history. Rows still in memory
 /// are copied, so stored rows and their chain can be read on any thread.
 pub struct ModelHistoryRead {
-    /// Holds rows `[0, live_start)`, which are not in memory.
-    stored: Option<StoredSession>,
-    live_start: usize,
-    /// Rows `[live_start, len)`.
-    live: Vec<HistoryItem>,
+    /// Holds rows `[0, loaded_from)`, which are not in memory.
+    stored: Option<SessionStoreAddress>,
+    loaded_from: usize,
+    /// Rows `[loaded_from, len)`.
+    loaded: Vec<HistoryItem>,
     /// The history index where the model context starts.
     start: usize,
     /// The compaction summary that stands in for rows `[0, start)`.
@@ -746,39 +714,25 @@ pub struct ModelHistoryRead {
 }
 
 impl ModelHistoryRead {
-    /// The model history of `history` from `start`, after `summary`.
-    pub fn loaded(
-        history: Vec<HistoryItem>,
-        summary: Option<std::sync::Arc<str>>,
-        start: usize,
-    ) -> Self {
-        Self {
-            stored: None,
-            live_start: 0,
-            start: start.min(history.len()),
-            live: history,
-            summary,
-        }
-    }
-
     fn len(&self) -> usize {
-        self.live_start + self.live.len()
+        self.loaded_from + self.loaded.len()
     }
 
     pub fn needs_storage(&self, form: TurnHistoryForm) -> bool {
-        self.stored.is_some() && (form == TurnHistoryForm::Identity || self.start < self.live_start)
+        self.stored.is_some()
+            && (form == TurnHistoryForm::Identity || self.start < self.loaded_from)
     }
 
     /// Keeps the history `[0, len)`.
     fn truncate(&mut self, len: usize) {
-        if len < self.live_start {
-            self.live.clear();
-            self.live_start = len;
+        if len < self.loaded_from {
+            self.loaded.clear();
+            self.loaded_from = len;
             if len == 0 {
                 self.stored = None;
             }
         } else {
-            self.live.truncate(len - self.live_start);
+            self.loaded.truncate(len - self.loaded_from);
         }
         self.start = self.start.min(len);
     }
@@ -799,12 +753,12 @@ impl ModelHistoryRead {
         let canonical = HistoryRead {
             stored: self
                 .stored
-                .filter(|_| self.start < self.live_start)
-                .map(|stored| (stored, StoredHistory::Range(self.start..self.live_start))),
-            live: self
-                .live
+                .filter(|_| self.start < self.loaded_from)
+                .map(|stored| (stored, StoredHistory::Range(self.start..self.loaded_from))),
+            loaded: self
+                .loaded
                 .into_iter()
-                .skip(self.start.saturating_sub(self.live_start))
+                .skip(self.start.saturating_sub(self.loaded_from))
                 .collect(),
         };
         items.extend(canonical.read()?);
@@ -818,16 +772,15 @@ impl ModelHistoryRead {
     /// the rows in memory, so no stored row is read.
     pub fn identity(&self) -> Result<protocol::HistoryIdentity, String> {
         let stored = match &self.stored {
-            Some(stored) => stored
-                .open()?
-                .history_chain_before(self.live_start)
+            Some(stored) => open_store(stored)?
+                .history_chain_before(self.loaded_from)
                 .map_err(|err| format!("read session history chain: {err}"))?,
             None => protocol::HistoryChain::default(),
         };
         Ok(protocol::HistoryIdentity {
             len: self.len(),
             chain: self
-                .live
+                .loaded
                 .iter()
                 .fold(stored, protocol::HistoryChain::extend),
             checkpoint: self
@@ -861,27 +814,27 @@ fn summary_item(summary: &str) -> HistoryItem {
     HistoryItem::user(protocol::compaction_summary_content(summary))
 }
 
-impl protocol::HistoryAppendView for LiveSession {
+impl protocol::HistoryAppendView for SessionHistory {
     type Error = String;
 
     fn history_len(&self) -> usize {
-        LiveSession::history_len(self)
+        self.len()
     }
 
     fn last_note_projection(&self) -> Result<Option<protocol::HistoryNoteProjection>, Self::Error> {
-        LiveSession::last_note_projection(self)
+        SessionHistory::last_note_projection(self)
     }
 
     fn last_context_note_index(&self, name: &str) -> Result<Option<usize>, Self::Error> {
-        LiveSession::last_context_note_index(self, name)
+        SessionHistory::last_context_note_index(self, name)
     }
 
     fn history_item_matches(&self, index: usize, item: &HistoryItem) -> Result<bool, Self::Error> {
-        LiveSession::history_item_matches(self, index, item)
+        SessionHistory::history_item_matches(self, index, item)
     }
 
     fn effective_mode_at(&self, index: usize, fallback: &str) -> Result<String, Self::Error> {
-        LiveSession::effective_mode_at(self, index, fallback)
+        SessionHistory::effective_mode_at(self, index, fallback)
     }
 }
 
@@ -908,15 +861,6 @@ fn select_history_tail(
         start = index;
     }
     Ok(HistoryTailSelection { start, budget })
-}
-
-pub fn bounded_history_tail(
-    items: &[HistoryItem],
-    max_items: usize,
-    max_bytes: Option<usize>,
-) -> Result<Vec<HistoryItem>, String> {
-    let selection = select_history_tail(items, max_items, max_bytes)?;
-    Ok(items[selection.start..].to_vec())
 }
 
 #[cfg(test)]
@@ -1025,10 +969,6 @@ mod tests {
         SessionStoreAddress::new(store, id.into())
     }
 
-    fn stored_live(address: SessionStoreAddress, history_len: usize, users: usize) -> LiveSession {
-        LiveSession::from_store(address, history_len, users)
-    }
-
     fn apply_planned_append(
         history: &mut Vec<HistoryItem>,
         append: &protocol::HistoryAppend,
@@ -1050,7 +990,7 @@ mod tests {
     }
 
     #[test]
-    fn store_backed_live_session_reads_persisted_range_and_live_suffix() {
+    fn stored_history_reads_the_store_and_the_items_in_memory() {
         let dir = tempfile::tempdir().expect("tempdir");
         let persisted = vec![
             HistoryItem::user(protocol::Content::text("one")),
@@ -1058,18 +998,18 @@ mod tests {
         ];
         let address = seed_store(dir.path(), SESSION_ID, None, persisted);
 
-        let mut live = stored_live(address, 2, 2);
-        assert_eq!(live.navigation().user_turn_count(), 2);
-        assert_eq!(live.local_user_turn_count_before(1), None);
-        assert_eq!(live.user_turn_count_before(1).unwrap(), 1);
-        live.append_history(HistoryItem::user(protocol::Content::text("three")));
-        assert_eq!(live.navigation().user_turn_count(), 3);
+        let mut open = SessionHistory::stored(address, 2, 2);
+        assert_eq!(open.navigation().user_turn_count(), 2);
+        assert_eq!(open.local_user_turn_count_before(1), None);
+        assert_eq!(open.user_turn_count_before(1).unwrap(), 1);
+        open.push(HistoryItem::user(protocol::Content::text("three")));
+        assert_eq!(open.navigation().user_turn_count(), 3);
 
-        let rows = live.history_range(1..3).expect("range");
+        let rows = open.range(1..3).expect("range");
         assert_eq!(rows.len(), 2);
-        assert_eq!(live.history_len(), 3);
+        assert_eq!(open.len(), 3);
         assert_eq!(
-            live.history_tail_read(2, None).unwrap().read().unwrap(),
+            open.tail_read(2, None).unwrap().read().unwrap(),
             vec![
                 HistoryItem::user(protocol::Content::text("two")),
                 HistoryItem::user(protocol::Content::text("three")),
@@ -1078,14 +1018,14 @@ mod tests {
         let newest = HistoryItem::user(protocol::Content::text("three"));
         let newest_bytes = serde_json::to_vec(&newest).unwrap().len();
         assert_eq!(
-            live.history_tail_read(3, Some(newest_bytes))
+            open.tail_read(3, Some(newest_bytes))
                 .unwrap()
                 .read()
                 .unwrap(),
             vec![newest]
         );
-        assert!(live
-            .history_tail_read(3, Some(newest_bytes.saturating_sub(1)))
+        assert!(open
+            .tail_read(3, Some(newest_bytes.saturating_sub(1)))
             .unwrap()
             .read()
             .unwrap()
@@ -1095,55 +1035,56 @@ mod tests {
             first_live_index: 2,
             ..Default::default()
         };
-        let source = live.model_history_source(Some(&checkpoint)).unwrap();
+        let source = open.model_history_source(Some(&checkpoint)).unwrap();
         assert_eq!(source.coordinates.canonical_start(), 2);
         assert_eq!(source.coordinates.model_prefix_len(), 1);
         assert_eq!(source.items.len(), 2);
-        assert_eq!(live.live_start, 2);
+        assert_eq!(open.start(), 2);
 
         // Context before the memory window is read from the store, and stays
         // there until loaded.
-        let source = live.model_history_source(None).unwrap();
-        assert_eq!(source.items, live.history_range(0..3).unwrap());
-        assert_eq!(live.live_start, 2);
-        assert_eq!(live.model_history_source(None).unwrap().items, source.items);
+        let source = open.model_history_source(None).unwrap();
+        assert_eq!(source.items, open.range(0..3).unwrap());
+        assert_eq!(open.start(), 2);
+        assert_eq!(open.model_history_source(None).unwrap().items, source.items);
         assert_eq!(
-            live.live_start, 2,
+            open.start(),
+            2,
             "reading context does not retain the archive"
         );
-        assert_eq!(live.local_user_turn_count_before(1), None);
-        assert_eq!(live.user_turn_count_before(1).unwrap(), 1);
-        assert_eq!(live.navigation().user_turn_count(), 3);
+        assert_eq!(open.local_user_turn_count_before(1), None);
+        assert_eq!(open.user_turn_count_before(1).unwrap(), 1);
+        assert_eq!(open.navigation().user_turn_count(), 3);
 
-        live.release_before(2);
-        assert_eq!(live.live_suffix_len(), 1);
-        assert_eq!(live.navigation().user_turn_count(), 3);
-        live.append_history(HistoryItem::user(protocol::compaction_summary_content(
+        open.release_before(2);
+        assert_eq!(open.items().len(), 1);
+        assert_eq!(open.navigation().user_turn_count(), 3);
+        open.push(HistoryItem::user(protocol::compaction_summary_content(
             "summary",
         )));
-        live.append_history(HistoryItem::user(protocol::Content::text("four")));
-        assert_eq!(live.navigation().user_turn_count(), 4);
-        assert_eq!(live.local_user_turn_count_before(4), Some(3));
-        live.release_before(4);
-        assert_eq!(live.live_suffix_len(), 1);
-        assert_eq!(live.navigation().user_turn_count(), 4);
-        live.truncate_from(4, None);
-        assert_eq!(live.navigation().user_turn_count(), 3);
-        live.append_history(HistoryItem::user(protocol::Content::text("replacement")));
-        assert_eq!(live.navigation().user_turn_count(), 4);
-        live.truncate_from(1, Some(1));
-        assert_eq!(live.navigation().user_turn_count(), 1);
-        live.append_history(HistoryItem::user(protocol::Content::text("new branch")));
-        assert_eq!(live.navigation().user_turn_count(), 2);
-        live.release_before(2);
-        live.release_before(2);
-        assert_eq!(live.navigation().user_turn_count(), 2);
-        live.truncate_from(0, None);
-        assert_eq!(live.navigation().user_turn_count(), 0);
+        open.push(HistoryItem::user(protocol::Content::text("four")));
+        assert_eq!(open.navigation().user_turn_count(), 4);
+        assert_eq!(open.local_user_turn_count_before(4), Some(3));
+        open.release_before(4);
+        assert_eq!(open.items().len(), 1);
+        assert_eq!(open.navigation().user_turn_count(), 4);
+        open.truncate(4, None);
+        assert_eq!(open.navigation().user_turn_count(), 3);
+        open.push(HistoryItem::user(protocol::Content::text("replacement")));
+        assert_eq!(open.navigation().user_turn_count(), 4);
+        open.truncate(1, Some(1));
+        assert_eq!(open.navigation().user_turn_count(), 1);
+        open.push(HistoryItem::user(protocol::Content::text("new branch")));
+        assert_eq!(open.navigation().user_turn_count(), 2);
+        open.release_before(2);
+        open.release_before(2);
+        assert_eq!(open.navigation().user_turn_count(), 2);
+        open.truncate(0, None);
+        assert_eq!(open.navigation().user_turn_count(), 0);
     }
 
     #[test]
-    fn store_backed_live_session_uses_indexed_mode_and_visibility() {
+    fn stored_history_uses_indexed_mode_and_visibility() {
         let dir = tempfile::tempdir().expect("tempdir");
         let history = vec![
             HistoryItem::user(protocol::Content::text("hello")),
@@ -1153,14 +1094,14 @@ mod tests {
             HistoryItem::user(protocol::Content::text("after mode")),
         ];
         let address = seed_store(dir.path(), SESSION_ID, Some("read"), history);
-        let live = stored_live(address, 3, 2);
+        let open = SessionHistory::stored(address, 3, 2);
 
-        assert!(live.any_transcript_visible_before(2).unwrap());
-        assert!(live.any_transcript_visible_before(3).unwrap());
-        assert!(live.any_transcript_visible_before(usize::MAX).unwrap());
-        assert!(!live.any_transcript_visible_before(0).unwrap());
-        assert_eq!(live.effective_mode_at(3, "read").unwrap(), "plan");
-        assert_eq!(live.effective_mode_at(0, "read").unwrap(), "read");
+        assert!(open.any_transcript_visible_before(2).unwrap());
+        assert!(open.any_transcript_visible_before(3).unwrap());
+        assert!(open.any_transcript_visible_before(usize::MAX).unwrap());
+        assert!(!open.any_transcript_visible_before(0).unwrap());
+        assert_eq!(open.effective_mode_at(3, "read").unwrap(), "plan");
+        assert_eq!(open.effective_mode_at(0, "read").unwrap(), "read");
     }
 
     #[test]
@@ -1173,14 +1114,14 @@ mod tests {
             (0..130).map(|index| HistoryItem::user(protocol::Content::text(index.to_string()))),
         );
         let address = seed_store(dir.path(), SESSION_ID, Some("read"), history.clone());
-        let mut live = stored_live(address, history.len(), 130);
+        let mut open = SessionHistory::stored(address, history.len(), 130);
 
         let duplicate_context = protocol::HistoryAppend::set_context(
             HistoryItem::note(protocol::HistoryNote::context("old context")),
             protocol::DEFAULT_CONTEXT_NOTE_NAME,
         );
         assert_eq!(
-            live.plan_history_append(&duplicate_context).unwrap(),
+            open.plan_history_append(&duplicate_context).unwrap(),
             HistoryAppendPlan::Unchanged
         );
 
@@ -1188,7 +1129,7 @@ mod tests {
             HistoryItem::note(protocol::HistoryNote::context("new context")),
             protocol::DEFAULT_CONTEXT_NOTE_NAME,
         );
-        let context_plan = live.plan_history_append(&context).unwrap();
+        let context_plan = open.plan_history_append(&context).unwrap();
         assert_eq!(context_plan, HistoryAppendPlan::Push);
         let mut canonical = history.clone();
         let canonical_result = protocol::apply_history_append(&mut canonical, &context);
@@ -1205,7 +1146,7 @@ mod tests {
             )),
             protocol::AgentMode::read(),
         );
-        let mode_plan = live.plan_history_append(&plan).unwrap();
+        let mode_plan = open.plan_history_append(&plan).unwrap();
         assert_eq!(mode_plan, HistoryAppendPlan::Push);
         let mut canonical = history.clone();
         let canonical_result = protocol::apply_history_append(&mut canonical, &plan);
@@ -1214,7 +1155,7 @@ mod tests {
         assert_eq!(planned_result, canonical_result);
         assert_eq!(planned, canonical);
         history = planned;
-        live.append_history(plan.item.clone());
+        open.push(plan.item.clone());
 
         let read = protocol::HistoryAppend::mode_change(
             HistoryItem::note(protocol::HistoryNote::mode_change_for_transition(
@@ -1224,7 +1165,7 @@ mod tests {
             )),
             protocol::AgentMode::read(),
         );
-        let read_plan = live.plan_history_append(&read).unwrap();
+        let read_plan = open.plan_history_append(&read).unwrap();
         assert_eq!(read_plan, HistoryAppendPlan::RemoveLast);
         let mut canonical = history.clone();
         let canonical_result = protocol::apply_history_append(&mut canonical, &read);

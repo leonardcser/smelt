@@ -5,9 +5,7 @@ use super::pointer::{PointerDrag, PointerView};
 use super::*;
 use crate::jumplist::JumpMove;
 use crate::motions::{operator_span, resolve, Motion, Reach, Span, Use};
-use crate::row::{
-    DisplayDocument, DisplayRow, DisplayRows, DocMarks, RowBreak, RowsCopy, TextRange,
-};
+use crate::row::{BufferDocument, DisplayDocument, DisplayRow, DocMarks, RowsCopy};
 use crate::text_objects::{select_object, TextObjectKind, TextObjectSpec, VisualArea};
 use smelt_buffer::copy::BlockMarkdown;
 use smelt_buffer::kill_ring::YANK_FLASH_DURATION;
@@ -97,7 +95,8 @@ impl DocumentCommand {
     }
 
     /// Move the cursor to the zero-based display row `row`.
-    pub fn goto_row(row: RowIndex) -> Self {
+    #[cfg(test)]
+    pub(crate) fn goto_row(row: RowIndex) -> Self {
         Self::Move {
             motion: Motion::BufferStart,
             count: Some(row as usize + 1),
@@ -155,58 +154,6 @@ pub(super) fn document_row_string<D: DisplayDocument + ?Sized>(
         .into_iter()
         .next()
         .map(|row| row.text)
-}
-
-struct MaterializedBufferDocument<'a> {
-    buf: &'a Buffer,
-    materialized: MaterializedRows,
-}
-
-impl DisplayDocument for MaterializedBufferDocument<'_> {
-    fn snapshot(&mut self) -> crate::DisplaySnapshot {
-        crate::DisplaySnapshot {
-            generation: 0,
-            total_rows: self.materialized.total_rows,
-        }
-    }
-
-    fn materialize(&mut self, range: Range<RowIndex>) -> DisplayRows {
-        let start = range.start;
-        let rows = (range.start..range.end.min(self.materialized.total_rows))
-            .map(|row| {
-                let local = row_to_usize(self.materialized.local_row(row));
-                // A row outside the loaded slice reads as an empty one.
-                let line = self
-                    .materialized
-                    .contains_abs_row(row)
-                    .then(|| self.buf.get_line(local))
-                    .flatten();
-                let Some(line) = line else {
-                    return DisplayRow::new(String::new(), Vec::new())
-                        .with_break_before(RowBreak::Hard);
-                };
-                let display_row = DisplayRow::new(line.to_string(), Vec::new())
-                    .with_atomic_spans(&self.buf.highlights_at(local));
-                let decoration = self.buf.decoration_at(local);
-                if row == start {
-                    display_row
-                } else if decoration.soft_wrapped {
-                    display_row.with_break_before(RowBreak::Soft)
-                } else {
-                    display_row.with_break_before(RowBreak::Hard)
-                }
-            })
-            .collect();
-        DisplayRows { rows }
-    }
-
-    fn copy_range(
-        &mut self,
-        _range: TextRange,
-        _markdown: BlockMarkdown,
-    ) -> Option<crate::CopyOutput> {
-        None
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -282,6 +229,37 @@ impl DocumentViewState {
     }
 }
 
+impl DocumentViewState {
+    /// What the selection covers: the rows it touches when `linewise`, else
+    /// the text between its ends. Painting and copying both read it.
+    pub(super) fn selected_range<D: DisplayDocument + ?Sized>(
+        &self,
+        document: &mut D,
+        linewise: bool,
+    ) -> Option<DocRange> {
+        let anchor = self.selection_anchor?;
+        Some(if linewise {
+            whole_rows(anchor.row, self.cursor.row, document.snapshot().total_rows)
+        } else {
+            order_document_range_including_cursor_cell(
+                document,
+                anchor,
+                self.cursor,
+                self.selection_includes_cursor_cell,
+            )
+        })
+    }
+}
+
+/// Rows `a` to `b`, in either order, of a document of `total_rows`.
+fn whole_rows(a: RowIndex, b: RowIndex, total_rows: RowIndex) -> DocRange {
+    let start_of = |row| DocPosition { row, byte_col: 0 };
+    DocRange {
+        start: start_of(a.min(b)),
+        end: start_of(a.max(b).saturating_add(1).min(total_rows)),
+    }
+}
+
 /// A row-document Visual selection as `gv` restores it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RowVisual {
@@ -295,7 +273,8 @@ impl Window {
     /// Configure the backing buffer as a materialized slice of a larger row
     /// document. Clears row-document mode only when the slice covers the whole
     /// row space; a top slice with more rows below must still keep `total_rows`.
-    pub fn set_materialized_rows(
+    #[cfg(test)]
+    pub(crate) fn set_materialized_rows(
         &mut self,
         row_base: RowIndex,
         materialized_rows: RowIndex,
@@ -399,6 +378,11 @@ impl Window {
         *self.document_view_state_mut() = state;
     }
 
+    /// The rows of this window's document that `buf` holds.
+    pub(crate) fn buffer_document<'a>(&self, buf: &'a Buffer) -> BufferDocument<'a> {
+        BufferDocument::new(buf, self.materialized_rows())
+    }
+
     /// How a pointer cell maps onto this window's document now.
     pub fn pointer_view(&self) -> Option<PointerView> {
         Some(PointerView {
@@ -419,10 +403,7 @@ impl Window {
         let Some(view) = self.pointer_view() else {
             return;
         };
-        let mut document = MaterializedBufferDocument {
-            buf,
-            materialized: state.materialized,
-        };
+        let mut document = self.buffer_document(buf);
         state.follow_pointer(&mut document, view);
         *self.document_view_state_mut() = state;
         self.project_row_cursor_to_local(state, buf);
@@ -535,11 +516,7 @@ impl Window {
             return None;
         }
         if self.document_view_state_ref().active {
-            let state = *self.document_view_state_ref();
-            let mut document = MaterializedBufferDocument {
-                buf,
-                materialized: state.materialized,
-            };
+            let mut document = self.buffer_document(buf);
             return Some(view.position_at(&mut document, total_rows, event));
         }
         let hit = self.text_hit_at_mouse(buf, event, viewport);
@@ -559,45 +536,18 @@ impl Window {
                 && self.document_view_state_ref().pointer_drag.is_some())
     }
 
-    pub fn row_selection_anchor_active(&self) -> bool {
-        self.document_view_state_ref().active
-            && self.document_view_state_ref().selection_anchor.is_some()
-    }
-
     pub fn row_selection_range(&self, buf: &Buffer, now: Instant) -> Option<DocRange> {
         self.row_yank_flash_range(now)
             .or_else(|| self.row_selection_anchor_range(buf))
     }
 
     pub fn row_selection_anchor_range(&self, buf: &Buffer) -> Option<DocRange> {
-        if !self.document_view_state_ref().active {
+        let state = self.document_view_state_ref();
+        if !state.active {
             return None;
         }
-        let state = *self.document_view_state_ref();
-        state.selection_anchor.map(|anchor| {
-            if matches!(self.vim_mode(), VimMode::VisualLine) {
-                let start = anchor.row.min(state.cursor.row);
-                let end = anchor.row.max(state.cursor.row).saturating_add(1);
-                DocRange {
-                    start: DocPosition {
-                        row: start,
-                        byte_col: 0,
-                    },
-                    end: DocPosition {
-                        row: end,
-                        byte_col: 0,
-                    },
-                }
-            } else {
-                order_doc_range_including_cursor_cell(
-                    buf,
-                    state.materialized,
-                    anchor,
-                    state.cursor,
-                    state.selection_includes_cursor_cell,
-                )
-            }
-        })
+        let linewise = self.vim_mode() == VimMode::VisualLine;
+        state.selected_range(&mut self.buffer_document(buf), linewise)
     }
 
     /// First and last row (inclusive) of the active Vim Visual selection, in
@@ -630,18 +580,6 @@ impl Window {
             .yank_flash
             .filter(|flash| now < flash.until)
             .map(|flash| flash.range)
-    }
-
-    pub fn row_selection_ranges(
-        &self,
-        buf: &Buffer,
-        viewport_rows: u16,
-        now: Instant,
-    ) -> Vec<smelt_buffer::buffer::SelectionRange> {
-        let Some(range) = self.row_selection_range(buf, now) else {
-            return Vec::new();
-        };
-        self.doc_range_to_row_ranges(buf, viewport_rows, range)
     }
 
     pub fn doc_ranges_to_row_ranges(
@@ -752,10 +690,6 @@ impl Window {
             .map(|flash| flash.until)
     }
 
-    pub fn sync_row_cursor_to_local(&mut self, buf: &Buffer, viewport_rows: u16) {
-        self.reveal_row_cursor(buf, viewport_rows);
-    }
-
     pub fn resync_row_display_coords(&mut self, buf: &Buffer) -> bool {
         if !self.document_view_state_ref().active {
             return false;
@@ -852,9 +786,7 @@ impl Window {
             state.active = true;
             state.materialized = MaterializedRows {
                 clamped_scroll: self.scroll_top,
-                row_base: 0,
-                total_rows,
-                materialized_rows: total_rows,
+                ..MaterializedRows::whole(total_rows)
             };
             state.cursor = DocPosition {
                 row: cursor.row.min(total_rows.saturating_sub(1)),
@@ -876,7 +808,7 @@ impl Window {
             }
             (status, range)
         };
-        self.sync_row_cursor_to_local(buf, viewport_rows);
+        self.reveal_row_cursor(buf, viewport_rows);
         result
     }
 
@@ -896,8 +828,7 @@ impl Window {
             return (Status::Ignored, None);
         }
         let mut state = *self.document_view_state_ref();
-        let materialized = state.materialized;
-        let mut document = MaterializedBufferDocument { buf, materialized };
+        let mut document = self.buffer_document(buf);
         let mut vim_mode = self.vim_mode();
         let (status, range) = DocumentViewExecutor::handle_mouse(
             &mut state,
@@ -1007,6 +938,12 @@ impl Window {
                         let rows = line(target) - line(self.cpos());
                         self.move_cursor_by_lines(buf, rows, viewport_rows);
                     } else {
+                        // Without Vim, the end of the text is its last line.
+                        let count = if motion == Motion::BufferEnd && !self.vim_enabled() {
+                            Some(buf.line_count())
+                        } else {
+                            count
+                        };
                         let text = buf.text();
                         if let Some((mut cpos, _)) =
                             resolve(&text, self.cpos(), motion, count, Use::Move)
@@ -1044,9 +981,10 @@ impl Window {
                     self.resync(buf, viewport_rows);
                 }
             }
-            DocumentCommand::StartVisual => {
+            DocumentCommand::StartVisual if self.vim_mode() == VimMode::Visual => {
                 self.begin_visual(VimMode::Visual, self.cpos());
             }
+            DocumentCommand::StartVisual => self.begin_cell_selection(),
             DocumentCommand::StartVisualLine => {
                 self.begin_visual(VimMode::VisualLine, self.cpos());
             }
@@ -1062,6 +1000,20 @@ impl Window {
                     self.set_curswant(None);
                     self.resync(buf, viewport_rows);
                 }
+            }
+            DocumentCommand::YankSelection if self.selection_anchor().is_some() => {
+                copy = self.selection_range(buf).map(|(start, end)| start..end);
+                if let Some(range) = &mut copy {
+                    // Ending on an empty line takes no line break after the
+                    // last selected text.
+                    if text::slice(&buf.text(), range.clone()).ends_with('\n') {
+                        range.end -= 1;
+                    }
+                    let line = |cpos| buf.display_byte_pos(cpos).0 as isize;
+                    let rows = line(range.start) - line(self.cpos());
+                    self.move_cursor_by_lines(buf, rows, viewport_rows);
+                }
+                self.leave_selection();
             }
             DocumentCommand::YankSelection => {
                 copy =
@@ -1114,16 +1066,19 @@ impl Window {
             DocumentCommand::OpenAction
             | DocumentCommand::Jump(_)
             | DocumentCommand::SetMark(_) => {}
-            DocumentCommand::ClearSelection => {
-                self.clear_selection_anchor();
-                self.text_state_mut().drag_endpoint = None;
-                if matches!(self.vim_mode(), VimMode::Visual | VimMode::VisualLine) {
-                    self.set_vim_mode(VimMode::Normal);
-                }
-            }
+            DocumentCommand::ClearSelection => self.leave_selection(),
         }
         self.update_tail_state(buf, viewport_rows);
         copy
+    }
+
+    /// Drop the selection, leaving Vim Visual mode.
+    fn leave_selection(&mut self) {
+        self.clear_selection_anchor();
+        self.text_state_mut().drag_endpoint = None;
+        if matches!(self.vim_mode(), VimMode::Visual | VimMode::VisualLine) {
+            self.set_vim_mode(VimMode::Normal);
+        }
     }
 
     /// The start of the visible row `H`, `M` or `L` picks.
@@ -1178,8 +1133,7 @@ impl Window {
             return None;
         }
         let mut state = *self.document_view_state_ref();
-        let materialized = state.materialized;
-        let mut document = MaterializedBufferDocument { buf, materialized };
+        let mut document = self.buffer_document(buf);
         let mut vim_mode = self.vim_mode();
         let mut scroll_top = self.scroll_top;
         let mut scroll_left = self.scroll_left;
@@ -1389,66 +1343,22 @@ impl DocumentViewExecutor {
                     sets_preferred_cell = true;
                 }
             }
-            DocumentCommand::YankSelection => {
-                if let Some(anchor) = state.selection_anchor {
-                    let range = order_document_range_including_cursor_cell(
-                        document,
-                        anchor,
-                        current,
-                        state.selection_includes_cursor_cell,
-                    );
-                    copy = Some(range);
-                    state.yank_flash = copy.map(|range| RowYankFlash {
-                        range,
-                        until: now + YANK_FLASH_DURATION,
-                    });
+            DocumentCommand::YankSelection | DocumentCommand::YankSelectionLinewise => {
+                let linewise = command == DocumentCommand::YankSelectionLinewise
+                    || *vim_mode == VimMode::VisualLine;
+                state.cursor = current;
+                copy = state.selected_range(document, linewise);
+                if let Some(range) = copy {
                     state.selection_anchor = None;
                     next = range.start;
                 }
-            }
-            DocumentCommand::YankSelectionLinewise => {
-                if let Some(anchor) = state.selection_anchor {
-                    let start = anchor.row.min(current.row);
-                    let end = anchor
-                        .row
-                        .max(current.row)
-                        .saturating_add(1)
-                        .min(total_rows);
-                    let range = DocRange {
-                        start: DocPosition {
-                            row: start,
-                            byte_col: 0,
-                        },
-                        end: DocPosition {
-                            row: end,
-                            byte_col: 0,
-                        },
-                    };
-                    copy = Some(range);
-                    state.yank_flash = Some(RowYankFlash {
-                        range,
-                        until: now + YANK_FLASH_DURATION,
-                    });
-                    state.selection_anchor = None;
-                    next = range.start;
+                if matches!(*vim_mode, VimMode::Visual | VimMode::VisualLine) {
+                    *vim_mode = VimMode::Normal;
                 }
             }
             DocumentCommand::YankLines(count) => {
-                let end_row = current.row.saturating_add(count.max(1)).min(total_rows);
-                copy = Some(DocRange {
-                    start: DocPosition {
-                        row: current.row,
-                        byte_col: 0,
-                    },
-                    end: DocPosition {
-                        row: end_row,
-                        byte_col: 0,
-                    },
-                });
-                state.yank_flash = copy.map(|range| RowYankFlash {
-                    range,
-                    until: now + YANK_FLASH_DURATION,
-                });
+                let last = current.row.saturating_add(count.max(1) - 1);
+                copy = Some(whole_rows(current.row, last, total_rows));
             }
             DocumentCommand::YankMotion { motion, count } => {
                 if let Some((range, cursor)) = operator_range(
@@ -1460,10 +1370,6 @@ impl DocumentViewExecutor {
                     env(Use::Operator),
                 ) {
                     copy = Some(range);
-                    state.yank_flash = Some(RowYankFlash {
-                        range,
-                        until: now + YANK_FLASH_DURATION,
-                    });
                     state.preferred_cell_col = None;
                     next = cursor;
                 }
@@ -1473,16 +1379,7 @@ impl DocumentViewExecutor {
                     document_text_object_range(document, total_rows, current, None, object)
                 {
                     let range = if selection.linewise {
-                        DocRange {
-                            start: DocPosition {
-                                row: selection.start.row,
-                                byte_col: 0,
-                            },
-                            end: DocPosition {
-                                row: selection.cursor.row.saturating_add(1).min(total_rows),
-                                byte_col: 0,
-                            },
-                        }
+                        whole_rows(selection.start.row, selection.cursor.row, total_rows)
                     } else {
                         order_document_range_including_cursor_cell(
                             document,
@@ -1495,10 +1392,6 @@ impl DocumentViewExecutor {
                     if object.spec.kind == TextObjectKind::CodeBlock && !object.spec.inner {
                         markdown = BlockMarkdown::Always;
                     }
-                    state.yank_flash = Some(RowYankFlash {
-                        range,
-                        until: now + YANK_FLASH_DURATION,
-                    });
                     state.preferred_cell_col = None;
                     next = selection.start;
                 }
@@ -1574,7 +1467,13 @@ impl DocumentViewExecutor {
         ) {
             *scroll_top = scroll_to_show(*scroll_top, next.row, viewport_rows);
         }
-        copy.map(|range| RowsCopy { range, markdown })
+        copy.map(|range| {
+            state.yank_flash = Some(RowYankFlash {
+                range,
+                until: now + YANK_FLASH_DURATION,
+            });
+            RowsCopy { range, markdown }
+        })
     }
 
     /// The document position under `event`.
@@ -1777,16 +1676,6 @@ fn operator_range<D: DisplayDocument + ?Sized>(
     count: Option<usize>,
     env: RowEnv,
 ) -> Option<(DocRange, DocPosition)> {
-    let rows = |a: RowIndex, b: RowIndex| DocRange {
-        start: DocPosition {
-            row: a.min(b),
-            byte_col: 0,
-        },
-        end: DocPosition {
-            row: a.max(b).saturating_add(1).min(total_rows),
-            byte_col: 0,
-        },
-    };
     let keep_column = |document: &mut D, row: RowIndex| {
         let line = document_row_string(document, row).unwrap_or_default();
         DocPosition {
@@ -1798,7 +1687,7 @@ fn operator_range<D: DisplayDocument + ?Sized>(
     let (target, reach) = resolve_rows(document, current, motion, count, env)?;
     if reach == Reach::Linewise {
         return Some((
-            rows(current.row, target.row),
+            whole_rows(current.row, target.row, total_rows),
             keep_column(document, current.row.min(target.row)),
         ));
     }
@@ -1816,7 +1705,10 @@ fn operator_range<D: DisplayDocument + ?Sized>(
         let line = document_row_string(document, start.row)?;
         let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
         if start.byte_col <= indent {
-            return Some((rows(start.row, prev), keep_column(document, start.row)));
+            return Some((
+                whole_rows(start.row, prev, total_rows),
+                keep_column(document, start.row),
+            ));
         }
         end = DocPosition {
             row: prev,
@@ -2009,52 +1901,11 @@ fn pan_document_columns<D: DisplayDocument + ?Sized>(
     (cur as isize + delta).clamp(0, max_scroll as isize) as u16
 }
 
-fn order_doc_range_including_cursor_cell(
-    buf: &Buffer,
-    materialized: MaterializedRows,
-    a: DocPosition,
-    b: DocPosition,
-    include_cursor_cell: bool,
-) -> DocRange {
-    if (a.row, a.byte_col) <= (b.row, b.byte_col) {
-        DocRange {
-            start: a,
-            end: advance_doc_position_if_on_char(buf, materialized, b, include_cursor_cell),
-        }
-    } else {
-        DocRange {
-            start: b,
-            end: advance_doc_position_if_on_char(buf, materialized, a, include_cursor_cell),
-        }
-    }
-}
-
-fn advance_doc_position_if_on_char(
-    buf: &Buffer,
-    materialized: MaterializedRows,
-    mut pos: DocPosition,
-    advance: bool,
-) -> DocPosition {
-    if !advance {
-        return pos;
-    }
-    let local = materialized
-        .local_row(pos.row)
-        .min(buf.lines().len().saturating_sub(1) as RowIndex);
-    let Some(line) = buf.get_line(row_to_usize(local)) else {
-        return pos;
-    };
-    if pos.byte_col < line.len() && line.as_bytes()[pos.byte_col] != b'\n' {
-        pos.byte_col = text::next_grapheme_boundary(line, pos.byte_col);
-    }
-    pos
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::motions::WordTo;
-    use crate::row::{DisplayAction, RowBreak, StaticRowsDocument};
+    use crate::row::{DisplayAction, DisplayRows, RowBreak, StaticRowsDocument};
     use crate::text::CharClass;
     use smelt_buffer::buffer::SpanAction;
 
@@ -2107,7 +1958,7 @@ mod tests {
 
         fn copy_range(
             &mut self,
-            range: TextRange,
+            range: DocRange,
             markdown: BlockMarkdown,
         ) -> Option<crate::CopyOutput> {
             self.rows.copy_range(range, markdown)
@@ -2290,7 +2141,7 @@ mod tests {
 
         fn copy_range(
             &mut self,
-            range: TextRange,
+            range: DocRange,
             markdown: BlockMarkdown,
         ) -> Option<crate::CopyOutput> {
             StaticRowsDocument::from_text_rows(self.rows.clone()).copy_range(range, markdown)

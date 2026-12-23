@@ -99,7 +99,7 @@ impl TestApp {
     ) -> Option<String> {
         self.tui
             .with_display_document_for_win(crate::app::TRANSCRIPT_WIN, |document| {
-                document.copy_range(crate::smelt_edit::TextRange::Rows(range), markdown)
+                document.copy_range(range, markdown)
             })
             .flatten()
             .map(|copy| copy.clipboard)
@@ -224,7 +224,7 @@ impl TestApp {
     }
 
     fn transcript_selection_mouse(&mut self, kind: MouseEventKind, (row, column): (u16, u16)) {
-        self.feed_one(crate::event_source::SourceEvent::Term(
+        self.feed_one(crate::app::test_harness::SourceEvent::Term(
             crossterm::event::Event::Mouse(MouseEvent {
                 kind,
                 row,
@@ -590,7 +590,8 @@ impl TestApp {
         let width = self.tui.transcript_width() as u16;
         self.tui
             .conversation
-            .mark_transcript_position(&self.tui.lua, width, position)
+            .transcript_mut()
+            .mark_position(&self.tui.lua, width, position)
     }
 
     fn transcript_position_of(
@@ -600,6 +601,7 @@ impl TestApp {
         let width = self.tui.transcript_width() as u16;
         self.tui
             .conversation
-            .transcript_position_of_mark(&self.tui.lua, width, mark)
+            .transcript_mut()
+            .position_of_mark(&self.tui.lua, width, mark)
     }
 }

@@ -56,8 +56,7 @@ impl IntoLua for DirectoryGrant {
 }
 
 fn update(change: WorkspaceChange, path: String) -> LuaResult<(bool, Option<String>)> {
-    let result =
-        crate::lua::with_session_host(|host| host.update_workspace(change, path.as_ref()))?;
+    let result = crate::lua::with_app(|app| app.update_workspace(change, path.as_ref()))?;
     Ok((result.is_ok(), result.err()))
 }
 
@@ -75,8 +74,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "List attached projects, active first.",
         &[],
         |_, ()| {
-            crate::lua::with_session_host(|host| {
-                let projects = host.projects();
+            crate::lua::with_app(|app| {
+                let projects = &app.core.projects;
                 projects
                     .iter()
                     .enumerate()
@@ -115,8 +114,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "List explicit session directory grants.",
         &[],
         |_, ()| {
-            crate::lua::with_session_host(|host| {
-                host.permissions()
+            crate::lua::with_app(|app| {
+                app.core
+                    .permissions
                     .directories()
                     .iter()
                     .map(|(path, access)| DirectoryGrant {

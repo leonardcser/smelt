@@ -191,10 +191,7 @@ impl Status {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
+    protocol::clock::unix_ms(SystemTime::now())
 }
 
 fn path(exe: &Path) -> Result<PathBuf, String> {

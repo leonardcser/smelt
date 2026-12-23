@@ -61,7 +61,7 @@ impl ReplyTarget {
 
     pub(super) fn response(&self, result: &ToolOutcome) -> Value {
         match self {
-            Self::Mcp(id) => json!({"mcp_response": crate::native::mcp::tool_result(id, result)}),
+            Self::Mcp(id) => json!({"mcp_response": crate::external::mcp::tool_result(id, result)}),
             _ if result.is_error => deny(&result.content),
             Self::Question(input) => {
                 let Some(answers) = result

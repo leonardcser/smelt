@@ -35,7 +35,7 @@ local RESTART_POLL_MS = 15 * 1000
 
 local idle = require("smelt.idle")
 local glyphs = require("smelt.chrome.glyphs")
-local kit = require("smelt.widgets.rows")
+local rows = require("smelt.widgets.rows")
 local hints = require("smelt.chrome.hints")
 
 -- Per-process state that survives /reload.
@@ -512,22 +512,22 @@ local function mib(bytes) return string.format("%.1f", (bytes or 0) / 1048576) e
 function status_lines(view, width)
   local status = view.status
   local lines = {}
-  kit.add(lines, kit.kv(width, "running", smelt.build.display ~= "" and smelt.build.display or ("v" .. smelt.build.version)))
+  rows.add(lines, rows.kv(width, "running", smelt.build.display ~= "" and smelt.build.display or ("v" .. smelt.build.version)))
   if view.err then
-    lines[#lines + 1] = kit.blank()
+    lines[#lines + 1] = rows.blank()
     lines[#lines + 1] = { { text = glyphs.err .. " ", style = { fg = "ErrorMsg" } }, { text = "status unavailable", style = { fg = "ErrorMsg" } } }
-    kit.add(lines, kit.kv(width, "", view.err, { style = { fg = "ErrorMsg" } }))
+    rows.add(lines, rows.kv(width, "", view.err, { style = { fg = "ErrorMsg" } }))
     return lines
   end
   if not status then
-    lines[#lines + 1] = kit.blank()
-    kit.add(lines, kit.empty(view.loaded and "no upgrades yet" or ("reading status" .. glyphs.ell)))
+    lines[#lines + 1] = rows.blank()
+    rows.add(lines, rows.empty(view.loaded and "no upgrades yet" or ("reading status" .. glyphs.ell)))
     return lines
   end
-  if status.target then kit.add(lines, kit.kv(width, "target", status.target)) end
+  if status.target then rows.add(lines, rows.kv(width, "target", status.target)) end
   local entry = STAGE_VIEW[status.stage] or { "stopped", tostring(status.stage or "unknown") }
   local glyph, gstyle = glyphs.status(entry[1])
-  kit.add(lines, kit.kv(width, "status", {
+  rows.add(lines, rows.kv(width, "status", {
     { text = glyph .. " ", style = gstyle },
     { text = entry[2], style = entry[1] == "failed" and { fg = "ErrorMsg" } or nil },
   }))
@@ -536,20 +536,20 @@ function status_lines(view, width)
     local ratio = math.min(1, (status.downloaded_bytes or 0) / total)
     local value = string.format("%d%%", math.floor(ratio * 100))
     local size = mib(status.downloaded_bytes) .. " / " .. mib(total) .. " MiB"
-    local bar_w = math.max(4, math.min(32, width - kit.LABEL - 2 - 2 - #value - 2 - #size))
-    local line = { { text = kit.fit("progress", kit.LABEL) .. "  ", style = kit.MUTED } }
-    kit.add(line, kit.meter(ratio, bar_w, { fill = { fg = false } }))
+    local bar_w = math.max(4, math.min(32, width - rows.LABEL - 2 - 2 - #value - 2 - #size))
+    local line = { { text = rows.fit("progress", rows.LABEL) .. "  ", style = rows.MUTED } }
+    rows.add(line, rows.meter(ratio, bar_w, { fill = { fg = false } }))
     line[#line + 1] = { text = "  " .. value }
-    if width - kit.LABEL - 2 - bar_w - 2 - #value >= #size + 2 then line[#line + 1] = { text = "  " .. size, style = kit.MUTED } end
+    if width - rows.LABEL - 2 - bar_w - 2 - #value >= #size + 2 then line[#line + 1] = { text = "  " .. size, style = rows.MUTED } end
     lines[#lines + 1] = line
   end
-  if status.activity then kit.add(lines, kit.kv(width, "activity", status.activity)) end
+  if status.activity then rows.add(lines, rows.kv(width, "activity", status.activity)) end
   local finished = status.stage == "installed" or status.stage == "failed" or status.stage == "interrupted"
   if status.started_at_ms and (status.running or finished) then
     local ended = status.running and smelt.time.now_ms() or (status.updated_at_ms or smelt.time.now_ms())
-    kit.add(lines, kit.kv(width, "elapsed", smelt.text.format_duration(math.max(0, ended - status.started_at_ms))))
+    rows.add(lines, rows.kv(width, "elapsed", smelt.text.format_duration(math.max(0, ended - status.started_at_ms))))
   end
-  if status.error then kit.add(lines, kit.kv(width, "error", status.error, { style = { fg = "ErrorMsg" } })) end
+  if status.error then rows.add(lines, rows.kv(width, "error", status.error, { style = { fg = "ErrorMsg" } })) end
   return lines
 end
 
@@ -570,7 +570,7 @@ smelt.cmd.register("upgrade", function(args)
   if action == "status" then
     if not status_view then
       local view = { refresh = function() end }
-      local win, refresh = kit.body(function(width) return status_lines(view, width) end)
+      local win, refresh = rows.body(function(width) return status_lines(view, width) end)
       view.refresh = refresh
       status_view = view
       smelt.dialog.new({

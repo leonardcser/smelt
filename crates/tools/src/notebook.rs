@@ -1,212 +1,18 @@
-//! Jupyter `.ipynb` helpers - pure JSON parse + editing, no I/O beyond
-//! the `apply_edit` write path.
+//! Jupyter `.ipynb` rendering and cell editing.
 
-use serde_json::Value;
-
-pub fn is_notebook_path(path: &str) -> bool {
-    path.to_ascii_lowercase().ends_with(".ipynb")
-}
-
-/// Unfamiliar cell types surface as `Other(_)` so callers don't lose information.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CellKind {
-    Code,
-    Markdown,
-    Raw,
-    Other(String),
-}
-
-impl CellKind {
-    pub fn as_str(&self) -> &str {
-        match self {
-            CellKind::Code => "code",
-            CellKind::Markdown => "markdown",
-            CellKind::Raw => "raw",
-            CellKind::Other(s) => s.as_str(),
-        }
-    }
-
-    fn from_str(s: &str) -> CellKind {
-        match s {
-            "code" => CellKind::Code,
-            "markdown" => CellKind::Markdown,
-            "raw" => CellKind::Raw,
-            other => CellKind::Other(other.to_string()),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct Cell {
-    pub kind: CellKind,
-    pub id: Option<String>,
-    pub source: String,
-    pub execution_count: Option<i64>,
-}
-
-#[derive(Debug, Clone)]
-pub struct Notebook {
-    pub format: Option<i64>,
-    pub format_minor: Option<i64>,
-    pub cells: Vec<Cell>,
-}
-
-pub fn parse(json: &str) -> Result<Notebook, serde_json::Error> {
-    let raw: Value = serde_json::from_str(json)?;
-    let format = raw.get("nbformat").and_then(|v| v.as_i64());
-    let format_minor = raw.get("nbformat_minor").and_then(|v| v.as_i64());
-
-    let mut cells = Vec::new();
-    if let Some(arr) = raw.get("cells").and_then(|v| v.as_array()) {
-        for cell in arr {
-            cells.push(parse_cell(cell));
-        }
-    }
-
-    Ok(Notebook {
-        format,
-        format_minor,
-        cells,
-    })
-}
-
-fn parse_cell(cell: &Value) -> Cell {
-    let kind = cell
-        .get("cell_type")
-        .and_then(|v| v.as_str())
-        .map(CellKind::from_str)
-        .unwrap_or(CellKind::Other("unknown".into()));
-    let id = cell.get("id").and_then(|v| v.as_str()).map(String::from);
-    let execution_count = cell.get("execution_count").and_then(|v| v.as_i64());
-    let source = source_to_string(cell.get("source"));
-
-    Cell {
-        kind,
-        id,
-        source,
-        execution_count,
-    }
-}
-
-/// `source` in `.ipynb` is a string or array of strings; return the concatenation.
-fn source_to_string(source: Option<&Value>) -> String {
-    match source {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(arr)) => arr
-            .iter()
-            .filter_map(|v| v.as_str())
-            .collect::<Vec<_>>()
-            .join(""),
-        _ => String::new(),
-    }
-}
-
-#[cfg(test)]
-fn cell_index_by_id(nb: &Notebook, id: &str) -> Option<usize> {
-    nb.cells.iter().position(|c| c.id.as_deref() == Some(id))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SAMPLE: &str = r##"{
-        "nbformat": 4,
-        "nbformat_minor": 5,
-        "metadata": { "kernelspec": { "name": "python3" } },
-        "cells": [
-            {
-                "cell_type": "markdown",
-                "id": "intro",
-                "source": ["# title\n", "hello"]
-            },
-            {
-                "cell_type": "code",
-                "id": "c1",
-                "execution_count": 2,
-                "source": "print('hi')",
-                "outputs": []
-            }
-        ]
-    }"##;
-
-    #[test]
-    fn parse_extracts_format_and_cells() {
-        let nb = parse(SAMPLE).unwrap();
-        assert_eq!(nb.format, Some(4));
-        assert_eq!(nb.format_minor, Some(5));
-        assert_eq!(nb.cells.len(), 2);
-    }
-
-    #[test]
-    fn cells_normalize_source_array_to_string() {
-        let nb = parse(SAMPLE).unwrap();
-        assert_eq!(nb.cells[0].kind, CellKind::Markdown);
-        assert_eq!(nb.cells[0].source, "# title\nhello");
-        assert_eq!(nb.cells[1].kind, CellKind::Code);
-        assert_eq!(nb.cells[1].source, "print('hi')");
-        assert_eq!(nb.cells[1].execution_count, Some(2));
-    }
-
-    #[test]
-    fn cell_index_by_id_finds_cells() {
-        let nb = parse(SAMPLE).unwrap();
-        assert_eq!(cell_index_by_id(&nb, "intro"), Some(0));
-        assert_eq!(cell_index_by_id(&nb, "c1"), Some(1));
-        assert_eq!(cell_index_by_id(&nb, "missing"), None);
-    }
-
-    #[test]
-    fn is_notebook_path_matches_extension() {
-        assert!(is_notebook_path("foo.ipynb"));
-        assert!(is_notebook_path("FOO.IPYNB"));
-        assert!(!is_notebook_path("foo.py"));
-        assert!(!is_notebook_path("foo"));
-    }
-
-    #[test]
-    fn parse_errors_on_bad_json() {
-        assert!(parse("{ not json").is_err());
-    }
-
-    #[test]
-    fn parse_handles_missing_cells_array() {
-        let nb = parse(r#"{"nbformat":4}"#).unwrap();
-        assert!(nb.cells.is_empty());
-        assert_eq!(nb.format, Some(4));
-    }
-
-    #[test]
-    fn parse_treats_unknown_cell_type_as_other_variant() {
-        let json = r#"{"cells":[{"cell_type":"weird","source":""}]}"#;
-        let nb = parse(json).unwrap();
-        assert_eq!(nb.cells[0].kind, CellKind::Other("weird".into()));
-    }
-
-    #[test]
-    fn parse_cell_with_missing_cell_type_falls_back_to_other_unknown() {
-        let json = r#"{"cells":[{"source":""}]}"#;
-        let nb = parse(json).unwrap();
-        assert_eq!(nb.cells[0].kind, CellKind::Other("unknown".into()));
-    }
-
-    #[test]
-    fn cellkind_as_str_roundtrips_known_variants() {
-        for s in ["code", "markdown", "raw"] {
-            assert_eq!(CellKind::from_str(s).as_str(), s);
-        }
-    }
-}
-
-// ── Notebook editing / rendering ─────────────────────────────────────────────
-
-use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::fs::FileStateCache;
 use crate::tool::str_arg;
 use crate::workspace::Workspace;
+
+pub fn is_notebook_path(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".ipynb")
+}
 
 #[derive(Debug, Clone)]
 struct NotebookCellSnapshot {
@@ -263,87 +69,46 @@ pub fn preview_render_data(raw: &str, args: &HashMap<String, Value>) -> Option<N
         .get("edit_mode")
         .and_then(|v| v.as_str())
         .unwrap_or("replace");
-    let cell_id = args.get("cell_id").and_then(|v| v.as_str()).unwrap_or("");
+    let cell_id = str_arg(args, "cell_id");
     let cell_number = args.get("cell_number").and_then(|v| v.as_i64());
-    let new_source = args
-        .get("new_source")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let requested_type = args
-        .get("cell_type")
-        .and_then(|v| v.as_str())
+    let new_source = str_arg(args, "new_source").to_string();
+    let requested_type = Some(str_arg(args, "cell_type"))
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    let target_idx = resolve_cell_index(cells, cell_id, cell_number);
-
-    match edit_mode {
-        "insert" => {
-            let insert_at = if cell_id.is_empty() && cell_number.is_none() {
-                0
-            } else {
-                match target_idx {
-                    Some(i) if i < cells.len() => i + 1,
-                    _ => return None,
-                }
-            };
-            Some(NotebookRenderData {
-                edit_mode: "insert".into(),
-                path: path.into(),
-                index: insert_at,
-                old_type: None,
-                new_type: requested_type,
-                cell_id: None,
-                old_source: String::new(),
-                new_source,
-            })
-        }
-        "delete" => {
-            let idx = match target_idx {
-                Some(i) if i < cells.len() => i,
-                _ => return None,
-            };
-            let cell = &cells[idx];
-            Some(NotebookRenderData {
-                edit_mode: "delete".into(),
-                path: path.into(),
-                index: idx,
-                old_type: cell
-                    .get("cell_type")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-                new_type: None,
-                cell_id: cell.get("id").and_then(|v| v.as_str()).map(str::to_string),
-                old_source: join_string_or_array(cell.get("source")),
-                new_source: String::new(),
-            })
-        }
-        _ => {
-            let idx = match target_idx {
-                Some(i) if i < cells.len() => i,
-                _ => return None,
-            };
-            let cell = &cells[idx];
-            Some(NotebookRenderData {
-                edit_mode: "replace".into(),
-                path: path.into(),
-                index: idx,
-                old_type: cell
-                    .get("cell_type")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-                new_type: requested_type.or_else(|| {
-                    cell.get("cell_type")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_string)
-                }),
-                cell_id: cell.get("id").and_then(|v| v.as_str()).map(str::to_string),
-                old_source: join_string_or_array(cell.get("source")),
-                new_source,
-            })
-        }
+    if edit_mode == "insert" {
+        return Some(NotebookRenderData {
+            edit_mode: "insert".into(),
+            path: path.into(),
+            index: insert_position(cells, cell_id, cell_number).ok()?,
+            old_type: None,
+            new_type: requested_type,
+            cell_id: None,
+            old_source: String::new(),
+            new_source,
+        });
     }
+    let index = target_cell(cells, cell_id, cell_number).ok()?;
+    let cell = &cells[index];
+    let old_type = str_field(cell, "cell_type");
+    let (edit_mode, new_type, new_source) = match edit_mode {
+        "delete" => ("delete", None, String::new()),
+        _ => (
+            "replace",
+            requested_type.or_else(|| old_type.clone()),
+            new_source,
+        ),
+    };
+    Some(NotebookRenderData {
+        edit_mode: edit_mode.into(),
+        path: path.into(),
+        index,
+        old_type,
+        new_type,
+        cell_id: str_field(cell, "id"),
+        old_source: join_string_or_array(cell.get("source")),
+        new_source,
+    })
 }
 
 /// Render notebook cells as line-numbered human-readable text (same format as `read_file` for `.ipynb`).
@@ -352,64 +117,16 @@ pub fn render_notebook_text_from_raw(
     offset: usize,
     limit: usize,
 ) -> Result<String, String> {
-    let r = render_notebook_raw(raw, offset, limit);
-    if r.is_error {
-        Err(r.content)
-    } else {
-        Ok(r.content)
-    }
-}
-
-pub struct NbResult {
-    content: String,
-    is_error: bool,
-    metadata: Option<Value>,
-}
-
-impl NbResult {
-    fn ok(content: impl Into<String>) -> Self {
-        Self {
-            content: content.into(),
-            is_error: false,
-            metadata: None,
-        }
-    }
-    fn err(content: impl Into<String>) -> Self {
-        Self {
-            content: content.into(),
-            is_error: true,
-            metadata: None,
-        }
-    }
-    fn with_metadata(mut self, metadata: Value) -> Self {
-        self.metadata = Some(metadata);
-        self
-    }
-}
-
-#[cfg(test)]
-fn read_notebook(path: &str, offset: usize, limit: usize) -> NbResult {
-    let raw = match std::fs::read_to_string(path) {
-        Ok(c) => c,
-        Err(e) => return NbResult::err(e.to_string()),
-    };
-
-    render_notebook_raw(&raw, offset, limit)
-}
-
-fn render_notebook_raw(raw: &str, offset: usize, limit: usize) -> NbResult {
-    let nb: Value = match serde_json::from_str(raw) {
-        Ok(v) => v,
-        Err(e) => return NbResult::err(format!("failed to parse notebook JSON: {e}")),
-    };
+    let nb: Value =
+        serde_json::from_str(raw).map_err(|e| format!("failed to parse notebook JSON: {e}"))?;
 
     let cells = match nb.get("cells").and_then(|c| c.as_array()) {
         Some(c) => c,
-        None => return NbResult::ok("notebook has no cells array"),
+        None => return Ok("notebook has no cells array".into()),
     };
 
     if cells.is_empty() {
-        return NbResult::ok("notebook is empty (0 cells)");
+        return Ok("notebook is empty (0 cells)".into());
     }
 
     let mut lines: Vec<String> = Vec::new();
@@ -450,18 +167,16 @@ fn render_notebook_raw(raw: &str, offset: usize, limit: usize) -> NbResult {
 
     let start = (offset.max(1)) - 1;
     if start >= lines.len() {
-        return NbResult::ok("offset beyond end of notebook");
+        return Ok("offset beyond end of notebook".into());
     }
     let end = start.saturating_add(limit).min(lines.len());
 
-    let result: String = lines[start..end]
+    Ok(lines[start..end]
         .iter()
         .enumerate()
         .map(|(i, line)| format!("{:4}\t{}", start + i + 1, line))
         .collect::<Vec<_>>()
-        .join("\n");
-
-    NbResult::ok(result)
+        .join("\n"))
 }
 
 fn render_output(output: &Value, lines: &mut Vec<String>) {
@@ -602,15 +317,15 @@ fn render_data_metadata(data: &NotebookRenderData) -> serde_json::Value {
     })
 }
 
+fn str_field(cell: &Value, field: &str) -> Option<String> {
+    cell.get(field).and_then(|v| v.as_str()).map(str::to_string)
+}
+
 fn cell_snapshot(cell: &Value, index: usize) -> NotebookCellSnapshot {
     NotebookCellSnapshot {
         index,
-        cell_type: cell
-            .get("cell_type")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown")
-            .to_string(),
-        cell_id: cell.get("id").and_then(|v| v.as_str()).map(str::to_string),
+        cell_type: str_field(cell, "cell_type").unwrap_or_else(|| "unknown".into()),
+        cell_id: str_field(cell, "id"),
         source: join_string_or_array(cell.get("source")),
     }
 }
@@ -639,10 +354,6 @@ fn render_data_from_snapshots(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Editing
-// ---------------------------------------------------------------------------
-
 #[derive(Debug)]
 pub struct NotebookEditOutcome {
     pub message: String,
@@ -665,106 +376,84 @@ pub fn apply_edit(
     args: &HashMap<String, Value>,
     edit: &NotebookEdit,
 ) -> Result<NotebookEditOutcome, String> {
-    let r = run_edit(args, edit);
-    if r.is_error {
-        Err(r.content)
-    } else {
-        Ok(NotebookEditOutcome {
-            message: r.content,
-            metadata: r.metadata.unwrap_or(Value::Null),
-        })
-    }
-}
-
-fn run_edit(args: &HashMap<String, Value>, edit: &NotebookEdit) -> NbResult {
-    let path = str_arg(args, "notebook_path").to_string();
+    let path = str_arg(args, "notebook_path");
 
     if path.is_empty() {
-        return NbResult::err("notebook_path is required");
+        return Err("notebook_path is required".into());
     }
 
-    if edit.workspace.metadata(Path::new(&path)).is_err() {
-        return NbResult::err(format!(
+    if edit.workspace.metadata(Path::new(path)).is_err() {
+        return Err(format!(
             "file not found: {}",
-            crate::path_display::display_path_from(&path, edit.cwd, edit.home)
+            crate::path_display::display_path_from(path, edit.cwd, edit.home)
         ));
     }
 
-    let edit_mode = {
-        let m = str_arg(args, "edit_mode").to_string();
-        if m.is_empty() {
-            "replace".to_string()
-        } else {
-            m
-        }
-    };
-    let new_source = str_arg(args, "new_source").to_string();
-    let cell_id = str_arg(args, "cell_id").to_string();
-    let cell_type = str_arg(args, "cell_type").to_string();
+    let mut edit_mode = str_arg(args, "edit_mode");
+    if edit_mode.is_empty() {
+        edit_mode = "replace";
+    }
+    let new_source = str_arg(args, "new_source");
+    let cell_id = str_arg(args, "cell_id");
+    let cell_type = str_arg(args, "cell_type");
     let cell_number = args.get("cell_number").and_then(|v| v.as_i64());
 
-    if !matches!(edit_mode.as_str(), "replace" | "insert" | "delete") {
-        return NbResult::err(format!(
+    if !matches!(edit_mode, "replace" | "insert" | "delete") {
+        return Err(format!(
             "invalid edit_mode: {edit_mode} (expected replace, insert, or delete)"
         ));
     }
 
     if edit_mode != "delete" && new_source.is_empty() {
-        return NbResult::err(format!("new_source is required for {edit_mode}"));
+        return Err(format!("new_source is required for {edit_mode}"));
     }
 
     if edit_mode == "insert" && cell_type.is_empty() {
-        return NbResult::err("cell_type is required when inserting a new cell");
+        return Err("cell_type is required when inserting a new cell".into());
     }
 
-    let cached = match crate::fs::verified_file_state(
+    let cached = crate::fs::verified_file_state(
         edit.workspace,
         edit.files,
-        &path,
+        path,
         "notebook",
         edit.prepared_revision,
-    ) {
-        Ok(cached) => cached,
-        Err(error) => return NbResult::err(error),
-    };
-    let read_revision = cached.revision;
-    let raw = cached.content;
+    )?;
 
-    let mut nb: Value = match serde_json::from_str(&raw) {
-        Ok(v) => v,
-        Err(e) => return NbResult::err(format!("failed to parse notebook JSON: {e}")),
-    };
+    let mut nb: Value = serde_json::from_str(&cached.content)
+        .map_err(|e| format!("failed to parse notebook JSON: {e}"))?;
+    let cells = nb
+        .get_mut("cells")
+        .and_then(|c| c.as_array_mut())
+        .ok_or("notebook has no cells array")?;
 
-    let cells = match nb.get_mut("cells").and_then(|c| c.as_array_mut()) {
-        Some(c) => c,
-        None => return NbResult::err("notebook has no cells array"),
-    };
-
-    let target_idx = resolve_cell_index(cells, &cell_id, cell_number);
-
-    match edit_mode.as_str() {
-        "replace" => {
-            let idx = match target_idx {
-                Some(i) => i,
-                None => {
-                    return NbResult::err(cell_not_found_msg(&cell_id, cell_number, cells.len()))
-                }
-            };
-            if idx >= cells.len() {
-                return NbResult::err(format!(
-                    "cell_number {idx} out of range (notebook has {} cells)",
-                    cells.len()
-                ));
-            }
-
+    let (action, old, new) = match edit_mode {
+        "insert" => {
+            let insert_at = insert_position(cells, cell_id, cell_number)?;
+            let new_cell = make_cell(cell_type, new_source, unused_cell_id(cells));
+            let inserted = cell_snapshot(&new_cell, insert_at);
+            cells.insert(insert_at, new_cell);
+            (
+                format!("inserted {cell_type} cell at position {insert_at}"),
+                None,
+                Some(inserted),
+            )
+        }
+        "delete" => {
+            let idx = target_cell(cells, cell_id, cell_number)?;
+            let deleted = cell_snapshot(&cells.remove(idx), idx);
+            (format!("deleted cell {idx}"), Some(deleted), None)
+        }
+        _ => {
+            let idx = target_cell(cells, cell_id, cell_number)?;
             let old_cell = cell_snapshot(&cells[idx], idx);
-            let Some(cell) = cells[idx].as_object_mut() else {
-                return NbResult::err(format!("cell {idx} is not a JSON object"));
-            };
+            let cell = cells[idx]
+                .as_object_mut()
+                .ok_or_else(|| format!("cell {idx} is not a JSON object"))?;
 
-            cell.insert("source".into(), source_to_json(&new_source));
+            cell.insert("source".into(), source_to_json(new_source));
             if !cell_type.is_empty() {
-                cell.insert("cell_type".into(), Value::String(cell_type.clone()));
+                cell.insert("cell_type".into(), cell_type.into());
             }
             if cell.get("cell_type").and_then(|v| v.as_str()) == Some("code") {
                 // Clear stale outputs on replace.
@@ -776,103 +465,75 @@ fn run_edit(args: &HashMap<String, Value>, edit: &NotebookEdit) -> NbResult {
             }
 
             let new_cell = cell_snapshot(&cells[idx], idx);
-            let render =
-                render_data_from_snapshots("replace", &path, Some(&old_cell), Some(&new_cell));
-            write_notebook(
-                edit,
-                &path,
-                &nb,
-                &format!("replaced cell {idx}"),
-                read_revision,
-                Some(render),
+            (
+                format!("replaced cell {idx}"),
+                Some(old_cell),
+                Some(new_cell),
             )
         }
-        "insert" => {
-            let insert_at = if cell_id.is_empty() && cell_number.is_none() {
-                0
-            } else {
-                match target_idx {
-                    Some(i) => {
-                        if i >= cells.len() {
-                            return NbResult::err(format!(
-                                "cell_number {i} out of range (notebook has {} cells)",
-                                cells.len()
-                            ));
-                        }
-                        i + 1
-                    }
-                    None => {
-                        return NbResult::err(cell_not_found_msg(
-                            &cell_id,
-                            cell_number,
-                            cells.len(),
-                        ))
-                    }
-                }
-            };
+    };
 
-            let new_cell = make_cell(&cell_type, &new_source, unused_cell_id(cells));
-            cells.insert(insert_at, new_cell);
-            let inserted = cell_snapshot(&cells[insert_at], insert_at);
-            let render = render_data_from_snapshots("insert", &path, None, Some(&inserted));
-
-            write_notebook(
-                edit,
-                &path,
-                &nb,
-                &format!("inserted {cell_type} cell at position {insert_at}"),
-                read_revision,
-                Some(render),
-            )
-        }
-        "delete" => {
-            let idx = match target_idx {
-                Some(i) => i,
-                None => {
-                    return NbResult::err(cell_not_found_msg(&cell_id, cell_number, cells.len()))
-                }
-            };
-            if idx >= cells.len() {
-                return NbResult::err(format!(
-                    "cell_number {idx} out of range (notebook has {} cells)",
-                    cells.len()
-                ));
-            }
-
-            let deleted = cell_snapshot(&cells[idx], idx);
-            cells.remove(idx);
-            let render = render_data_from_snapshots("delete", &path, Some(&deleted), None);
-
-            write_notebook(
-                edit,
-                &path,
-                &nb,
-                &format!("deleted cell {idx}"),
-                read_revision,
-                Some(render),
-            )
-        }
-        _ => unreachable!(),
-    }
+    crate::fs::checked_replace(
+        edit.workspace,
+        edit.files,
+        path,
+        notebook_json(&nb)?,
+        cached.revision,
+        "notebook",
+    )?;
+    let display = crate::path_display::display_path_from(path, edit.cwd, edit.home);
+    Ok(NotebookEditOutcome {
+        message: format!("{action} in {display}"),
+        metadata: render_data_metadata(&render_data_from_snapshots(
+            edit_mode,
+            path,
+            old.as_ref(),
+            new.as_ref(),
+        )),
+    })
 }
 
-fn resolve_cell_index(cells: &[Value], cell_id: &str, cell_number: Option<i64>) -> Option<usize> {
+/// The notebook file for `nb`, indented as Jupyter and JupyterLab do.
+fn notebook_json(nb: &Value) -> Result<String, String> {
+    let mut buf = Vec::new();
+    let formatter = serde_json::ser::PrettyFormatter::with_indent(b" ");
+    let mut ser = serde_json::Serializer::with_formatter(&mut buf, formatter);
+    nb.serialize(&mut ser)
+        .map_err(|e| format!("failed to serialize notebook: {e}"))?;
+    buf.push(b'\n');
+    String::from_utf8(buf).map_err(|e| format!("failed to serialize notebook: {e}"))
+}
+
+/// The index of the existing cell an edit names. An id wins over a number.
+fn target_cell(cells: &[Value], cell_id: &str, cell_number: Option<i64>) -> Result<usize, String> {
     if !cell_id.is_empty() {
         return cells
             .iter()
-            .position(|c| c.get("id").and_then(|v| v.as_str()) == Some(cell_id));
+            .position(|c| c.get("id").and_then(|v| v.as_str()) == Some(cell_id))
+            .ok_or_else(|| format!("cell with id '{cell_id}' not found"));
     }
-    cell_number.and_then(|n| if n < 0 { None } else { Some(n as usize) })
+    let number = cell_number.ok_or("either cell_id or cell_number must be provided")?;
+    usize::try_from(number)
+        .ok()
+        .filter(|index| *index < cells.len())
+        .ok_or_else(|| {
+            format!(
+                "cell_number {number} out of range (notebook has {} cells)",
+                cells.len()
+            )
+        })
 }
 
-fn cell_not_found_msg(cell_id: &str, cell_number: Option<i64>, total: usize) -> String {
-    if !cell_id.is_empty() {
-        format!("cell with id '{cell_id}' not found")
-    } else if let Some(n) = cell_number {
-        format!("cell_number {n} out of range (notebook has {total} cells)")
-    } else {
-        "either cell_id or cell_number must be provided".into()
+/// A new cell goes after the cell it names, or first when it names none.
+fn insert_position(
+    cells: &[Value],
+    cell_id: &str,
+    cell_number: Option<i64>,
+) -> Result<usize, String> {
+    if cell_id.is_empty() && cell_number.is_none() {
+        return Ok(0);
     }
+    Ok(target_cell(cells, cell_id, cell_number)? + 1)
 }
 
 /// Convert a source string to the notebook JSON array-of-lines format.
@@ -930,11 +591,19 @@ fn unused_cell_id(cells: &[Value]) -> String {
 }
 
 #[cfg(test)]
-mod edit_tests {
+mod tests {
     use super::*;
     use crate::workspace::LocalWorkspace;
     use serde_json::json;
     use tempfile::tempdir;
+
+    #[test]
+    fn is_notebook_path_matches_extension() {
+        assert!(is_notebook_path("foo.ipynb"));
+        assert!(is_notebook_path("FOO.IPYNB"));
+        assert!(!is_notebook_path("foo.py"));
+        assert!(!is_notebook_path("foo"));
+    }
 
     // ── Render data ─────────────────────────────────────────────────
 
@@ -983,7 +652,7 @@ mod edit_tests {
         assert!(d.title().contains("id=abc123"));
     }
 
-    // ── resolve_cell_index ─────────────────────────────────────────
+    // ── target_cell ────────────────────────────────────────────────
 
     fn cells_with_ids(ids: &[&str]) -> Vec<Value> {
         ids.iter()
@@ -994,26 +663,41 @@ mod edit_tests {
     #[test]
     fn resolve_by_id_returns_position() {
         let cells = cells_with_ids(&["a", "b", "c"]);
-        assert_eq!(resolve_cell_index(&cells, "b", None), Some(1));
+        assert_eq!(target_cell(&cells, "b", None), Ok(1));
     }
 
     #[test]
-    fn resolve_by_number_returns_usize() {
+    fn resolve_by_number_returns_position() {
         let cells = cells_with_ids(&["a", "b", "c"]);
-        assert_eq!(resolve_cell_index(&cells, "", Some(2)), Some(2));
+        assert_eq!(target_cell(&cells, "", Some(2)), Ok(2));
     }
 
     #[test]
-    fn resolve_negative_cell_number_returns_none() {
+    fn resolve_rejects_cells_the_notebook_does_not_have() {
         let cells = cells_with_ids(&["a"]);
-        assert_eq!(resolve_cell_index(&cells, "", Some(-1)), None);
+        for number in [-1, 1] {
+            assert_eq!(
+                target_cell(&cells, "", Some(number)),
+                Err(format!(
+                    "cell_number {number} out of range (notebook has 1 cells)"
+                ))
+            );
+        }
+        assert_eq!(
+            target_cell(&cells, "x", None),
+            Err("cell with id 'x' not found".into())
+        );
+        assert_eq!(
+            target_cell(&cells, "", None),
+            Err("either cell_id or cell_number must be provided".into())
+        );
     }
 
     #[test]
     fn resolve_id_takes_precedence_over_number() {
         let cells = cells_with_ids(&["a", "b", "c"]);
         // id "c" is at index 2; cell_number 0 should be ignored.
-        assert_eq!(resolve_cell_index(&cells, "c", Some(0)), Some(2));
+        assert_eq!(target_cell(&cells, "c", Some(0)), Ok(2));
     }
 
     // ── source_to_json ──────────────────────────────────────────────
@@ -1159,7 +843,7 @@ mod edit_tests {
         assert!(!lines.iter().any(|l| l.contains('\x1b')));
     }
 
-    // ── Disk-backed: read_notebook ──────────────────────────────────
+    // ── render_notebook_text_from_raw ───────────────────────────────
 
     fn write_nb(dir: &std::path::Path, name: &str, json: Value) -> String {
         let path = dir.join(name);
@@ -1178,63 +862,48 @@ mod edit_tests {
         })
     }
 
-    #[test]
-    fn read_notebook_renders_cell_markers() {
-        let dir = tempdir().unwrap();
-        let path = write_nb(dir.path(), "a.ipynb", sample_nb());
-        let r = read_notebook(&path, 1, 100);
-        assert!(!r.is_error);
-        assert!(r.content.contains("Cell 0 [markdown]"));
-        assert!(r.content.contains("# Title"));
-        assert!(r.content.contains("Cell 1 [code]"));
-        assert!(r.content.contains("print('hi')"));
+    fn render(nb: &Value, offset: usize, limit: usize) -> String {
+        render_notebook_text_from_raw(&nb.to_string(), offset, limit).unwrap()
     }
 
     #[test]
-    fn read_notebook_offset_limit_windows_lines() {
-        let dir = tempdir().unwrap();
-        let path = write_nb(dir.path(), "a.ipynb", sample_nb());
-        let full = read_notebook(&path, 1, 100).content;
-        let total_lines = full.lines().count();
+    fn rendering_marks_cells() {
+        let text = render(&sample_nb(), 1, 100);
+        assert!(text.contains("Cell 0 [markdown]"));
+        assert!(text.contains("# Title"));
+        assert!(text.contains("Cell 1 [code]"));
+        assert!(text.contains("print('hi')"));
+    }
+
+    #[test]
+    fn rendering_joins_source_lines() {
+        let nb = json!({"cells": [{"cell_type": "markdown", "source": ["# title\n", "hello"]}]});
+        let text = render(&nb, 1, 100);
+        assert!(text.contains("2\t# title\n"), "{text}");
+        assert!(text.contains("3\thello\n"), "{text}");
+    }
+
+    #[test]
+    fn rendering_windows_lines_by_offset_and_limit() {
+        let total_lines = render(&sample_nb(), 1, 100).lines().count();
         assert!(total_lines >= 4);
-        let middle = read_notebook(&path, 2, 1).content;
-        assert_eq!(middle.lines().count(), 1);
-        let rest = read_notebook(&path, 2, usize::MAX).content;
-        assert_eq!(rest.lines().count(), total_lines - 1);
+        assert_eq!(render(&sample_nb(), 2, 1).lines().count(), 1);
+        assert_eq!(
+            render(&sample_nb(), 2, usize::MAX).lines().count(),
+            total_lines - 1
+        );
+        assert!(render(&sample_nb(), 9999, 10).contains("offset beyond end"));
     }
 
     #[test]
-    fn read_notebook_error_on_missing_file() {
-        let r = read_notebook("/nonexistent/path.ipynb", 1, 10);
-        assert!(r.is_error);
+    fn rendering_fails_on_invalid_json() {
+        let error = render_notebook_text_from_raw("{ not json", 1, 10).unwrap_err();
+        assert!(error.contains("failed to parse"));
     }
 
     #[test]
-    fn read_notebook_error_on_invalid_json() {
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("bad.ipynb");
-        std::fs::write(&path, "{ not json").unwrap();
-        let r = read_notebook(path.to_str().unwrap(), 1, 10);
-        assert!(r.is_error);
-        assert!(r.content.contains("failed to parse"));
-    }
-
-    #[test]
-    fn read_notebook_ok_with_no_cells_array() {
-        let dir = tempdir().unwrap();
-        let path = write_nb(dir.path(), "a.ipynb", json!({"nbformat": 4}));
-        let r = read_notebook(&path, 1, 10);
-        assert!(!r.is_error);
-        assert!(r.content.contains("no cells"));
-    }
-
-    #[test]
-    fn read_notebook_offset_beyond_end_returns_marker_message() {
-        let dir = tempdir().unwrap();
-        let path = write_nb(dir.path(), "a.ipynb", sample_nb());
-        let r = read_notebook(&path, 9999, 10);
-        assert!(!r.is_error);
-        assert!(r.content.contains("offset beyond end"));
+    fn rendering_notes_a_missing_cells_array() {
+        assert!(render(&json!({"nbformat": 4}), 1, 10).contains("no cells"));
     }
 
     // ── preview_render_data ─────────────────────────────────────────
@@ -1653,50 +1322,5 @@ mod edit_tests {
         )
         .unwrap_err();
         assert!(err.contains("read_file"));
-    }
-}
-
-fn write_notebook(
-    edit: &NotebookEdit,
-    path: &str,
-    nb: &Value,
-    action: &str,
-    read_revision: u64,
-    render: Option<NotebookRenderData>,
-) -> NbResult {
-    // 1-space indent matches Jupyter/JupyterLab convention
-    let mut buf = Vec::new();
-    let formatter = serde_json::ser::PrettyFormatter::with_indent(b" ");
-    let mut ser = serde_json::Serializer::with_formatter(&mut buf, formatter);
-    if let Err(e) = nb.serialize(&mut ser) {
-        return NbResult::err(format!("failed to serialize notebook: {e}"));
-    }
-    let mut json = match String::from_utf8(buf) {
-        Ok(s) => s,
-        Err(e) => return NbResult::err(format!("failed to serialize notebook: {e}")),
-    };
-
-    if !json.ends_with('\n') {
-        json.push('\n');
-    }
-
-    match crate::fs::checked_replace(
-        edit.workspace,
-        edit.files,
-        path,
-        json,
-        read_revision,
-        "notebook",
-    ) {
-        Ok(()) => {
-            let display = crate::path_display::display_path_from(path, edit.cwd, edit.home);
-            if let Some(render) = render {
-                NbResult::ok(format!("{action} in {display}"))
-                    .with_metadata(render_data_metadata(&render))
-            } else {
-                NbResult::ok(format!("{action} in {display}"))
-            }
-        }
-        Err(e) => NbResult::err(e),
     }
 }

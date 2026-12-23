@@ -156,7 +156,7 @@ async fn fresh_cache_is_local_but_a_new_missing_model_triggers_refresh() {
     cache(
         dir.path(),
         r#"{"openai":{"models":{"old":{"reasoning":true}}}}"#,
-        now_secs() + CACHE_TTL.as_secs(),
+        crate::unix_now() + CACHE_TTL.as_secs(),
     );
     let service = make_service(&mock, Some(dir.path().into()));
     assert_eq!(
@@ -344,7 +344,7 @@ async fn expired_cache_refreshes_previously_memoized_models() {
     cache(
         dir.path(),
         r#"{"openai":{"models":{"old":{"limit":{"output":1}}}}}"#,
-        now_secs() + CACHE_TTL.as_secs(),
+        crate::unix_now() + CACHE_TTL.as_secs(),
     );
     let service = make_service(&mock, Some(dir.path().into()));
     assert_eq!(
@@ -381,7 +381,7 @@ async fn damaged_provider_block_falls_back_and_refreshes() {
     cache(
         dir.path(),
         r#"{"openai":{"models":{"gpt-4o":{"limit":{"output":42}}}}}"#,
-        now_secs() + CACHE_TTL.as_secs(),
+        crate::unix_now() + CACHE_TTL.as_secs(),
     );
     let path = dir.path().join(CACHE_FILE);
     let mut bytes = std::fs::read(&path).unwrap();

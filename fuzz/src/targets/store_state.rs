@@ -99,12 +99,10 @@ enum Step {
         by: Proc,
         id: Id,
     },
-    /// Forks through the owner's writer when `owned`, else through the store.
     Fork {
         by: Proc,
         from: Id,
         to: Id,
-        owned: bool,
         at: u8,
     },
     /// Deletes through the writer when `by` owns the session, else through the store.
@@ -451,13 +449,9 @@ impl World {
                 self.invalid_suffix(by, id.index(), transcript)
             }
             Step::Audit { by, id } => self.audit(by, id.index()),
-            Step::Fork {
-                by,
-                from,
-                to,
-                owned,
-                at,
-            } => self.fork(by, from.index(), to.index(), owned, i64::from(at)),
+            Step::Fork { by, from, to, at } => {
+                self.fork(by, from.index(), to.index(), i64::from(at))
+            }
             Step::Delete { by, id } => self.delete(by, id.index()),
             Step::Read { by, id, retained } => self.read(by, id.index(), retained),
             Step::Catalog { by, page } => self.catalog(by, page),
@@ -553,10 +547,7 @@ impl World {
         }
     }
 
-    fn fork(&mut self, by: Proc, from: usize, to: usize, owned: bool, at: i64) {
-        if owned && self.processes[by.index()].writers[from].is_none() {
-            return;
-        }
+    fn fork(&mut self, by: Proc, from: usize, to: usize, at: i64) {
         let expected = predict(&[
             (self.owners[to].is_some(), Outcome::Owned),
             (self.creation_blocked(), Outcome::Busy),
@@ -567,11 +558,8 @@ impl World {
         if expected != Outcome::Owned {
             self.connected();
         }
-        let process = &mut self.processes[by.index()];
-        let forked = match process.writers[from].as_mut().filter(|_| owned) {
-            Some(writer) => writer.fork_to(IDS[to], at, &process.store),
-            None => process.store.fork(IDS[from], IDS[to], at),
-        };
+        let store = &self.processes[by.index()].store;
+        let forked = store.fork(IDS[from], IDS[to], at);
         if let Some(head) = expect(forked, expected, "fork") {
             let source = self.sessions[from].as_ref().expect("fork source");
             assert_head(head, Some(source));
@@ -1193,7 +1181,6 @@ fn assert_reader(reader: &SessionReader, store: &Store, id: &str, session: &Sess
     assert_eq!(state.first_user_message, session.first_user_message);
     assert_eq!(state.checkpoint, session.checkpoint);
     assert_head(state.head, Some(session));
-    assert_eq!(state.history_text_bytes, session.text_bytes());
     let side = [
         &state.turn_metas,
         &state.metadata_snapshots,

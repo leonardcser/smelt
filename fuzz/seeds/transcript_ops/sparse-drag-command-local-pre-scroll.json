@@ -10,13 +10,15 @@
       }
     },
     {
-      "Reveal": {
-        "record": 24441
+      "Command": {
+        "kind": 121,
+        "repeat": 11
       }
     },
     {
-      "Reveal": {
-        "record": 25438
+      "Command": {
+        "kind": 94,
+        "repeat": 11
       }
     }
   ]

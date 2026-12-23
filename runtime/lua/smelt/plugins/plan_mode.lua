@@ -1,7 +1,7 @@
 -- The `present_plan` tool and its approval UI. The plan mode itself is in
 -- `smelt.modes`, so headless sessions have it too.
 
-local kit = require("smelt.widgets.choices")
+local choices = require("smelt.widgets.choices")
 
 local TARGET = smelt.ui.declare("plan")
 
@@ -297,7 +297,7 @@ local function register_present_plan()
       local presented = plan
       local action
       repeat
-        action = kit.choose({
+        action = choices.choose({
           name = TARGET, title = "plan", context = name,
           subject = { markdown = plan },
           items = {

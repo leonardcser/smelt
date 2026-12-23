@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 const MAX_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 const MAX_BYTES: u64 = 100_000_000;
@@ -23,10 +23,7 @@ pub fn logs_dir() -> PathBuf {
 }
 
 fn write(record: &protocol::log::Record<'_>) {
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
+    let ts = protocol::clock::unix_ms(SystemTime::now());
     let payload = serde_json::json!({
         "ts": ts,
         "level": record.level.as_str(),
@@ -59,10 +56,7 @@ fn log_path() -> &'static PathBuf {
     LOG_PATH.get_or_init(|| {
         let dir = logs_dir();
         rotate_logs(&dir);
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+        let ts = protocol::clock::unix_secs(SystemTime::now());
         dir.join(format!("{ts}-{}.jsonl", std::process::id()))
     })
 }

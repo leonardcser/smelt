@@ -2,6 +2,8 @@
 use super::find_root;
 use super::{LspConfig, LspManager, LspRuntimePaths};
 #[cfg(unix)]
+use crate::runtime_dir::{create_private_dir, uid};
+#[cfg(unix)]
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 #[cfg(unix)]
@@ -102,7 +104,7 @@ async fn call_impl(
 #[cfg(unix)]
 pub async fn run(socket: PathBuf) -> Result<(), String> {
     if let Some(parent) = socket.parent() {
-        ensure_private_dir(parent)
+        create_private_dir(parent)
             .map_err(|err| format!("prepare LSP daemon dir {}: {err}", parent.display()))?;
     }
     let listener = tokio::net::UnixListener::bind(&socket)
@@ -233,7 +235,7 @@ async fn ensure_daemon_with(
     use std::os::unix::fs::OpenOptionsExt;
 
     if let Some(parent) = socket.parent() {
-        ensure_private_dir(parent)
+        create_private_dir(parent)
             .map_err(|err| format!("prepare LSP daemon dir {}: {err}", parent.display()))?;
     }
     // Keep the inode: unlinking a lock lets another process lock a different file.
@@ -433,8 +435,8 @@ fn socket_dir() -> Result<PathBuf, String> {
     let root = runtime_root()?;
     let smelt = root.join("smelt");
     let lsp = smelt.join("lsp");
-    ensure_private_dir(&smelt).map_err(|err| format!("prepare {}: {err}", smelt.display()))?;
-    ensure_private_dir(&lsp).map_err(|err| format!("prepare {}: {err}", lsp.display()))?;
+    create_private_dir(&smelt).map_err(|err| format!("prepare {}: {err}", smelt.display()))?;
+    create_private_dir(&lsp).map_err(|err| format!("prepare {}: {err}", lsp.display()))?;
     Ok(lsp)
 }
 
@@ -446,36 +448,9 @@ fn runtime_root() -> Result<PathBuf, String> {
     {
         return Ok(path);
     }
-    let path = std::env::temp_dir().join(format!("smelt-runtime-{}", unsafe { libc::geteuid() }));
-    ensure_private_dir(&path).map_err(|err| format!("prepare {}: {err}", path.display()))?;
+    let path = std::env::temp_dir().join(format!("smelt-runtime-{}", uid()));
+    create_private_dir(&path).map_err(|err| format!("prepare {}: {err}", path.display()))?;
     Ok(path)
-}
-
-#[cfg(unix)]
-fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(path)?;
-    if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "directory path is a symlink",
-        ));
-    }
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
-    let metadata = std::fs::metadata(path)?;
-    if metadata.uid() != unsafe { libc::geteuid() } {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "directory is not owned by the current user",
-        ));
-    }
-    if metadata.permissions().mode() & 0o077 != 0 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "directory is accessible by group or other users",
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(unix)]

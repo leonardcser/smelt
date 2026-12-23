@@ -5,28 +5,32 @@
   "height": 89,
   "ops": [
     {
-      "Command": {
-        "kind": 89,
-        "repeat": 11
+      "StartEdgeDrag": {
+        "bottom": true
       }
     },
-    "UnsettledRender",
-    "UnsettledRender",
-    "UnsettledRender",
-    "UnsettledRender",
-    "UnsettledRender",
+    "Render",
+    "Render",
+    {
+      "Resize": {
+        "width": 255,
+        "height": 255
+      }
+    },
+    "Render",
+    "Render",
     {
       "Wheel": {
-        "down": false,
+        "down": true,
         "row": 255,
         "ticks": 7
       }
     },
     {
-      "DragSelect": {
-        "from_row": 0,
-        "to_row": 0,
-        "col": 0
+      "Wheel": {
+        "down": false,
+        "row": 0,
+        "ticks": 0
       }
     }
   ]

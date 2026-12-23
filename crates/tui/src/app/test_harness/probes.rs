@@ -108,8 +108,7 @@ impl TestApp {
         };
         self.ensure_writer_ready();
         let sent_at_ms = protocol::clock::unix_time_ms(self.tui.core.clock.as_ref());
-        let turn = self.tui.begin_custom_command_turn(cmd, sent_at_ms);
-        self.tui.conversation.set_active(turn);
+        self.tui.begin_custom_command_turn(cmd, sent_at_ms);
         self.wait_for_turn_dispatch();
         if !self.agent_running() {
             return None;
@@ -182,19 +181,16 @@ impl TestApp {
         self.drain_engine_sends()
             .into_iter()
             .filter_map(|cmd| match cmd {
-                protocol::UiCommand::EngineAsk {
-                    id,
-                    messages,
-                    response_format: None,
-                    ..
-                } if messages.iter().any(|message| {
-                    message
-                        .content
-                        .as_ref()
-                        .is_some_and(|content| content.text_content().contains(user_text))
-                }) =>
+                protocol::UiCommand::EngineAsk(ask)
+                    if ask.response_format.is_none()
+                        && ask.messages.iter().any(|message| {
+                            message
+                                .content
+                                .as_ref()
+                                .is_some_and(|content| content.text_content().contains(user_text))
+                        }) =>
                 {
-                    Some(id)
+                    Some(ask.id)
                 }
                 _ => None,
             })
@@ -498,7 +494,7 @@ impl TestApp {
         let drained_request = drained.iter().any(|cmd| {
             matches!(
                 cmd,
-                protocol::UiCommand::StartTurn(_) | protocol::UiCommand::EngineAsk { .. }
+                protocol::UiCommand::StartTurn(_) | protocol::UiCommand::EngineAsk(_)
             )
         });
         let logged_request = self.actions().iter().rev().any(|action| {
@@ -545,7 +541,7 @@ impl TestApp {
         let ask_id = match sends
             .into_iter()
             .filter_map(|cmd| match cmd {
-                protocol::UiCommand::EngineAsk { id, .. } => Some(id),
+                protocol::UiCommand::EngineAsk(ask) => Some(ask.id),
                 _ => None,
             })
             .next_back()

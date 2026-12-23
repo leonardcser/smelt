@@ -1035,7 +1035,7 @@ impl TuiApp {
             "unload",
             GenerationEvent {
                 kind: "exit",
-                reason: Some(self.exit_kind.reason()),
+                reason: Some(self.exit_reason()),
             },
         );
         self.lua.shared().kill_children();
@@ -1219,13 +1219,16 @@ impl TuiApp {
         let mut candidate_ui = self.ui.begin_lua_generation();
         candidate.bind_window_lifetimes(&mut candidate_ui);
         let candidate_paint_registry = self.paint_registry.begin_lua_generation();
-        let candidate_placeholders = self.prompt.begin_lua_placeholders(&mut candidate_ui);
+        let candidate_placeholders = self
+            .prompt
+            .placeholders
+            .begin_lua_generation(&mut candidate_ui);
         candidate_ui.set_theme(candidate.appearance().current());
         self.loading_lua = Some(std::sync::Arc::clone(candidate));
         LuaTuiGeneration {
             ui: std::mem::replace(&mut self.ui, candidate_ui),
             paint_registry: std::mem::replace(&mut self.paint_registry, candidate_paint_registry),
-            placeholders: self.prompt.swap_lua_placeholders(candidate_placeholders),
+            placeholders: std::mem::replace(&mut self.prompt.placeholders, candidate_placeholders),
         }
     }
 
@@ -1236,7 +1239,7 @@ impl TuiApp {
         let candidate = LuaTuiGeneration {
             ui: std::mem::replace(&mut self.ui, committed.ui),
             paint_registry: std::mem::replace(&mut self.paint_registry, committed.paint_registry),
-            placeholders: self.prompt.swap_lua_placeholders(committed.placeholders),
+            placeholders: std::mem::replace(&mut self.prompt.placeholders, committed.placeholders),
         };
         self.sync_prompt_placeholder_display();
         candidate
@@ -1247,7 +1250,7 @@ impl TuiApp {
         self.ui = candidate.ui;
         self.cancel_unconfirmed_preview();
         self.paint_registry = candidate.paint_registry;
-        self.prompt.swap_lua_placeholders(candidate.placeholders);
+        self.prompt.placeholders = candidate.placeholders;
         if self
             .hovered_leaf
             .is_some_and(|leaf| self.ui.win(leaf).is_none())

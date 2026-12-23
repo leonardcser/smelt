@@ -2,11 +2,10 @@
 //! its tools, policy and hooks. The frontend answers over the command
 //! channel, which this adapter reads while the turn runs.
 
-use crate::agent::{dispatch_background_cmd, next_request_id, provider_client, BackgroundCtx};
 use crate::host::{HostCall, RequestReply};
+use crate::task::{dispatch_background_cmd, next_request_id, provider_client, BackgroundCtx};
 use crate::{EngineConfig, EngineEventSender, HostCallSender};
 use futures_util::future::BoxFuture;
-use futures_util::stream::{FuturesUnordered, StreamExt};
 use protocol::{
     AgentMode, Decision, EngineEvent, ModelHistoryCoordinates, StartTurnPayload, ToolDef,
     ToolEvaluation, ToolExecutionMode, ToolOutcome, ToolVisibility, TurnEvent, TurnHistory,
@@ -31,12 +30,12 @@ use tokio::sync::{mpsc, oneshot};
 pub(crate) async fn run(
     payload: StartTurnPayload,
     config: &mut EngineConfig,
-    core_tools: &dyn Tools,
+    mcp_tools: &dyn Tools,
     commands: &mut mpsc::UnboundedReceiver<UiCommand>,
     event_tx: &EngineEventSender,
     host_tx: &HostCallSender,
     client: &reqwest::Client,
-    background: &crate::agent::BackgroundTasks,
+    background: &crate::task::BackgroundTasks,
 ) {
     let StartTurnPayload {
         turn_id,
@@ -61,7 +60,7 @@ pub(crate) async fn run(
         }));
         return;
     };
-    let frontend = Frontend::new(core_tools, event_tx, tool_visibility, tools, mode);
+    let frontend = Frontend::new(mcp_tools, event_tx, tool_visibility, tools, mode);
     let hooks =
         HostHooks::new(host_tx.clone(), request_config.request_audit).at(history.coordinates);
     let events = |event: protocol::TurnEvent| {
@@ -97,10 +96,6 @@ pub(crate) async fn run(
     );
     tokio::pin!(turn);
 
-    // Core tools the frontend runs through the core_tools, such as from a
-    // Lua tool that is running.
-    let mut nested_calls: FuturesUnordered<BoxFuture<'_, (u64, ToolOutcome)>> =
-        FuturesUnordered::new();
     let mut commands_open = true;
     loop {
         tokio::select! {
@@ -129,40 +124,10 @@ pub(crate) async fn run(
                     }
                     Some(UiCommand::ToolResult {
                         request_id,
-                        content,
-                        is_error,
-                        metadata,
-                        display_content,
-                        attachments,
+                        outcome,
                         ..
                     }) => {
-                        let outcome = ToolOutcome::from_parts(
-                            content,
-                            is_error,
-                            metadata,
-                            display_content,
-                            attachments,
-                        );
                         frontend.results.answer(request_id, outcome);
-                        None
-                    }
-                    Some(UiCommand::CallCoreTool {
-                        request_id,
-                        parent_invocation_id,
-                        parent_call_id,
-                        tool_name,
-                        args,
-                    }) => {
-                        let call = crate::nested_call(
-                            parent_invocation_id,
-                            parent_call_id,
-                            tool_name,
-                            args,
-                            smelt_kernel::TurnContext::new(session_id.as_str(), turn_id, background.turn.child_token()),
-                        );
-                        nested_calls.push(Box::pin(async move {
-                            (request_id, crate::run_core_tool(core_tools, call).await)
-                        }));
                         None
                     }
                     Some(UiCommand::Cancel) => {
@@ -201,7 +166,7 @@ pub(crate) async fn run(
                         let ctx = BackgroundCtx {
                             config,
                             http_client: client,
-                            core_tools,
+                            mcp_tools,
                             event_tx,
                             host_tx,
                             background,
@@ -215,14 +180,6 @@ pub(crate) async fn run(
                 }
             }
             _ = &mut turn => break,
-            Some((request_id, outcome)) = nested_calls.next(), if !nested_calls.is_empty() => {
-                let _ = event_tx.send(EngineEvent::CoreToolResult {
-                    request_id,
-                    content: outcome.content,
-                    is_error: outcome.is_error,
-                    metadata: outcome.metadata,
-                });
-            }
         }
         // The turn takes in each command before the next one is routed, as
         // if it read them from one queue.
@@ -236,15 +193,15 @@ pub(crate) async fn run(
 
 /// The model's view of a frontend tool.
 /// The tools a model request in `mode` offers: the host tools enabled in
-/// `mode`, and the core tools no host tool shadows with `override_core`.
+/// `mode`, and the MCP tools no host tool shadows with `override_core`.
 /// Turns and asks that inherit a session build it alike, so they share the
 /// session's prompt cache.
 pub(crate) fn tool_section(
-    core_tools: Vec<ToolDefinition>,
+    mcp_tools: Vec<ToolDefinition>,
     host_tools: &[ToolDef],
     mode: &AgentMode,
 ) -> Vec<ToolDefinition> {
-    let mut defs = core_tools;
+    let mut defs = mcp_tools;
     defs.retain(|def| {
         !host_tools
             .iter()
@@ -294,10 +251,10 @@ impl<T> Replies<T> {
 }
 
 /// The frontend as the turn's tools and policy: its own tools (Lua) run on
-/// the frontend, the rest on the core_tools (MCP), and the frontend's
-/// permission policy decides every call.
+/// the frontend, the rest on MCP servers, and the frontend's permission
+/// policy decides every call.
 struct Frontend<'a> {
-    core_tools: &'a dyn Tools,
+    mcp_tools: &'a dyn Tools,
     events: &'a EngineEventSender,
     visibility: ToolVisibility,
     host_tools: Mutex<Vec<ToolDef>>,
@@ -313,14 +270,14 @@ struct Frontend<'a> {
 
 impl<'a> Frontend<'a> {
     fn new(
-        core_tools: &'a dyn Tools,
+        mcp_tools: &'a dyn Tools,
         events: &'a EngineEventSender,
         visibility: ToolVisibility,
         host_tools: Vec<ToolDef>,
         mode: AgentMode,
     ) -> Self {
         let frontend = Self {
-            core_tools,
+            mcp_tools,
             events,
             visibility,
             host_tools: Mutex::new(Vec::new()),
@@ -346,7 +303,7 @@ impl<'a> Frontend<'a> {
     }
 
     /// How the frontend runs tool `name`, when it runs it: a frontend tool
-    /// shadows a core_tools tool of the same name only with `override_core`.
+    /// shadows an MCP tool of the same name only with `override_core`.
     fn host_execution(&self, name: &str) -> Option<ToolExecutionMode> {
         self.host_tools
             .lock()
@@ -354,7 +311,7 @@ impl<'a> Frontend<'a> {
             .iter()
             .find(|tool| {
                 tool.name == name
-                    && (tool.override_core || self.core_tools.execution(name).is_none())
+                    && (tool.override_core || self.mcp_tools.execution(name).is_none())
             })
             .map(|tool| tool.execution_mode)
     }
@@ -363,7 +320,7 @@ impl<'a> Frontend<'a> {
 impl Tools for Frontend<'_> {
     fn definitions(&self) -> Vec<ToolDefinition> {
         tool_section(
-            self.core_tools.definitions(),
+            self.mcp_tools.definitions(),
             &self.host_tools.lock().unwrap(),
             &self.mode.lock().unwrap(),
         )
@@ -371,11 +328,7 @@ impl Tools for Frontend<'_> {
 
     fn execution(&self, name: &str) -> Option<ToolExecutionMode> {
         self.host_execution(name)
-            .or_else(|| self.core_tools.execution(name))
-    }
-
-    fn is_terminal(&self, name: &str) -> bool {
-        self.host_execution(name).is_none() && self.core_tools.is_terminal(name)
+            .or_else(|| self.mcp_tools.execution(name))
     }
 
     /// Runs `call`. A message the user gave with its approval reaches the
@@ -402,12 +355,9 @@ impl Tools for Frontend<'_> {
                     .into()
             })
         } else {
-            self.core_tools.call(call)
+            self.mcp_tools.call(call)
         };
         let Some(message) = message else { return run };
-        if self.is_terminal(&call.name) {
-            return run;
-        }
         Box::pin(async move {
             let mut outcome = run.await.into_outcome();
             outcome
@@ -631,7 +581,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tool_section_holds_host_tools_of_the_mode_and_unshadowed_core_tools() {
+    fn tool_section_holds_host_tools_of_the_mode_and_unshadowed_mcp_tools() {
         let host_tool = |name: &str, modes: Option<Vec<AgentMode>>, override_core: bool| ToolDef {
             name: name.into(),
             description: String::new(),
@@ -642,7 +592,7 @@ mod tests {
             headless: true,
             claude_code: None,
         };
-        let core_tool = |name: &str| {
+        let mcp_tool = |name: &str| {
             ToolDefinition::new(FunctionSchema {
                 name: name.into(),
                 description: String::new(),
@@ -659,7 +609,7 @@ mod tests {
 
         let names = |mode: &AgentMode| -> Vec<String> {
             let mut names: Vec<String> = tool_section(
-                vec![core_tool("mcp_search"), core_tool("bash")],
+                vec![mcp_tool("mcp_search"), mcp_tool("bash")],
                 &host_tools,
                 mode,
             )

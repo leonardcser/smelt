@@ -1,0 +1,101 @@
+{
+  "records": 230,
+  "fixture": 0,
+  "width": 0,
+  "height": 0,
+  "ops": [
+    {
+      "RepeatSearch": {
+        "reverse": true
+      }
+    },
+    {
+      "RepeatSearch": {
+        "reverse": true
+      }
+    },
+    {
+      "RepeatSearch": {
+        "reverse": true
+      }
+    },
+    {
+      "RepeatSearch": {
+        "reverse": true
+      }
+    },
+    {
+      "Command": {
+        "kind": 1,
+        "repeat": 11
+      }
+    },
+    {
+      "Search": {
+        "record": 31097
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "WheelBurst": {
+        "down": true,
+        "row": 77,
+        "ticks": 1
+      }
+    }
+  ]
+}

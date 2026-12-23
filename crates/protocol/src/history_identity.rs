@@ -104,7 +104,7 @@ impl HistoryIdentity {
 }
 
 /// The history a turn starts from.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub enum TurnHistory {
     /// The model-visible history.
     Items(ModelHistorySource),

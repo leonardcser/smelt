@@ -1,0 +1,32 @@
+{
+  "records": 246,
+  "fixture": 0,
+  "width": 0,
+  "height": 0,
+  "ops": [
+    {
+      "RepeatSearch": {
+        "reverse": true
+      }
+    },
+    "FollowTail",
+    {
+      "Reveal": {
+        "record": 52685
+      }
+    },
+    {
+      "Search": {
+        "record": 65476
+      }
+    },
+    "FollowTail",
+    {
+      "Wheel": {
+        "down": false,
+        "row": 0,
+        "ticks": 0
+      }
+    }
+  ]
+}

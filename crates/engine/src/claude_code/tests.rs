@@ -1,5 +1,5 @@
 use super::*;
-use crate::{EngineConfig, EngineOutput, HostCall, HostCallbacks};
+use crate::{EngineConfig, EngineOutput, HostCall};
 use protocol::TurnEvent;
 use protocol::{ModelTarget, ReasoningEffort};
 use serial_test::serial;
@@ -47,11 +47,10 @@ impl Fixture {
     }
 
     fn handle(&self) -> crate::EngineHandle {
-        let mut config = EngineConfig::new(
+        let config = EngineConfig::new(
             self.root.path().into(),
             Arc::new(protocol::clock::RealClock),
         );
-        config.host_callbacks = HostCallbacks::Enabled;
         crate::start(config, Box::new(smelt_kernel::NoTools))
     }
 
@@ -765,11 +764,13 @@ async fn resumed_native_plan_uses_the_saved_acknowledged_write() {
                     request_id,
                     invocation_id,
                     call_id,
-                    content: "Saved draft".into(),
-                    is_error: false,
-                    metadata: Some(json!({"action":"draft"})),
-                    display_content: Vec::new(),
-                    attachments: Vec::new(),
+                    outcome: protocol::ToolOutcome {
+                        content: "Saved draft".into(),
+                        is_error: false,
+                        metadata: Some(json!({"action":"draft"})),
+                        display_content: Vec::new(),
+                        attachments: Vec::new(),
+                    },
                 });
             }
             EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
@@ -1416,7 +1417,7 @@ async fn usage_limit_pauses_the_turn_until_its_reset() {
                     message.contains("You've hit your 5-hour limit"),
                     "{message}"
                 );
-                assert_eq!(kind, Some(ModelErrorKind::Quota));
+                assert_eq!(kind, Some(protocol::ModelErrorKind::Quota));
                 let retry_at = retry_at_ms.unwrap() / 1000;
                 assert!((started..=started + 2).contains(&retry_at), "{retry_at}");
                 break;
@@ -1434,11 +1435,11 @@ async fn auxiliary_ask(
     let UiCommand::StartTurn(payload) = payload(fixture.root.path(), 1, Vec::new()) else {
         unreachable!()
     };
-    handle.send(UiCommand::EngineAsk {
+    handle.send(UiCommand::EngineAsk(Box::new(protocol::AskTask {
         id: 42,
         system: "title".into(),
         messages: vec![protocol::Message::user(Content::text("test"))],
-        target: Box::new(payload.model_target),
+        target: payload.model_target,
         request_config: Default::default(),
         response_format,
         reasoning_effort: ReasoningEffort::Off,
@@ -1450,7 +1451,7 @@ async fn auxiliary_ask(
         visible_retries: false,
         inherited: None,
         reply: protocol::AskReply::Any,
-    });
+    })));
     loop {
         if let EngineOutput::Event(EngineEvent::EngineAskResponse { id, message, error }) =
             output(&mut handle).await
@@ -1489,11 +1490,11 @@ async fn side_request(
         items: history.to_vec(),
         artifact_dir: payload.artifact_dir,
     };
-    handle.send(UiCommand::EngineAsk {
+    handle.send(UiCommand::EngineAsk(Box::new(protocol::AskTask {
         id: 42,
         system: "side".into(),
         messages,
-        target: Box::new(payload.model_target),
+        target: payload.model_target,
         request_config: Default::default(),
         response_format: None,
         reasoning_effort: ReasoningEffort::Off,
@@ -1505,7 +1506,7 @@ async fn side_request(
         visible_retries: false,
         inherited: Some(Box::new(inherited)),
         reply: protocol::AskReply::Any,
-    });
+    })));
     loop {
         if let EngineOutput::Event(EngineEvent::EngineAskResponse {
             id: 42,
@@ -1670,7 +1671,7 @@ async fn auxiliary_request_keeps_text_the_result_dropped() {
 async fn auxiliary_request_without_text_reports_why() {
     let fixture = Fixture::new("aux-no-answer");
     let error = auxiliary_ask(&fixture, None).await.unwrap_err();
-    assert_eq!(error.kind, ModelErrorKind::EmptyAnswer);
+    assert_eq!(error.kind, protocol::ModelErrorKind::EmptyAnswer);
     assert_eq!(
         error.message,
         "The model returned no answer (stop reason: refusal)"
@@ -1795,7 +1796,7 @@ async fn cancelled_reads_preserve_fragmented_utf8_frames() {
 
 #[test]
 fn reasoning_parts_finish_without_repeating_per_block_messages() {
-    let (tx, _, mut rx) = crate::output_channel(HostCallbacks::Disabled);
+    let (tx, _, mut rx) = crate::output_channel();
     let mut transcript = Transcript::new(tx, "claude-code".into(), 1, 0);
     let stream = |event| json!({"type":"stream_event", "event":event});
     transcript.frame(
@@ -1854,7 +1855,7 @@ fn reasoning_parts_finish_without_repeating_per_block_messages() {
 
 #[test]
 fn native_tools_start_as_their_smelt_counterpart_and_report_execution_time() {
-    let (tx, _, mut rx) = crate::output_channel(HostCallbacks::Disabled);
+    let (tx, _, mut rx) = crate::output_channel();
     let mut transcript = Transcript::new(tx, "claude-code".into(), 1, 0);
     let stream = |event| json!({"type":"stream_event", "event":event});
     // Claude Code's real order: the complete message precedes the block stop.
@@ -1917,7 +1918,7 @@ fn native_tools_start_as_their_smelt_counterpart_and_report_execution_time() {
 
 #[test]
 fn untranslated_native_tools_are_shown_under_their_provider() {
-    let (tx, _, mut rx) = crate::output_channel(HostCallbacks::Disabled);
+    let (tx, _, mut rx) = crate::output_channel();
     let mut transcript = Transcript::new(tx, "claude".into(), 1, 0);
     transcript.frame(
         &json!({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"ToolSearch"}}}),
@@ -2000,7 +2001,7 @@ async fn native_edits_show_the_file_as_it_was_around_the_call() {
 
 #[test]
 fn native_tools_of_their_own_keep_their_structured_result() {
-    let (tx, _, _rx) = crate::output_channel(HostCallbacks::Disabled);
+    let (tx, _, _rx) = crate::output_channel();
     let mut transcript = Transcript::new(tx, "claude-code".into(), 1, 0);
     let call = |id: &str, name: &str, input: Value| json!({"type":"assistant","uuid":id,"message":{"content":[{"type":"tool_use","id":id,"name":name,"input":input}]}});
     let result = |id: &str, text: &str, structured: Value| json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":id,"content":text}]},"tool_use_result":structured});
@@ -2030,7 +2031,7 @@ fn native_tools_of_their_own_keep_their_structured_result() {
 
 #[test]
 fn cumulative_cost_time_and_model_usage_are_counted_once() {
-    let (tx, _, mut rx) = crate::output_channel(HostCallbacks::Disabled);
+    let (tx, _, mut rx) = crate::output_channel();
     let mut tracker = UsageTracker::default();
     for count in [1, 2] {
         tracker.emit(&tx, "claude-code", "sonnet", &json!({"total_cost_usd":0.01 * count as f64,"duration_api_ms":400 * count,"modelUsage":{"sonnet":{"inputTokens":5 * count,"outputTokens":8 * count,"cacheReadInputTokens":3 * count,"cacheCreationInputTokens":2 * count}}}), false, Some(18));
@@ -2106,11 +2107,7 @@ async fn workspace_change_moves_claude_code_and_continues_the_turn() {
                     request_id,
                     invocation_id,
                     call_id,
-                    content: "fixture-mcp-ok".into(),
-                    is_error: false,
-                    metadata: None,
-                    display_content: Vec::new(),
-                    attachments: Vec::new(),
+                    outcome: protocol::ToolOutcome::ok("fixture-mcp-ok"),
                 });
                 break;
             }
@@ -2212,11 +2209,7 @@ async fn smelt_tool_approval_keeps_its_smelt_identity() {
                     request_id,
                     invocation_id,
                     call_id,
-                    content: "fixture-mcp-ok".into(),
-                    is_error: false,
-                    metadata: None,
-                    display_content: Vec::new(),
-                    attachments: Vec::new(),
+                    outcome: protocol::ToolOutcome::ok("fixture-mcp-ok"),
                 });
                 break;
             }
@@ -2280,14 +2273,16 @@ async fn native_plan_approval_survives_mode_echo_and_keeps_native_identity() {
                     request_id,
                     invocation_id,
                     call_id,
-                    content: "approved plan".into(),
-                    is_error: false,
-                    metadata: Some(json!({"action":"approve"})),
-                    display_content: vec![protocol::ToolDisplayContent::new(
-                        "plan",
-                        "# Fixture plan".into(),
-                    )],
-                    attachments: Vec::new(),
+                    outcome: protocol::ToolOutcome {
+                        content: "approved plan".into(),
+                        is_error: false,
+                        metadata: Some(json!({"action":"approve"})),
+                        display_content: vec![protocol::ToolDisplayContent::new(
+                            "plan",
+                            "# Fixture plan".into(),
+                        )],
+                        attachments: Vec::new(),
+                    },
                 });
                 break;
             }
@@ -2669,7 +2664,6 @@ async fn background_shell_keeps_claude_code_until_it_wakes_smelt() {
         fixture.root.path().into(),
         Arc::new(protocol::clock::RealClock),
     );
-    config.host_callbacks = HostCallbacks::Enabled;
     // Shorter than the first output read, which needs the process.
     config.native_idle_timeout = Duration::from_millis(200);
     let mut handle = crate::start(config, Box::new(smelt_kernel::NoTools));
@@ -2828,7 +2822,7 @@ async fn limit_hit_between_turns_reaches_the_host_before_the_session_ends() {
             matches!(
                 error,
                 Some(protocol::EngineEvent::Turn(TurnEvent::TurnError {
-                    kind: Some(ModelErrorKind::Quota),
+                    kind: Some(protocol::ModelErrorKind::Quota),
                     retry_at_ms: Some(_),
                     ..
                 }))

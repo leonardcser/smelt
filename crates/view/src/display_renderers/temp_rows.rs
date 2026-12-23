@@ -49,7 +49,7 @@ pub(super) fn apply_temp_decoration(
 
 pub(super) fn emit_buffer_row_clipped(
     buf: &smelt_buffer::buffer::Buffer,
-    row: u16,
+    row: usize,
     max_cols: u16,
     out: &mut LineBuilder,
     style_overlay: Option<(bool, bool)>,
@@ -70,16 +70,16 @@ pub(super) fn emit_buffer_row_clipped(
 /// sets no background of its own, for a row its renderer filled to its width.
 pub(super) fn emit_buffer_row_clipped_with_scratch(
     buf: &smelt_buffer::buffer::Buffer,
-    row: u16,
+    row: usize,
     max_cols: u16,
     out: &mut LineBuilder,
     style_overlay: Option<(bool, bool)>,
     fill_bg: Option<smelt_buffer::style::Color>,
     highlights: &mut Vec<smelt_buffer::buffer::Span>,
 ) -> u16 {
-    let text = buf.get_line(row as usize).unwrap_or("");
+    let text = buf.get_line(row).unwrap_or("");
     highlights.clear();
-    buf.highlights_at_into(row as usize, highlights);
+    buf.highlights_at_into(row, highlights);
     highlights.sort_by_key(|h| h.col_start);
 
     let text_width = display_width_u16(text);

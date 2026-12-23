@@ -2,11 +2,11 @@
 -- the full body of the selected one.
 
 local glyphs = require("smelt.chrome.glyphs")
-local kit = require("smelt.widgets.rows")
+local row_kit = require("smelt.widgets.rows")
 
-local browse = kit.browser("messages")
+local browse = row_kit.browser("messages")
 local ENTRY = smelt.ui.declare("messages.entry")
-local MUTED = kit.MUTED
+local MUTED = row_kit.MUTED
 
 smelt.keymap.scope("messages", {
   desc = "/messages dialog",
@@ -34,7 +34,7 @@ local function render(entry, width)
     { name = "source", text = entry.source or "", w = width >= 60 and 16 or 10, style = { fg = "Comment" } },
     { name = "summary", text = first_line(entry.summary or entry.full), flex = true },
     { name = "count", text = count, w = 3, align = "right", style = { fg = "Comment" } },
-    { name = "age", text = kit.ago(entry.ts_ms), w = 4, align = "right", style = { fg = "Comment" }, min = 50 },
+    { name = "age", text = row_kit.ago(entry.ts_ms), w = 4, align = "right", style = { fg = "Comment" }, min = 50 },
   } }
 end
 
@@ -65,14 +65,14 @@ local function summary(entries)
 end
 
 local function detail(entry)
-  local win = kit.body(function(width) return body_lines(entry, width) end)
+  local win = row_kit.body(function(width) return body_lines(entry, width) end)
   return {
     name = ENTRY,
     kind = "view",
     title = "messages " .. glyphs.crumb .. " " .. (entry.source or entry.kind),
     context = function()
       local level = entry.kind == "warn" and "warning" or entry.kind
-      return entry.ts_ms and (level .. " " .. glyphs.sep .. " " .. kit.when(entry.ts_ms)) or level
+      return entry.ts_ms and (level .. " " .. glyphs.sep .. " " .. row_kit.when(entry.ts_ms)) or level
     end,
     hints = { { "esc", "back" }, { "f1", "keys" } },
     panels = { { win, height = "fill" } },

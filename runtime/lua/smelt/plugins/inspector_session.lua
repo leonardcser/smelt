@@ -1,7 +1,7 @@
 -- The inspector's session tab: model, context, tokens, cost, compaction and location.
 
 local inspector = require("smelt.inspector")
-local kit = require("smelt.widgets.hud")
+local hud = require("smelt.widgets.hud")
 local glyphs = require("smelt.chrome.glyphs")
 local spans = require("smelt.widgets.spans")
 
@@ -164,7 +164,7 @@ local function context_block(status, info)
     cost_value = joined({ smelt.text.format_cost(cost), pricing.source == "config override" and muted("custom prices") or nil })
   end
   return { title = "context", rows = {
-    { "used", spans = function(w, label_w) return kit.kv("used", usage(context, w - label_w), label_w, w) end },
+    { "used", spans = function(w, label_w) return hud.kv("used", usage(context, w - label_w), label_w, w) end },
     { "tokens", joined(traffic) },
     { "cache", cache, prio = 2 },
     { "cost", cost_value, prio = 2 },
@@ -177,7 +177,7 @@ end
 local function path_row(label, path)
   return { label, spans = function(w, label_w)
     local cut = spans.cells(w - label_w, { { text = path, flex = true, cut = "left" } })
-    return kit.kv(label, cut, label_w, w)
+    return hud.kv(label, cut, label_w, w)
   end }
 end
 
@@ -206,7 +206,7 @@ local function lines(width, max_rows)
   local info = smelt.session.info()
   local caps = smelt.model.capabilities() or {}
   local cfg = smelt.model.config() or {}
-  return kit.layout({
+  return hud.layout({
     model_block(status, caps, cfg),
     context_block(status, info),
     session_block(info),

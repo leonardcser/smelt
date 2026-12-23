@@ -3,7 +3,7 @@
 -- `--bench`) already turned it on.
 
 local inspector = require("smelt.inspector")
-local kit = require("smelt.widgets.hud")
+local hud = require("smelt.widgets.hud")
 local rows = require("smelt.widgets.rows")
 local spans = require("smelt.widgets.spans")
 
@@ -66,7 +66,7 @@ local function header(width)
   })
   for _, s in ipairs(right) do s.style = MUTED end
   local right_w = spans.width(right)
-  local out = kit.section("scopes", width - right_w - 1)
+  local out = hud.section("scopes", width - right_w - 1)
   out[#out + 1] = { text = string.rep(" ", math.max(1, width - spans.width(out) - right_w)) }
   for _, s in ipairs(right) do out[#out + 1] = s end
   return out
@@ -110,7 +110,7 @@ local function lines(width, max_rows)
   local blocks = {}
   if frame then blocks[#blocks + 1] = { title = "frame", rows = frame_rows(frame), w = 26 } end
   if #scopes > 0 then blocks[#blocks + 1] = scope_block(scopes) end
-  return kit.layout(blocks, width, max_rows, { min_col = 30 })
+  return hud.layout(blocks, width, max_rows, { min_col = 30 })
 end
 
 inspector.tab({

@@ -1430,14 +1430,63 @@ mod tests {
     }
 
     #[test]
-    fn vertical_split_pct_and_fill() {
-        let tree = LayoutTree::vbox(vec![
-            (Constraint::Fill, LayoutTree::leaf(A)),
-            (Constraint::Percentage(25), LayoutTree::leaf(B)),
-        ]);
-        let result = resolve_layout(&tree, Rect::new(0, 0, 80, 24));
-        assert_eq!(result[&B].height, 6);
-        assert_eq!(result[&A].height, 18);
+    fn constraints_share_the_extent_of_a_split() {
+        use Constraint::*;
+
+        struct Natural(u16);
+        impl LeafSizer for Natural {
+            fn leaf_natural_size(&self, _: PaintId, _: (u16, u16)) -> (u16, u16) {
+                (self.0, self.0)
+            }
+        }
+
+        // (constraints, natural extent of each leaf, parent extent, shares)
+        let cases: [(&[Constraint], u16, u16, &[u16]); 17] = [
+            (&[Fill, Percentage(25)], 0, 24, &[18, 6]),
+            (&[Fill, Fill], 0, 24, &[12, 12]),
+            (&[Length(30), Fill], 0, 10, &[10, 0]),
+            // `Min` takes an equal share, never less than its floor.
+            (&[Min(3), Fill], 0, 24, &[12, 12]),
+            (&[Min(20), Fill], 0, 24, &[20, 4]),
+            (&[Min(0)], 0, 24, &[24]),
+            (&[Length(10), Min(0)], 0, 24, &[10, 14]),
+            (&[Min(20), Min(20)], 0, 24, &[12, 12]),
+            (&[Max(5), Fill], 0, 24, &[5, 19]),
+            (&[Max(50)], 0, 24, &[24]),
+            (&[Ratio(1, 3), Ratio(2, 3)], 0, 90, &[30, 60]),
+            (
+                &[Length(20), Ratio(1, 2), Ratio(1, 2)],
+                0,
+                80,
+                &[20, 30, 30],
+            ),
+            // `Fit` claims its natural extent before `Fill`, up to the parent
+            // extent, and leaves room for `Min` floors.
+            (&[Fit, Fill], 0, 24, &[0, 24]),
+            (&[Fit, Fill], 3, 24, &[3, 21]),
+            (&[Fit, Fill], 22, 30, &[22, 8]),
+            (&[Fit, Fill], 50, 10, &[10, 0]),
+            (&[Fit, Min(4)], 50, 10, &[6, 4]),
+        ];
+        for (constraints, natural, extent, expected) in cases {
+            let children = || {
+                let leaves = [A, B, C].map(LayoutTree::leaf);
+                constraints.iter().copied().zip(leaves).collect()
+            };
+            let rows = LayoutTree::vbox(children())
+                .resolve(Rect::new(0, 0, 80, extent), &Natural(natural))
+                .leaves()
+                .map(|(_, rect)| rect.height)
+                .collect::<Vec<_>>();
+            let columns = LayoutTree::hbox(children())
+                .resolve(Rect::new(0, 0, extent, 24), &Natural(natural))
+                .leaves()
+                .map(|(_, rect)| rect.width)
+                .collect::<Vec<_>>();
+            let label = format!("{constraints:?} of natural {natural} in {extent}");
+            assert_eq!(rows, expected, "rows: {label}");
+            assert_eq!(columns, expected, "columns: {label}");
+        }
     }
 
     #[test]
@@ -1449,17 +1498,6 @@ mod tests {
         let result = resolve_layout(&tree, Rect::new(0, 0, 80, 24));
         assert_eq!(result[&A], Rect::new(0, 0, 20, 24));
         assert_eq!(result[&B], Rect::new(20, 0, 60, 24));
-    }
-
-    #[test]
-    fn multiple_fills_distribute_evenly() {
-        let tree = LayoutTree::vbox(vec![
-            (Constraint::Fill, LayoutTree::leaf(A)),
-            (Constraint::Fill, LayoutTree::leaf(B)),
-        ]);
-        let result = resolve_layout(&tree, Rect::new(0, 0, 80, 24));
-        assert_eq!(result[&A].height, 12);
-        assert_eq!(result[&B].height, 12);
     }
 
     #[test]
@@ -1513,111 +1551,6 @@ mod tests {
         ]);
         let result = resolve_layout(&tree, Rect::new(0, 0, 10, 2));
         assert_eq!(result[&A], Rect::new(0, 1, 10, 1));
-    }
-
-    #[test]
-    fn min_competes_with_fill_for_equal_share_when_floor_satisfied() {
-        let tree = LayoutTree::vbox(vec![
-            (Constraint::Min(3), LayoutTree::leaf(A)),
-            (Constraint::Fill, LayoutTree::leaf(B)),
-        ]);
-        let result = resolve_layout(&tree, Rect::new(0, 0, 80, 24));
-        assert_eq!(result[&A].height, 12);
-        assert_eq!(result[&B].height, 12);
-    }
-
-    #[test]
-    fn min_clamps_up_to_floor_when_equal_share_too_small() {
-        let tree = LayoutTree::vbox(vec![
-            (Constraint::Min(20), LayoutTree::leaf(A)),
-            (Constraint::Fill, LayoutTree::leaf(B)),
-        ]);
-        let result = resolve_layout(&tree, Rect::new(0, 0, 80, 24));
-        assert_eq!(result[&A].height, 20);
-        assert_eq!(result[&B].height, 4);
-    }
-
-    #[test]
-    fn min_zero_alone_consumes_all_remaining() {
-        let tree = LayoutTree::vbox(vec![(Constraint::Min(0), LayoutTree::leaf(A))]);
-        let result = resolve_layout(&tree, Rect::new(0, 0, 80, 24));
-        assert_eq!(result[&A].height, 24);
-    }
-
-    #[test]
-    fn min_with_length_sibling_takes_remainder() {
-        let tree = LayoutTree::vbox(vec![
-            (Constraint::Length(10), LayoutTree::leaf(A)),
-            (Constraint::Min(0), LayoutTree::leaf(B)),
-        ]);
-        let result = resolve_layout(&tree, Rect::new(0, 0, 80, 24));
-        assert_eq!(result[&A].height, 10);
-        assert_eq!(result[&B].height, 14);
-    }
-
-    #[test]
-    fn two_mins_split_evenly_when_total_overruns_floors() {
-        let tree = LayoutTree::vbox(vec![
-            (Constraint::Min(20), LayoutTree::leaf(A)),
-            (Constraint::Min(20), LayoutTree::leaf(B)),
-        ]);
-        let result = resolve_layout(&tree, Rect::new(0, 0, 80, 24));
-        assert_eq!(result[&A].height + result[&B].height, 24);
-        assert!((result[&A].height as i32 - result[&B].height as i32).abs() <= 1);
-    }
-
-    #[test]
-    fn max_caps_at_ceiling_when_parent_has_room() {
-        let tree = LayoutTree::vbox(vec![
-            (Constraint::Max(5), LayoutTree::leaf(A)),
-            (Constraint::Fill, LayoutTree::leaf(B)),
-        ]);
-        let result = resolve_layout(&tree, Rect::new(0, 0, 80, 24));
-        assert_eq!(result[&A].height, 5);
-        assert_eq!(result[&B].height, 19);
-    }
-
-    #[test]
-    fn max_shrinks_when_parent_smaller_than_ceiling() {
-        let tree = LayoutTree::vbox(vec![(Constraint::Max(50), LayoutTree::leaf(A))]);
-        let result = resolve_layout(&tree, Rect::new(0, 0, 80, 24));
-        assert_eq!(result[&A].height, 24);
-    }
-
-    #[test]
-    fn ratio_splits_remaining_proportionally() {
-        let tree = LayoutTree::hbox(vec![
-            (Constraint::Ratio(1, 3), LayoutTree::leaf(A)),
-            (Constraint::Ratio(2, 3), LayoutTree::leaf(B)),
-        ]);
-        let result = resolve_layout(&tree, Rect::new(0, 0, 90, 24));
-        assert_eq!(result[&A].width, 30);
-        assert_eq!(result[&B].width, 60);
-    }
-
-    #[test]
-    fn ratio_competes_with_length_for_remaining() {
-        let tree = LayoutTree::hbox(vec![
-            (Constraint::Length(20), LayoutTree::leaf(A)),
-            (Constraint::Ratio(1, 2), LayoutTree::leaf(B)),
-            (Constraint::Ratio(1, 2), LayoutTree::leaf(C)),
-        ]);
-        let result = resolve_layout(&tree, Rect::new(0, 0, 80, 24));
-        assert_eq!(result[&A].width, 20);
-        assert_eq!(result[&B].width, 30);
-        assert_eq!(result[&C].width, 30);
-    }
-
-    #[test]
-    fn fit_with_noop_sizer_contributes_zero() {
-        let tree = LayoutTree::vbox(vec![
-            (Constraint::Fit, LayoutTree::leaf(A)),
-            (Constraint::Fill, LayoutTree::leaf(B)),
-        ]);
-        let result = resolve_layout(&tree, Rect::new(0, 0, 80, 24));
-        // `NoopSizer`: A reports 0 → `Fit` claims 0, `Fill` takes the rest.
-        assert_eq!(result[&A].height, 0);
-        assert_eq!(result[&B].height, 24);
     }
 
     struct FixedSizer(u16);
@@ -1729,64 +1662,6 @@ mod tests {
     }
 
     #[test]
-    fn fit_with_sizer_uses_leaf_natural_height() {
-        let tree = LayoutTree::vbox(vec![
-            (Constraint::Fit, LayoutTree::leaf(A)),
-            (Constraint::Fill, LayoutTree::leaf(B)),
-        ]);
-        let sizer = FixedSizer(3);
-        let result = resolve_layout_with(&tree, Rect::new(0, 0, 80, 24), &sizer);
-        assert_eq!(result[&A].height, 3, "Fit claims sizer-reported natural");
-        assert_eq!(result[&B].height, 21, "Fill takes the remainder");
-    }
-
-    #[test]
-    fn fit_claims_natural_before_fill() {
-        let tree = LayoutTree::hbox(vec![
-            (Constraint::Fit, LayoutTree::leaf(A)),
-            (Constraint::Fill, LayoutTree::leaf(B)),
-        ]);
-        // The sidebar keeps its natural width even when `Fill` would get less.
-        let sizer = StaticWidthSizer(22);
-        let result = resolve_layout_with(&tree, Rect::new(0, 0, 30, 10), &sizer);
-        assert_eq!(result[&A].width, 22);
-        assert_eq!(result[&B].width, 8);
-    }
-
-    #[test]
-    fn fit_takes_whole_budget_when_natural_overflows() {
-        let tree = LayoutTree::vbox(vec![
-            (Constraint::Fit, LayoutTree::leaf(A)),
-            (Constraint::Fill, LayoutTree::leaf(B)),
-        ]);
-        // Sizer reports 50, but parent only has 10 rows.
-        let sizer = FixedSizer(50);
-        let result = resolve_layout_with(&tree, Rect::new(0, 0, 80, 10), &sizer);
-        assert_eq!(result[&A].height, 10);
-        assert_eq!(result[&B].height, 0);
-    }
-
-    #[test]
-    fn fit_leaves_room_for_min_floors() {
-        let tree = LayoutTree::vbox(vec![
-            (Constraint::Fit, LayoutTree::leaf(A)),
-            (Constraint::Min(4), LayoutTree::leaf(B)),
-        ]);
-        let sizer = FixedSizer(50);
-        let result = resolve_layout_with(&tree, Rect::new(0, 0, 80, 10), &sizer);
-        assert_eq!(result[&A].height, 6);
-        assert_eq!(result[&B].height, 4);
-    }
-
-    struct StaticWidthSizer(u16);
-
-    impl LeafSizer for StaticWidthSizer {
-        fn leaf_natural_size(&self, _id: PaintId, cap: (u16, u16)) -> (u16, u16) {
-            (self.0.min(cap.0), 0)
-        }
-    }
-
-    #[test]
     fn fit_height_wraps_at_the_width_each_column_receives() {
         struct Wrapped;
         impl LeafSizer for Wrapped {
@@ -1853,17 +1728,6 @@ mod tests {
     }
 
     #[test]
-    fn zero_height_produces_empty_rects() {
-        let tree = LayoutTree::vbox(vec![
-            (Constraint::Length(30), LayoutTree::leaf(A)),
-            (Constraint::Fill, LayoutTree::leaf(B)),
-        ]);
-        let result = resolve_layout(&tree, Rect::new(0, 0, 80, 10));
-        assert_eq!(result[&A].height, 10);
-        assert_eq!(result[&B].height, 0);
-    }
-
-    #[test]
     fn gap_inserts_spacing_between_children() {
         let tree = LayoutTree::vbox(vec![
             (Constraint::Fill, LayoutTree::leaf(A)),
@@ -1901,66 +1765,63 @@ mod tests {
     }
 
     #[test]
-    fn natural_size_leaf_is_zero() {
-        let tree = LayoutTree::leaf(A);
-        assert_eq!(tree.natural_size((80, 24)), (0, 0));
-    }
-
-    #[test]
-    fn natural_size_vbox_lengths_sum_along_primary() {
-        let tree = LayoutTree::vbox(vec![
-            (Constraint::Length(5), LayoutTree::leaf(A)),
-            (Constraint::Length(5), LayoutTree::leaf(B)),
-        ]);
-        assert_eq!(tree.natural_size((80, 24)), (0, 10));
-    }
-
-    #[test]
-    fn natural_size_vbox_gap_adds_to_primary() {
-        let tree = LayoutTree::vbox(vec![
-            (Constraint::Length(3), LayoutTree::leaf(A)),
-            (Constraint::Length(4), LayoutTree::leaf(B)),
-            (Constraint::Length(5), LayoutTree::leaf(C)),
-        ])
-        .with_gap(2);
-        assert_eq!(tree.natural_size((80, 24)), (0, 16));
-    }
-
-    #[test]
-    fn natural_size_border_adds_two_each_axis() {
-        let tree = LayoutTree::vbox(vec![(Constraint::Length(10), LayoutTree::leaf(A))])
-            .with_border(Border::SINGLE);
-        assert_eq!(tree.natural_size((80, 24)), (2, 12));
-    }
-
-    #[test]
-    fn natural_size_percentage_resolves_against_cap() {
-        let tree = LayoutTree::vbox(vec![(Constraint::Percentage(50), LayoutTree::leaf(A))]);
-        assert_eq!(tree.natural_size((80, 24)), (0, 12));
-    }
-
-    #[test]
-    fn natural_size_ratio_resolves_against_cap() {
-        let tree = LayoutTree::hbox(vec![
-            (Constraint::Ratio(1, 4), LayoutTree::leaf(A)),
-            (Constraint::Ratio(1, 4), LayoutTree::leaf(B)),
-        ]);
-        assert_eq!(tree.natural_size((80, 24)), (40, 0));
-    }
-
-    #[test]
-    fn natural_size_fill_contributes_zero() {
-        let tree = LayoutTree::vbox(vec![
-            (Constraint::Length(3), LayoutTree::leaf(A)),
-            (Constraint::Fill, LayoutTree::leaf(B)),
-        ]);
-        assert_eq!(tree.natural_size((80, 24)), (0, 3));
-    }
-
-    #[test]
-    fn natural_size_clamps_to_cap() {
-        let tree = LayoutTree::vbox(vec![(Constraint::Length(100), LayoutTree::leaf(A))]);
-        assert_eq!(tree.natural_size((80, 24)), (0, 24));
+    fn natural_size_adds_up_the_children_and_chrome() {
+        use Constraint::*;
+        let leaf = LayoutTree::leaf;
+        for (name, tree, expected) in [
+            ("a leaf has none", leaf(A), (0, 0)),
+            (
+                "lengths add up along the split",
+                LayoutTree::vbox(vec![(Length(5), leaf(A)), (Length(5), leaf(B))]),
+                (0, 10),
+            ),
+            (
+                "gaps count",
+                LayoutTree::vbox(vec![
+                    (Length(3), leaf(A)),
+                    (Length(4), leaf(B)),
+                    (Length(5), leaf(C)),
+                ])
+                .with_gap(2),
+                (0, 16),
+            ),
+            (
+                "a border adds two on each axis",
+                LayoutTree::vbox(vec![(Length(10), leaf(A))]).with_border(Border::SINGLE),
+                (2, 12),
+            ),
+            (
+                "a percentage is of the cap",
+                LayoutTree::vbox(vec![(Percentage(50), leaf(A))]),
+                (0, 12),
+            ),
+            (
+                "a ratio is of the cap",
+                LayoutTree::hbox(vec![(Ratio(1, 4), leaf(A)), (Ratio(1, 4), leaf(B))]),
+                (40, 0),
+            ),
+            (
+                "fill asks for nothing",
+                LayoutTree::vbox(vec![(Length(3), leaf(A)), (Fill, leaf(B))]),
+                (0, 3),
+            ),
+            (
+                "the cap is the limit",
+                LayoutTree::vbox(vec![(Length(100), leaf(A))]),
+                (0, 24),
+            ),
+            (
+                "nested splits and chrome compose",
+                LayoutTree::vbox(vec![(
+                    Length(5),
+                    LayoutTree::hbox(vec![(Length(20), leaf(A)), (Length(10), leaf(B))]),
+                )])
+                .with_border(Border::SINGLE),
+                (32, 7),
+            ),
+        ] {
+            assert_eq!(tree.natural_size((80, 24)), expected, "{name}");
+        }
     }
 
     #[test]
@@ -2027,52 +1888,46 @@ mod tests {
     }
 
     #[test]
-    fn natural_size_nested_chrome_composes() {
-        let tree = LayoutTree::vbox(vec![(
-            Constraint::Length(5),
-            LayoutTree::hbox(vec![
-                (Constraint::Length(20), LayoutTree::leaf(A)),
-                (Constraint::Length(10), LayoutTree::leaf(B)),
-            ]),
-        )])
-        .with_border(Border::SINGLE);
-        assert_eq!(tree.natural_size((80, 24)), (32, 7));
-    }
-
-    #[test]
-    fn paint_chrome_no_border_is_noop() {
-        let mut grid = crate::grid::Grid::new(10, 5);
-        let chrome = Chrome::default();
-        paint_chrome(
-            &mut grid,
-            Rect::new(0, 0, 10, 5),
-            &chrome,
-            &crate::Theme::default(),
-            ChromePaintCtx::default(),
-        );
-        assert_eq!(grid.cell(0, 0).symbol, ' ');
-    }
-
-    #[test]
-    fn paint_chrome_single_border_draws_corners_and_edges() {
-        let mut grid = crate::grid::Grid::new(10, 5);
-        let chrome = Chrome {
-            border: Some(Border::SINGLE),
-            ..Chrome::default()
-        };
-        paint_chrome(
-            &mut grid,
-            Rect::new(0, 0, 10, 5),
-            &chrome,
-            &crate::Theme::default(),
-            ChromePaintCtx::default(),
-        );
-        assert_eq!(grid.cell(0, 0).symbol, '┌');
-        assert_eq!(grid.cell(9, 0).symbol, '┐');
-        assert_eq!(grid.cell(0, 4).symbol, '└');
-        assert_eq!(grid.cell(9, 4).symbol, '┘');
-        assert_eq!(grid.cell(5, 0).symbol, '─');
-        assert_eq!(grid.cell(0, 2).symbol, '│');
+    fn paint_chrome_draws_the_border_and_title() {
+        for (border, title, expected) in [
+            (None, None, ["        ", "        ", "        "]),
+            (
+                Some(Border::SINGLE),
+                None,
+                ["┌──────┐", "│      │", "└──────┘"],
+            ),
+            (
+                Some(Border::ROUNDED),
+                Some("hello"),
+                ["╭hello─╮", "│      │", "╰──────╯"],
+            ),
+            (
+                Some(Border::SINGLE),
+                Some("muchtoolong"),
+                ["┌muchto┐", "│      │", "└──────┘"],
+            ),
+        ] {
+            let mut grid = crate::grid::Grid::new(8, 3);
+            let chrome = Chrome {
+                border,
+                title: title.map(Into::into),
+                ..Chrome::default()
+            };
+            paint_chrome(
+                &mut grid,
+                Rect::new(0, 0, 8, 3),
+                &chrome,
+                &crate::Theme::default(),
+                ChromePaintCtx::default(),
+            );
+            let painted = [0, 1, 2].map(|y| {
+                let row = grid.row(y);
+                row.iter()
+                    .map(|cell| cell.symbol.as_str())
+                    .collect::<String>()
+            });
+            assert_eq!(painted, expected, "{border:?} {title:?}");
+        }
     }
 
     #[test]
@@ -2169,27 +2024,6 @@ mod tests {
     }
 
     #[test]
-    fn paint_chrome_title_lands_on_top_border() {
-        let mut grid = crate::grid::Grid::new(20, 5);
-        let chrome = Chrome {
-            border: Some(Border::ROUNDED),
-            title: Some("hello".into()),
-            ..Chrome::default()
-        };
-        paint_chrome(
-            &mut grid,
-            Rect::new(0, 0, 20, 5),
-            &chrome,
-            &crate::Theme::default(),
-            ChromePaintCtx::default(),
-        );
-        assert_eq!(grid.cell(0, 0).symbol, '╭');
-        assert_eq!(grid.cell(1, 0).symbol, 'h');
-        assert_eq!(grid.cell(5, 0).symbol, 'o');
-        assert_eq!(grid.cell(6, 0).symbol, '─');
-    }
-
-    #[test]
     fn title_press_targets_match_painted_cells() {
         let tab = |text: &str, id: Option<&str>| TitleSpan {
             span: crate::line::Span::raw(text.to_owned()),
@@ -2229,27 +2063,6 @@ mod tests {
         assert_eq!(at(8), Some((7, "two".into())));
         assert_eq!(at(9), None);
         assert_eq!(resolved.title_target_at(3, 2), None);
-    }
-
-    #[test]
-    fn paint_chrome_truncates_title_to_inner_width() {
-        let mut grid = crate::grid::Grid::new(8, 3);
-        let chrome = Chrome {
-            border: Some(Border::SINGLE),
-            title: Some("muchtoolong".into()),
-            ..Chrome::default()
-        };
-        paint_chrome(
-            &mut grid,
-            Rect::new(0, 0, 8, 3),
-            &chrome,
-            &crate::Theme::default(),
-            ChromePaintCtx::default(),
-        );
-        assert_eq!(grid.cell(0, 0).symbol, '┌');
-        assert_eq!(grid.cell(1, 0).symbol, 'm');
-        assert_eq!(grid.cell(6, 0).symbol, 'o');
-        assert_eq!(grid.cell(7, 0).symbol, '┐');
     }
 
     #[test]

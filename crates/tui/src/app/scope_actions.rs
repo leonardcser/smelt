@@ -24,7 +24,7 @@ impl TuiApp {
             NativeAction::Prompt(action) => self.run_prompt_action(action),
             NativeAction::Editor(action) => {
                 self.run_editor_action(win, action);
-                EventOutcome::Redraw
+                EventOutcome::Noop
             }
             NativeAction::Interrupt => self.interrupt_prompt(),
             NativeAction::EditInEditor => {
@@ -36,18 +36,18 @@ impl TuiApp {
                     self.run_viewer_action(win, action),
                     crate::smelt_edit::Status::Consumed
                 );
-                if moved && win == self.well_known.transcript {
+                if moved && win == crate::app::TRANSCRIPT_WIN {
                     self.snap_transcript_cursor();
                 }
-                EventOutcome::Redraw
+                EventOutcome::Noop
             }
             NativeAction::LeaveTranscript => {
                 self.app_focus = crate::app::AppFocus::Prompt;
-                EventOutcome::Redraw
+                EventOutcome::Noop
             }
             NativeAction::Fold(fold) => self.fold_transcript(fold),
-            NativeAction::Edit(command) => {
-                crate::lua::ui_ops::edit_input(self, win, command);
+            NativeAction::Input(action) => {
+                crate::lua::ui_ops::edit_input(self, win, action);
                 EventOutcome::Noop
             }
             NativeAction::InputSubmit => {
@@ -68,11 +68,7 @@ impl TuiApp {
         let result = self
             .prompt
             .run_text_action(&mut pctx, action, &mut self.core.clipboard, now);
-        if self.prompt_work_state().is_busy() {
-            self.dispatch_running_input_action(result)
-        } else {
-            self.dispatch_input_action(result)
-        }
+        self.dispatch_input_action(result)
     }
 
     /// Ctrl+C on the prompt: clear the prompt, else cancel the work in
@@ -81,8 +77,8 @@ impl TuiApp {
         if !self.prompt_is_empty() {
             self.timers.last_prompt_clear = Some(self.core.clock.instant_now());
             let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
-            self.prompt.clear(&mut pctx);
-            return EventOutcome::Redraw;
+            self.prompt.input.clear(&mut pctx);
+            return EventOutcome::Noop;
         }
         let repeats_clear = self.timers.last_prompt_clear.is_some_and(|cleared| {
             self.core

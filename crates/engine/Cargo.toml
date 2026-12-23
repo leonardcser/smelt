@@ -27,7 +27,6 @@ smelt-kernel.workspace = true
 smelt-jsonrpc.workspace = true
 
 [dev-dependencies]
-smelt-llm = { workspace = true, features = ["test-support"] }
 smelt-store.workspace = true
 smelt-test-support = { workspace = true }
 serial_test = "4.0.1"

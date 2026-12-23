@@ -75,13 +75,6 @@ impl<T> HistorySnapshots<T> {
         }
     }
 
-    pub fn into_vec(self) -> Vec<(usize, T)>
-    where
-        T: Clone,
-    {
-        Arc::unwrap_or_clone(self.entries)
-    }
-
     pub fn as_slice(&self) -> &[(usize, T)] {
         &self.entries
     }

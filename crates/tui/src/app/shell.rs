@@ -234,13 +234,10 @@ mod tests {
     async fn real_shell_panel_streams_stdout_stderr_and_exit_status() {
         let mut test_app = crate::app::test_harness::TestApp::builder().build();
         let app = &mut test_app.tui;
-        let handle = app
-            .start_shell_escape_with_sink(
-                "printf 'stdout-line\\n'; printf 'stderr-line\\n' >&2; exit 7",
-                ShellSink::Command,
-            )
-            .expect("shell command starts");
-        app.overlays.install_execution(handle);
+        app.start_shell_escape(
+            "printf 'stdout-line\\n'; printf 'stderr-line\\n' >&2; exit 7",
+            ShellSink::Command,
+        );
 
         finish(app).await;
         let lines = lines(app);
@@ -253,12 +250,10 @@ mod tests {
     async fn real_shell_transcript_replaces_live_preview_with_final_output() {
         let mut test_app = crate::app::test_harness::TestApp::builder().build();
         let app = &mut test_app.tui;
-        let handle = app
-            .start_shell_escape(
-                "i=1; while [ $i -le 300 ]; do printf 'line-%03d\\n' $i; i=$((i + 1)); done",
-            )
-            .expect("shell command starts");
-        app.overlays.install_execution(handle);
+        app.start_shell_escape(
+            "i=1; while [ $i -le 300 ]; do printf 'line-%03d\\n' $i; i=$((i + 1)); done",
+            ShellSink::Transcript,
+        );
 
         finish(app).await;
 
@@ -301,9 +296,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("shell.pid");
         let command = format!("echo $$ > '{}'; sleep 30 & wait", pid_file.display());
-        let mut handle = app
-            .start_shell_escape_with_sink(&command, ShellSink::Command)
-            .expect("shell command starts");
+        app.start_shell_escape(&command, ShellSink::Command);
 
         let pid = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -322,11 +315,11 @@ mod tests {
                 std::fs::read_to_string(&pid_file)
             )
         });
-        handle.kill.cancel();
+        assert!(app.overlays.cancel_execution());
 
         let done = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                match handle.rx.recv().await {
+                match app.overlays.next_execution_event().await {
                     Some(crate::commands::ExecEvent::Done {
                         exit_code,
                         termination,

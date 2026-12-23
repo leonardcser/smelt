@@ -103,17 +103,6 @@ pub fn slice_cells(s: &str, start: usize, end: usize) -> &str {
     slice(s, start..end)
 }
 
-/// Build byte offsets for the start of each line in `lines.join("\n")`.
-pub fn line_start_offsets(lines: &[String]) -> Vec<usize> {
-    let mut v = Vec::with_capacity(lines.len());
-    let mut acc = 0usize;
-    for line in lines {
-        v.push(acc);
-        acc += line.len() + 1; // +1 for '\n'
-    }
-    v
-}
-
 /// Snap a byte offset to the nearest preceding char boundary in `s`.
 /// Clamps to `s.len()`; never panics on stale anchors.
 pub fn snap(s: &str, pos: usize) -> usize {

@@ -38,9 +38,6 @@ idna_adapter = "~1.1"
 rustls-native-certs = "0.8.5"
 webpki-root-certs = "1.0.11"
 
-[features]
-test-support = []
-
 [dev-dependencies]
 smelt-test-support.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "test-util"] }

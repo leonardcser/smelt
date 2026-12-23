@@ -150,6 +150,12 @@ pub(crate) fn delete_to_start_of_line(ctx: &mut EditCtx<'_>) {
     delete_back_to(ctx, start);
 }
 
+pub(crate) fn delete_to_end_of_line(ctx: &mut EditCtx<'_>) {
+    let cpos = ctx.win.cpos();
+    let end = crate::smelt_edit::text::line_end(ctx.buf.source(), cpos);
+    shrink(ctx, cpos..end);
+}
+
 pub(crate) fn kill_to_end_of_line(ctx: &mut EditCtx<'_>, clipboard: &mut Clipboard) {
     let cpos = ctx.win.cpos();
     let end = crate::smelt_edit::text::line_end(ctx.buf.source(), cpos);

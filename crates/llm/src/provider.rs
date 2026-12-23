@@ -1,6 +1,8 @@
-use crate::auth::{codex, copilot, kimi_code};
+use crate::codex::{self, Codex, CodexTokens};
+use crate::copilot::{self, Copilot, CopilotModel, CopilotTokens};
+use crate::kimi_code::{self, KimiCode, KimiHeaders};
 use crate::{
-    normalize_api_base, AuthKind, BackendKind, CacheConfig, ChatOptions, ChatProvider,
+    normalize_api_base, AuthKind, BackendKind, CacheConfig, ChatOptions, ChatProvider, ChatRequest,
     ChatRequestOptions, ChatResponse, CopilotInitiator, ProviderClient, ProviderError,
     ProviderKind, ToolDefinition,
 };
@@ -22,27 +24,44 @@ pub struct Provider {
     turn_state: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
-struct ChatAuth {
-    is_codex: bool,
-    is_copilot: bool,
-    request_api_key: String,
-    codex_auth: Option<crate::codex::CodexTokens>,
-    codex_401_retried: bool,
-    copilot_auth: Option<crate::copilot::CopilotTokens>,
-    copilot_401_retried: bool,
-    copilot_initiator: CopilotInitiator,
-    copilot_has_images: bool,
+/// What authenticates a chat request.
+enum Credentials {
+    None,
+    ApiKey(String),
+    KimiCode {
+        access_token: String,
+        headers: Box<KimiHeaders>,
+    },
+    Codex(CodexTokens),
+    Copilot(CopilotTokens),
 }
 
-struct ChatAttempt<'a, 'opts> {
-    messages: &'a [Message],
-    tools: &'a [ToolDefinition],
-    model: &'a str,
-    effort: ReasoningEffort,
-    request_opts: &'a ChatRequestOptions,
-    opts: &'opts ChatOptions<'opts>,
-    config: &'a ModelConfig,
-    copilot_model: Option<&'a crate::copilot::CopilotModel>,
+impl Credentials {
+    /// New credentials after the provider rejected these, when a refresh can
+    /// replace them.
+    async fn refresh(&self, client: &Client) -> Option<Self> {
+        let (event, data, refreshed) = match self {
+            Self::Codex(stale) => {
+                let tokens = Codex::account().refresh(client, stale).await.ok()?;
+                (
+                    "codex_401_recovery",
+                    serde_json::json!({ "account_id": tokens.account_id }),
+                    Self::Codex(tokens),
+                )
+            }
+            Self::Copilot(stale) => {
+                let tokens = Copilot::account().refresh(client, stale).await.ok()?;
+                (
+                    "copilot_401_recovery",
+                    serde_json::json!({ "expires_at": tokens.expires_at }),
+                    Self::Copilot(tokens),
+                )
+            }
+            Self::None | Self::ApiKey(_) | Self::KimiCode { .. } => return None,
+        };
+        log::entry(log::Level::Info, event, &data);
+        Some(refreshed)
+    }
 }
 
 impl Provider {
@@ -152,231 +171,112 @@ impl Provider {
         request_opts: &ChatRequestOptions,
         opts: &ChatOptions<'_>,
     ) -> Result<ChatResponse, ProviderError> {
-        let is_copilot = self.backend.http() == Some(ProviderKind::Copilot);
-        let copilot_model = is_copilot.then(|| copilot::cached_model(model)).flatten();
-        let config = self
-            .resolve_model_config(model, copilot_model.as_ref())
-            .await;
-        let effort = self.resolve_reasoning_effort(effort, &config, model);
-        let mut auth = self.prepare_chat_auth(messages).await?;
-
-        loop {
-            let attempt = ChatAttempt {
-                messages,
-                tools,
-                model,
-                effort: effort.clone(),
-                request_opts,
-                opts,
-                config: &config,
-                copilot_model: copilot_model.as_ref(),
-            };
-            let result = self.send_chat_attempt(attempt, &auth).await;
-
-            match result {
-                Err(ProviderError::Auth(_)) if self.refresh_after_auth_error(&mut auth).await? => {
-                    continue;
-                }
-                Ok(response) => {
-                    self.store_response_metadata(&response, &auth);
-                    return Ok(response);
-                }
-                result => return result,
-            }
-        }
-    }
-
-    async fn prepare_chat_auth(&self, messages: &[Message]) -> Result<ChatAuth, ProviderError> {
-        let is_codex = self.backend.http() == Some(ProviderKind::Codex);
-        let is_copilot = self.backend.http() == Some(ProviderKind::Copilot);
-        let codex_auth = if is_codex {
-            Some(
-                codex::ensure_access_token_full(self.client.http())
-                    .await
-                    .map_err(ProviderError::Auth)?,
-            )
-        } else {
-            None
-        };
-        let copilot_auth = if is_copilot {
-            Some(
-                copilot::ensure_access_token_full(self.client.http())
-                    .await
-                    .map_err(ProviderError::Auth)?,
-            )
-        } else {
-            None
-        };
-        let request_api_key = match self.auth {
-            Some(AuthKind::KimiCodeOAuth) => kimi_code::access_token(self.client.http())
-                .await
-                .map_err(ProviderError::Auth)?,
-            Some(AuthKind::ApiKey) | None => self.api_key.clone(),
-        };
-        let copilot_initiator = if is_copilot {
-            match messages.last().map(|m| m.role) {
-                Some(protocol::Role::User) | None => CopilotInitiator::User,
-                _ => CopilotInitiator::Agent,
-            }
-        } else {
-            CopilotInitiator::User
-        };
-
-        Ok(ChatAuth {
-            is_codex,
-            is_copilot,
-            request_api_key,
-            codex_auth,
-            codex_401_retried: false,
-            copilot_auth,
-            copilot_401_retried: false,
-            copilot_initiator,
-            copilot_has_images: is_copilot && messages_have_images(messages),
-        })
-    }
-
-    async fn send_chat_attempt(
-        &self,
-        attempt: ChatAttempt<'_, '_>,
-        auth: &ChatAuth,
-    ) -> Result<ChatResponse, ProviderError> {
         let kind = self.backend.http().ok_or_else(|| {
             ProviderError::InvalidResponse(
                 "claude-code requires the subprocess agent backend".into(),
             )
         })?;
-        let turn_state = self.turn_state.lock().unwrap().clone();
-        let kimi_headers =
-            (self.auth == Some(AuthKind::KimiCodeOAuth)).then(kimi_code::protocol_headers);
-        let provider = match self.auth {
-            Some(AuthKind::KimiCodeOAuth) => {
-                let Some(headers) = kimi_headers.as_ref() else {
-                    return Err(ProviderError::InvalidResponse(
-                        "kimi-code headers are missing".to_string(),
-                    ));
-                };
-                ChatProvider::kimi_code(&auth.request_api_key, headers)
-            }
-            Some(AuthKind::ApiKey) => ChatProvider::api_key(kind, &auth.request_api_key),
-            None if auth.is_codex => {
-                let Some(tokens) = auth.codex_auth.as_ref() else {
-                    return Err(ProviderError::Auth(
-                        "codex authentication is missing".to_string(),
-                    ));
-                };
-                ChatProvider::codex(tokens, turn_state.as_deref())
-            }
-            None if auth.is_copilot => {
-                let Some(tokens) = auth.copilot_auth.as_ref() else {
-                    return Err(ProviderError::Auth(
-                        "copilot authentication is missing".to_string(),
-                    ));
-                };
-                ChatProvider::copilot(
+        let copilot_model = (kind == ProviderKind::Copilot)
+            .then(|| copilot::cached_model(model))
+            .flatten();
+        let config = self.resolve_model_config(model, copilot_model.as_ref());
+        let effort = self.resolve_reasoning_effort(effort, &config, model);
+        let mut credentials = self.credentials(kind).await.map_err(ProviderError::Auth)?;
+        let mut refreshed = false;
+
+        loop {
+            let turn_state = self.turn_state.lock().unwrap().clone();
+            let provider = match &credentials {
+                Credentials::None => ChatProvider::none(kind),
+                Credentials::ApiKey(key) => ChatProvider::api_key(kind, key),
+                Credentials::KimiCode {
+                    access_token,
+                    headers,
+                } => ChatProvider::kimi_code(access_token, headers),
+                Credentials::Codex(tokens) => ChatProvider::codex(tokens, turn_state.as_deref()),
+                Credentials::Copilot(tokens) => ChatProvider::copilot(
                     tokens,
-                    attempt.model,
-                    attempt.copilot_model,
-                    auth.copilot_initiator,
-                    auth.copilot_has_images,
-                )
-            }
-            None => ChatProvider::none(kind),
-        };
-        let request = crate::ChatRequest {
-            provider,
-            api_base: &self.api_base,
-            model: attempt.model,
-            messages: attempt.messages,
-            tools: attempt.tools,
-            effort: attempt.effort,
-            config: attempt.config,
-            cache: attempt.request_opts.cache.clone(),
-            response_format: attempt.request_opts.response_format.clone(),
-            fast_mode: attempt.request_opts.fast_mode,
-        };
+                    model,
+                    copilot_model.as_ref(),
+                    copilot_initiator(messages),
+                    messages_have_images(messages),
+                ),
+            };
+            let request = ChatRequest {
+                provider,
+                api_base: &self.api_base,
+                model,
+                messages,
+                tools,
+                effort: effort.clone(),
+                config: &config,
+                cache: request_opts.cache.clone(),
+                response_format: request_opts.response_format.clone(),
+                fast_mode: request_opts.fast_mode,
+            };
+            let result = self.client.chat(request, opts).await;
 
-        self.client.chat(request, attempt.opts).await
+            if matches!(result, Err(ProviderError::Auth(_))) && !refreshed {
+                refreshed = true;
+                if let Some(fresh) = credentials.refresh(self.client.http()).await {
+                    credentials = fresh;
+                    continue;
+                }
+            }
+            if let Ok(response) = &result {
+                self.store_turn_state(kind, response);
+            }
+            return result;
+        }
     }
 
-    async fn refresh_after_auth_error(&self, auth: &mut ChatAuth) -> Result<bool, ProviderError> {
-        if auth.is_codex && !auth.codex_401_retried {
-            auth.codex_401_retried = true;
-            let Some(stale) = auth.codex_auth.as_ref() else {
-                return Ok(false);
-            };
-            if let Ok(refreshed) =
-                codex::refresh_tokens(self.client.http(), &stale.refresh_token).await
-            {
-                log::entry(
-                    log::Level::Info,
-                    "codex_401_recovery",
-                    &serde_json::json!({ "account_id": refreshed.account_id }),
-                );
-                auth.codex_auth = Some(refreshed);
-                return Ok(true);
-            }
-        }
-
-        if auth.is_copilot && !auth.copilot_401_retried {
-            auth.copilot_401_retried = true;
-            let Some(stale) = auth.copilot_auth.as_ref() else {
-                return Ok(false);
-            };
-            if let Ok(refreshed) =
-                copilot::refresh_tokens(self.client.http(), &stale.refresh_token).await
-            {
-                log::entry(
-                    log::Level::Info,
-                    "copilot_401_recovery",
-                    &serde_json::json!({ "expires_at": refreshed.expires_at }),
-                );
-                auth.copilot_auth = Some(refreshed);
-                return Ok(true);
-            }
-        }
-
-        Ok(false)
+    async fn credentials(&self, kind: ProviderKind) -> Result<Credentials, String> {
+        let client = self.client.http();
+        Ok(match self.auth {
+            Some(AuthKind::KimiCodeOAuth) => Credentials::KimiCode {
+                access_token: KimiCode::account().fresh_tokens(client).await?.access_token,
+                headers: Box::new(kimi_code::request_headers()),
+            },
+            Some(AuthKind::ApiKey) => Credentials::ApiKey(self.api_key.clone()),
+            None => match kind {
+                ProviderKind::Codex => {
+                    Credentials::Codex(Codex::account().fresh_tokens(client).await?)
+                }
+                ProviderKind::Copilot => {
+                    Credentials::Copilot(Copilot::account().fresh_tokens(client).await?)
+                }
+                _ => Credentials::None,
+            },
+        })
     }
 
-    fn store_response_metadata(&self, response: &ChatResponse, auth: &ChatAuth) {
-        if !auth.is_codex {
+    fn store_turn_state(&self, kind: ProviderKind, response: &ChatResponse) {
+        if kind != ProviderKind::Codex {
             return;
         }
         if let Some(state) = response.metadata.codex_turn_state.as_deref() {
-            let mut turn_state = self.turn_state.lock().unwrap();
-            if turn_state.is_none() {
-                *turn_state = Some(state.to_string());
-            }
+            self.turn_state
+                .lock()
+                .unwrap()
+                .get_or_insert_with(|| state.to_string());
         }
     }
 
-    async fn resolve_model_config(
+    fn resolve_model_config(
         &self,
         model: &str,
-        copilot_model: Option<&crate::copilot::CopilotModel>,
+        copilot_model: Option<&CopilotModel>,
     ) -> ModelConfig {
         let mut config = self.model_config.clone();
         if config.max_tokens.is_some() {
             return config;
         }
 
-        let copilot_output_tokens = if self.backend.http() == Some(ProviderKind::Copilot) {
-            copilot_model
-                .and_then(|m| m.max_output_tokens)
-                .or_else(|| copilot::cached_output_tokens(model))
-        } else {
-            None
-        };
-        if let Some(tokens) = copilot_output_tokens {
-            config.max_tokens = Some(tokens);
-            return config;
-        }
-
-        if let Some(tokens) =
-            crate::catalog::output_tokens(self.backend.as_config_str(), &self.api_base, model)
-        {
-            config.max_tokens = Some(tokens);
-        }
+        config.max_tokens = copilot_model
+            .and_then(|model| model.max_output_tokens)
+            .or_else(|| {
+                crate::catalog::output_tokens(self.backend.as_config_str(), &self.api_base, model)
+            });
         config
     }
 
@@ -408,7 +308,7 @@ impl Provider {
                     model.catalog.supported_reasoning_efforts.as_slice()
                 })
             });
-        crate::codex::resolve_reasoning_effort(
+        codex::resolve_reasoning_effort(
             effort,
             supported,
             metadata
@@ -449,16 +349,20 @@ impl Provider {
                     .await
                     .map_err(http_error)?,
                 ProviderKind::OpenAi => None,
-                ProviderKind::Codex => codex::cached_context_window(model),
-                ProviderKind::KimiCode => match kimi_code::cached_context_window(model) {
-                    Some(v) => Some(v),
-                    None => kimi_code::fetch_model_info(self.client.http())
-                        .await
-                        .map_err(|_| "Kimi Code model discovery failed".to_owned())?
-                        .into_iter()
-                        .find(|info| info.matches_name(model))
-                        .and_then(|info| info.context_length),
-                },
+                ProviderKind::Codex => {
+                    codex::cached_model(model).and_then(|info| info.context_window)
+                }
+                ProviderKind::KimiCode => {
+                    match kimi_code::cached_model(model).and_then(|info| info.context_length) {
+                        Some(v) => Some(v),
+                        None => kimi_code::discover_models(self.client.http())
+                            .await
+                            .map_err(|_| "Kimi Code model discovery failed".to_owned())?
+                            .into_iter()
+                            .find(|info| info.matches_name(model))
+                            .and_then(|info| info.context_length),
+                    }
+                }
                 ProviderKind::Anthropic => self
                     .client
                     .fetch_context_window_anthropic(&self.api_base, &self.api_key, model)
@@ -486,7 +390,9 @@ impl Provider {
                         },
                     }
                 }
-                ProviderKind::Copilot => copilot::cached_context_window(model),
+                ProviderKind::Copilot => {
+                    copilot::cached_model(model).and_then(|info| info.context_window)
+                }
             },
         };
         let result = from_provider
@@ -502,6 +408,14 @@ impl Provider {
             }),
         );
         Ok(result)
+    }
+}
+
+/// Copilot bills requests that continue a turn differently from new prompts.
+fn copilot_initiator(messages: &[Message]) -> CopilotInitiator {
+    match messages.last().map(|message| message.role) {
+        Some(protocol::Role::User) | None => CopilotInitiator::User,
+        _ => CopilotInitiator::Agent,
     }
 }
 
@@ -529,10 +443,6 @@ mod tests {
     use protocol::{Content, Role};
     use serde_json::json;
     use std::time::Duration;
-
-    fn http_kind(provider_type: &str) -> ProviderKind {
-        BackendKind::from_config(provider_type).http().unwrap()
-    }
 
     fn user_msg(text: &str) -> Message {
         Message {
@@ -981,72 +891,6 @@ mod tests {
         assert_eq!(backoff_delay(1), Duration::from_millis(1000));
         assert_eq!(backoff_delay(2), Duration::from_millis(2000));
         assert_eq!(backoff_delay(3), Duration::from_millis(4000));
-    }
-
-    // ---- ProviderKind ----
-
-    #[test]
-    fn provider_kind_from_config_recognizes_known_types() {
-        assert_eq!(http_kind("openai"), ProviderKind::OpenAi);
-        assert_eq!(http_kind("codex"), ProviderKind::Codex);
-        assert_eq!(http_kind("anthropic"), ProviderKind::Anthropic);
-        assert_eq!(
-            http_kind("anthropic-compatible"),
-            ProviderKind::AnthropicCompatible
-        );
-        assert_eq!(http_kind("copilot"), ProviderKind::Copilot);
-        assert_eq!(http_kind("github-copilot"), ProviderKind::Copilot);
-        assert_eq!(http_kind("kimi-code"), ProviderKind::KimiCode);
-    }
-
-    #[test]
-    fn provider_kind_from_config_unknown_defaults_to_openai_compatible() {
-        assert_eq!(http_kind("gibberish"), ProviderKind::OpenAiCompatible);
-        assert_eq!(http_kind(""), ProviderKind::OpenAiCompatible);
-    }
-
-    #[test]
-    fn provider_kind_detect_from_url_matches_host_substrings() {
-        assert_eq!(
-            ProviderKind::detect_from_url("https://api.kimi.com/coding"),
-            ProviderKind::KimiCode
-        );
-        assert_eq!(
-            ProviderKind::detect_from_url("https://api.anthropic.com"),
-            ProviderKind::Anthropic
-        );
-        assert_eq!(
-            ProviderKind::detect_from_url("https://api.openai.com/v1"),
-            ProviderKind::OpenAi
-        );
-        assert_eq!(
-            ProviderKind::detect_from_url("https://chatgpt.com/backend"),
-            ProviderKind::Codex
-        );
-        assert_eq!(
-            ProviderKind::detect_from_url("https://api.githubcopilot.com"),
-            ProviderKind::Copilot
-        );
-        assert_eq!(
-            ProviderKind::detect_from_url("https://local.host"),
-            ProviderKind::OpenAiCompatible
-        );
-    }
-
-    #[test]
-    fn provider_kind_as_config_str_round_trips() {
-        for k in [
-            ProviderKind::OpenAi,
-            ProviderKind::Codex,
-            ProviderKind::Anthropic,
-            ProviderKind::AnthropicCompatible,
-            ProviderKind::KimiCode,
-            ProviderKind::Copilot,
-            ProviderKind::OpenAiCompatible,
-        ] {
-            let s = k.as_config_str();
-            assert_eq!(http_kind(s), k);
-        }
     }
 
     // ---- sanitize_tool_call_arguments ----

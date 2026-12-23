@@ -1,17 +1,25 @@
 //! Read-only revision comparisons and bounded commit pages.
 
 use super::*;
+use lua_doc_derive::LuaRecord;
 
-#[derive(Debug)]
+/// One commit of a history page or a tracking list.
+#[derive(Debug, LuaRecord)]
+#[lua(name = "smelt.git.Commit")]
 pub struct Commit {
+    /// Full commit ID.
     pub id: String,
+    /// Author name.
     pub author: String,
+    /// Relative author date, such as `2 days ago`.
     pub age: String,
+    /// First line of the message.
     pub subject: String,
+    /// Full raw message.
     pub message: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, LuaRecord)]
 pub struct Page {
     pub commits: Vec<Commit>,
     pub base: Option<String>,
@@ -150,7 +158,7 @@ pub(crate) async fn log(
 }
 
 /// Line totals of one commit against its first parent.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, LuaRecord)]
 pub struct Stats {
     pub additions: u64,
     pub deletions: u64,

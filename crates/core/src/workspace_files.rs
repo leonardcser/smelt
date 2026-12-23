@@ -1437,6 +1437,34 @@ mod tests {
         run_git(dir, &["init", "--quiet"])
     }
 
+    fn workspace_request(root: &Path, query: &str) -> SearchRequest {
+        SearchRequest {
+            query: query.to_string(),
+            scope: SearchScope::directory(root.to_path_buf()),
+            limit: 20,
+            offset: 0,
+            include_dirs: false,
+            source: SearchSource::Workspace,
+        }
+    }
+
+    fn write_file(root: &Path, path: &str) {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "content\n").unwrap();
+    }
+
+    /// Paths found for each query once the background scan of `root` is done.
+    fn indexed_search<const N: usize>(root: &Path, queries: [&str; N]) -> [Vec<String>; N] {
+        let state = tempfile::tempdir().unwrap();
+        let mut files = WorkspaceFiles::new(state.path().to_path_buf());
+        wait_until_ready(&mut files, root);
+        queries.map(|query| {
+            let response = files.search(workspace_request(root, query)).unwrap();
+            response.items.into_iter().map(|item| item.path).collect()
+        })
+    }
+
     fn tracked_request(root: &Path) -> SearchRequest {
         SearchRequest {
             query: String::new(),
@@ -1822,14 +1850,7 @@ mod tests {
     fn watcher_covers_directories_created_after_start() {
         let project = tempfile::tempdir().unwrap();
         let mut files = WorkspaceFiles::default();
-        let request = SearchRequest {
-            query: "fresh".to_string(),
-            scope: SearchScope::directory(project.path().to_path_buf()),
-            limit: 20,
-            offset: 0,
-            include_dirs: false,
-            source: SearchSource::Workspace,
-        };
+        let request = workspace_request(project.path(), "fresh");
         wait_for_search(&mut files, &request, 0);
         let deadline = Instant::now() + Duration::from_secs(10);
         while !files.status(project.path()).unwrap().watcher_ready {
@@ -1855,14 +1876,7 @@ mod tests {
             watch_budget: 2,
             ..WorkspaceFiles::default()
         };
-        let request = SearchRequest {
-            query: "late".to_string(),
-            scope: SearchScope::directory(project.path().to_path_buf()),
-            limit: 20,
-            offset: 0,
-            include_dirs: false,
-            source: SearchSource::Workspace,
-        };
+        let request = workspace_request(project.path(), "late");
         wait_for_search(&mut files, &request, 0);
         let key = (normalize_cwd(project.path()), SearchSource::Workspace);
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -1890,14 +1904,7 @@ mod tests {
             watch_budget: 2,
             ..WorkspaceFiles::default()
         };
-        let request = SearchRequest {
-            query: "late".to_string(),
-            scope: SearchScope::directory(project.path().to_path_buf()),
-            limit: 20,
-            offset: 0,
-            include_dirs: false,
-            source: SearchSource::Workspace,
-        };
+        let request = workspace_request(project.path(), "late");
         wait_for_search(&mut files, &request, 0);
         let deadline = Instant::now() + Duration::from_secs(10);
         while !files.status(project.path()).unwrap().watcher_ready {
@@ -1938,14 +1945,7 @@ mod tests {
         files.warmup(project.path()).unwrap();
         assert!(files.search_workers.is_empty());
         wait_until_ready(&mut files, project.path());
-        let request = SearchRequest {
-            query: String::new(),
-            scope: SearchScope::directory(project.path().to_path_buf()),
-            limit: 20,
-            offset: 0,
-            include_dirs: false,
-            source: SearchSource::Workspace,
-        };
+        let request = workspace_request(project.path(), "");
         files.search(request.clone()).unwrap();
         assert!(files.search_workers.is_empty());
         files.search_interactive(request).unwrap();
@@ -1967,55 +1967,14 @@ mod tests {
     #[test]
     fn scanner_finds_files_outside_git_repo() {
         let project = tempfile::tempdir().unwrap();
-        let state = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(project.path().join("src")).unwrap();
-        std::fs::write(project.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+        write_file(project.path(), "src/main.rs");
+        write_file(project.path(), ".github/workflows/ci.yml");
 
-        let mut files = WorkspaceFiles::new(state.path().to_path_buf());
-        wait_until_ready(&mut files, project.path());
-        let response = files
-            .search(SearchRequest {
-                query: "main".to_string(),
-                scope: SearchScope::directory(project.path().to_path_buf()),
-                limit: 20,
-                offset: 0,
-                include_dirs: false,
-                source: SearchSource::Workspace,
-            })
-            .unwrap();
-
+        let [main, hidden] = indexed_search(project.path(), ["main", "ci"]);
+        assert!(main.contains(&"src/main.rs".into()), "{main:?}");
         assert!(
-            response.items.iter().any(|item| item.path == "src/main.rs"),
-            "response: {response:#?}"
-        );
-    }
-
-    #[test]
-    fn scanner_includes_hidden_project_files() {
-        let project = tempfile::tempdir().unwrap();
-        let state = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(project.path().join(".github/workflows")).unwrap();
-        std::fs::write(project.path().join(".github/workflows/ci.yml"), "").unwrap();
-
-        let mut files = WorkspaceFiles::new(state.path().to_path_buf());
-        wait_until_ready(&mut files, project.path());
-        let response = files
-            .search(SearchRequest {
-                query: "ci".to_string(),
-                scope: SearchScope::directory(project.path().to_path_buf()),
-                limit: 20,
-                offset: 0,
-                include_dirs: false,
-                source: SearchSource::Workspace,
-            })
-            .unwrap();
-
-        assert!(
-            response
-                .items
-                .iter()
-                .any(|item| item.path == ".github/workflows/ci.yml"),
-            "response: {response:#?}"
+            hidden.contains(&".github/workflows/ci.yml".into()),
+            "{hidden:?}"
         );
     }
 
@@ -2025,39 +1984,17 @@ mod tests {
         if !init_git(project.path()) {
             return;
         }
-        let state = tempfile::tempdir().unwrap();
         std::fs::write(project.path().join(".gitignore"), "tasks/\n").unwrap();
-        std::fs::create_dir_all(project.path().join("roles/developer/tasks")).unwrap();
-        std::fs::write(
-            project.path().join("roles/developer/tasks/main.yml"),
-            "---\n",
-        )
-        .unwrap();
+        write_file(project.path(), "roles/developer/tasks/main.yml");
         assert!(run_git(
             project.path(),
             &["add", "-f", "roles/developer/tasks/main.yml"]
         ));
 
-        let mut files = WorkspaceFiles::new(state.path().to_path_buf());
-        wait_until_ready(&mut files, project.path());
-        for query in ["tasks", "main"] {
-            let response = files
-                .search(SearchRequest {
-                    query: query.to_string(),
-                    scope: SearchScope::directory(project.path().to_path_buf()),
-                    limit: 20,
-                    offset: 0,
-                    include_dirs: false,
-                    source: SearchSource::Workspace,
-                })
-                .unwrap();
-
+        for paths in indexed_search(project.path(), ["tasks", "main"]) {
             assert!(
-                response
-                    .items
-                    .iter()
-                    .any(|item| item.path == "roles/developer/tasks/main.yml"),
-                "query {query:?} response: {response:#?}"
+                paths.contains(&"roles/developer/tasks/main.yml".into()),
+                "{paths:?}"
             );
         }
     }
@@ -2068,30 +2005,10 @@ mod tests {
         if !init_git(project.path()) {
             return;
         }
-        let state = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(project.path().join("src")).unwrap();
-        std::fs::write(project.path().join("src/new_file.rs"), "fn main() {}\n").unwrap();
+        write_file(project.path(), "src/new_file.rs");
 
-        let mut files = WorkspaceFiles::new(state.path().to_path_buf());
-        wait_until_ready(&mut files, project.path());
-        let response = files
-            .search(SearchRequest {
-                query: "new_file".to_string(),
-                scope: SearchScope::directory(project.path().to_path_buf()),
-                limit: 20,
-                offset: 0,
-                include_dirs: false,
-                source: SearchSource::Workspace,
-            })
-            .unwrap();
-
-        assert!(
-            response
-                .items
-                .iter()
-                .any(|item| item.path == "src/new_file.rs"),
-            "response: {response:#?}"
-        );
+        let [paths] = indexed_search(project.path(), ["new_file"]);
+        assert!(paths.contains(&"src/new_file.rs".into()), "{paths:?}");
     }
 
     #[test]
@@ -2100,37 +2017,13 @@ mod tests {
         if !init_git(project.path()) {
             return;
         }
-        let state = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(project.path().join("target/debug")).unwrap();
-        std::fs::write(project.path().join("target/debug/generated.log"), "noise\n").unwrap();
-        std::fs::write(project.path().join("target/kept.txt"), "tracked\n").unwrap();
+        write_file(project.path(), "target/debug/generated.log");
+        write_file(project.path(), "target/kept.txt");
         assert!(run_git(project.path(), &["add", "-f", "target/kept.txt"]));
 
-        let mut files = WorkspaceFiles::new(state.path().to_path_buf());
-        wait_until_ready(&mut files, project.path());
-        let generated = files
-            .search(SearchRequest {
-                query: "generated".to_string(),
-                scope: SearchScope::directory(project.path().to_path_buf()),
-                limit: 20,
-                offset: 0,
-                include_dirs: false,
-                source: SearchSource::Workspace,
-            })
-            .unwrap();
-        assert!(generated.items.is_empty(), "response: {generated:#?}");
-
-        let tracked = files
-            .search(SearchRequest {
-                query: "kept".to_string(),
-                scope: SearchScope::directory(project.path().to_path_buf()),
-                limit: 20,
-                offset: 0,
-                include_dirs: false,
-                source: SearchSource::Workspace,
-            })
-            .unwrap();
-        assert!(tracked.items.is_empty(), "response: {tracked:#?}");
+        let [generated, tracked] = indexed_search(project.path(), ["generated", "kept"]);
+        assert!(generated.is_empty(), "{generated:?}");
+        assert!(tracked.is_empty(), "{tracked:?}");
     }
 
     #[test]
@@ -2139,69 +2032,24 @@ mod tests {
         if !init_git(project.path()) {
             return;
         }
-        let state = tempfile::tempdir().unwrap();
         std::fs::write(project.path().join(".gitignore"), "ignored/\n").unwrap();
-        std::fs::create_dir_all(project.path().join("ignored")).unwrap();
-        std::fs::write(project.path().join("ignored/secret.txt"), "secret\n").unwrap();
+        write_file(project.path(), "ignored/secret.txt");
 
-        let mut files = WorkspaceFiles::new(state.path().to_path_buf());
-        wait_until_ready(&mut files, project.path());
-        let fuzzy = files
-            .search(SearchRequest {
-                query: "secret".to_string(),
-                scope: SearchScope::directory(project.path().to_path_buf()),
-                limit: 20,
-                offset: 0,
-                include_dirs: false,
-                source: SearchSource::Workspace,
-            })
-            .unwrap();
-        assert!(fuzzy.items.is_empty(), "response: {fuzzy:#?}");
-
-        let exact = files
-            .search(SearchRequest {
-                query: "ignored/secret.txt".to_string(),
-                scope: SearchScope::directory(project.path().to_path_buf()),
-                limit: 20,
-                offset: 0,
-                include_dirs: false,
-                source: SearchSource::Workspace,
-            })
-            .unwrap();
-        assert_eq!(exact.items[0].path, "ignored/secret.txt");
+        let [fuzzy, exact] = indexed_search(project.path(), ["secret", "ignored/secret.txt"]);
+        assert!(fuzzy.is_empty(), "{fuzzy:?}");
+        assert_eq!(exact[0], "ignored/secret.txt");
     }
 
     #[test]
     fn non_git_scan_ignores_gitignore_files() {
         let project = tempfile::tempdir().unwrap();
-        let state = tempfile::tempdir().unwrap();
         std::fs::write(project.path().join(".gitignore"), "tasks/\n").unwrap();
-        std::fs::create_dir_all(project.path().join("roles/developer/tasks")).unwrap();
-        std::fs::write(
-            project.path().join("roles/developer/tasks/main.yml"),
-            "---\n",
-        )
-        .unwrap();
+        write_file(project.path(), "roles/developer/tasks/main.yml");
 
-        let mut files = WorkspaceFiles::new(state.path().to_path_buf());
-        wait_until_ready(&mut files, project.path());
-        let response = files
-            .search(SearchRequest {
-                query: "main".to_string(),
-                scope: SearchScope::directory(project.path().to_path_buf()),
-                limit: 20,
-                offset: 0,
-                include_dirs: false,
-                source: SearchSource::Workspace,
-            })
-            .unwrap();
-
+        let [paths] = indexed_search(project.path(), ["main"]);
         assert!(
-            response
-                .items
-                .iter()
-                .any(|item| item.path == "roles/developer/tasks/main.yml"),
-            "response: {response:#?}"
+            paths.contains(&"roles/developer/tasks/main.yml".into()),
+            "{paths:?}"
         );
     }
 
@@ -2209,9 +2057,7 @@ mod tests {
     #[test]
     fn scanner_follows_workspace_symlinked_directories() {
         let project = tempfile::tempdir().unwrap();
-        let state = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(project.path().join("shared/tasks")).unwrap();
-        std::fs::write(project.path().join("shared/tasks/main.yml"), "---\n").unwrap();
+        write_file(project.path(), "shared/tasks/main.yml");
         std::fs::create_dir_all(project.path().join("roles/developer")).unwrap();
         std::os::unix::fs::symlink(
             project.path().join("shared/tasks"),
@@ -2219,26 +2065,10 @@ mod tests {
         )
         .unwrap();
 
-        let mut files = WorkspaceFiles::new(state.path().to_path_buf());
-        wait_until_ready(&mut files, project.path());
-        for query in ["tasks", "main"] {
-            let response = files
-                .search(SearchRequest {
-                    query: query.to_string(),
-                    scope: SearchScope::directory(project.path().to_path_buf()),
-                    limit: 20,
-                    offset: 0,
-                    include_dirs: false,
-                    source: SearchSource::Workspace,
-                })
-                .unwrap();
-
+        for paths in indexed_search(project.path(), ["tasks", "main"]) {
             assert!(
-                response
-                    .items
-                    .iter()
-                    .any(|item| item.path == "roles/developer/tasks/main.yml"),
-                "query {query:?} response: {response:#?}"
+                paths.contains(&"roles/developer/tasks/main.yml".into()),
+                "{paths:?}"
             );
         }
     }
@@ -2248,24 +2078,11 @@ mod tests {
     fn scanner_skips_symlinked_directories_outside_workspace() {
         let project = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
-        let state = tempfile::tempdir().unwrap();
-        std::fs::write(outside.path().join("leaked.yml"), "---\n").unwrap();
+        write_file(outside.path(), "leaked.yml");
         std::os::unix::fs::symlink(outside.path(), project.path().join("outside")).unwrap();
 
-        let mut files = WorkspaceFiles::new(state.path().to_path_buf());
-        wait_until_ready(&mut files, project.path());
-        let response = files
-            .search(SearchRequest {
-                query: "leaked".to_string(),
-                scope: SearchScope::directory(project.path().to_path_buf()),
-                limit: 20,
-                offset: 0,
-                include_dirs: false,
-                source: SearchSource::Workspace,
-            })
-            .unwrap();
-
-        assert!(response.items.is_empty(), "response: {response:#?}");
+        let [paths] = indexed_search(project.path(), ["leaked"]);
+        assert!(paths.is_empty(), "{paths:?}");
     }
 
     #[test]
@@ -2284,12 +2101,8 @@ mod tests {
         let item = loop {
             let response = files
                 .search(SearchRequest {
-                    query: "main".to_string(),
-                    scope: SearchScope::directory(project.path().to_path_buf()),
-                    limit: 20,
-                    offset: 0,
                     include_dirs: true,
-                    source: SearchSource::Workspace,
+                    ..workspace_request(project.path(), "main")
                 })
                 .unwrap();
             if let Some(item) = response
@@ -2330,14 +2143,7 @@ mod tests {
             SearchWorker::new(Some(Duration::from_secs(5))),
         );
         let response = files
-            .search_interactive(SearchRequest {
-                query: "main".to_string(),
-                scope: SearchScope::directory(project.path().to_path_buf()),
-                limit: 20,
-                offset: 0,
-                include_dirs: false,
-                source: SearchSource::Workspace,
-            })
+            .search_interactive(workspace_request(project.path(), "main"))
             .unwrap();
         assert!(!response.searching, "response: {response:#?}");
         assert!(
@@ -2361,12 +2167,8 @@ mod tests {
         );
 
         let request = SearchRequest {
-            query: "main".to_string(),
-            scope: SearchScope::directory(project.path().to_path_buf()),
-            limit: 20,
-            offset: 0,
             include_dirs: true,
-            source: SearchSource::Workspace,
+            ..workspace_request(project.path(), "main")
         };
         let first = files.search_interactive(request.clone()).unwrap();
         assert!(first.searching, "first response: {first:#?}");
@@ -2406,16 +2208,7 @@ mod tests {
             })
             .unwrap();
 
-        let response = files
-            .search(SearchRequest {
-                query: String::new(),
-                scope: SearchScope::directory(project.path().to_path_buf()),
-                limit: 10,
-                offset: 0,
-                include_dirs: false,
-                source: SearchSource::Workspace,
-            })
-            .unwrap();
+        let response = files.search(workspace_request(project.path(), "")).unwrap();
         assert_eq!(response.items[0].path, "zeta.rs");
     }
 
@@ -2434,14 +2227,7 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             let response = files
-                .search(SearchRequest {
-                    query: "new_file".to_string(),
-                    scope: SearchScope::directory(project.path().to_path_buf()),
-                    limit: 10,
-                    offset: 0,
-                    include_dirs: false,
-                    source: SearchSource::Workspace,
-                })
+                .search(workspace_request(project.path(), "new_file"))
                 .unwrap();
             if response
                 .items

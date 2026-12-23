@@ -1,11 +1,11 @@
 -- Built-in /stats command: token usage across all sessions.
 
 local glyphs = require("smelt.chrome.glyphs")
-local kit = require("smelt.widgets.rows")
+local row_kit = require("smelt.widgets.rows")
 local spans = require("smelt.widgets.spans")
 
 local TARGET = smelt.ui.declare("stats", { host = "viewer", panels = { "overview" } })
-local MUTED = kit.MUTED
+local MUTED = row_kit.MUTED
 local fmt, cost = smelt.text.format_tokens, smelt.text.format_cost
 local HOUR, DAY = 3600000, 86400000
 local WEEKS = 12
@@ -60,9 +60,9 @@ local function total_lines(stats, width)
   if stats.cache_read + stats.cache_write > 0 then rows[#rows + 1] = { "cached", fmt(stats.cache_read + stats.cache_write) } end
   if stats.reasoning > 0 then rows[#rows + 1] = { "reasoning", fmt(stats.reasoning) } end
   if stats.calls > 0 then rows[#rows + 1] = { "per call", fmt((stats.prompt + stats.completion) // stats.calls) } end
-  local lines = { kit.section("totals", width) }
+  local lines = { row_kit.section("totals", width) }
   for _, r in ipairs(rows) do
-    lines[#lines + 1] = kit.cells(width, { { text = r[1], w = kit.LABEL, style = MUTED }, { text = r[2], w = 8, align = "right" } })
+    lines[#lines + 1] = row_kit.cells(width, { { text = r[1], w = row_kit.LABEL, style = MUTED }, { text = r[2], w = 8, align = "right" } })
   end
   return lines
 end
@@ -70,14 +70,14 @@ end
 local function model_lines(stats, width)
   local show_cost = stats.cost > 0
   local function row(model, calls, tokens, price, s)
-    return kit.cells(width, {
+    return row_kit.cells(width, {
       { text = model, flex = true, style = s },
       { text = calls, w = 5, align = "right", style = s },
       { text = tokens, w = 7, align = "right", style = s },
       show_cost and { text = price, w = 7, align = "right", style = s, min = 36 } or nil,
     })
   end
-  local lines = { kit.section("models", width), row("", "calls", "tokens", "cost", MUTED) }
+  local lines = { row_kit.section("models", width), row("", "calls", "tokens", "cost", MUTED) }
   for _, m in ipairs(stats.by_model) do
     lines[#lines + 1] = row(m.model, tostring(m.calls), fmt(m.total), m.cost > 0 and cost(m.cost) or "-")
   end
@@ -119,8 +119,8 @@ local function hourly_lines(stats, width)
     for i = 1, #stats.hours, 2 do hours[#hours + 1] = stats.hours[i] + (stats.hours[i + 1] or 0) end
   end
   local chart, span = bar_chart(hours, 4, cell, 1)
-  local lines = { kit.section("last 24 hours", math.min(width, math.max(span, 30))) }
-  kit.add(lines, chart)
+  local lines = { row_kit.section("last 24 hours", math.min(width, math.max(span, 30))) }
+  row_kit.add(lines, chart)
   lines[#lines + 1] = axis("24h ago", "now", span)
   return lines
 end
@@ -134,8 +134,8 @@ local function weekly_lines(stats, width)
   end
   local roomy = width >= 47
   local chart, span = bar_chart(weeks, 4, roomy and 3 or 2, 1)
-  local lines = { kit.section("last " .. WEEKS .. " weeks", math.min(width, math.max(span, 30))) }
-  kit.add(lines, chart)
+  local lines = { row_kit.section("last " .. WEEKS .. " weeks", math.min(width, math.max(span, 30))) }
+  row_kit.add(lines, chart)
   lines[#lines + 1] = axis(WEEKS .. "w ago", "this week", span)
   return lines
 end
@@ -155,12 +155,12 @@ local function columns(left, right, left_w, gap)
 end
 
 local function stats_lines(stats, width)
-  if not stats then return kit.empty("no usage recorded yet") end
+  if not stats then return row_kit.empty("no usage recorded yet") end
   local function stack(parts)
     local out = {}
     for i, part in ipairs(parts) do
-      if i > 1 then out[#out + 1] = kit.blank() end
-      kit.add(out, part)
+      if i > 1 then out[#out + 1] = row_kit.blank() end
+      row_kit.add(out, part)
     end
     return out
   end
@@ -178,8 +178,8 @@ smelt.cmd.register("stats", function()
   local stats
   local function overview()
     local loading = true
-    local win, refresh = kit.body(function(width)
-      if loading then return { kit.note("loading" .. glyphs.ell) } end
+    local win, refresh = row_kit.body(function(width)
+      if loading then return { row_kit.note("loading" .. glyphs.ell) } end
       return stats_lines(stats, width)
     end)
     smelt.spawn(function()

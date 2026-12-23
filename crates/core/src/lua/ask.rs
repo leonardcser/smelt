@@ -6,7 +6,7 @@ use protocol::{EngineEvent, ModelCatalogMetadata, ModelTarget, ReasoningEffort, 
 use super::{LuaHandle, LuaShared};
 use crate::runtime::Core;
 use crate::{ActiveModel, RuntimeState};
-use smelt_session::live::ModelHistoryRead;
+use smelt_session::history::ModelHistoryRead;
 
 /// Frontend-owned inputs inherited by an auxiliary request.
 pub struct AskContext {
@@ -128,11 +128,11 @@ pub fn prepare_request(
             .messages
             .push(protocol::Message::user(protocol::Content::text(question)));
     }
-    Ok(UiCommand::EngineAsk {
+    Ok(UiCommand::EngineAsk(Box::new(protocol::AskTask {
         id: request.id,
         system: context.system,
         messages: request.messages,
-        target: Box::new(target),
+        target,
         request_config: config.request_runtime_config(),
         tools: context.tools,
         mode: context.mode,
@@ -144,7 +144,7 @@ pub fn prepare_request(
         visible_retries: request.visible_retries,
         inherited: request.inherited.map(Box::new),
         reply: request.reply,
-    })
+    })))
 }
 
 /// Callbacks of one `smelt.engine.ask` request.

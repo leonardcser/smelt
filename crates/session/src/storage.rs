@@ -12,11 +12,11 @@ use serde_json::Value;
 
 use super::snapshots::snapshots_from_rows;
 use super::{
-    AuthoritativeContextTokens, ContextCheckpoint, ContextCheckpointEvent, DisplayContextTokens,
-    Session, SessionContextSnapshotState, SessionListCursor, SessionListMeta, SessionListPage,
-    SessionListQuery, SessionMeta,
+    ContextCheckpoint, ContextCheckpointEvent, Session, SessionContextSnapshotState,
+    SessionListCursor, SessionListMeta, SessionListPage, SessionListQuery,
 };
 use crate::error::{SessionStoreError, SessionStoreResult, StoreContext};
+use crate::history::SessionHistory;
 use crate::id::{SessionId, SessionPrefix};
 
 /// Where one saved session lives.
@@ -44,7 +44,6 @@ impl SessionStoreAddress {
 /// Durable provider history remains in the store until a request needs it.
 #[derive(Clone, Debug)]
 pub struct SessionStoreResume {
-    pub meta: SessionMeta,
     /// Current session state without history.
     pub session: Session,
     pub address: SessionStoreAddress,
@@ -55,9 +54,9 @@ pub struct SessionStoreResume {
 }
 
 impl SessionStoreResume {
-    /// The history view for this exact snapshot, without reading its contents.
-    pub fn live_history(&self) -> super::live::LiveSession {
-        super::live::LiveSession::from_store(
+    /// The history of this snapshot, without reading it.
+    pub fn history(&self) -> SessionHistory {
+        SessionHistory::stored(
             self.address.clone(),
             self.head.history_len.as_usize(),
             self.user_turn_count,
@@ -207,10 +206,11 @@ impl SessionStorage {
         self.resolve(id_or_prefix)?.reader().context("open session")
     }
 
-    pub fn load_meta(&self, id_or_prefix: &str) -> SessionStoreResult<SessionMeta> {
-        let _perf = smelt_perf::perf::begin("session:load_meta");
+    /// Loads a session without its history.
+    pub fn load_state(&self, id_or_prefix: &str) -> SessionStoreResult<Session> {
+        let _perf = smelt_perf::perf::begin("session:load_state");
         let state = self.reader(id_or_prefix)?.state().context("read session")?;
-        Ok(session_from_state(state)?.0)
+        session_from_state(state)
     }
 
     /// Loads a session with its whole history. Keep this out of hot paths: it
@@ -225,7 +225,7 @@ impl SessionStorage {
                 Ok((state, history))
             })
             .context("read session")?;
-        let (_, mut session) = session_from_state(state)?;
+        let mut session = session_from_state(state)?;
         session.history = history;
         Ok(session)
     }
@@ -255,9 +255,8 @@ impl SessionStorage {
             })
             .context("read session")?;
         let head = state.head;
-        let (meta, session) = session_from_state(state)?;
+        let session = session_from_state(state)?;
         Ok(SessionStoreResume {
-            meta,
             session,
             address,
             head,
@@ -531,17 +530,14 @@ fn list_meta(session: smelt_store::CatalogSession) -> SessionListMeta {
     }
 }
 
-/// A stored session as metadata and as a session without history.
-fn session_from_state(
-    state: smelt_store::SessionState,
-) -> SessionStoreResult<(SessionMeta, Session)> {
+/// A stored session, without its history.
+fn session_from_state(state: smelt_store::SessionState) -> SessionStoreResult<Session> {
     let smelt_store::SessionState {
         identity,
         metadata,
         first_user_message,
         checkpoint,
         head,
-        history_text_bytes,
         turn_metas,
         metadata_snapshots,
         context_snapshots,
@@ -560,75 +556,26 @@ fn session_from_state(
         .map_err(|error| corrupt("checkpoint events")(error.to_string()))?;
     let accounting: SessionContextSnapshotState = metadata
         .accounting
-        .clone()
         .map(serde_json::from_value)
         .transpose()
         .map_err(|error| corrupt("session accounting")(error.to_string()))?
         .unwrap_or_default();
-    let context_token_identity = accounting.context_token_identity.clone();
-    let display_context_token_identity = accounting
-        .display_context_token_identity
-        .clone()
-        .or_else(|| context_token_identity.clone());
-    let context_tokens = metadata
-        .context_tokens
-        .and_then(|tokens| u32::try_from(tokens).ok());
-    let context_tokens_history_len = metadata.context_tokens_history_len.map(|len| len as usize);
-    let display_context_tokens = metadata
-        .display_context_tokens
-        .or(metadata.context_tokens)
-        .and_then(|tokens| u32::try_from(tokens).ok());
-    let reasoning_effort = metadata
-        .reasoning_effort
-        .as_deref()
-        .and_then(ReasoningEffort::parse);
-    let created_at_ms = identity.created_at.max(0) as u64;
-    let updated_at_ms = metadata.updated_at.max(0) as u64;
-    let first_user_message: Option<Arc<str>> = first_user_message.map(Into::into);
+    let tokens = |count: Option<u64>| count.and_then(|tokens| u32::try_from(tokens).ok());
 
-    let meta = SessionMeta {
-        id: identity.id.clone(),
-        title: metadata.title.clone(),
-        slug: metadata.slug.clone(),
-        first_user_message: first_user_message.clone(),
-        created_at_ms,
-        updated_at_ms,
-        mode: metadata.mode.clone(),
-        reasoning_effort: reasoning_effort.clone(),
-        model: metadata.model.clone(),
-        fast_mode: metadata.fast_mode,
-        cwd: metadata.cwd.clone(),
-        parent_id: identity.parent_id.clone(),
-        authoritative_context_tokens: context_tokens
-            .zip(context_tokens_history_len)
-            .zip(context_token_identity.clone())
-            .map(
-                |((tokens, history_len), identity)| AuthoritativeContextTokens {
-                    tokens,
-                    history_len,
-                    identity,
-                },
-            ),
-        display_context_tokens: display_context_tokens.map(|tokens| DisplayContextTokens {
-            tokens,
-            identity: display_context_token_identity.clone(),
-        }),
-        history_len: Some(history_len),
-        checkpoint: checkpoint.clone(),
-        checkpoint_events: checkpoint_events.clone().into(),
-        text_bytes: Some(history_text_bytes),
-    };
-    let session = Session {
+    Ok(Session {
         id: identity.id,
         title: metadata.title,
         slug: metadata.slug,
-        first_user_message,
+        first_user_message: first_user_message.map(Into::into),
         metadata_snapshots: snapshots_from_rows(metadata_snapshots)
             .map_err(corrupt("metadata snapshots"))?,
-        created_at_ms,
-        updated_at_ms,
+        created_at_ms: identity.created_at.max(0) as u64,
+        updated_at_ms: metadata.updated_at.max(0) as u64,
         mode: metadata.mode,
-        reasoning_effort,
+        reasoning_effort: metadata
+            .reasoning_effort
+            .as_deref()
+            .and_then(ReasoningEffort::parse),
         model: metadata.model,
         fast_mode: metadata.fast_mode,
         cwd: metadata.cwd,
@@ -636,19 +583,20 @@ fn session_from_state(
         history: Vec::new(),
         checkpoint,
         checkpoint_events: checkpoint_events.into(),
-        context_tokens,
-        context_tokens_history_len,
-        context_token_identity,
-        display_context_tokens,
-        display_context_token_identity,
+        context_tokens: tokens(metadata.context_tokens),
+        context_tokens_history_len: metadata.context_tokens_history_len.map(|len| len as usize),
+        display_context_tokens: tokens(metadata.display_context_tokens.or(metadata.context_tokens)),
+        display_context_token_identity: accounting
+            .display_context_token_identity
+            .or_else(|| accounting.context_token_identity.clone()),
+        context_token_identity: accounting.context_token_identity,
         turn_metas: snapshots_from_rows(turn_metas).map_err(corrupt("turn metadata"))?,
         context_snapshots: snapshots_from_rows(context_snapshots)
             .map_err(corrupt("context snapshots"))?,
         session_cost_usd: metadata.cost_usd,
         session_usage: accounting.session_usage,
         last_turn_id: metadata.last_turn_id,
-    };
-    Ok((meta, session))
+    })
 }
 
 // Private files and directories under the state directory.
@@ -808,9 +756,9 @@ mod tests {
 
         let loaded = storage.load_full(&saved.id).unwrap();
         assert_eq!(loaded, saved);
-        let meta = storage.load_meta(&saved.id[..8]).unwrap();
-        assert_eq!(meta.history_len, Some(2));
-        assert_eq!(meta.first_user_message.as_deref(), Some("first"));
+        let state = storage.load_state(&saved.id[..8]).unwrap();
+        saved.history = Vec::new();
+        assert_eq!(state, saved);
     }
 
     #[test]
@@ -826,16 +774,12 @@ mod tests {
 
         let resume = storage.load_resume(&saved.id, 80, 24).unwrap();
         assert_eq!(resume.user_turn_count, 5);
-        let live = crate::live::LiveSession::from_store(
-            resume.address,
-            resume.head.history_len.as_usize(),
-            resume.user_turn_count,
-        );
-        assert_eq!(live.live_suffix_len(), 0);
-        let history = live
+        let history = resume.history();
+        assert!(history.items().is_empty());
+        let context = history
             .model_history_source(resume.session.checkpoint.as_ref())
             .unwrap();
-        assert_eq!(&history.items[1..], &saved.history[3..]);
+        assert_eq!(&context.items[1..], &saved.history[3..]);
         assert!(resume.session.history.is_empty());
         assert_eq!(resume.session.last_turn_id, 7);
         assert_eq!(resume.head.history_len.get(), 5);
@@ -942,7 +886,7 @@ mod tests {
         storage.save(&saved).unwrap();
         storage.delete(&saved.id).unwrap();
         assert!(matches!(
-            storage.load_meta(&saved.id),
+            storage.load_state(&saved.id),
             Err(SessionStoreError::SessionNotFound { .. })
         ));
     }

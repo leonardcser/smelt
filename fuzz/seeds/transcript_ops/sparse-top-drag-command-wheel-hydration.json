@@ -4,6 +4,23 @@
   "width": 121,
   "height": 121,
   "ops": [
-    "FinishDrag"
+    {
+      "StartEdgeDrag": {
+        "bottom": false
+      }
+    },
+    {
+      "Command": {
+        "kind": 253,
+        "repeat": 11
+      }
+    },
+    {
+      "Wheel": {
+        "down": false,
+        "row": 0,
+        "ticks": 0
+      }
+    }
   ]
 }

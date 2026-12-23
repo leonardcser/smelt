@@ -97,15 +97,14 @@ tokio::join!(session.run(), client(handle, events));
 
 | Event                       | Meaning                                                            |
 | --------------------------- | ------------------------------------------------------------------ |
-| `Output(SessionOutput)`     | A turn event or a report about the session, including child agents |
+| `Output(EngineEvent)`       | A turn event or a report about the session, including child agents |
 | `Approval(ApprovalRequest)` | A call the policy leaves to the user                               |
 | `Notice { kind, body }`     | Something to tell the user                                         |
 | `TurnEnded(TurnEnd)`        | The turn ended: completed, interrupted, failed or never started    |
 
-The session exposes `SessionOutput::Turn(TurnEvent)` and session reports,
-not `EngineEvent`. Tool dispatch, evaluation, core tool results and permission
-requests stay in the harness, including inside child-agent output. The JSON
-printer serializes reports without an extra wrapper.
+`Output` carries turn events and session reports. Tool dispatch, evaluation
+and permission requests stay in the harness, including those of a child
+agent. The JSON printer writes each event as it is.
 
 The session decides approvals by policy first. Only calls the policy leaves
 to the user reach the client, which may answer at once (headless denies) or

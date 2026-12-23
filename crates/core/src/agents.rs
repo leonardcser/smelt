@@ -19,6 +19,7 @@ pub struct Agent {
 }
 
 /// A tool call the agent started that its history does not hold yet.
+#[derive(Clone)]
 pub struct LiveTool {
     pub invocation_id: protocol::InvocationId,
     pub call_id: String,

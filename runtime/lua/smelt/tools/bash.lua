@@ -18,22 +18,6 @@ local function timeout_arg(v)
   return math.min(math.max(num_arg(v, DEFAULT_TIMEOUT_MS), 1), MAX_TIMEOUT_MS)
 end
 
-local function format_duration(secs)
-  if secs < 60 then
-    return string.format("%ds", secs)
-  elseif secs < 3600 then
-    return string.format("%dm %ds", secs // 60, secs % 60)
-  else
-    local h = secs // 3600
-    local rest = secs % 3600
-    return string.format("%dh %dm %ds", h, rest // 60, rest % 60)
-  end
-end
-
-local function format_timeout(ms)
-  return format_duration(math.floor(ms / 1000))
-end
-
 local LEVEL = { read = 1, write = 2, full = 3 }
 
 -- The sandbox a command runs in: the mode's own level, so the command runs
@@ -98,7 +82,7 @@ def.summary = function(args)
       spans[#spans + 1] = background
           and { text = "background", style = { fg = "SmeltProcess" }, selectable = false, title_suffix = true }
         or {
-          text = "(timeout: " .. format_timeout(timeout_ms) .. ")",
+          text = "(timeout: " .. smelt.text.format_duration(timeout_ms) .. ")",
           selectable = false,
           title_suffix = true,
           style = { dim = true },

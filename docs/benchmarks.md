@@ -182,8 +182,8 @@ F3 and F12 inspector tabs), `inspector_session_tick` and
 and `spinner_frame`.
 
 Expected: every operation under 1 ms at 32,000 blocks with an exponent of 0.25 or
-less. Unsaved `search_key` is the one linear term (one substring scan over cached
-indexed text per keystroke, about 0.85 ms at 32,000 blocks).
+less. Unsaved `search_key` is the one linear term (one scan over the
+blocks in memory per keystroke, about 3 ms at 32,000 blocks).
 
 ## Tall expanded `write_file` and diffs
 
@@ -419,7 +419,7 @@ the standard suite. Do not add these acceptance runs to commit/push hooks.
 
 - `cargo xtask bench diff`: indexed core access, real Git loading, virtualized
   viewer frames, and stage/unstage interaction.
-- `cargo xtask bench search`: incremental viewer search with distant/absent matches.
+- `cargo xtask bench viewer-search`: incremental viewer search with distant/absent matches.
 - `cargo xtask bench paste [--sizes CSV]`: decoder-to-application harness workload
   for bracketed paste, the first frame, an unchanged frame, one key afterwards,
   and submit. Key handling and submission are measured separately from their

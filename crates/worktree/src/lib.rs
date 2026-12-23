@@ -34,14 +34,6 @@ pub struct ManagedWorktreeInfo {
 }
 
 #[derive(Debug, Clone)]
-pub struct ManagedWorktreeContext {
-    pub path: PathBuf,
-    pub branch: String,
-    pub base: String,
-    pub base_path: Option<PathBuf>,
-}
-
-#[derive(Debug, Clone)]
 pub struct ProjectContext {
     pub project_name: String,
     pub active_root: PathBuf,
@@ -261,28 +253,6 @@ pub fn list_managed(cwd: &Path, root: Option<&Path>) -> Result<Vec<ManagedWorktr
 
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
-}
-
-pub fn managed_context(cwd: &Path, root: Option<&Path>) -> Option<ManagedWorktreeContext> {
-    let path = worktree_root(cwd).ok()?;
-    if !is_managed_worktree_path(&path, root) {
-        return None;
-    }
-
-    let branch = current_branch(&path).unwrap_or_else(|| "HEAD".into());
-    let base = default_base_ref(&path);
-    let base_path = git_worktrees(&path)
-        .ok()
-        .and_then(|worktrees| find_branch_worktree(&worktrees, &base))
-        .map(|p| std::fs::canonicalize(&p).unwrap_or(p));
-    let path = std::fs::canonicalize(&path).unwrap_or(path);
-
-    Some(ManagedWorktreeContext {
-        path,
-        branch,
-        base,
-        base_path,
-    })
 }
 
 /// A [`ProjectContext`] with stamps of every file its discovery read, so it can
@@ -647,20 +617,9 @@ fn trim_lossy(bytes: &[u8]) -> String {
 }
 
 fn current_branch(path: &Path) -> Option<String> {
-    let output = Command::new("git")
-        .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .current_dir(path)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let branch = trim_lossy(&output.stdout);
-    if branch == "HEAD" || branch.is_empty() {
-        None
-    } else {
-        Some(branch)
-    }
+    git_stdout(path, ["rev-parse", "--abbrev-ref", "HEAD"])
+        .ok()
+        .filter(|branch| branch != "HEAD" && !branch.is_empty())
 }
 
 fn git_success<const N: usize>(cwd: &Path, args: [&str; N]) -> bool {
@@ -879,27 +838,8 @@ fn ensure_worktrees_excluded(root: &Path, worktree_root: &ResolvedWorktreeRoot) 
     let ResolvedWorktreeRoot::RepoLocal(worktree_root) = worktree_root else {
         return;
     };
-    let Ok(output) = Command::new("git")
-        .args(["rev-parse", "--git-common-dir"])
-        .current_dir(root)
-        .output()
-    else {
+    let Some(git_dir) = git_common_dir(root) else {
         return;
-    };
-    if !output.status.success() {
-        return;
-    }
-    let raw = trim_lossy(&output.stdout);
-    if raw.is_empty() {
-        return;
-    }
-    let git_dir = {
-        let p = PathBuf::from(raw);
-        if p.is_absolute() {
-            p
-        } else {
-            root.join(p)
-        }
     };
     let info = git_dir.join("info");
     let exclude = info.join("exclude");
@@ -1127,7 +1067,7 @@ mod tests {
         .unwrap();
 
         assert!(info.path.ends_with(".agent/worktrees/feature"));
-        assert!(managed_context(&info.path, Some(custom_root)).is_some());
+        assert!(project_context(&info.path, Some(custom_root)).managed_worktree);
         assert!(fs::read_to_string(repo.path().join(".git/info/exclude"))
             .unwrap()
             .contains(".agent/worktrees/"));
@@ -1150,7 +1090,7 @@ mod tests {
         assert!(info.path.starts_with(external.path()));
         assert_eq!(info.path.parent().unwrap().parent(), Some(external.path()));
         assert!(info.path.ends_with("feature"));
-        assert!(managed_context(&info.path, Some(external.path())).is_some());
+        assert!(project_context(&info.path, Some(external.path())).managed_worktree);
 
         let mut places = Placer::new(&info.path, Some(external.path()));
         let gone = info.path.with_file_name("old-idea").join("src");
@@ -1159,29 +1099,6 @@ mod tests {
         assert_eq!(placed.project, fs::canonicalize(repo.path()).unwrap());
         assert_eq!(placed.worktree.as_deref(), Some("old-idea"));
         assert!(!placed.exists);
-    }
-
-    #[test]
-    fn managed_context_detects_managed_worktree() {
-        let repo = repo();
-        let info = enter_or_create(
-            repo.path(),
-            WorktreeSpec {
-                name: Some("Feature"),
-                base: Some("main"),
-                root: None,
-            },
-        )
-        .unwrap();
-
-        let ctx = managed_context(&info.path, None).unwrap();
-
-        assert_eq!(ctx.branch, "feature");
-        assert_eq!(ctx.base, "main");
-        let repo_path = std::fs::canonicalize(repo.path()).unwrap();
-        assert_eq!(ctx.base_path.as_deref(), Some(repo_path.as_path()));
-        assert!(ctx.path.ends_with(".worktrees/feature"));
-        assert!(managed_context(repo.path(), None).is_none());
     }
 
     /// Backdate every file under `dir`, as if the repository had been idle.
@@ -1324,6 +1241,8 @@ mod tests {
         assert!(!ctx.managed_worktree);
         ctx.set_worktree_root(None);
         assert_eq!(ctx.default_base, "main");
+        let repo_path = std::fs::canonicalize(repo.path()).unwrap();
+        assert_eq!(ctx.base_path.as_deref(), Some(repo_path.as_path()));
 
         assert_eq!(
             ctx.project_name,

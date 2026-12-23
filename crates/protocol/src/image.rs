@@ -19,13 +19,6 @@ pub fn is_supported_image_tool_result_mime(mime: &str) -> bool {
     crate::supports_image_tool_attachment_mime(mime)
 }
 
-pub fn is_supported_image_tool_result_file(path: &str) -> bool {
-    std::fs::read(path)
-        .ok()
-        .and_then(|bytes| supported_image_mime(path, &bytes))
-        .is_some()
-}
-
 pub fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Some("image/png");
@@ -187,15 +180,15 @@ mod tests {
 
     #[test]
     fn supported_image_tool_result_file_excludes_unsupported_image_mimes() {
-        let dir = tempdir().unwrap();
-        let svg = dir.path().join("relay.svg");
-        std::fs::write(&svg, r#"<svg><text>relay</text></svg>"#).unwrap();
-        let png = dir.path().join("relay.png");
-        std::fs::write(&png, b"\x89PNG\r\n\x1a\nimage").unwrap();
-
         assert!(!is_supported_image_tool_result_mime("image/svg+xml"));
-        assert!(!is_supported_image_tool_result_file(svg.to_str().unwrap()));
-        assert!(is_supported_image_tool_result_file(png.to_str().unwrap()));
+        assert_eq!(
+            supported_image_mime("relay.svg", b"<svg><text>relay</text></svg>"),
+            None
+        );
+        assert_eq!(
+            supported_image_mime("relay.png", b"\x89PNG\r\n\x1a\nimage"),
+            Some("image/png")
+        );
     }
 
     // ---- mime_from_extension ----

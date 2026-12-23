@@ -510,8 +510,8 @@ impl AppStoryCtx {
     }
 
     /// Write a database-backed session fixture.
-    pub fn write_session_meta(&self, meta: &smelt_session::SessionMeta) {
-        self.app.seed_session_meta(meta);
+    pub fn seed_session(&self, session: &smelt_session::Session) {
+        self.app.seed_session(session);
     }
 
     /// Commit a fresh Lua generation through the production reload pipeline.

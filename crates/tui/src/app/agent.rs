@@ -11,14 +11,6 @@ use smelt_core::*;
 use smelt_harness::session_host::dispatch::Origin;
 use smelt_harness::session_host::input::{PreparedRequestInput, RequestInput};
 
-/// Interactive submission, continuation and work held across frame dispatch.
-pub(crate) struct TurnLifecycle {
-    active: Option<TurnState>,
-    pub(super) command: CommandScope,
-    applied_mode: protocol::AgentMode,
-    applied_reasoning_effort: protocol::ReasoningEffort,
-}
-
 /// The command a turn runs for and the request settings it scopes to the turn.
 /// A resumed turn keeps the scope of the turn it continues.
 #[derive(Clone, Debug, Default)]
@@ -28,72 +20,33 @@ pub(crate) struct CommandScope {
     pub(crate) overrides: crate::app::custom_commands::CommandOverrides,
 }
 
-/// A missing model or credential can become available while the input waits.
-/// Invalid command settings must instead go back to the user for correction.
+/// What became of a request to start a turn.
 #[derive(Debug)]
-pub(super) enum CommandStartError {
+pub(crate) enum TurnStart {
+    Started,
+    /// The turn starts once its input and history are prepared.
+    Pending,
+    Rejected(TurnRejection),
+}
+
+#[derive(Debug)]
+pub(crate) enum TurnRejection {
+    /// The input can start a turn later, such as once a missing model or
+    /// credential is there.
     Unavailable,
-    Rejected,
+    /// The input goes back to the user for correction.
+    Invalid,
+}
+
+impl TurnStart {
+    const UNAVAILABLE: Self = Self::Rejected(TurnRejection::Unavailable);
+
+    pub(crate) fn is_accepted(&self) -> bool {
+        matches!(self, Self::Started | Self::Pending)
+    }
 }
 
 pub(crate) use smelt_harness::session_host::turn::{is_resumable_turn_error, TurnPause};
-
-impl TurnLifecycle {
-    pub(crate) fn new(
-        applied_mode: protocol::AgentMode,
-        applied_reasoning_effort: protocol::ReasoningEffort,
-    ) -> Self {
-        Self {
-            active: None,
-            command: CommandScope::default(),
-            applied_mode,
-            applied_reasoning_effort,
-        }
-    }
-
-    pub(crate) fn is_active(&self) -> bool {
-        self.active.is_some()
-    }
-
-    pub(crate) fn active(&self) -> Option<&TurnState> {
-        self.active.as_ref()
-    }
-
-    pub(crate) fn active_mut(&mut self) -> Option<&mut TurnState> {
-        self.active.as_mut()
-    }
-
-    pub(crate) fn set_active(&mut self, turn: Option<TurnState>) {
-        self.active = turn;
-    }
-
-    pub(crate) fn clear_active(&mut self) -> Option<TurnState> {
-        self.active.take()
-    }
-
-    pub(crate) fn applied_mode(&self) -> &protocol::AgentMode {
-        &self.applied_mode
-    }
-
-    pub(crate) fn set_applied_mode(&mut self, mode: protocol::AgentMode) {
-        self.applied_mode = mode;
-    }
-
-    pub(crate) fn applied_reasoning_effort(&self) -> &protocol::ReasoningEffort {
-        &self.applied_reasoning_effort
-    }
-
-    pub(crate) fn set_applied_reasoning_effort(
-        &mut self,
-        reasoning_effort: protocol::ReasoningEffort,
-    ) {
-        self.applied_reasoning_effort = reasoning_effort;
-    }
-
-    pub(crate) fn reset_session(&mut self) {
-        self.command = CommandScope::default();
-    }
-}
 
 struct StagedTurnRollback {
     history_len: Option<usize>,
@@ -278,7 +231,7 @@ impl TuiApp {
 
     /// Whether a finished turn exists to continue from, with an error if not.
     fn has_continuation_target(&mut self) -> bool {
-        if self.conversation.last_terminal_turn_id().is_some() {
+        if self.conversation.runtime.turns.last_terminal().is_some() {
             return true;
         }
         self.notify_turn_error_sticky(
@@ -294,7 +247,7 @@ impl TuiApp {
         sent_at_ms: u64,
         placement: Option<protocol::history::ImagePlacement>,
         model_target: protocol::ModelTarget,
-    ) -> Option<TurnState> {
+    ) -> TurnStart {
         self.prepare_user_visible_turn();
         let history_len = self.session_history_len();
         let block_id = self.conversation.append_accepted_block(Block::user_message(
@@ -337,10 +290,12 @@ impl TuiApp {
         turn: PreparedTurn,
         submission: Submission,
         expand_files: bool,
-    ) -> Option<TurnState> {
-        let (mut dispatch, submission) = self.prepare_turn_dispatch(turn, submission)?;
+    ) -> TurnStart {
+        let Some((mut dispatch, submission)) = self.prepare_turn_dispatch(turn, submission) else {
+            return self.superseded_start();
+        };
         dispatch.turn.submitted_history_idx = self.session_history_len();
-        let history = self.conversation.model_history_read();
+        let history = self.conversation.document().model_history_read();
         self.prepare_request_input(dispatch, history, submission, expand_files)
     }
 
@@ -349,10 +304,10 @@ impl TuiApp {
     fn prepare_request_input(
         &mut self,
         dispatch: PreparedTurnDispatch,
-        history: smelt_session::live::ModelHistoryRead,
+        history: smelt_session::history::ModelHistoryRead,
         submission: Submission,
         expand_files: bool,
-    ) -> Option<TurnState> {
+    ) -> TurnStart {
         let mut input = RequestInput::new(
             dispatch.turn.input.provider_content(),
             history,
@@ -380,7 +335,7 @@ impl TuiApp {
                     )));
                 }
             });
-        match request {
+        let start = match request {
             Ok(request_id) => {
                 self.conversation.submissions.pending = Some(PendingTurn {
                     submission,
@@ -390,13 +345,12 @@ impl TuiApp {
                         dispatch: Box::new(dispatch),
                     },
                 });
+                TurnStart::Pending
             }
-            Err(message) => {
-                self.finish_request_input(dispatch, submission, Err(message));
-            }
-        }
+            Err(message) => self.finish_request_input(dispatch, submission, Err(message)),
+        };
         self.request_urgent_render();
-        None
+        start
     }
 
     /// Force can replace a direct prompt, but must not drop a dequeued message.
@@ -434,9 +388,7 @@ impl TuiApp {
         } else {
             Err("session history changed during request preparation".into())
         };
-        if let Some(turn) = self.finish_request_input(*dispatch, submission, outcome) {
-            self.conversation.set_active(Some(turn));
-        }
+        self.finish_request_input(*dispatch, submission, outcome);
         self.request_urgent_render();
     }
 
@@ -445,8 +397,8 @@ impl TuiApp {
         dispatch: PreparedTurnDispatch,
         submission: Submission,
         prepared: Result<PreparedRequestInput, String>,
-    ) -> Option<TurnState> {
-        let turn = match (prepared, submission.block_id) {
+    ) -> TurnStart {
+        let started = match (prepared, submission.block_id) {
             (Ok(prepared), Some(block_id)) => {
                 self.stage_accepted_input(dispatch, block_id, prepared)
             }
@@ -460,20 +412,22 @@ impl TuiApp {
                 }
                 self.end_failed_submission(submission.restore_prompt);
                 self.notify_turn_error_sticky(message);
-                None
+                false
             }
-        }?;
+        };
+        if !started {
+            return TurnStart::UNAVAILABLE;
+        }
         // A forced request replaces this turn. Never also steer it into this turn.
         if submission
             .interrupt_after_dispatch
             .is_some_and(|id| self.prompt.front_request_id() == Some(id))
         {
-            self.conversation.set_active(Some(turn));
             self.interrupt_with_next_queued();
-            return None;
+        } else {
+            self.steer_queued_requests();
         }
-        self.steer_queued_requests();
-        Some(turn)
+        TurnStart::Started
     }
 
     fn stage_accepted_input(
@@ -481,7 +435,7 @@ impl TuiApp {
         mut dispatch: PreparedTurnDispatch,
         block_id: smelt_transcript::transcript_model::BlockId,
         prepared: PreparedRequestInput,
-    ) -> Option<TurnState> {
+    ) -> bool {
         let PreparedRequestInput {
             content: prepared_content,
             history,
@@ -515,7 +469,12 @@ impl TuiApp {
         let history_index = self.session_history_len();
         dispatch.turn.rollback = Some(StagedTurnRollback {
             history_len: Some(history_index),
-            user_turn_count: self.conversation.history_navigation().user_turn_count(),
+            user_turn_count: self
+                .conversation
+                .document()
+                .history()
+                .navigation()
+                .user_turn_count(),
             transcript_records: None,
             submitted_block: Some((block_id, history_index)),
         });
@@ -524,11 +483,13 @@ impl TuiApp {
             .conversation
             .promote_accepted_block(block_id, history_index));
         dispatch.turn.rewind_history_idx = Some(history_index);
-        let turn = self.send_prepared_turn(dispatch, history)?;
-        for (path, state) in observations {
-            self.core.files.set(&path, state);
+        let started = self.send_prepared_turn(dispatch, history);
+        if started {
+            for (path, state) in observations {
+                self.core.files.set(&path, state);
+            }
         }
-        Some(turn)
+        started
     }
 
     pub(crate) fn begin_agent_turn(
@@ -536,7 +497,7 @@ impl TuiApp {
         display: &str,
         content: Content,
         sent_at_ms: u64,
-    ) -> Option<TurnState> {
+    ) -> TurnStart {
         self.begin_agent_turn_with_placement(display, content, sent_at_ms, None)
     }
 
@@ -546,12 +507,14 @@ impl TuiApp {
         content: Content,
         sent_at_ms: u64,
         placement: Option<protocol::history::ImagePlacement>,
-    ) -> Option<TurnState> {
+    ) -> TurnStart {
         let _perf = smelt_perf::perf::begin("agent:begin_turn");
         if self.block_turn_start() {
-            return None;
+            return TurnStart::UNAVAILABLE;
         }
-        let model_target = self.resolve_model_target()?;
+        let Some(model_target) = self.resolve_model_target() else {
+            return TurnStart::UNAVAILABLE;
+        };
         let text = content.text_content();
         let submitted = match smelt_buffer::text::trim_whitespace(&text) {
             "" => None,
@@ -559,12 +522,14 @@ impl TuiApp {
         };
         if content.is_empty() {
             if !self.has_continuation_target() {
-                return None;
+                return TurnStart::UNAVAILABLE;
             }
             self.prepare_user_visible_turn();
             self.publish_turn_input(submitted);
-            let history = self.conversation.model_history_read();
-            let submitted_history_idx = self.session_history_len().checked_sub(1)?;
+            let history = self.conversation.document().model_history_read();
+            let Some(submitted_history_idx) = self.session_history_len().checked_sub(1) else {
+                return TurnStart::UNAVAILABLE;
+            };
             return self.dispatch_prepared_turn(
                 PreparedTurn {
                     input: protocol::StartTurnInput::user(content),
@@ -602,7 +567,7 @@ impl TuiApp {
         turn: PreparedTurn,
         submission: Submission,
     ) -> Option<(PreparedTurnDispatch, Submission)> {
-        self.conversation.set_turn_command(turn.command.clone());
+        self.conversation.command = turn.command.clone();
         let submitted = submission.block_id.map(|_| turn.input.provider_content());
         let operation_id = self
             .conversation
@@ -650,10 +615,23 @@ impl TuiApp {
     fn dispatch_prepared_turn(
         &mut self,
         turn: PreparedTurn,
-        history: smelt_session::live::ModelHistoryRead,
-    ) -> Option<TurnState> {
-        let (dispatch, submission) = self.prepare_turn_dispatch(turn, Submission::default())?;
+        history: smelt_session::history::ModelHistoryRead,
+    ) -> TurnStart {
+        let Some((dispatch, submission)) = self.prepare_turn_dispatch(turn, Submission::default())
+        else {
+            return self.superseded_start();
+        };
         self.prepare_request_input(dispatch, history, submission, false)
+    }
+
+    /// The outcome of a start that a Lua handler withdrew while its context was
+    /// prepared, possibly to start another.
+    fn superseded_start(&self) -> TurnStart {
+        if self.turn_submission_is_pending() {
+            TurnStart::Pending
+        } else {
+            TurnStart::UNAVAILABLE
+        }
     }
 
     pub(super) fn preserve_pending_prompt_submission(
@@ -680,13 +658,14 @@ impl TuiApp {
         self.working.finish(TurnOutcome::Errored);
     }
 
-    /// Sends a materialized request snapshot to the engine.
+    /// Sends a materialized request snapshot to the engine, which makes its
+    /// turn the active one. Returns whether the engine accepted it.
     fn send_prepared_turn(
         &mut self,
         dispatch: PreparedTurnDispatch,
         history: protocol::TurnHistory,
-    ) -> Option<TurnState> {
-        let turn_id = self.conversation.next_turn_id();
+    ) -> bool {
+        let turn_id = self.conversation.runtime.turns.next_id();
         let PreparedTurnDispatch {
             turn,
             system_prompt,
@@ -694,9 +673,8 @@ impl TuiApp {
             mode,
             fast_mode,
         } = dispatch;
-        self.conversation.set_applied_mode(mode.clone());
-        self.conversation
-            .set_applied_reasoning_effort(turn.reasoning_effort.clone());
+        self.conversation.applied_mode = mode.clone();
+        self.conversation.applied_reasoning_effort = turn.reasoning_effort.clone();
         if smelt_harness::session_host::turn::start(
             self,
             smelt_harness::session_host::turn::TurnRequest {
@@ -714,12 +692,13 @@ impl TuiApp {
         )
         .is_err()
         {
+            self.conversation.set_active(None);
             self.platform.set_sleep_inhibited(false);
             self.working.finish(TurnOutcome::Errored);
             self.notify_application_error_sticky(
                 "engine stopped before accepting the request".into(),
             );
-            return None;
+            return false;
         }
         smelt_perf::perf::record_value("agent:dispatch:start_turn:turn_id", turn_id);
         smelt_perf::perf::record_value(
@@ -728,25 +707,26 @@ impl TuiApp {
         );
         self.save_session();
 
-        Some(TurnState {
+        self.conversation.set_active(Some(TurnState {
             turn_id,
             pending: Vec::new(),
             submitted_history_idx: turn.submitted_history_idx,
             rewind_history_idx: turn.rewind_history_idx,
             assistant_output_started: false,
             _perf: smelt_perf::perf::begin("agent:turn"),
-        })
+        }));
+        true
     }
 
     pub(crate) fn turn_submission_is_pending(&self) -> bool {
         self.conversation.submissions.pending.is_some()
     }
 
-    pub(super) fn preparing_input_for_rewind(&self) -> Option<super::history::RewindInput> {
+    pub(super) fn preparing_input_for_rewind(&self) -> Option<super::rewind::RewindInput> {
         let pending = self.conversation.submissions.pending.as_ref()?;
         pending.submission.block_id?;
         if let PendingPhase::Command(command) = &pending.phase {
-            return Some(super::history::RewindInput {
+            return Some(super::rewind::RewindInput {
                 text: command.display.clone(),
                 images: Vec::new(),
                 placement: None,
@@ -771,7 +751,7 @@ impl TuiApp {
             *slot = display.clone();
             *placement = image_placement.clone();
         }
-        super::history::rewind_input(&item)
+        super::rewind::rewind_input(&item)
     }
 
     pub(super) fn pending_turn_rewind_history_index(&self) -> Option<usize> {
@@ -819,28 +799,32 @@ impl TuiApp {
         }
     }
 
-    pub(crate) fn begin_delivery_turn(
-        &mut self,
-        history_note: protocol::HistoryNote,
-    ) -> Option<TurnState> {
+    pub(crate) fn begin_delivery_turn(&mut self, history_note: protocol::HistoryNote) -> TurnStart {
         if self.block_turn_start() {
-            return None;
+            return TurnStart::UNAVAILABLE;
         }
-        let model_target = self.resolve_model_target()?;
+        let Some(model_target) = self.resolve_model_target() else {
+            return TurnStart::UNAVAILABLE;
+        };
         self.invalidate_prompt_prediction();
         let lua = self.lua.execution();
         let block = crate::lua::scope_app(self, || {
-            crate::app::history::history_note_to_block(&lua, &history_note)
+            crate::app::transcript_rebuild::history_note_to_block(&lua, &history_note)
         });
         let adds_history = !history_note.text().is_empty();
         let adds_block = block.is_some();
         if !adds_history && self.session_history_len() == 0 {
-            return None;
+            return TurnStart::UNAVAILABLE;
         }
         self.prepare_user_visible_turn();
         let rollback = StagedTurnRollback {
             history_len: adds_history.then(|| self.session_history_len()),
-            user_turn_count: self.conversation.history_navigation().user_turn_count(),
+            user_turn_count: self
+                .conversation
+                .document()
+                .history()
+                .navigation()
+                .user_turn_count(),
             transcript_records: adds_block
                 .then(|| self.conversation.transcript().history().record_count()),
             submitted_block: None,
@@ -851,9 +835,11 @@ impl TuiApp {
             if let Some(block) = block {
                 self.push_block(block);
             }
-            self.conversation.model_history_read()
+            self.conversation.document().model_history_read()
         };
-        let submitted_history_idx = self.session_history_len().checked_sub(1)?;
+        let Some(submitted_history_idx) = self.session_history_len().checked_sub(1) else {
+            return TurnStart::UNAVAILABLE;
+        };
         let request_config = self.core.config.request_runtime_config();
         self.dispatch_prepared_turn(
             PreparedTurn {
@@ -940,9 +926,7 @@ impl TuiApp {
             .pending
             .take()
             .expect("matching command");
-        if let Some(turn) = self.dispatch_command_turn(turn, pending.submission) {
-            self.conversation.set_active(Some(turn));
-        }
+        self.dispatch_command_turn(turn, pending.submission);
         self.request_urgent_render();
     }
 
@@ -958,7 +942,7 @@ impl TuiApp {
         &mut self,
         cmd: CustomCommand,
         sent_at_ms: u64,
-    ) -> Option<TurnState> {
+    ) -> TurnStart {
         let (display, evaluated, scope) = cmd.into_turn_parts();
         self.begin_command_request_turn(
             display,
@@ -967,14 +951,13 @@ impl TuiApp {
             CommandTurnStart::Fresh,
             sent_at_ms,
         )
-        .unwrap_or_default()
     }
 
     pub(crate) fn begin_custom_command_continuation(
         &mut self,
         cmd: CustomCommand,
         sent_at_ms: u64,
-    ) -> Option<TurnState> {
+    ) -> TurnStart {
         let (display, evaluated, scope) = cmd.into_turn_parts();
         self.begin_command_request_turn(
             display,
@@ -983,13 +966,12 @@ impl TuiApp {
             CommandTurnStart::ContinueFromLast,
             sent_at_ms,
         )
-        .unwrap_or_default()
     }
 
     fn resolve_command_model_target(
         &mut self,
         overrides: &crate::app::custom_commands::CommandOverrides,
-    ) -> Result<(protocol::ModelTarget, protocol::ModelCatalogMetadata), CommandStartError> {
+    ) -> Result<(protocol::ModelTarget, protocol::ModelCatalogMetadata), TurnRejection> {
         let target_model = overrides.model.as_deref();
         let target_provider = overrides.provider.as_deref();
         let resolved = match (target_model, target_provider) {
@@ -1012,7 +994,7 @@ impl TuiApp {
                 return self
                     .resolve_model_target()
                     .map(|target| (target, catalog))
-                    .ok_or(CommandStartError::Unavailable);
+                    .ok_or(TurnRejection::Unavailable);
             }
         };
         let resolved = match resolved {
@@ -1022,12 +1004,12 @@ impl TuiApp {
                     NotificationOperation::TurnStart,
                     error.to_string(),
                 );
-                return Err(CommandStartError::Rejected);
+                return Err(TurnRejection::Invalid);
             }
         };
         let api_key = self
             .resolve_api_key_for_env(&resolved.api_key_env, NotificationOperation::TurnStart)
-            .ok_or(CommandStartError::Unavailable)?;
+            .ok_or(TurnRejection::Unavailable)?;
         Ok((resolved.target(api_key), resolved.reasoning_catalog()))
     }
 
@@ -1038,16 +1020,19 @@ impl TuiApp {
         scope: CommandScope,
         start: CommandTurnStart,
         sent_at_ms: u64,
-    ) -> Result<Option<TurnState>, CommandStartError> {
-        let turn = self.prepare_command_turn(display, evaluated, scope, sent_at_ms)?;
+    ) -> TurnStart {
+        let turn = match self.prepare_command_turn(display, evaluated, scope, sent_at_ms) {
+            Ok(turn) => turn,
+            Err(rejection) => return TurnStart::Rejected(rejection),
+        };
         if matches!(start, CommandTurnStart::ContinueFromLast) {
             if !self.has_continuation_target() {
-                return Err(CommandStartError::Rejected);
+                return TurnStart::Rejected(TurnRejection::Invalid);
             }
             self.working.continue_from_last(TurnPhase::Working);
         }
         self.prepare_user_visible_turn();
-        Ok(self.dispatch_command_turn(turn, Submission::default()))
+        self.dispatch_command_turn(turn, Submission::default())
     }
 
     fn prepare_command_turn(
@@ -1056,10 +1041,10 @@ impl TuiApp {
         evaluated: String,
         scope: CommandScope,
         sent_at_ms: u64,
-    ) -> Result<PreparedTurn, CommandStartError> {
+    ) -> Result<PreparedTurn, TurnRejection> {
         let CommandScope { name, overrides } = scope;
         if self.block_turn_start() {
-            return Err(CommandStartError::Rejected);
+            return Err(TurnRejection::Invalid);
         }
         let (mut model_target, model_catalog) = self.resolve_command_model_target(&overrides)?;
         let reasoning = if let Some(label) = overrides.reasoning_effort.as_deref() {
@@ -1068,7 +1053,7 @@ impl TuiApp {
                     NotificationOperation::TurnStart,
                     "reasoning effort must not be empty".into(),
                 );
-                return Err(CommandStartError::Rejected);
+                return Err(TurnRejection::Invalid);
             };
             if !model_catalog.supports_reasoning_effort(&effort) {
                 self.notify_operation_error_sticky(
@@ -1079,14 +1064,14 @@ impl TuiApp {
                         model_target.model
                     ),
                 );
-                return Err(CommandStartError::Rejected);
+                return Err(TurnRejection::Invalid);
             }
             effort
         } else {
             model_catalog.reconcile_reasoning_effort(self.core.config.reasoning_effort.clone())
         };
         if evaluated.is_empty() && self.session_history_len() == 0 {
-            return Err(CommandStartError::Rejected);
+            return Err(TurnRejection::Invalid);
         }
 
         let model_config_overrides = {
@@ -1133,7 +1118,7 @@ impl TuiApp {
         &mut self,
         mut turn: PreparedTurn,
         mut submission: Submission,
-    ) -> Option<TurnState> {
+    ) -> TurnStart {
         let protocol::StartTurnInput::User {
             content,
             display: Some(display),
@@ -1163,16 +1148,26 @@ impl TuiApp {
         if !display.is_empty() {
             turn.rollback = Some(StagedTurnRollback {
                 history_len: None,
-                user_turn_count: self.conversation.history_navigation().user_turn_count(),
+                user_turn_count: self
+                    .conversation
+                    .document()
+                    .history()
+                    .navigation()
+                    .user_turn_count(),
                 transcript_records: Some(self.conversation.transcript().history().record_count()),
                 submitted_block: None,
             });
             self.push_block(block());
         }
         self.publish_turn_input(None);
-        turn.submitted_history_idx = self.session_history_len().checked_sub(1)?;
-        let history = self.conversation.model_history_read();
-        let (dispatch, submission) = self.prepare_turn_dispatch(turn, submission)?;
+        let Some(submitted_history_idx) = self.session_history_len().checked_sub(1) else {
+            return TurnStart::UNAVAILABLE;
+        };
+        turn.submitted_history_idx = submitted_history_idx;
+        let history = self.conversation.document().model_history_read();
+        let Some((dispatch, submission)) = self.prepare_turn_dispatch(turn, submission) else {
+            return self.superseded_start();
+        };
         self.prepare_request_input(dispatch, history, submission, false)
     }
 
@@ -1194,57 +1189,38 @@ impl TuiApp {
         smelt_harness::session::TurnControl::Cancel.apply(self);
         self.forget_native_work();
         self.cancel_turn_lua_tasks();
-        self.conversation.invalidate_turn_callbacks();
+        self.conversation.runtime.turns.invalidate_callbacks();
         self.busy_stack.clear();
         self.discard_pending_transcript_work();
         self.clear_compaction_preview();
     }
 
-    /// Stop the engine turn without saving session or triggering auto-compact; used before rewind/clear.
-    pub(crate) fn cancel_agent(&mut self) {
-        if self.cancel_session_handoff() {
+    /// Cancels the turn under way, running or still being prepared, before the
+    /// conversation is rewound or left. What waited for a running turn goes
+    /// with it.
+    pub(crate) fn abandon_turn(&mut self) {
+        if self.conversation.is_active() {
+            self.prompt.clear_queue();
+        } else if !self.turn_submission_is_pending() {
             return;
         }
-        self.flush_runtime_sync();
-        let turn_id = self.conversation.active().map(|turn| turn.turn_id);
-        self.cancel_turn_work();
-        self.conversation.set_turn_pause(Some(TurnPause {
-            kind: Some(protocol::ModelErrorKind::Cancelled),
-            retry_at_ms: None,
-        }));
-        // A turn is ending without going through `finish_turn`. Commit any
-        // in-flight streaming buffers so the post-cancel state honors the
-        // "no agent ⇒ no active stream" invariant (an empty thinking delta
-        // arrived right before this can leave an empty `active_thinking`
-        // sentinel that lingers past `agent = None`).
-        self.flush_streaming_thinking();
-        self.flush_streaming_text();
-        self.clear_tool_drafts();
-        self.conversation.clear_pending_history_appends();
-        let meta = self.working.finish(TurnOutcome::Cancelled);
-        self.record_finished_turn_state(meta);
-        self.sync_agent_mode_applied();
-        self.sync_reasoning_effort_applied();
-        if let Some(turn_id) = turn_id {
-            self.conversation.mark_terminal(turn_id);
-        }
-        self.save_session();
-        self.prompt.clear_queue();
+        self.discard_turn(crate::app::TurnEnd::Cancelled);
     }
 
     pub(crate) fn resume_paused_turn(&mut self, token: Option<u64>) -> bool {
-        let Some(pause) = self.conversation.turn_pause() else {
+        let Some(pause) = self.conversation.runtime.turns.pause else {
             return false;
         };
         if self.prompt_input_is_busy()
             || self.modal_blocks_agent()
-            || token.is_some_and(|token| self.conversation.continuation_token() != Some(token))
+            || token
+                .is_some_and(|token| self.conversation.runtime.turns.continuation != Some(token))
         {
             return false;
         }
-        let scope = self.conversation.turn_command().clone();
+        let scope = self.conversation.command.clone();
         let sent_at_ms = protocol::clock::unix_time_ms(self.core.clock.as_ref());
-        let turn = self
+        let started = self
             .begin_command_request_turn(
                 String::new(),
                 String::new(),
@@ -1252,12 +1228,10 @@ impl TuiApp {
                 CommandTurnStart::ContinueFromLast,
                 sent_at_ms,
             )
-            .unwrap_or_default();
-        let started = turn.is_some() || self.turn_submission_is_pending();
-        self.conversation.set_active(turn);
+            .is_accepted();
         if !started {
-            self.conversation.set_turn_pause(Some(pause));
-            self.conversation.clear_continuation();
+            self.conversation.runtime.turns.pause = Some(pause);
+            self.conversation.runtime.turns.continuation = None;
         }
         started
     }
@@ -1274,11 +1248,11 @@ impl TuiApp {
                 self.start_next_queued_input_if_idle();
             }
         } else if matches!(end, crate::app::TurnEnd::Cancelled) {
-            if self.conversation.turn_pause().is_none() {
-                self.conversation.set_turn_pause(Some(TurnPause {
+            if self.conversation.runtime.turns.pause.is_none() {
+                self.conversation.runtime.turns.pause = Some(TurnPause {
                     kind: Some(protocol::ModelErrorKind::Cancelled),
                     retry_at_ms: None,
-                }));
+                });
             }
             self.cancel_turn_work();
             // Archive an interrupted outcome so the prompt bar shows
@@ -1417,13 +1391,13 @@ impl TuiApp {
             &mut self.core,
             invocation,
             call_id,
-            protocol::ToolOutcome {
+            protocol::ToolOutcome::from_parts(
                 content,
                 is_error,
                 metadata,
                 display_content,
                 attachments,
-            },
+            ),
         );
     }
 
@@ -1472,7 +1446,7 @@ impl TuiApp {
         &mut self,
         note: protocol::HistoryNote,
     ) -> Result<(), &'static str> {
-        if self.agent_is_running() || self.conversation.turn_pause().is_some() {
+        if self.agent_is_running() || self.conversation.runtime.turns.pause.is_some() {
             self.queue_history_append(protocol::HistoryAppend::append(HistoryItem::note(note)))
         } else {
             self.prompt
@@ -1485,7 +1459,11 @@ impl TuiApp {
     /// Ends the calls whose background work no longer runs. A call launched
     /// before this runtime started gets no end time: its work ended unseen.
     pub(crate) fn sync_background_calls(&mut self) {
-        let jobs = self.conversation.running_background_jobs();
+        let jobs = self
+            .conversation
+            .transcript()
+            .history()
+            .running_background_jobs();
         if jobs.is_empty() {
             return;
         }
@@ -1807,6 +1785,19 @@ impl TuiApp {
             }
         }
     }
+
+    pub(crate) fn cancel_engine_work(&mut self) {
+        if self.cancel_session_handoff() {
+            return;
+        }
+        if self.conversation.runtime.turns.pause.is_some() {
+            self.cancel_turn_work();
+        } else if self.prompt.queue_is_empty() {
+            self.discard_turn(crate::app::TurnEnd::Cancelled);
+        } else {
+            self.drain_queued_inputs_into_prompt();
+        }
+    }
 }
 
 fn display_safe_process_id(id: &str) -> String {
@@ -1870,16 +1861,16 @@ mod tests {
 
         app.tui
             .set_context_note("project".into(), Some("pending".into()));
-        assert_eq!(app.tui.conversation.pending_history_append_count(), 1);
+        assert_eq!(app.tui.conversation.runtime.pending.appends().len(), 1);
         app.tui
             .set_context_note("project".into(), Some("committed".into()));
-        assert_eq!(app.tui.conversation.pending_history_append_count(), 0);
+        assert_eq!(app.tui.conversation.runtime.pending.appends().len(), 0);
 
         app.tui.set_context_note("project".into(), None);
-        assert_eq!(app.tui.conversation.pending_history_append_count(), 1);
+        assert_eq!(app.tui.conversation.runtime.pending.appends().len(), 1);
         app.tui
             .set_context_note("project".into(), Some("committed".into()));
-        assert_eq!(app.tui.conversation.pending_history_append_count(), 0);
+        assert_eq!(app.tui.conversation.runtime.pending.appends().len(), 0);
     }
 
     #[test]
@@ -1893,7 +1884,7 @@ mod tests {
             .begin_dispatch()
             .expect("active turn enters dispatch");
         assert!(!app.tui.conversation.is_active());
-        assert_eq!(app.tui.conversation.active_id(), Some(41));
+        assert_eq!(app.tui.conversation.runtime.turns.active_id(), Some(41));
 
         app.tui.conversation.finish_dispatch(dispatch);
         assert_eq!(
@@ -1912,7 +1903,7 @@ mod tests {
         }));
 
         assert!(panic.is_err());
-        assert_eq!(app.tui.conversation.active_id(), Some(42));
+        assert_eq!(app.tui.conversation.runtime.turns.active_id(), Some(42));
         assert_eq!(
             app.tui.conversation.active().map(|turn| turn.turn_id),
             Some(42)
@@ -2002,7 +1993,6 @@ mod tests {
             })
             .collect();
         app.load_session(session);
-        app.restore_screen();
         app.tui.ensure_current_context_note();
         app.tui.apply_pending_history_appends_for_request();
         app.save_session();
@@ -2074,9 +2064,7 @@ mod tests {
             .notify_turn_error_sticky("quota exceeded".to_string());
         assert!(app.toast().is_some());
 
-        // Stored history is read off-thread, so the turn may be returned
-        // only once the read finishes.
-        let _turn = app.tui.begin_command_request_turn(
+        app.tui.begin_command_request_turn(
             "continue".into(),
             String::new(),
             crate::app::CommandScope::default(),
@@ -2095,7 +2083,7 @@ mod tests {
         app.start_submitted_turn("first request");
 
         assert!(matches!(
-            app.tui.conversation.session().history.last(),
+            app.tui.conversation.document().history().items().last(),
             Some(HistoryItem::User { content, .. }) if content.text_content() == "first request"
         ));
         let payload = app
@@ -2108,7 +2096,7 @@ mod tests {
             .expect("turn dispatched");
         assert_eq!(
             payload.history.items().unwrap().items.len(),
-            app.tui.conversation.session().history.len() - 1
+            app.tui.conversation.history_len() - 1
         );
         assert_eq!(
             payload.input.provider_content().text_content(),
@@ -2188,7 +2176,7 @@ mod tests {
                     .build();
                 app.start_submitted_turn("first request");
                 app.flush_persist();
-                let turn_id = app.tui.conversation.active_id().unwrap();
+                let turn_id = app.tui.conversation.runtime.turns.active_id().unwrap();
                 let release = app.pause_persistence();
 
                 if to_start {
@@ -2201,7 +2189,7 @@ mod tests {
                 }
                 assert!(!app.agent_running());
                 assert_eq!(app.state().prompt_text, "first request");
-                assert!(app.tui.conversation.turn_pause().is_none());
+                assert!(app.tui.conversation.runtime.turns.pause.is_none());
                 assert!(app
                     .model_history()
                     .iter()
@@ -2225,7 +2213,10 @@ mod tests {
                     app.model_history().iter().filter(|item| matches!(item, HistoryItem::User { content, .. } if content.text_content() == "first request")).count(),
                     1
                 );
-                assert_ne!(app.tui.conversation.active_id(), Some(turn_id));
+                assert_ne!(
+                    app.tui.conversation.runtime.turns.active_id(),
+                    Some(turn_id)
+                );
             }
         }
     }
@@ -2248,6 +2239,7 @@ mod tests {
             elapsed < std::time::Duration::from_secs(1),
             "rewind waited {elapsed:?} for canonical turn cancellation"
         );
+        app.wait_for_rewind();
         app.flush_persist();
         assert_eq!(stored_history(&session_reader(&app)).len(), 0);
     }
@@ -2578,11 +2570,11 @@ mod tests {
                         )));
                     save_record_backed_session(&app, &target, "updated destination display");
                 }
-                "width" => app.feed_one(crate::event_source::SourceEvent::Resize {
+                "width" => app.feed_one(crate::app::test_harness::SourceEvent::Resize {
                     width: app.tui.last_width + 10,
                     height: app.tui.last_height,
                 }),
-                "height" => app.feed_one(crate::event_source::SourceEvent::Resize {
+                "height" => app.feed_one(crate::app::test_harness::SourceEvent::Resize {
                     width: app.tui.last_width,
                     height: app.tui.last_height + 10,
                 }),
@@ -2611,7 +2603,12 @@ mod tests {
             assert_eq!(reused, usize::from(change == "unchanged"), "{change}");
             assert_eq!(app.session_snapshot().id, target.id);
             assert_eq!(
-                app.tui.conversation.history_navigation().user_turn_count(),
+                app.tui
+                    .conversation
+                    .document()
+                    .history()
+                    .navigation()
+                    .user_turn_count(),
                 usize::from(change == "head")
             );
             app.render_silent();
@@ -2911,7 +2908,7 @@ mod tests {
                 if matches!(command.as_ref(), protocol::UiCommand::StartTurn(_))
         )));
         assert_eq!(
-            resumed.tui.conversation.last_terminal_turn_id(),
+            resumed.tui.conversation.runtime.turns.last_terminal(),
             Some(turn_id)
         );
         assert!(!resumed.tui.conversation.open().is_read_only());
@@ -2923,7 +2920,7 @@ mod tests {
     fn request_start_dispatches_store_history_without_full_reads() {
         const BASE_HISTORY_LEN: usize = 128;
         let mut app = large_saved_session_app(BASE_HISTORY_LEN);
-        let old_history_len = app.tui.conversation.session().history.len();
+        let old_history_len = app.tui.session_history_len();
         assert!(old_history_len >= BASE_HISTORY_LEN);
 
         smelt_perf::perf::set_enabled(true);
@@ -2958,10 +2955,7 @@ mod tests {
             payload.input.provider_content().text_content(),
             "new request"
         );
-        assert_eq!(
-            app.tui.conversation.session().history.len(),
-            old_history_len + 1
-        );
+        assert_eq!(app.tui.session_history_len(), old_history_len + 1);
     }
 
     #[test]
@@ -2987,7 +2981,6 @@ mod tests {
             }
         }));
         app.load_session(session);
-        app.restore_screen();
         app.tui.ensure_current_context_note();
         app.tui.apply_pending_history_appends_for_request();
         app.save_session();
@@ -3021,7 +3014,7 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder().build();
 
         app.ensure_writer_ready();
-        let turn = app
+        assert!(app
             .tui
             .begin_command_request_turn(
                 "/fix".into(),
@@ -3030,8 +3023,7 @@ mod tests {
                 crate::app::CommandTurnStart::Fresh,
                 0,
             )
-            .unwrap();
-        app.tui.conversation.set_active(turn);
+            .is_accepted());
         app.wait_for_turn_dispatch();
         assert!(app.agent_running(), "test app has a usable model");
 
@@ -3194,8 +3186,10 @@ mod tests {
                     };
                     let protocol::UiCommand::ToolResult {
                         call_id,
-                        content,
-                        is_error,
+                        outcome:
+                            protocol::ToolOutcome {
+                                content, is_error, ..
+                            },
                         ..
                     } = cmd.as_ref()
                     else {
@@ -3231,7 +3225,7 @@ mod tests {
             .collect(),
         );
         a.drive_lua_tasks();
-        while b.tui.conversation.pending_history_appends().is_empty() {
+        while b.tui.conversation.runtime.pending.appends().is_empty() {
             b.advance_lua(deadline, "incoming peer message");
         }
         assert_eq!(
@@ -3241,7 +3235,7 @@ mod tests {
         assert_eq!(prefix(&a), before_join);
         assert_eq!(prefix(&b), before_message);
         assert!(delivery_blocks(&b).is_empty());
-        let pending = b.tui.conversation.pending_history_appends();
+        let pending = b.tui.conversation.runtime.pending.appends();
         let note = pending.last().unwrap().item.as_note().unwrap();
         assert_eq!(
             note.delivery_event(),
@@ -3268,7 +3262,9 @@ mod tests {
         assert_eq!(
             app.tui
                 .conversation
-                .pending_history_appends()
+                .runtime
+                .pending
+                .appends()
                 .last()
                 .unwrap()
                 .item,
@@ -3356,7 +3352,9 @@ mod tests {
         let before = app
             .tui
             .conversation
-            .pending_history_appends()
+            .runtime
+            .pending
+            .appends()
             .iter()
             .map(|append| append.item.clone())
             .collect::<Vec<_>>();
@@ -3382,7 +3380,9 @@ mod tests {
         let after = app
             .tui
             .conversation
-            .pending_history_appends()
+            .runtime
+            .pending
+            .appends()
             .iter()
             .map(|append| append.item.clone())
             .collect::<Vec<_>>();
@@ -3392,7 +3392,9 @@ mod tests {
         let delivery_appends: Vec<_> = app
             .tui
             .conversation
-            .pending_history_appends()
+            .runtime
+            .pending
+            .appends()
             .iter()
             .filter(|append| append.is_delivery())
             .collect();

@@ -778,258 +778,91 @@ mod tests {
     use super::*;
     use crate::{Align, Anchor, Corner};
 
-    fn ctx<'a>(w: u16, h: u16, win_rects: &'a HashMap<WinId, Rect>) -> AnchorContext<'a> {
-        AnchorContext {
-            term_width: w,
-            term_height: h,
-            cursor: None,
-            region: None,
-            win_rects,
+    const TARGET: WinId = WinId(7);
+
+    /// Resolve `anchor` on an 80x24 screen where `TARGET` is a 40x8 window at
+    /// column 20, row 10.
+    fn resolve(anchor: &Anchor, size: (u16, u16), cursor: Option<(u16, u16)>) -> Option<Rect> {
+        let win_rects = HashMap::from([(TARGET, Rect::new(20, 10, 40, 8))]);
+        resolve_anchor(
+            anchor,
+            size,
+            &AnchorContext {
+                term_width: 80,
+                term_height: 24,
+                cursor,
+                region: None,
+                win_rects: &win_rects,
+            },
+        )
+    }
+
+    #[test]
+    fn screen_anchors_place_the_overlay() {
+        let at = |row, col, corner| Anchor::ScreenAt { row, col, corner };
+        let bottom = |above_rows| Anchor::ScreenBottom { above_rows };
+        for (anchor, size, expected) in [
+            (Anchor::ScreenCenter, (40, 10), Rect::new(20, 7, 40, 10)),
+            (Anchor::ScreenCenter, (200, 50), Rect::new(0, 0, 80, 24)),
+            (at(5, 10, Corner::NW), (20, 5), Rect::new(10, 5, 20, 5)),
+            (at(10, 30, Corner::SE), (10, 4), Rect::new(21, 7, 10, 4)),
+            (bottom(1), (40, 24), Rect::new(20, 0, 40, 23)),
+            (bottom(1), (60, 8), Rect::new(10, 15, 60, 8)),
+            (bottom(0), (80, 24), Rect::new(0, 0, 80, 24)),
+        ] {
+            assert_eq!(
+                resolve(&anchor, size, None),
+                Some(expected),
+                "{anchor:?} at {size:?}"
+            );
         }
     }
 
     #[test]
-    fn screen_center_centers() {
-        let rects = HashMap::new();
-        let r = resolve_anchor(&Anchor::ScreenCenter, (40, 10), &ctx(80, 24, &rects)).unwrap();
-        assert_eq!(r, Rect::new(20, 7, 40, 10));
+    fn win_anchors_align_with_the_target_window() {
+        for (attach, (row_offset, col_offset), size, expected) in [
+            (Align::NW, (0, 0), (15, 5), Rect::new(20, 10, 15, 5)),
+            (Align::NW, (-1, 3), (15, 5), Rect::new(23, 9, 15, 5)),
+            (Align::SE, (0, 0), (10, 4), Rect::new(50, 14, 10, 4)),
+            (Align::N, (0, 0), (20, 4), Rect::new(30, 10, 20, 4)),
+            (Align::Center, (0, 0), (20, 4), Rect::new(30, 12, 20, 4)),
+            (Align::Center, (1, -2), (20, 4), Rect::new(28, 13, 20, 4)),
+        ] {
+            let anchor = Anchor::Win {
+                target: TARGET.into(),
+                attach,
+                row_offset,
+                col_offset,
+            };
+            assert_eq!(
+                resolve(&anchor, size, None),
+                Some(expected),
+                "{anchor:?} at {size:?}"
+            );
+        }
     }
 
     #[test]
-    fn screen_center_clamps_to_terminal() {
-        let rects = HashMap::new();
-        let r = resolve_anchor(&Anchor::ScreenCenter, (200, 50), &ctx(80, 24, &rects)).unwrap();
-        assert_eq!(r, Rect::new(0, 0, 80, 24));
+    fn win_anchor_needs_a_known_target() {
+        let anchor = Anchor::Win {
+            target: WinId(999).into(),
+            attach: Align::NW,
+            row_offset: 0,
+            col_offset: 0,
+        };
+        assert_eq!(resolve(&anchor, (10, 4), None), None);
     }
 
     #[test]
-    fn screen_at_nw_places_at_origin() {
-        let rects = HashMap::new();
-        let r = resolve_anchor(
-            &Anchor::ScreenAt {
-                row: 5,
-                col: 10,
-                corner: Corner::NW,
-            },
-            (20, 5),
-            &ctx(80, 24, &rects),
-        )
-        .unwrap();
-        assert_eq!(r, Rect::new(10, 5, 20, 5));
-    }
-
-    #[test]
-    fn screen_at_se_places_with_corner_at_target() {
-        let rects = HashMap::new();
-        let r = resolve_anchor(
-            &Anchor::ScreenAt {
-                row: 10,
-                col: 30,
-                corner: Corner::SE,
-            },
-            (10, 4),
-            &ctx(80, 24, &rects),
-        )
-        .unwrap();
-        assert_eq!(r, Rect::new(21, 7, 10, 4));
-    }
-
-    #[test]
-    fn cursor_anchor_flips_when_overflowing() {
-        let rects = HashMap::new();
-        let mut c = ctx(80, 24, &rects);
-        c.cursor = Some((22, 5)); // near bottom
-        let r = resolve_anchor(
-            &Anchor::Cursor {
-                corner: Corner::NW,
-                row_offset: 0,
-                col_offset: 0,
-            },
-            (10, 8),
-            &c,
-        )
-        .unwrap();
-        assert_eq!(r.y, 15);
-        assert_eq!(r.x, 5);
-    }
-
-    #[test]
-    fn cursor_anchor_returns_none_without_cursor() {
-        let rects = HashMap::new();
-        let r = resolve_anchor(
-            &Anchor::Cursor {
-                corner: Corner::NW,
-                row_offset: 0,
-                col_offset: 0,
-            },
-            (10, 5),
-            &ctx(80, 24, &rects),
-        );
-        assert!(r.is_none());
-    }
-
-    #[test]
-    fn win_anchor_attaches_to_target_corner() {
-        let mut rects = HashMap::new();
-        rects.insert(WinId(7), Rect::new(20, 10, 40, 8));
-        let r = resolve_anchor(
-            &Anchor::Win {
-                target: WinId(7).into(),
-                attach: Align::NW,
-                row_offset: 0,
-                col_offset: 0,
-            },
-            (15, 5),
-            &ctx(80, 24, &rects),
-        )
-        .unwrap();
-        assert_eq!(r, Rect::new(20, 10, 15, 5));
-    }
-
-    #[test]
-    fn win_anchor_se_aligns_bottom_right() {
-        let mut rects = HashMap::new();
-        rects.insert(WinId(7), Rect::new(20, 10, 40, 8));
-        let r = resolve_anchor(
-            &Anchor::Win {
-                target: WinId(7).into(),
-                attach: Align::SE,
-                row_offset: 0,
-                col_offset: 0,
-            },
-            (10, 4),
-            &ctx(80, 24, &rects),
-        )
-        .unwrap();
-        assert_eq!(r, Rect::new(50, 14, 10, 4));
-    }
-
-    #[test]
-    fn win_anchor_returns_none_for_unknown_target() {
-        let rects = HashMap::new();
-        let r = resolve_anchor(
-            &Anchor::Win {
-                target: WinId(999).into(),
-                attach: Align::NW,
-                row_offset: 0,
-                col_offset: 0,
-            },
-            (10, 4),
-            &ctx(80, 24, &rects),
-        );
-        assert!(r.is_none());
-    }
-
-    #[test]
-    fn win_anchor_center_centers_inside_target_rect() {
-        let mut rects = HashMap::new();
-        // Target at (top=4, left=10, w=40, h=12); centering a 20x4 overlay
-        // gives top = 4 + (12-4)/2 = 8, left = 10 + (40-20)/2 = 20.
-        rects.insert(WinId(3), Rect::new(10, 4, 40, 12));
-        let r = resolve_anchor(
-            &Anchor::Win {
-                target: WinId(3).into(),
-                attach: Align::Center,
-                row_offset: 0,
-                col_offset: 0,
-            },
-            (20, 4),
-            &ctx(80, 24, &rects),
-        )
-        .unwrap();
-        assert_eq!(r, Rect::new(20, 8, 20, 4));
-    }
-
-    #[test]
-    fn win_anchor_n_centers_horizontally_at_top_edge() {
-        let mut rects = HashMap::new();
-        // Target (top=4, left=10, w=40, h=12); attaching N puts overlay's
-        // top-edge-midpoint on target's top-edge-midpoint: top = 4,
-        // left = 10 + 40/2 - 20/2 = 20.
-        rects.insert(WinId(3), Rect::new(10, 4, 40, 12));
-        let r = resolve_anchor(
-            &Anchor::Win {
-                target: WinId(3).into(),
-                attach: Align::N,
-                row_offset: 0,
-                col_offset: 0,
-            },
-            (20, 4),
-            &ctx(80, 24, &rects),
-        )
-        .unwrap();
-        assert_eq!(r, Rect::new(20, 4, 20, 4));
-    }
-
-    #[test]
-    fn win_anchor_center_with_offset_nudges_resolved_rect() {
-        let mut rects = HashMap::new();
-        rects.insert(WinId(3), Rect::new(10, 4, 40, 12));
-        let r = resolve_anchor(
-            &Anchor::Win {
-                target: WinId(3).into(),
-                attach: Align::Center,
-                row_offset: 1,
-                col_offset: -2,
-            },
-            (20, 4),
-            &ctx(80, 24, &rects),
-        )
-        .unwrap();
-        assert_eq!(r, Rect::new(18, 9, 20, 4));
-    }
-
-    #[test]
-    fn win_anchor_offsets_shift_position() {
-        let mut rects = HashMap::new();
-        rects.insert(WinId(7), Rect::new(20, 10, 40, 8));
-        let r = resolve_anchor(
-            &Anchor::Win {
-                target: WinId(7).into(),
-                attach: Align::NW,
-                row_offset: -1,
-                col_offset: 3,
-            },
-            (15, 5),
-            &ctx(80, 24, &rects),
-        )
-        .unwrap();
-        assert_eq!(r, Rect::new(23, 9, 15, 5));
-    }
-
-    #[test]
-    fn screen_bottom_docks_full_height_above_statusline() {
-        let rects = HashMap::new();
-        let r = resolve_anchor(
-            &Anchor::ScreenBottom { above_rows: 1 },
-            (40, 24),
-            &ctx(80, 24, &rects),
-        )
-        .unwrap();
-        assert_eq!(r, Rect::new(20, 0, 40, 23));
-    }
-
-    #[test]
-    fn screen_bottom_docks_short_layout_at_bottom() {
-        let rects = HashMap::new();
-        let r = resolve_anchor(
-            &Anchor::ScreenBottom { above_rows: 1 },
-            (60, 8),
-            &ctx(80, 24, &rects),
-        )
-        .unwrap();
-        assert_eq!(r, Rect::new(10, 15, 60, 8));
-    }
-
-    #[test]
-    fn screen_bottom_with_no_reserved_rows_uses_full_screen() {
-        let rects = HashMap::new();
-        let r = resolve_anchor(
-            &Anchor::ScreenBottom { above_rows: 0 },
-            (80, 24),
-            &ctx(80, 24, &rects),
-        )
-        .unwrap();
-        assert_eq!(r, Rect::new(0, 0, 80, 24));
+    fn cursor_anchor_needs_a_cursor_and_flips_when_overflowing() {
+        let anchor = Anchor::Cursor {
+            corner: Corner::NW,
+            row_offset: 0,
+            col_offset: 0,
+        };
+        assert_eq!(resolve(&anchor, (10, 5), None), None);
+        // Row 22 is near the bottom.
+        let flipped = resolve(&anchor, (10, 8), Some((22, 5))).unwrap();
+        assert_eq!((flipped.x, flipped.y), (5, 15));
     }
 }

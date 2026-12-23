@@ -139,7 +139,15 @@ fn clear_goal_tool_removes_goal_and_context_without_interrupting_turn() {
         assert!(
             app.drain_engine_sends().iter().any(|cmd| matches!(
                 cmd,
-                protocol::UiCommand::ToolResult { content, is_error: false, .. }
+                protocol::UiCommand::ToolResult {
+                    outcome:
+                        protocol::ToolOutcome {
+                            content,
+                            is_error: false,
+                            ..
+                        },
+                    ..
+                }
                     if content == "goal cleared"
             )),
             "clear_goal from {state}"
@@ -191,7 +199,11 @@ fn call_goal_tool(app: &mut TestApp, name: &str, args: serde_json::Value) -> (St
         .into_iter()
         .find_map(|cmd| match cmd {
             protocol::UiCommand::ToolResult {
-                content, is_error, ..
+                outcome:
+                    protocol::ToolOutcome {
+                        content, is_error, ..
+                    },
+                ..
             } => Some((content, is_error)),
             _ => None,
         })
@@ -521,37 +533,6 @@ fn lua_goal_state_restores_for_same_resumed_session_id() {
 }
 
 #[test]
-fn lua_goal_banner_prefers_live_progress() {
-    let mut app = goal_builder().build();
-    app.set_terminal_size(72, 16);
-
-    assert!(app.run_lua(
-        r#"
-            local goal = require("smelt.goal")
-            assert(goal.create("continue implementing the full goal progress plan", { auto_continue = true, summary = "Goal progress UI" }))
-            assert(goal.update_status({ progress = "Step 3/7, wiring status banner" }))
-        "#,
-    ));
-
-    let frame = app.render_to_frame();
-    assert!(
-        frame.rows[0].contains(" GOAL  Goal progress UI · Step 3/7, wiring status banner"),
-        "frame:\n{}",
-        frame.text()
-    );
-    assert!(
-        frame.rows[0].trim_end().ends_with("auto"),
-        "frame:\n{}",
-        frame.text()
-    );
-    assert!(
-        !frame.rows[0].contains("continue implementing the full goal progress plan"),
-        "banner should be glanceable and leave the full objective for /goal status:\n{}",
-        frame.text()
-    );
-}
-
-#[test]
 fn lua_goal_banner_keeps_progress_visible_with_long_objective() {
     let mut app = goal_builder().build();
     app.set_terminal_size(48, 16);
@@ -574,34 +555,6 @@ fn lua_goal_banner_keeps_progress_visible_with_long_objective() {
     assert!(
         frame.rows[0].trim_end().ends_with("auto"),
         "frame:\n{}",
-        frame.text()
-    );
-}
-
-#[test]
-fn lua_goal_banner_truncates_long_progress_and_preserves_mode() {
-    let mut app = goal_builder().build();
-    app.set_terminal_size(32, 16);
-
-    assert!(app.run_lua(
-        r#"
-            local goal = require("smelt.goal")
-            assert(goal.create("keep this objective visible when possible", { auto_continue = true, summary = "Goal summary" }))
-            assert(goal.update_status({ progress = "Step 123/456, validating extremely detailed migration output" }))
-        "#,
-    ));
-
-    let frame = app.render_to_frame();
-    assert_eq!(
-        frame.rows[0].chars().count(),
-        32,
-        "frame:\n{}",
-        frame.text()
-    );
-    assert!(frame.rows[0].contains('…'), "frame:\n{}", frame.text());
-    assert!(
-        frame.rows[0].trim_end().ends_with("auto"),
-        "mode should remain visible when progress is truncated:\n{}",
         frame.text()
     );
 }
@@ -741,7 +694,9 @@ fn lua_command_continuation_carries_last_turn_elapsed_without_using_queue() {
     app.wait_for_turn_dispatch();
     let token = app
         .conversation_probe()
-        .pending_continuation_token()
+        .runtime
+        .turns
+        .continuation
         .expect("completed turn continuation token");
     app.feed_one(SourceEvent::Tick(1200));
 

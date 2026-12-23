@@ -83,7 +83,7 @@ impl TuiApp {
                     ));
                 }
                 Err(err) => {
-                    smelt_perf::perf::record_value("live_session:mode_scan_error", 1);
+                    smelt_perf::perf::record_value("session:history:mode_scan_error", 1);
                     self.notify_session_error_sticky(format!("failed to read session mode: {err}"));
                 }
             }

@@ -2,7 +2,6 @@ use std::{
     borrow::Cow,
     cell::{OnceCell, RefCell},
     collections::VecDeque,
-    hash::{Hash, Hasher},
     ops::Range,
     rc::Rc,
     sync::{Arc, Mutex, OnceLock},
@@ -12,12 +11,11 @@ use super::temp_rows::{apply_temp_decoration, emit_buffer_row_clipped};
 use smelt_buffer::style::Color;
 use smelt_buffer::theme::intern;
 use smelt_mermaid::{Diagram, Span};
-use smelt_transcript::content::builder::{display_width, wrapped_segments, LineBuilder};
+use smelt_transcript::content::builder::{wrapped_segments, LineBuilder};
 use smelt_transcript::content::code_block::{measure_code_block, parse_code_block};
 use smelt_transcript::content::highlight::{
-    emit_inline_spans, inline_spans_width, measure_markdown_table_with_prepare,
-    parse_inline_spans_with_options, render_code_block, render_code_block_range,
-    render_markdown_table_with_prepare, wrap_inline_spans, InlineOptions, InlineSpan, InlineStyle,
+    emit_inline_spans, measure_markdown_table, parse_inline_spans, render_code_block_range,
+    render_markdown_table, wrap_inline_spans, InlineOptions, InlineSpan, InlineStyle,
 };
 use smelt_transcript::content::inline_line::BreakPolicy;
 use smelt_transcript::content::markdown_ir::{
@@ -350,7 +348,7 @@ fn table_math_preparer(options: &InlineOptions) -> impl FnMut(&mut [InlineSpan],
 /// Draws a closed `mermaid` fence that fits within `width`. Anything else,
 /// including a fence still being streamed, stays a code block.
 fn markdown_diagram(
-    source: MarkdownSource<'_>,
+    source: &ContentRead<'_>,
     fence: &Range<usize>,
     lang: &str,
     code_lines: &[&str],
@@ -364,7 +362,7 @@ fn markdown_diagram(
 
 /// Rows a fence takes: its drawn diagram, or else its code block.
 fn markdown_code_rows(
-    source: MarkdownSource<'_>,
+    source: &ContentRead<'_>,
     fence: &Range<usize>,
     lang: &str,
     code_lines: &[&str],
@@ -476,203 +474,100 @@ fn markdown_math_rows(
     (math_rows(source, width), None)
 }
 
-pub fn render_markdown_inner(
-    out: &mut LineBuilder,
-    content: &str,
-    width: usize,
-    indent: &str,
-    dim: bool,
-    bctx: Option<&smelt_transcript::content::BoxContext>,
-) -> u16 {
-    render_markdown_inner_with_options(
-        out,
-        content,
-        width,
-        indent,
-        dim,
-        bctx,
-        &InlineOptions::default(),
-    )
-}
-
-pub fn render_markdown_inner_with_options(
-    out: &mut LineBuilder,
-    content: &str,
-    width: usize,
-    indent: &str,
-    dim: bool,
-    bctx: Option<&smelt_transcript::content::BoxContext>,
-    inline_options: &InlineOptions,
-) -> u16 {
+pub fn render_markdown_inner(out: &mut LineBuilder, source: &str, width: usize, dim: bool) -> u16 {
     let _perf = smelt_perf::perf::begin("render:markdown");
-    let block = parse_markdown_cached(content, inline_options);
-    render_markdown_block(
+    let inline_options = InlineOptions::default();
+    let nodes = parse_markdown_nodes(source, 0, &inline_options);
+    let content = TranscriptContent::from(source);
+    let mut state = FlowState::default();
+    render_markdown_docs(
         out,
-        block.as_doc(),
+        std::iter::once(MarkdownDoc {
+            source: &content.read(),
+            nodes: &nodes,
+        }),
         width,
-        indent,
         dim,
-        bctx,
-        inline_options,
-        None,
-    )
+        &inline_options,
+        RowClip::ALL,
+        &mut state,
+    );
+    state.rows.min(u16::MAX as usize) as u16
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn render_markdown_inner_range_with_options(
+/// Print `rows` of `content` and return how many there were.
+pub fn render_markdown_rows(
     out: &mut LineBuilder,
-    content: &str,
+    content: &TranscriptContent,
     width: usize,
-    indent: &str,
     dim: bool,
-    bctx: Option<&smelt_transcript::content::BoxContext>,
     inline_options: &InlineOptions,
-    row_start: usize,
-    row_count: usize,
+    rows: Range<usize>,
 ) -> u16 {
-    if row_count == 0 {
+    if rows.is_empty() {
         return 0;
     }
     let _perf = smelt_perf::perf::begin("render:markdown:range");
     let before = out.line_count();
-    let block = parse_markdown_cached(content, inline_options);
-    render_markdown_block(
-        out,
-        block.as_doc(),
-        width,
-        indent,
-        dim,
-        bctx,
-        inline_options,
-        Some(RowClip {
-            start: row_start,
-            end: row_start.saturating_add(row_count),
-        }),
-    );
-    out.line_count()
-        .saturating_sub(before)
-        .min(u16::MAX as usize) as u16
-}
-
-pub fn measure_markdown_inner_with_options(
-    content: &str,
-    width: usize,
-    indent: &str,
-    dim: bool,
-    bctx: Option<&smelt_transcript::content::BoxContext>,
-    inline_options: &InlineOptions,
-) -> usize {
-    let block = parse_markdown_cached(content, inline_options);
-    measure_markdown_block(block.as_doc(), width, indent, dim, bctx, inline_options)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn render_retained_markdown_inner_range_with_options(
-    out: &mut LineBuilder,
-    content: &TranscriptContent,
-    width: usize,
-    indent: &str,
-    dim: bool,
-    bctx: Option<&smelt_transcript::content::BoxContext>,
-    inline_options: &InlineOptions,
-    row_start: usize,
-    row_count: usize,
-) -> u16 {
-    if row_count == 0 {
-        return 0;
-    }
-    let _perf = smelt_perf::perf::begin("render:markdown:retained_range");
-    let before = out.line_count();
-    let parsed = parse_retained_markdown_cached(content, inline_options);
+    let parsed = parse_markdown_cached(content, inline_options);
     let read = content.read();
-    let source = MarkdownSource::Retained(&read);
-    let clip = Some(RowClip {
-        start: row_start,
-        end: row_start.saturating_add(row_count),
-    });
-    if indent.is_empty() && bctx.is_none() {
+    {
         let mut parsed = parsed.borrow_mut();
-        let layout_index =
-            ensure_retained_markdown_layout(&mut parsed, source, width, dim, inline_options);
+        let layout_index = ensure_markdown_layout(&mut parsed, &read, width, dim, inline_options);
         let layout = &parsed.layouts[layout_index];
         let first_after = layout
             .completed_states
-            .partition_point(|state| state.rows <= row_start);
+            .partition_point(|state| state.rows <= rows.start);
         let first_doc = first_after.saturating_sub(1).min(parsed.completed.len());
         let mut state = layout
             .completed_states
             .get(first_doc)
             .copied()
             .unwrap_or_default();
-        render_markdown_docs_from_state(
-            out,
-            parsed.docs(source, inline_options).skip(first_doc),
-            width,
-            indent,
-            dim,
-            bctx,
-            inline_options,
-            clip,
-            &mut state,
-        );
-    } else {
-        let parsed = parsed.borrow();
         render_markdown_docs(
             out,
-            parsed.docs(source, inline_options),
+            parsed.docs(&read, inline_options).skip(first_doc),
             width,
-            indent,
             dim,
-            bctx,
             inline_options,
-            clip,
+            RowClip {
+                start: rows.start,
+                end: rows.end,
+            },
+            &mut state,
         );
     }
-    refresh_retained_markdown_cache_weight(&parsed);
+    refresh_markdown_cache_weight(&parsed);
     out.line_count()
         .saturating_sub(before)
         .min(u16::MAX as usize) as u16
 }
 
-pub fn measure_retained_markdown_inner_with_options(
+pub fn measure_markdown(
     content: &TranscriptContent,
     width: usize,
-    indent: &str,
     dim: bool,
-    bctx: Option<&smelt_transcript::content::BoxContext>,
     inline_options: &InlineOptions,
 ) -> usize {
-    let parsed = parse_retained_markdown_cached(content, inline_options);
+    let parsed = parse_markdown_cached(content, inline_options);
     let read = content.read();
-    let source = MarkdownSource::Retained(&read);
-    let rows = if indent.is_empty() && bctx.is_none() {
+    let rows = {
         let mut parsed = parsed.borrow_mut();
-        let layout_index =
-            ensure_retained_markdown_layout(&mut parsed, source, width, dim, inline_options);
+        let layout_index = ensure_markdown_layout(&mut parsed, &read, width, dim, inline_options);
         parsed.layouts[layout_index].total_state.rows
-    } else {
-        let parsed = parsed.borrow();
-        measure_markdown_docs(
-            parsed.docs(source, inline_options),
-            width,
-            indent,
-            dim,
-            bctx,
-            inline_options,
-        )
     };
-    refresh_retained_markdown_cache_weight(&parsed);
+    refresh_markdown_cache_weight(&parsed);
     rows
 }
 
-struct RetainedMarkdownEdge {
+struct MarkdownEdge {
     nodes: Vec<Arc<[MarkdownNode]>>,
     row_start: usize,
     row_count: usize,
     truncated: bool,
 }
 
-impl RetainedMarkdownEdge {
+impl MarkdownEdge {
     fn window(&self) -> ContentTextWindow {
         ContentTextWindow {
             row_count: self.row_count,
@@ -681,19 +576,16 @@ impl RetainedMarkdownEdge {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn retained_markdown_edge(
+fn markdown_edge(
     read: &ContentRead<'_>,
     width: usize,
-    indent: &str,
     dim: bool,
-    bctx: Option<&smelt_transcript::content::BoxContext>,
     inline_options: &InlineOptions,
     max_rows: usize,
     tail: bool,
-) -> RetainedMarkdownEdge {
+) -> MarkdownEdge {
     if max_rows == 0 {
-        return RetainedMarkdownEdge {
+        return MarkdownEdge {
             nodes: Vec::new(),
             row_start: 0,
             row_count: 0,
@@ -701,7 +593,6 @@ fn retained_markdown_edge(
         };
     }
 
-    let source = MarkdownSource::Retained(read);
     let range_count = read.markdown_range_count();
     let mut nodes = Vec::new();
     let mut state = FlowState::default();
@@ -712,24 +603,17 @@ fn retained_markdown_edge(
         let mut estimated_rows = 0usize;
         while start > 0 && estimated_rows <= target_rows {
             start -= 1;
-            let range = read
-                .markdown_range(start)
-                .expect("retained Markdown range index");
-            let parsed = parse_retained_markdown_nodes(
-                read.slice(range.clone()).into_owned(),
-                range.start,
-                inline_options,
-            );
+            let range = read.markdown_range(start).expect("Markdown range index");
+            let parsed =
+                parse_markdown_nodes(&read.slice(range.clone()), range.start, inline_options);
             let mut doc_state = FlowState::default();
             measure_markdown_doc(
                 MarkdownDoc {
-                    source,
+                    source: read,
                     nodes: parsed.as_ref(),
                 },
                 width,
-                indent,
                 dim,
-                bctx,
                 inline_options,
                 &mut doc_state,
             );
@@ -740,19 +624,17 @@ fn retained_markdown_edge(
         for parsed in &nodes {
             measure_markdown_doc(
                 MarkdownDoc {
-                    source,
+                    source: read,
                     nodes: parsed.as_ref(),
                 },
                 width,
-                indent,
                 dim,
-                bctx,
                 inline_options,
                 &mut state,
             );
         }
         let row_count = state.rows.min(max_rows);
-        RetainedMarkdownEdge {
+        MarkdownEdge {
             nodes,
             row_start: state.rows.saturating_sub(row_count),
             row_count,
@@ -761,30 +643,23 @@ fn retained_markdown_edge(
     } else {
         let mut next = 0usize;
         while next < range_count && state.rows <= max_rows {
-            let range = read
-                .markdown_range(next)
-                .expect("retained Markdown range index");
-            let parsed = parse_retained_markdown_nodes(
-                read.slice(range.clone()).into_owned(),
-                range.start,
-                inline_options,
-            );
+            let range = read.markdown_range(next).expect("Markdown range index");
+            let parsed =
+                parse_markdown_nodes(&read.slice(range.clone()), range.start, inline_options);
             measure_markdown_doc(
                 MarkdownDoc {
-                    source,
+                    source: read,
                     nodes: parsed.as_ref(),
                 },
                 width,
-                indent,
                 dim,
-                bctx,
                 inline_options,
                 &mut state,
             );
             nodes.push(parsed);
             next = next.saturating_add(1);
         }
-        RetainedMarkdownEdge {
+        MarkdownEdge {
             nodes,
             row_start: 0,
             row_count: state.rows.min(max_rows),
@@ -793,99 +668,43 @@ fn retained_markdown_edge(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn measure_retained_markdown_inner_edge_with_options(
+pub fn measure_markdown_edge(
     content: &TranscriptContent,
     width: usize,
-    indent: &str,
     dim: bool,
-    bctx: Option<&smelt_transcript::content::BoxContext>,
     inline_options: &InlineOptions,
     max_rows: usize,
 ) -> ContentTextWindow {
-    retained_markdown_edge(
-        &content.read(),
-        width,
-        indent,
-        dim,
-        bctx,
-        inline_options,
-        max_rows,
-        false,
-    )
-    .window()
+    markdown_edge(&content.read(), width, dim, inline_options, max_rows, false).window()
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn render_retained_markdown_inner_edge_with_options(
+pub fn render_markdown_edge(
     out: &mut LineBuilder,
     content: &TranscriptContent,
     width: usize,
-    indent: &str,
     dim: bool,
-    bctx: Option<&smelt_transcript::content::BoxContext>,
     inline_options: &InlineOptions,
     max_rows: usize,
     tail: bool,
 ) -> ContentTextWindow {
     let read = content.read();
-    let edge = retained_markdown_edge(
-        &read,
-        width,
-        indent,
-        dim,
-        bctx,
-        inline_options,
-        max_rows,
-        tail,
-    );
-    let source = MarkdownSource::Retained(&read);
+    let edge = markdown_edge(&read, width, dim, inline_options, max_rows, tail);
     render_markdown_docs(
         out,
         edge.nodes.iter().map(|nodes| MarkdownDoc {
-            source,
+            source: &read,
             nodes: nodes.as_ref(),
         }),
         width,
-        indent,
         dim,
-        bctx,
-        inline_options,
-        Some(RowClip {
-            start: edge.row_start,
-            end: edge.row_start.saturating_add(edge.row_count),
-        }),
-    );
-    edge.window()
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn markdown_range_has_visible_text_with_options(
-    content: &str,
-    width: usize,
-    indent: &str,
-    dim: bool,
-    bctx: Option<&smelt_transcript::content::BoxContext>,
-    inline_options: &InlineOptions,
-    row_start: usize,
-    row_count: usize,
-) -> bool {
-    if row_count == 0 {
-        return false;
-    }
-    let block = parse_markdown_cached(content, inline_options);
-    markdown_block_range_has_visible_text(
-        block.as_doc(),
-        width,
-        indent,
-        dim,
-        bctx,
         inline_options,
         RowClip {
-            start: row_start,
-            end: row_start.saturating_add(row_count),
+            start: edge.row_start,
+            end: edge.row_start.saturating_add(edge.row_count),
         },
-    )
+        &mut FlowState::default(),
+    );
+    edge.window()
 }
 
 const MARKDOWN_PARSE_CACHE_CAP: usize = 128;
@@ -893,65 +712,27 @@ const MARKDOWN_PARSE_CACHE_BYTES: usize = 16 * 1024 * 1024;
 
 thread_local! {
     static MARKDOWN_PARSE_CACHE: RefCell<MarkdownParseCache> = const { RefCell::new(MarkdownParseCache::new()) };
-    static RETAINED_MARKDOWN_PARSE_CACHE: RefCell<RetainedMarkdownParseCache> = const { RefCell::new(RetainedMarkdownParseCache::new()) };
-}
-
-#[derive(Clone)]
-struct ParsedMarkdown {
-    source: Arc<str>,
-    nodes: Arc<[MarkdownNode]>,
-}
-
-impl ParsedMarkdown {
-    fn as_doc(&self) -> MarkdownDoc<'_> {
-        MarkdownDoc {
-            source: MarkdownSource::Inline(self.source.as_ref()),
-            nodes: self.nodes.as_ref(),
-        }
-    }
-
-    fn dynamic_retained_bytes(&self) -> usize {
-        self.source
-            .len()
-            .saturating_add(arc_header_bytes())
-            .saturating_add(markdown_arc_retained_bytes(&self.nodes))
-    }
-}
-
-#[derive(Clone, Copy)]
-enum MarkdownSource<'a> {
-    Inline(&'a str),
-    Retained(&'a ContentRead<'a>),
-}
-
-impl<'a> MarkdownSource<'a> {
-    fn slice(self, range: std::ops::Range<usize>) -> Cow<'a, str> {
-        match self {
-            Self::Inline(source) => Cow::Borrowed(smelt_buffer::text::slice(source, range)),
-            Self::Retained(source) => source.slice(range),
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
 struct MarkdownDoc<'a> {
-    source: MarkdownSource<'a>,
+    source: &'a ContentRead<'a>,
     nodes: &'a [MarkdownNode],
 }
 
-struct RetainedMarkdownParseCacheEntry {
+struct MarkdownParseCacheEntry {
     content_id: ContentId,
     inline_options: InlineOptions,
-    parsed: Rc<RefCell<RetainedParsedMarkdown>>,
+    parsed: Rc<RefCell<ParsedMarkdown>>,
     retained_bytes: usize,
 }
 
-struct RetainedMarkdownDoc {
+struct CompletedMarkdown {
     range: Range<usize>,
     nodes: OnceCell<Arc<[MarkdownNode]>>,
 }
 
-impl RetainedMarkdownDoc {
+impl CompletedMarkdown {
     fn new(range: Range<usize>) -> Self {
         Self {
             range,
@@ -959,31 +740,27 @@ impl RetainedMarkdownDoc {
         }
     }
 
-    fn nodes(&self, source: MarkdownSource<'_>, inline_options: &InlineOptions) -> &[MarkdownNode] {
+    fn nodes(&self, source: &ContentRead<'_>, inline_options: &InlineOptions) -> &[MarkdownNode] {
         self.nodes
             .get_or_init(|| {
                 let start = self.range.start;
-                parse_retained_markdown_nodes(
-                    source.slice(self.range.clone()).into_owned(),
-                    start,
-                    inline_options,
-                )
+                parse_markdown_nodes(&source.slice(self.range.clone()), start, inline_options)
             })
             .as_ref()
     }
 }
 
-struct RetainedParsedMarkdown {
+struct ParsedMarkdown {
     revision: Option<u64>,
     content_len: usize,
     completed_end: usize,
-    completed: Vec<Rc<RetainedMarkdownDoc>>,
+    completed: Vec<Rc<CompletedMarkdown>>,
     suffix: Arc<[MarkdownNode]>,
     layout_clock: u64,
-    layouts: Vec<RetainedMarkdownLayout>,
+    layouts: Vec<MarkdownLayout>,
 }
 
-struct RetainedMarkdownLayout {
+struct MarkdownLayout {
     width: usize,
     cell_pixels: Option<(u32, u32)>,
     // Image admission can change a math block's height by switching to Unicode.
@@ -994,7 +771,7 @@ struct RetainedMarkdownLayout {
     last_used: u64,
 }
 
-impl RetainedMarkdownLayout {
+impl MarkdownLayout {
     fn matches(&self, width: usize, cell_pixels: Option<(u32, u32)>, generation: u64) -> bool {
         self.width == width
             && self.cell_pixels == cell_pixels
@@ -1002,7 +779,7 @@ impl RetainedMarkdownLayout {
     }
 }
 
-impl RetainedParsedMarkdown {
+impl ParsedMarkdown {
     fn empty() -> Self {
         Self {
             revision: None,
@@ -1017,7 +794,7 @@ impl RetainedParsedMarkdown {
 
     fn docs<'a>(
         &'a self,
-        source: MarkdownSource<'a>,
+        source: &'a ContentRead<'a>,
         inline_options: &'a InlineOptions,
     ) -> impl Iterator<Item = MarkdownDoc<'a>> + 'a {
         self.completed
@@ -1035,13 +812,13 @@ impl RetainedParsedMarkdown {
     fn dynamic_retained_bytes(&self) -> usize {
         self.completed
             .capacity()
-            .saturating_mul(std::mem::size_of::<Rc<RetainedMarkdownDoc>>())
+            .saturating_mul(std::mem::size_of::<Rc<CompletedMarkdown>>())
             .saturating_add(
                 self.completed
                     .iter()
                     .map(|doc| {
                         rc_header_bytes()
-                            .saturating_add(std::mem::size_of::<RetainedMarkdownDoc>())
+                            .saturating_add(std::mem::size_of::<CompletedMarkdown>())
                             .saturating_add(
                                 doc.nodes
                                     .get()
@@ -1054,7 +831,7 @@ impl RetainedParsedMarkdown {
             .saturating_add(
                 self.layouts
                     .capacity()
-                    .saturating_mul(std::mem::size_of::<RetainedMarkdownLayout>()),
+                    .saturating_mul(std::mem::size_of::<MarkdownLayout>()),
             )
             .saturating_add(
                 self.layouts
@@ -1074,20 +851,6 @@ impl RetainedParsedMarkdown {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct MarkdownParseCacheKey {
-    content_len: usize,
-    content_hash: u64,
-    file_icon_options_hash: u64,
-}
-
-struct MarkdownParseCacheEntry {
-    key: MarkdownParseCacheKey,
-    inline_options: InlineOptions,
-    parsed: ParsedMarkdown,
-    retained_bytes: usize,
-}
-
 struct MarkdownParseCache {
     entries: VecDeque<MarkdownParseCacheEntry>,
     retained_bytes: usize,
@@ -1104,55 +867,10 @@ impl MarkdownParseCache {
     fn push_front(&mut self, entry: MarkdownParseCacheEntry) {
         self.retained_bytes = self.retained_bytes.saturating_add(entry.retained_bytes);
         self.entries.push_front(entry);
-        self.evict_to_budget();
     }
 
-    fn evict_to_budget(&mut self) {
-        while self.entries.len() > MARKDOWN_PARSE_CACHE_CAP
-            || self.measured_retained_bytes() > MARKDOWN_PARSE_CACHE_BYTES
-        {
-            let Some(entry) = self.entries.pop_back() else {
-                break;
-            };
-            self.retained_bytes = self.retained_bytes.saturating_sub(entry.retained_bytes);
-        }
-    }
-
-    fn measured_retained_bytes(&self) -> usize {
-        self.retained_bytes.saturating_add(
-            self.entries
-                .capacity()
-                .saturating_mul(std::mem::size_of::<MarkdownParseCacheEntry>()),
-        )
-    }
-
-    #[cfg(test)]
-    fn clear(&mut self) {
-        self.entries = VecDeque::new();
-        self.retained_bytes = 0;
-    }
-}
-
-struct RetainedMarkdownParseCache {
-    entries: VecDeque<RetainedMarkdownParseCacheEntry>,
-    retained_bytes: usize,
-}
-
-impl RetainedMarkdownParseCache {
-    const fn new() -> Self {
-        Self {
-            entries: VecDeque::new(),
-            retained_bytes: 0,
-        }
-    }
-
-    fn push_front(&mut self, entry: RetainedMarkdownParseCacheEntry) {
-        self.retained_bytes = self.retained_bytes.saturating_add(entry.retained_bytes);
-        self.entries.push_front(entry);
-    }
-
-    fn refresh_entry(&mut self, parsed: &Rc<RefCell<RetainedParsedMarkdown>>) {
-        let parsed_bytes = retained_parsed_allocation_bytes(parsed);
+    fn refresh_entry(&mut self, parsed: &Rc<RefCell<ParsedMarkdown>>) {
+        let parsed_bytes = parsed_allocation_bytes(parsed);
         let Some(entry) = self
             .entries
             .iter_mut()
@@ -1187,7 +905,7 @@ impl RetainedMarkdownParseCache {
         self.retained_bytes.saturating_add(
             self.entries
                 .capacity()
-                .saturating_mul(std::mem::size_of::<RetainedMarkdownParseCacheEntry>()),
+                .saturating_mul(std::mem::size_of::<MarkdownParseCacheEntry>()),
         )
     }
 
@@ -1210,57 +928,21 @@ fn markdown_arc_retained_bytes(nodes: &[MarkdownNode]) -> usize {
     arc_header_bytes().saturating_add(markdown_nodes_retained_bytes(nodes))
 }
 
-fn retained_parsed_allocation_bytes(parsed: &Rc<RefCell<RetainedParsedMarkdown>>) -> usize {
+fn parsed_allocation_bytes(parsed: &Rc<RefCell<ParsedMarkdown>>) -> usize {
     let parsed = parsed.borrow();
     rc_header_bytes()
         .saturating_add(
-            std::mem::size_of::<RefCell<RetainedParsedMarkdown>>()
-                .saturating_sub(std::mem::size_of::<RetainedParsedMarkdown>()),
+            std::mem::size_of::<RefCell<ParsedMarkdown>>()
+                .saturating_sub(std::mem::size_of::<ParsedMarkdown>()),
         )
         .saturating_add(parsed.retained_bytes())
 }
 
-fn parse_markdown_cached(content: &str, inline_options: &InlineOptions) -> ParsedMarkdown {
-    let key = markdown_parse_cache_key(content, inline_options);
-    if let Some(parsed) = MARKDOWN_PARSE_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        let pos = cache.entries.iter().position(|entry| {
-            entry.key == key
-                && entry.inline_options == *inline_options
-                && entry.parsed.source.as_ref() == content
-        })?;
-        let entry = cache.entries.remove(pos)?;
-        let parsed = entry.parsed.clone();
-        cache.entries.push_front(entry);
-        Some(parsed)
-    }) {
-        return parsed;
-    }
-
-    let block = parse_markdown_with_options(content, inline_options);
-    let parsed = ParsedMarkdown {
-        source: Arc::from(content),
-        nodes: Arc::from(block.nodes.into_boxed_slice()),
-    };
-    let retained_bytes = inline_options
-        .dynamic_retained_bytes()
-        .saturating_add(parsed.dynamic_retained_bytes());
-    MARKDOWN_PARSE_CACHE.with(|cache| {
-        cache.borrow_mut().push_front(MarkdownParseCacheEntry {
-            key,
-            inline_options: inline_options.clone(),
-            parsed: parsed.clone(),
-            retained_bytes,
-        });
-    });
-    parsed
-}
-
-fn parse_retained_markdown_cached(
+fn parse_markdown_cached(
     content: &TranscriptContent,
     inline_options: &InlineOptions,
-) -> Rc<RefCell<RetainedParsedMarkdown>> {
-    let parsed = RETAINED_MARKDOWN_PARSE_CACHE.with(|cache| {
+) -> Rc<RefCell<ParsedMarkdown>> {
+    let parsed = MARKDOWN_PARSE_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         if let Some(pos) = cache.entries.iter().position(|entry| {
             entry.content_id == content.id() && entry.inline_options == *inline_options
@@ -1268,16 +950,16 @@ fn parse_retained_markdown_cached(
             let entry = cache
                 .entries
                 .remove(pos)
-                .expect("retained Markdown cache position exists");
+                .expect("Markdown cache position exists");
             let parsed = Rc::clone(&entry.parsed);
             cache.entries.push_front(entry);
             parsed
         } else {
-            let parsed = Rc::new(RefCell::new(RetainedParsedMarkdown::empty()));
+            let parsed = Rc::new(RefCell::new(ParsedMarkdown::empty()));
             let retained_bytes = inline_options
                 .dynamic_retained_bytes()
-                .saturating_add(retained_parsed_allocation_bytes(&parsed));
-            cache.push_front(RetainedMarkdownParseCacheEntry {
+                .saturating_add(parsed_allocation_bytes(&parsed));
+            cache.push_front(MarkdownParseCacheEntry {
                 content_id: content.id(),
                 inline_options: inline_options.clone(),
                 parsed: Rc::clone(&parsed),
@@ -1287,17 +969,17 @@ fn parse_retained_markdown_cached(
         }
     });
 
-    update_retained_markdown(&parsed, content, inline_options);
-    refresh_retained_markdown_cache_weight(&parsed);
+    update_parsed_markdown(&parsed, content, inline_options);
+    refresh_markdown_cache_weight(&parsed);
     parsed
 }
 
-fn refresh_retained_markdown_cache_weight(parsed: &Rc<RefCell<RetainedParsedMarkdown>>) {
-    RETAINED_MARKDOWN_PARSE_CACHE.with(|cache| cache.borrow_mut().refresh_entry(parsed));
+fn refresh_markdown_cache_weight(parsed: &Rc<RefCell<ParsedMarkdown>>) {
+    MARKDOWN_PARSE_CACHE.with(|cache| cache.borrow_mut().refresh_entry(parsed));
 }
 
-fn update_retained_markdown(
-    parsed: &Rc<RefCell<RetainedParsedMarkdown>>,
+fn update_parsed_markdown(
+    parsed: &Rc<RefCell<ParsedMarkdown>>,
     content: &TranscriptContent,
     inline_options: &InlineOptions,
 ) {
@@ -1316,7 +998,7 @@ fn update_retained_markdown(
     let completed_docs = read
         .markdown_completed_ranges_after(completed_start)
         .into_iter()
-        .map(|range| Rc::new(RetainedMarkdownDoc::new(range)))
+        .map(|range| Rc::new(CompletedMarkdown::new(range)))
         .collect::<Vec<_>>();
     let suffix_start = suffix_range.start;
     let suffix_source = read.slice(suffix_range).into_owned();
@@ -1324,7 +1006,7 @@ fn update_retained_markdown(
     let content_len = read.len();
     drop(read);
 
-    let suffix = parse_retained_markdown_nodes(suffix_source, suffix_start, inline_options);
+    let suffix = parse_markdown_nodes(&suffix_source, suffix_start, inline_options);
 
     let mut parsed = parsed.borrow_mut();
     if reset {
@@ -1338,12 +1020,12 @@ fn update_retained_markdown(
     parsed.suffix = suffix;
 }
 
-fn parse_retained_markdown_nodes(
-    source: String,
+fn parse_markdown_nodes(
+    source: &str,
     source_start: usize,
     inline_options: &InlineOptions,
 ) -> Arc<[MarkdownNode]> {
-    let mut nodes = parse_markdown_with_options(&source, inline_options).nodes;
+    let mut nodes = parse_markdown_with_options(source, inline_options).nodes;
     shift_markdown_nodes(&mut nodes, source_start);
     Arc::from(nodes.into_boxed_slice())
 }
@@ -1373,11 +1055,11 @@ fn shift_markdown_nodes(nodes: &mut [MarkdownNode], offset: usize) {
     }
 }
 
-const RETAINED_MARKDOWN_LAYOUT_WIDTHS: usize = 2;
+const MARKDOWN_LAYOUT_WIDTHS: usize = 2;
 
-fn ensure_retained_markdown_layout(
-    parsed: &mut RetainedParsedMarkdown,
-    source: MarkdownSource<'_>,
+fn ensure_markdown_layout(
+    parsed: &mut ParsedMarkdown,
+    source: &ContentRead<'_>,
     width: usize,
     dim: bool,
     inline_options: &InlineOptions,
@@ -1385,7 +1067,7 @@ fn ensure_retained_markdown_layout(
     parsed.layout_clock = parsed
         .layout_clock
         .checked_add(1)
-        .expect("retained Markdown layout clock overflow");
+        .expect("Markdown layout clock overflow");
     let cell_pixels = inline_options
         .math_graphics
         .then(crate::display_layout::kitty_cell_pixels)
@@ -1396,7 +1078,7 @@ fn ensure_retained_markdown_layout(
         .iter()
         .position(|layout| layout.matches(width, cell_pixels, image_generation))
         .map(|index| parsed.layouts.swap_remove(index))
-        .unwrap_or_else(|| RetainedMarkdownLayout {
+        .unwrap_or_else(|| MarkdownLayout {
             width,
             cell_pixels,
             image_generation,
@@ -1415,9 +1097,7 @@ fn ensure_retained_markdown_layout(
                 nodes: doc.nodes(source, inline_options),
             },
             width,
-            "",
             dim,
-            None,
             inline_options,
             &mut state,
         );
@@ -1432,9 +1112,7 @@ fn ensure_retained_markdown_layout(
                 nodes: parsed.suffix.as_ref(),
             },
             width,
-            "",
             dim,
-            None,
             inline_options,
             &mut state,
         );
@@ -1444,7 +1122,7 @@ fn ensure_retained_markdown_layout(
     layout.image_generation = cell_pixels.map_or(0, |_| kitty::image_generation());
     layout.last_used = parsed.layout_clock;
 
-    if parsed.layouts.len() >= RETAINED_MARKDOWN_LAYOUT_WIDTHS {
+    if parsed.layouts.len() >= MARKDOWN_LAYOUT_WIDTHS {
         let oldest = parsed
             .layouts
             .iter()
@@ -1458,23 +1136,6 @@ fn ensure_retained_markdown_layout(
     parsed.layouts.len().saturating_sub(1)
 }
 
-fn markdown_parse_cache_key(
-    content: &str,
-    inline_options: &InlineOptions,
-) -> MarkdownParseCacheKey {
-    MarkdownParseCacheKey {
-        content_len: content.len(),
-        content_hash: hash_value(content),
-        file_icon_options_hash: hash_value(&inline_options.file_icons),
-    }
-}
-
-fn hash_value<T: Hash + ?Sized>(value: &T) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    value.hash(&mut hasher);
-    hasher.finish()
-}
-
 #[derive(Clone, Copy)]
 struct RowClip {
     start: usize,
@@ -1482,6 +1143,11 @@ struct RowClip {
 }
 
 impl RowClip {
+    const ALL: Self = Self {
+        start: 0,
+        end: usize::MAX,
+    };
+
     fn contains(self, row: usize) -> bool {
         row >= self.start && row < self.end
     }
@@ -1492,89 +1158,27 @@ impl RowClip {
     }
 }
 
-fn should_emit(clip: Option<RowClip>, row: usize) -> bool {
-    clip.is_none_or(|clip| clip.contains(row))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_markdown_block(
-    out: &mut LineBuilder,
-    block: MarkdownDoc<'_>,
-    width: usize,
-    indent: &str,
-    dim: bool,
-    bctx: Option<&smelt_transcript::content::BoxContext>,
-    inline_options: &InlineOptions,
-    clip: Option<RowClip>,
-) -> u16 {
-    render_markdown_docs(
-        out,
-        std::iter::once(block),
-        width,
-        indent,
-        dim,
-        bctx,
-        inline_options,
-        clip,
-    )
-    .min(u16::MAX as usize) as u16
-}
-
 #[allow(clippy::too_many_arguments)]
 fn render_markdown_docs<'a>(
     out: &mut LineBuilder,
     blocks: impl IntoIterator<Item = MarkdownDoc<'a>>,
     width: usize,
-    indent: &str,
     dim: bool,
-    bctx: Option<&smelt_transcript::content::BoxContext>,
     inline_options: &InlineOptions,
-    clip: Option<RowClip>,
-) -> usize {
-    let mut state = RenderState::default();
-    render_markdown_docs_from_state(
-        out,
-        blocks,
-        width,
-        indent,
-        dim,
-        bctx,
-        inline_options,
-        clip,
-        &mut state,
-    );
-    state.rows
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_markdown_docs_from_state<'a>(
-    out: &mut LineBuilder,
-    blocks: impl IntoIterator<Item = MarkdownDoc<'a>>,
-    width: usize,
-    indent: &str,
-    dim: bool,
-    bctx: Option<&smelt_transcript::content::BoxContext>,
-    inline_options: &InlineOptions,
-    clip: Option<RowClip>,
-    state: &mut RenderState,
+    clip: RowClip,
+    state: &mut FlowState,
 ) {
-    let max_cols = if let Some(b) = bctx {
-        b.inner_w
-    } else {
-        width.saturating_sub(display_width(indent) + 1)
-    };
+    let max_cols = width.saturating_sub(1);
     let ctx = RenderTextCtx {
         max_cols,
-        indent,
         dim,
-        bctx,
         inline_options,
         clip,
     };
 
     for block in blocks {
         for node in block.nodes {
-            if clip.is_some_and(|clip| state.rows >= clip.end) {
+            if state.rows >= clip.end {
                 break;
             }
             match node {
@@ -1598,7 +1202,7 @@ fn render_markdown_docs_from_state<'a>(
                     {
                         let first = out.line_count();
                         for row in diagram.rows() {
-                            if should_emit(clip, state.rows) {
+                            if clip.contains(state.rows) {
                                 for span in row {
                                     print_diagram_span(out, span, dim);
                                 }
@@ -1611,44 +1215,25 @@ fn render_markdown_docs_from_state<'a>(
                             first,
                             block.source.slice(fence.clone()).trim_end(),
                         );
-                    } else if let Some(clip) = clip {
+                    } else {
                         let code_block = parse_code_block(&code_lines, lang);
                         let rows = measure_code_block(&code_block, width);
                         if clip.intersects(state.rows, rows) {
                             let start = clip.start.saturating_sub(state.rows).min(rows);
                             let end = clip.end.saturating_sub(state.rows).min(rows);
-                            let (buf, _, ()) = out.nested(width as u16, |col| {
+                            let (buf, _) = out.nested(width as u16, |col| {
                                 render_code_block_range(
                                     col,
                                     &code_block,
                                     width,
                                     dim,
-                                    bctx,
                                     true,
                                     start..end,
                                 );
                             });
-                            emit_temp_rows(
-                                out,
-                                &buf,
-                                width,
-                                state.rows.saturating_add(start),
-                                end - start,
-                                clip,
-                                None,
-                            );
+                            emit_temp_rows(out, &buf, width, 0..end - start);
                         }
                         state.rows = state.rows.saturating_add(rows);
-                    } else {
-                        let code_block = parse_code_block(&code_lines, lang);
-                        state.rows = state.rows.saturating_add(usize::from(render_code_block(
-                            out,
-                            &code_block,
-                            width,
-                            dim,
-                            bctx,
-                            true,
-                        )));
                     }
                     state.last_content_was_heading = false;
                     state.prev_was_block = true;
@@ -1660,8 +1245,7 @@ fn render_markdown_docs_from_state<'a>(
                     let object = image.map(AtomicObject::new);
                     let first = out.line_count();
                     for (index, row) in rows.iter().enumerate() {
-                        if should_emit(clip, state.rows) {
-                            out.print(indent);
+                        if clip.contains(state.rows) {
                             out.print_with_meta(
                                 row,
                                 SpanMeta {
@@ -1687,64 +1271,44 @@ fn render_markdown_docs_from_state<'a>(
                 } => {
                     render_block_gap(out, state, clip);
                     let mut prepare = table_math_preparer(inline_options);
-                    if let Some(clip) = clip {
-                        let table_rows = usize::from(measure_markdown_table_with_prepare(
-                            rows,
-                            alignments,
-                            width,
-                            dim,
-                            bctx,
-                            indent,
-                            inline_options,
-                            &mut prepare,
-                        ));
-                        if clip.intersects(state.rows, table_rows) {
-                            let (buf, _, ()) = out.nested(width as u16, |col| {
-                                let start = col.line_count();
-                                render_markdown_table_with_prepare(
-                                    col,
-                                    rows,
-                                    alignments,
-                                    width,
-                                    dim,
-                                    bctx,
-                                    indent,
-                                    inline_options,
-                                    &mut prepare,
-                                );
-                                let source = block.source.slice(range.clone());
-                                let source = source.trim_end_matches(['\r', '\n']);
-                                col.stamp_copy_group(start, source);
-                            });
-                            emit_temp_rows(out, &buf, width, state.rows, table_rows, clip, None);
-                        }
-                        state.rows = state.rows.saturating_add(table_rows);
-                    } else {
-                        let start = out.line_count();
-                        state.rows = state.rows.saturating_add(usize::from(
-                            render_markdown_table_with_prepare(
-                                out,
+                    let table_rows = usize::from(measure_markdown_table(
+                        rows,
+                        width,
+                        dim,
+                        inline_options,
+                        &mut prepare,
+                    ));
+                    if clip.intersects(state.rows, table_rows) {
+                        let (buf, _) = out.nested(width as u16, |col| {
+                            let start = col.line_count();
+                            render_markdown_table(
+                                col,
                                 rows,
                                 alignments,
                                 width,
                                 dim,
-                                bctx,
-                                indent,
                                 inline_options,
                                 &mut prepare,
-                            ),
-                        ));
-                        let source = block.source.slice(range.clone());
-                        let source = source.trim_end_matches(['\r', '\n']);
-                        out.stamp_copy_group(start, source);
+                            );
+                            let source = block.source.slice(range.clone());
+                            let source = source.trim_end_matches(['\r', '\n']);
+                            col.stamp_copy_group(start, source);
+                        });
+                        let start = clip.start.saturating_sub(state.rows).min(table_rows);
+                        let end = clip.end.saturating_sub(state.rows).min(table_rows);
+                        emit_temp_rows(out, &buf, width, start..end);
                     }
+                    state.rows = state.rows.saturating_add(table_rows);
                     state.last_content_was_heading = false;
                     state.prev_was_block = true;
                 }
                 MarkdownNode::Rule { .. } => {
                     render_block_gap(out, state, clip);
-                    if should_emit(clip, state.rows) {
-                        render_horizontal_rule(out, bctx, indent);
+                    if clip.contains(state.rows) {
+                        out.push_dim();
+                        out.print_with_meta(&"─".repeat(3), SpanMeta::copy_as("---"));
+                        out.pop_style();
+                        out.newline();
                     }
                     state.rows = state.rows.saturating_add(1);
                     state.last_content_was_heading = false;
@@ -1759,196 +1323,24 @@ fn emit_temp_rows(
     out: &mut LineBuilder,
     buf: &smelt_buffer::buffer::Buffer,
     width: usize,
-    base_row: usize,
-    rows: usize,
-    clip: RowClip,
-    style_overlay: Option<(bool, bool)>,
+    rows: Range<usize>,
 ) {
-    let start = clip.start.saturating_sub(base_row).min(rows);
-    let end = clip.end.saturating_sub(base_row).min(rows);
-    for row in start..end {
-        let Ok(buffer_row) = u16::try_from(row) else {
-            break;
-        };
+    for row in rows {
         apply_temp_decoration(out, buf, row, true);
-        emit_buffer_row_clipped(
-            buf,
-            buffer_row,
-            width.min(u16::MAX as usize) as u16,
-            out,
-            style_overlay,
-        );
+        emit_buffer_row_clipped(buf, row, width.min(u16::MAX as usize) as u16, out, None);
         out.newline();
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn markdown_block_range_has_visible_text(
-    block: MarkdownDoc<'_>,
-    width: usize,
-    indent: &str,
-    dim: bool,
-    bctx: Option<&smelt_transcript::content::BoxContext>,
-    inline_options: &InlineOptions,
-    clip: RowClip,
-) -> bool {
-    let max_cols = if let Some(b) = bctx {
-        b.inner_w
-    } else {
-        width.saturating_sub(display_width(indent) + 1)
-    };
-    let mut state = FlowState::default();
-
-    for node in block.nodes {
-        if state.rows >= clip.end {
-            break;
-        }
-        match node {
-            MarkdownNode::Source { range } => {
-                let source = block.source.slice(range.clone());
-                if source_lines_range_has_visible_text(
-                    &source,
-                    MarkdownTextKind::Paragraph,
-                    max_cols,
-                    dim,
-                    inline_options,
-                    clip,
-                    &mut state,
-                ) {
-                    return true;
-                }
-            }
-            MarkdownNode::Text { lines, kind, .. } => {
-                if text_lines_range_has_visible_text(
-                    block.source,
-                    lines,
-                    *kind,
-                    max_cols,
-                    dim,
-                    inline_options,
-                    clip,
-                    &mut state,
-                ) {
-                    return true;
-                }
-            }
-            MarkdownNode::Code {
-                range: fence,
-                lang,
-                body,
-            } => {
-                measure_block_gap(&mut state);
-                let code_source = markdown_code_source(block.source, body);
-                let code_lines: Vec<&str> = code_source.lines().collect();
-                let rows = markdown_code_rows(block.source, fence, lang, &code_lines, width);
-                if clip.intersects(state.rows, rows)
-                    && code_lines.iter().any(|line| !line.trim().is_empty())
-                {
-                    return true;
-                }
-                state.rows = state.rows.saturating_add(rows);
-                state.last_content_was_heading = false;
-                state.prev_was_block = true;
-            }
-            MarkdownNode::Math { range } => {
-                measure_block_gap(&mut state);
-                let source = block.source.slice(range.clone());
-                let rows = markdown_math_rows(&source, max_cols, inline_options)
-                    .0
-                    .len();
-                if clip.intersects(state.rows, rows) {
-                    return true;
-                }
-                state.rows = state.rows.saturating_add(rows);
-                state.last_content_was_heading = false;
-                state.prev_was_block = true;
-            }
-            MarkdownNode::Table {
-                alignments, rows, ..
-            } => {
-                measure_block_gap(&mut state);
-                let table_rows = usize::from(measure_markdown_table_with_prepare(
-                    rows,
-                    alignments,
-                    width,
-                    dim,
-                    bctx,
-                    indent,
-                    inline_options,
-                    &mut table_math_preparer(inline_options),
-                ));
-                if clip.intersects(state.rows, table_rows)
-                    && rows.iter().flatten().any(|cell| !cell.trim().is_empty())
-                {
-                    return true;
-                }
-                state.rows = state.rows.saturating_add(table_rows);
-                state.last_content_was_heading = false;
-                state.prev_was_block = true;
-            }
-            MarkdownNode::Rule { .. } => {
-                measure_block_gap(&mut state);
-                if clip.contains(state.rows) {
-                    return true;
-                }
-                state.rows = state.rows.saturating_add(1);
-                state.last_content_was_heading = false;
-                state.prev_was_block = true;
-            }
-        }
-    }
-
-    false
-}
-
-fn measure_markdown_block(
-    block: MarkdownDoc<'_>,
-    width: usize,
-    indent: &str,
-    dim: bool,
-    bctx: Option<&smelt_transcript::content::BoxContext>,
-    inline_options: &InlineOptions,
-) -> usize {
-    measure_markdown_docs(
-        std::iter::once(block),
-        width,
-        indent,
-        dim,
-        bctx,
-        inline_options,
-    )
-}
-
-fn measure_markdown_docs<'a>(
-    blocks: impl IntoIterator<Item = MarkdownDoc<'a>>,
-    width: usize,
-    indent: &str,
-    dim: bool,
-    bctx: Option<&smelt_transcript::content::BoxContext>,
-    inline_options: &InlineOptions,
-) -> usize {
-    let mut state = MeasureState::default();
-    for block in blocks {
-        measure_markdown_doc(block, width, indent, dim, bctx, inline_options, &mut state);
-    }
-    state.rows
 }
 
 #[allow(clippy::too_many_arguments)]
 fn measure_markdown_doc(
     block: MarkdownDoc<'_>,
     width: usize,
-    indent: &str,
     dim: bool,
-    bctx: Option<&smelt_transcript::content::BoxContext>,
     inline_options: &InlineOptions,
-    state: &mut MeasureState,
+    state: &mut FlowState,
 ) {
-    let max_cols = if let Some(b) = bctx {
-        b.inner_w
-    } else {
-        width.saturating_sub(display_width(indent) + 1)
-    };
+    let max_cols = width.saturating_sub(1);
     for node in block.nodes {
         match node {
             MarkdownNode::Source { range } => {
@@ -2002,23 +1394,17 @@ fn measure_markdown_doc(
                 state.last_content_was_heading = false;
                 state.prev_was_block = true;
             }
-            MarkdownNode::Table {
-                alignments, rows, ..
-            } => {
+            MarkdownNode::Table { rows, .. } => {
                 measure_block_gap(state);
-                state.rows =
-                    state
-                        .rows
-                        .saturating_add(usize::from(measure_markdown_table_with_prepare(
-                            rows,
-                            alignments,
-                            width,
-                            dim,
-                            bctx,
-                            indent,
-                            inline_options,
-                            &mut table_math_preparer(inline_options),
-                        )));
+                state.rows = state
+                    .rows
+                    .saturating_add(usize::from(measure_markdown_table(
+                        rows,
+                        width,
+                        dim,
+                        inline_options,
+                        &mut table_math_preparer(inline_options),
+                    )));
                 state.last_content_was_heading = false;
                 state.prev_was_block = true;
             }
@@ -2040,10 +1426,7 @@ struct FlowState {
     prev_was_block: bool,
 }
 
-type MeasureState = FlowState;
-type RenderState = FlowState;
-
-fn measure_block_gap(state: &mut MeasureState) {
+fn measure_block_gap(state: &mut FlowState) {
     let mut gap_emitted = false;
     if state.pending_blank {
         state.rows = state.rows.saturating_add(1);
@@ -2055,7 +1438,7 @@ fn measure_block_gap(state: &mut MeasureState) {
     }
 }
 
-fn measure_text_gap(state: &mut MeasureState, kind: MarkdownTextKind) -> bool {
+fn measure_text_gap(state: &mut FlowState, kind: MarkdownTextKind) -> bool {
     if state.rows == 0 {
         state.pending_blank = false;
         return false;
@@ -2070,7 +1453,7 @@ fn measure_text_gap(state: &mut MeasureState, kind: MarkdownTextKind) -> bool {
 }
 
 fn markdown_source_lines<'a>(
-    source: MarkdownSource<'a>,
+    source: &'a ContentRead<'a>,
     lines: &[MarkdownLine],
 ) -> Vec<Cow<'a, str>> {
     lines
@@ -2079,7 +1462,7 @@ fn markdown_source_lines<'a>(
         .collect()
 }
 
-fn markdown_code_source(source: MarkdownSource<'_>, body: &[std::ops::Range<usize>]) -> String {
+fn markdown_code_source(source: &ContentRead<'_>, body: &[std::ops::Range<usize>]) -> String {
     let mut code = String::with_capacity(body.iter().map(std::ops::Range::len).sum());
     for range in body {
         code.push_str(&source.slice(range.clone()));
@@ -2093,7 +1476,7 @@ fn measure_source_lines(
     max_cols: usize,
     dim: bool,
     inline_options: &InlineOptions,
-    state: &mut MeasureState,
+    state: &mut FlowState,
 ) {
     let lines: Vec<&str> = source.lines().collect();
     let mut sink = MeasureSourceSink {
@@ -2113,13 +1496,13 @@ fn measure_source_lines(
 }
 
 fn measure_text_lines(
-    source: MarkdownSource<'_>,
+    source: &ContentRead<'_>,
     lines: &[MarkdownLine],
     kind: MarkdownTextKind,
     max_cols: usize,
     dim: bool,
     inline_options: &InlineOptions,
-    state: &mut MeasureState,
+    state: &mut FlowState,
 ) {
     let source_lines = markdown_source_lines(source, lines);
     let mut sink = MeasureIrSink {
@@ -2139,71 +1522,10 @@ fn measure_text_lines(
     );
 }
 
-fn source_lines_range_has_visible_text(
-    source: &str,
-    kind: MarkdownTextKind,
-    max_cols: usize,
-    dim: bool,
-    inline_options: &InlineOptions,
-    clip: RowClip,
-    state: &mut FlowState,
-) -> bool {
-    let lines: Vec<&str> = source.lines().collect();
-    let mut sink = ProbeSourceSink {
-        max_cols,
-        dim,
-        kind,
-        inline_options,
-        clip,
-        found: false,
-    };
-    walk_text_lines(
-        lines.len(),
-        |i| lines[i],
-        |i| is_markdown_list_item(lines[i]),
-        kind,
-        state,
-        &mut sink,
-    );
-    sink.found
-}
-
-#[allow(clippy::too_many_arguments)]
-fn text_lines_range_has_visible_text(
-    source: MarkdownSource<'_>,
-    lines: &[MarkdownLine],
-    kind: MarkdownTextKind,
-    max_cols: usize,
-    dim: bool,
-    inline_options: &InlineOptions,
-    clip: RowClip,
-    state: &mut FlowState,
-) -> bool {
-    let source_lines = markdown_source_lines(source, lines);
-    let mut sink = ProbeIrSink {
-        lines,
-        max_cols,
-        dim,
-        kind,
-        inline_options,
-        clip,
-        found: false,
-    };
-    walk_text_lines(
-        lines.len(),
-        |i| source_lines[i].as_ref(),
-        |i| is_markdown_list_item(source_lines[i].as_ref()),
-        kind,
-        state,
-        &mut sink,
-    );
-    sink.found
-}
-
-fn render_block_gap(out: &mut LineBuilder, state: &mut RenderState, clip: Option<RowClip>) {
+fn render_block_gap(out: &mut LineBuilder, state: &mut FlowState, clip: RowClip) {
     let mut gap_emitted = false;
     if state.pending_blank {
-        if should_emit(clip, state.rows) {
+        if clip.contains(state.rows) {
             out.newline();
         }
         state.rows = state.rows.saturating_add(1);
@@ -2211,7 +1533,7 @@ fn render_block_gap(out: &mut LineBuilder, state: &mut RenderState, clip: Option
         gap_emitted = true;
     }
     if state.rows > 0 && !gap_emitted && !state.last_content_was_heading {
-        if should_emit(clip, state.rows) {
+        if clip.contains(state.rows) {
             out.newline();
         }
         state.rows = state.rows.saturating_add(1);
@@ -2220,18 +1542,16 @@ fn render_block_gap(out: &mut LineBuilder, state: &mut RenderState, clip: Option
 
 struct RenderTextCtx<'a> {
     max_cols: usize,
-    indent: &'a str,
     dim: bool,
-    bctx: Option<&'a smelt_transcript::content::BoxContext>,
     inline_options: &'a InlineOptions,
-    clip: Option<RowClip>,
+    clip: RowClip,
 }
 
 fn render_text_gap(
     out: &mut LineBuilder,
-    state: &mut RenderState,
+    state: &mut FlowState,
     kind: MarkdownTextKind,
-    clip: Option<RowClip>,
+    clip: RowClip,
 ) -> bool {
     if state.rows == 0 {
         state.pending_blank = false;
@@ -2251,7 +1571,7 @@ fn render_source_lines(
     source: &str,
     kind: MarkdownTextKind,
     ctx: &RenderTextCtx<'_>,
-    state: &mut RenderState,
+    state: &mut FlowState,
 ) {
     let lines: Vec<&str> = source.lines().collect();
     let mut sink = RenderSourceSink { out, ctx, kind };
@@ -2267,11 +1587,11 @@ fn render_source_lines(
 
 fn render_text_lines(
     out: &mut LineBuilder,
-    source: MarkdownSource<'_>,
+    source: &ContentRead<'_>,
     lines: &[MarkdownLine],
     kind: MarkdownTextKind,
     ctx: &RenderTextCtx<'_>,
-    state: &mut RenderState,
+    state: &mut FlowState,
 ) {
     let source_lines = markdown_source_lines(source, lines);
     let mut sink = RenderIrSink {
@@ -2406,102 +1726,6 @@ impl TextFlowSink for MeasureIrSink<'_> {
     }
 }
 
-struct ProbeSourceSink<'a> {
-    max_cols: usize,
-    dim: bool,
-    kind: MarkdownTextKind,
-    inline_options: &'a InlineOptions,
-    clip: RowClip,
-    found: bool,
-}
-
-impl TextFlowSink for ProbeSourceSink<'_> {
-    fn text_gap(&mut self, state: &mut FlowState, kind: MarkdownTextKind) -> bool {
-        measure_text_gap(state, kind)
-    }
-
-    fn blank_line(&mut self, state: &mut FlowState) {
-        state.rows = state.rows.saturating_add(1);
-        state.pending_blank = false;
-    }
-
-    fn emit_line(&mut self, _index: usize, line: &str, state: &mut FlowState) {
-        let spans = fallback_markdown_line_spans(line, self.kind, self.dim, self.inline_options);
-        probe_markdown_line(
-            &spans,
-            self.max_cols,
-            self.inline_options,
-            self.clip,
-            state,
-            &mut self.found,
-        );
-    }
-
-    fn done(&self, state: &FlowState) -> bool {
-        self.found || state.rows >= self.clip.end
-    }
-}
-
-struct ProbeIrSink<'a> {
-    lines: &'a [MarkdownLine],
-    max_cols: usize,
-    dim: bool,
-    kind: MarkdownTextKind,
-    inline_options: &'a InlineOptions,
-    clip: RowClip,
-    found: bool,
-}
-
-impl TextFlowSink for ProbeIrSink<'_> {
-    fn text_gap(&mut self, state: &mut FlowState, kind: MarkdownTextKind) -> bool {
-        measure_text_gap(state, kind)
-    }
-
-    fn blank_line(&mut self, state: &mut FlowState) {
-        state.rows = state.rows.saturating_add(1);
-        state.pending_blank = false;
-    }
-
-    fn emit_line(&mut self, index: usize, line: &str, state: &mut FlowState) {
-        let spans = markdown_line_spans(line, &self.lines[index].spans, self.kind, self.dim);
-        probe_markdown_line(
-            &spans,
-            self.max_cols,
-            self.inline_options,
-            self.clip,
-            state,
-            &mut self.found,
-        );
-    }
-
-    fn done(&self, state: &FlowState) -> bool {
-        self.found || state.rows >= self.clip.end
-    }
-}
-
-fn probe_markdown_line(
-    spans: &[InlineSpan],
-    max_cols: usize,
-    inline_options: &InlineOptions,
-    clip: RowClip,
-    state: &mut FlowState,
-    found: &mut bool,
-) {
-    for row_spans in wrap_markdown_spans(spans, max_cols, inline_options) {
-        if clip.contains(state.rows) && inline_spans_have_visible_text(&row_spans) {
-            *found = true;
-        }
-        state.rows = state.rows.saturating_add(1);
-        if *found || state.rows >= clip.end {
-            break;
-        }
-    }
-}
-
-fn inline_spans_have_visible_text(spans: &[InlineSpan]) -> bool {
-    spans.iter().any(|span| !span.text.trim().is_empty())
-}
-
 struct RenderSourceSink<'a, 'b, 'c> {
     out: &'a mut LineBuilder<'b>,
     ctx: &'a RenderTextCtx<'c>,
@@ -2514,7 +1738,7 @@ impl TextFlowSink for RenderSourceSink<'_, '_, '_> {
     }
 
     fn blank_line(&mut self, state: &mut FlowState) {
-        if should_emit(self.ctx.clip, state.rows) {
+        if self.ctx.clip.contains(state.rows) {
             self.out.newline();
         }
         state.rows = state.rows.saturating_add(1);
@@ -2528,7 +1752,7 @@ impl TextFlowSink for RenderSourceSink<'_, '_, '_> {
     }
 
     fn done(&self, state: &FlowState) -> bool {
-        self.ctx.clip.is_some_and(|clip| state.rows >= clip.end)
+        state.rows >= self.ctx.clip.end
     }
 }
 
@@ -2545,7 +1769,7 @@ impl TextFlowSink for RenderIrSink<'_, '_, '_, '_> {
     }
 
     fn blank_line(&mut self, state: &mut FlowState) {
-        if should_emit(self.ctx.clip, state.rows) {
+        if self.ctx.clip.contains(state.rows) {
             self.out.newline();
         }
         state.rows = state.rows.saturating_add(1);
@@ -2572,7 +1796,7 @@ impl TextFlowSink for RenderIrSink<'_, '_, '_, '_> {
     }
 
     fn done(&self, state: &FlowState) -> bool {
-        self.ctx.clip.is_some_and(|clip| state.rows >= clip.end)
+        state.rows >= self.ctx.clip.end
     }
 }
 
@@ -2585,28 +1809,21 @@ fn render_markdown_line(
     markdown: Option<&str>,
     spans: &[InlineSpan],
     ctx: &RenderTextCtx<'_>,
-    state: &mut RenderState,
+    state: &mut FlowState,
 ) {
     let wrapped = wrap_markdown_spans(spans, ctx.max_cols, ctx.inline_options);
-    for segment in wrapped_segments(out, &wrapped) {
-        if should_emit(ctx.clip, state.rows) {
+    for segment in wrapped_segments(&wrapped) {
+        if ctx.clip.contains(state.rows) {
             segment.emit_with_source(out, source, |out, row_spans, kind| {
                 if let Some(markdown) = markdown.filter(|_| !kind.is_continuation()) {
                     out.set_external_source_text(markdown);
                 }
-                if let Some(b) = ctx.bctx {
-                    b.print_left(out);
-                    emit_inline_spans(out, row_spans);
-                    b.print_right(out, inline_spans_width(row_spans));
-                } else {
-                    out.print(ctx.indent);
-                    emit_inline_spans(out, row_spans);
-                }
+                emit_inline_spans(out, row_spans);
             });
             out.newline();
         }
         state.rows = state.rows.saturating_add(1);
-        if ctx.clip.is_some_and(|clip| state.rows >= clip.end) {
+        if state.rows >= ctx.clip.end {
             break;
         }
     }
@@ -2626,7 +1843,7 @@ fn fallback_markdown_line_spans(
     };
     markdown_line_spans(
         line,
-        &parse_inline_spans_with_options(body, false, inline_options),
+        &parse_inline_spans(body, false, inline_options),
         kind,
         dim,
     )
@@ -2694,55 +1911,27 @@ fn markdown_line_spans(
     line_spans
 }
 
-fn render_horizontal_rule(
-    out: &mut LineBuilder,
-    bctx: Option<&smelt_transcript::content::BoxContext>,
-    indent: &str,
-) -> u16 {
-    let hr = "─".repeat(3);
-
-    if let Some(b) = bctx {
-        b.print_left(out);
-    } else if !indent.is_empty() {
-        out.print(indent);
-    }
-
-    out.push_dim();
-    out.print_with_meta(&hr, smelt_buffer::buffer::SpanMeta::copy_as("---"));
-    out.pop_style();
-
-    if let Some(b) = bctx {
-        b.print_right(out, 3);
-    }
-
-    out.newline();
-    1
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smelt_transcript::content::builder::display_width;
     use smelt_transcript::content::builder::test_util::render_test;
 
     #[test]
     fn math_block_projects_and_copies_from_original_source() {
         let md = "The gradient is\n\n\\[\n\\frac{\\partial E}{\\partial\\theta_0}\\approx\\boxed{0.37062}\n\\]\n\nNext step.";
         let options = InlineOptions::default();
+        let content = TranscriptContent::from(md);
         let full = render_test(60, |sink| {
-            render_markdown_inner_with_options(sink, md, 60, "", false, None, &options);
+            render_markdown_inner(sink, md, 60, false);
         });
         let rows: Vec<&str> = full.lines.iter().map(|line| line.text.as_str()).collect();
         assert!(rows.iter().any(|row| row.contains("⟦0.37062⟧")));
         assert!(rows.iter().any(|row| row.contains("Next step.")));
-        assert_eq!(
-            measure_markdown_inner_with_options(md, 60, "", false, None, &options),
-            rows.len()
-        );
+        assert_eq!(measure_markdown(&content, 60, false, &options), rows.len());
         for (start, row) in rows.iter().enumerate() {
             let range = render_test(60, |sink| {
-                render_markdown_inner_range_with_options(
-                    sink, md, 60, "", false, None, &options, start, 1,
-                );
+                render_markdown_rows(sink, &content, 60, false, &options, start..start + 1);
             });
             assert_eq!(range.lines[0].text, *row);
         }
@@ -2755,7 +1944,7 @@ mod tests {
             60,
             &smelt_buffer::theme::Theme::default(),
             |out| {
-                render_markdown_inner(out, source, 60, "", false, None);
+                render_markdown_inner(out, source, 60, false);
             },
         );
         let first_row = buf.get_line(0).unwrap();
@@ -2783,14 +1972,7 @@ mod tests {
             60,
             &smelt_buffer::theme::Theme::default(),
             |out| {
-                render_markdown_inner(
-                    out,
-                    &format!("before\n\n{source}\n\nafter"),
-                    60,
-                    "",
-                    false,
-                    None,
-                );
+                render_markdown_inner(out, &format!("before\n\n{source}\n\nafter"), 60, false);
             },
         );
         let rendered = buf.lines().join("\n");
@@ -2809,32 +1991,14 @@ mod tests {
             60,
             &smelt_buffer::theme::Theme::default(),
             |out| {
-                render_markdown_inner(
-                    out,
-                    &format!("before\n\n{source}\n\nafter"),
-                    60,
-                    "",
-                    false,
-                    None,
-                );
+                render_markdown_inner(out, &format!("before\n\n{source}\n\nafter"), 60, false);
             },
         );
         let (projected, _) = smelt_transcript::content::builder::render_into_fresh(
             60,
             &smelt_buffer::theme::Theme::default(),
             |out| {
-                emit_temp_rows(
-                    out,
-                    &scratch,
-                    60,
-                    0,
-                    scratch.line_count(),
-                    RowClip {
-                        start: 0,
-                        end: scratch.line_count(),
-                    },
-                    None,
-                );
+                emit_temp_rows(out, &scratch, 60, 0..scratch.line_count());
             },
         );
         let text = projected.lines().join("\n");
@@ -2851,7 +2015,7 @@ mod tests {
     fn narrow_transcript_keeps_fraction_intact_before_approximation() {
         let md = r"\[\frac{0(0.5-0)+1(0.73106-0)+2(0.88080-1)}{3}\approx0.16422.\]";
         let rendered = render_test(57, |sink| {
-            render_markdown_inner(sink, md, 57, "", false, None);
+            render_markdown_inner(sink, md, 57, false);
         });
         let rows: Vec<&str> = rendered
             .lines
@@ -3093,7 +2257,7 @@ mod tests {
     #[test]
     fn inline_graphics_fit_one_row_wrap_atomically_and_copy_raw_markdown() {
         let source = r"before $x=1$ and \(\alpha=2\) after";
-        let mut spans = parse_inline_spans_with_options(source, false, &InlineOptions::default());
+        let mut spans = parse_inline_spans(source, false, &InlineOptions::default());
         prepare_inline_math(&mut spans, 80, false, (10, 20));
         let graphics: Vec<_> = spans.iter().filter(|span| span.math.is_some()).collect();
         assert_eq!(graphics.len(), 2);
@@ -3159,30 +2323,20 @@ mod tests {
         };
         let theme = smelt_buffer::theme::Theme::default();
         for width in [40, 23, 5] {
-            let expected = measure_markdown_table_with_prepare(
-                &rows,
-                &[],
-                width,
-                false,
-                None,
-                "",
-                &options,
-                &mut prepare.clone(),
-            );
+            let expected =
+                measure_markdown_table(&rows, width, false, &options, &mut prepare.clone());
             let (buf, rendered) = smelt_transcript::content::builder::render_into_fresh(
                 width as u16,
                 &theme,
                 |out| {
                     let start = out.line_count();
                     assert_eq!(
-                        render_markdown_table_with_prepare(
+                        render_markdown_table(
                             out,
                             &rows,
                             &[],
                             width,
                             false,
-                            None,
-                            "",
                             &options,
                             &mut prepare.clone(),
                         ),
@@ -3194,7 +2348,7 @@ mod tests {
                     );
                 },
             );
-            assert_eq!(rendered.line_count, usize::from(expected), "width={width}");
+            assert_eq!(rendered, usize::from(expected), "width={width}");
             let output = buf.text();
             if width != 5 {
                 let border_width = display_width(output.lines().next().unwrap());
@@ -3220,15 +2374,7 @@ mod tests {
                     width as u16,
                     &theme,
                     |out| {
-                        emit_temp_rows(
-                            out,
-                            &buf,
-                            width,
-                            0,
-                            usize::from(expected),
-                            RowClip { start: 3, end: 4 },
-                            None,
-                        );
+                        emit_temp_rows(out, &buf, width, 3..4);
                     },
                 );
                 let marker = clipped.text().find('\u{10eeee}').unwrap();
@@ -3257,58 +2403,37 @@ mod tests {
         let prepare = |spans: &mut [InlineSpan], cols| {
             prepare_inline_math(spans, cols, false, (10, 20));
         };
-        let expected = measure_markdown_table_with_prepare(
-            &rows,
-            &[],
-            80,
-            false,
-            None,
-            "",
-            &options,
-            &mut prepare.clone(),
-        );
+        let expected = measure_markdown_table(&rows, 80, false, &options, &mut prepare.clone());
         let (buf, rendered) = smelt_transcript::content::builder::render_into_fresh(
             80,
             &smelt_buffer::theme::Theme::default(),
             |out| {
-                render_markdown_table_with_prepare(
-                    out,
-                    &rows,
-                    &[],
-                    80,
-                    false,
-                    None,
-                    "",
-                    &options,
-                    &mut prepare.clone(),
-                );
+                render_markdown_table(out, &rows, &[], 80, false, &options, &mut prepare.clone());
             },
         );
-        assert_eq!(rendered.line_count, usize::from(expected));
+        assert_eq!(rendered, usize::from(expected));
         assert!(!buf.text().contains('\u{10eeee}'));
     }
 
     #[test]
     fn markdown_range_matches_full_render_slice() {
         let md = "# Heading\n\nParagraph with enough words to wrap over multiple terminal rows at a narrow width.\n\n```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\n| col | value |\n| --- | --- |\n| a | table cell that also wraps over several rows |\n\nAfter table text.";
+        let content = TranscriptContent::from(md);
         let full = render_test(36, |sink| {
-            render_markdown_inner(sink, md, 36, "", false, None);
+            render_markdown_inner(sink, md, 36, false);
         });
         let full_rows: Vec<&str> = full.lines.iter().map(|line| line.text.as_str()).collect();
 
         for start in 0..full_rows.len() {
             for count in [1usize, 4, 8] {
                 let range = render_test(36, |sink| {
-                    render_markdown_inner_range_with_options(
+                    render_markdown_rows(
                         sink,
-                        md,
+                        &content,
                         36,
-                        "",
                         false,
-                        None,
                         &InlineOptions::default(),
-                        start,
-                        count,
+                        start..start + count,
                     );
                 });
                 let range_rows: Vec<&str> =
@@ -3334,9 +2459,10 @@ mod tests {
     fn markdown_cache_evicts_an_oversize_many_span_entry() {
         MARKDOWN_PARSE_CACHE.with_borrow_mut(MarkdownParseCache::clear);
         let source = "**x** ".repeat(120_000);
-        let parsed = parse_markdown_cached(&source, &InlineOptions::default());
+        let parsed =
+            parse_markdown_cached(&TranscriptContent::from(source), &InlineOptions::default());
 
-        assert!(!parsed.nodes.is_empty());
+        assert!(!parsed.borrow().suffix.is_empty());
         MARKDOWN_PARSE_CACHE.with_borrow(|cache| {
             assert!(cache.entries.is_empty());
             assert_eq!(cache.retained_bytes, 0);
@@ -3345,7 +2471,7 @@ mod tests {
 
     #[test]
     fn retained_markdown_cache_updates_after_lazy_parse_and_layout_growth() {
-        RETAINED_MARKDOWN_PARSE_CACHE.with_borrow_mut(RetainedMarkdownParseCache::clear);
+        MARKDOWN_PARSE_CACHE.with_borrow_mut(MarkdownParseCache::clear);
         let content = TranscriptContent::from(
             (0..128)
                 .map(|index| {
@@ -3357,12 +2483,12 @@ mod tests {
                 .join("\n\n"),
         );
         let options = InlineOptions::default();
-        let parsed = parse_retained_markdown_cached(&content, &options);
-        let before = RETAINED_MARKDOWN_PARSE_CACHE.with_borrow(|cache| cache.retained_bytes);
+        let parsed = parse_markdown_cached(&content, &options);
+        let before = MARKDOWN_PARSE_CACHE.with_borrow(|cache| cache.retained_bytes);
 
-        measure_retained_markdown_inner_with_options(&content, 40, "", false, None, &options);
+        measure_markdown(&content, 40, false, &options);
 
-        RETAINED_MARKDOWN_PARSE_CACHE.with_borrow(|cache| {
+        MARKDOWN_PARSE_CACHE.with_borrow(|cache| {
             assert_eq!(cache.entries.len(), 1);
             assert!(cache.retained_bytes > before);
             assert_eq!(cache.retained_bytes, cache.entries[0].retained_bytes);
@@ -3373,31 +2499,30 @@ mod tests {
 
     #[test]
     fn retained_markdown_cache_evicts_after_oversize_table_materializes() {
-        RETAINED_MARKDOWN_PARSE_CACHE.with_borrow_mut(RetainedMarkdownParseCache::clear);
+        MARKDOWN_PARSE_CACHE.with_borrow_mut(MarkdownParseCache::clear);
         let source = format!(
             "| value |\n| --- |\n| {} |\n\nsuffix",
             "x".repeat(MARKDOWN_PARSE_CACHE_BYTES + 1)
         );
         let content = TranscriptContent::from(source);
         let options = InlineOptions::default();
-        let parsed = parse_retained_markdown_cached(&content, &options);
+        let parsed = parse_markdown_cached(&content, &options);
         assert_eq!(
-            RETAINED_MARKDOWN_PARSE_CACHE.with_borrow(|cache| cache.entries.len()),
+            MARKDOWN_PARSE_CACHE.with_borrow(|cache| cache.entries.len()),
             1
         );
 
         let read = content.read();
-        let source = MarkdownSource::Retained(&read);
         let materialized_nodes = {
             let parsed = parsed.borrow();
             assert!(!parsed.completed.is_empty());
-            parsed.completed[0].nodes(source, &options).len()
+            parsed.completed[0].nodes(&read, &options).len()
         };
         drop(read);
-        refresh_retained_markdown_cache_weight(&parsed);
+        refresh_markdown_cache_weight(&parsed);
 
         assert!(materialized_nodes > 0);
-        RETAINED_MARKDOWN_PARSE_CACHE.with_borrow(|cache| {
+        MARKDOWN_PARSE_CACHE.with_borrow(|cache| {
             assert!(cache.entries.is_empty());
             assert_eq!(cache.retained_bytes, 0);
         });
@@ -3406,7 +2531,7 @@ mod tests {
 
     #[test]
     fn retained_math_layout_invalidates_on_font_or_image_budget_change() {
-        let layout = RetainedMarkdownLayout {
+        let layout = MarkdownLayout {
             width: 40,
             cell_pixels: Some((10, 20)),
             image_generation: 7,
@@ -3423,26 +2548,26 @@ mod tests {
 
     #[test]
     fn retained_markdown_reuses_completed_prefix_nodes_after_suffix_appends() {
-        RETAINED_MARKDOWN_PARSE_CACHE.with_borrow_mut(RetainedMarkdownParseCache::clear);
+        MARKDOWN_PARSE_CACHE.with_borrow_mut(MarkdownParseCache::clear);
         let content = TranscriptContent::from("# café\n\nmutable".to_string());
         let options = InlineOptions::default();
 
-        let first = parse_retained_markdown_cached(&content, &options);
+        let first = parse_markdown_cached(&content, &options);
         let first_prefix = {
             let parsed = first.borrow();
             assert_eq!(parsed.completed.len(), 1);
             Rc::clone(&parsed.completed[0])
         };
-        measure_retained_markdown_inner_with_options(&content, 30, "", false, None, &options);
+        measure_markdown(&content, 30, false, &options);
         let first_completed_states = {
             let parsed = first.borrow();
             parsed.layouts[0].completed_states.clone()
         };
 
         content.append_owned(" suffix".to_string());
-        let second = parse_retained_markdown_cached(&content, &options);
+        let second = parse_markdown_cached(&content, &options);
         assert!(Rc::ptr_eq(&first, &second));
-        measure_retained_markdown_inner_with_options(&content, 30, "", false, None, &options);
+        measure_markdown(&content, 30, false, &options);
         {
             let parsed = second.borrow();
             assert_eq!(parsed.completed.len(), 1);
@@ -3451,7 +2576,7 @@ mod tests {
         }
 
         content.append_owned("\n\nnext".to_string());
-        let third = parse_retained_markdown_cached(&content, &options);
+        let third = parse_markdown_cached(&content, &options);
         let parsed = third.borrow();
         assert_eq!(parsed.completed.len(), 2);
         assert!(Rc::ptr_eq(&first_prefix, &parsed.completed[0]));
@@ -3459,7 +2584,7 @@ mod tests {
 
     #[test]
     fn retained_markdown_matches_contiguous_render_across_chunk_boundaries() {
-        RETAINED_MARKDOWN_PARSE_CACHE.with_borrow_mut(RetainedMarkdownParseCache::clear);
+        MARKDOWN_PARSE_CACHE.with_borrow_mut(MarkdownParseCache::clear);
         let content = TranscriptContent::from("# café".to_string());
         content.append_owned(" heading\n\nParagraph with **bold** 東京.\n\n```rust\n".to_string());
         content.append_owned("fn main() {}\n```\n\n| col | value |\n| --- | --- |\n".to_string());
@@ -3468,20 +2593,10 @@ mod tests {
         let options = InlineOptions::default();
 
         let contiguous = render_test(42, |sink| {
-            render_markdown_inner_with_options(sink, &snapshot, 42, "", false, None, &options);
+            render_markdown_inner(sink, &snapshot, 42, false);
         });
         let retained = render_test(42, |sink| {
-            render_retained_markdown_inner_range_with_options(
-                sink,
-                &content,
-                42,
-                "",
-                false,
-                None,
-                &options,
-                0,
-                usize::MAX,
-            );
+            render_markdown_rows(sink, &content, 42, false, &options, 0..usize::MAX);
         });
 
         assert_eq!(retained.lines.len(), contiguous.lines.len());
@@ -3511,9 +2626,7 @@ mod tests {
             .collect::<Vec<_>>();
         for start in 0..contiguous_rows.len() {
             let range = render_test(42, |sink| {
-                render_retained_markdown_inner_range_with_options(
-                    sink, &content, 42, "", false, None, &options, start, 3,
-                );
+                render_markdown_rows(sink, &content, 42, false, &options, start..start + 3);
             });
             let range_rows = range
                 .lines
@@ -3556,20 +2669,10 @@ mod tests {
         for (name, source) in cases {
             let content = TranscriptContent::from(source.to_string());
             let contiguous = render_test(40, |sink| {
-                render_markdown_inner_with_options(sink, source, 40, "", false, None, &options);
+                render_markdown_inner(sink, source, 40, false);
             });
             let retained = render_test(40, |sink| {
-                render_retained_markdown_inner_range_with_options(
-                    sink,
-                    &content,
-                    40,
-                    "",
-                    false,
-                    None,
-                    &options,
-                    0,
-                    usize::MAX,
-                );
+                render_markdown_rows(sink, &content, 40, false, &options, 0..usize::MAX);
             });
             let contiguous_rows = contiguous
                 .lines
@@ -3586,8 +2689,8 @@ mod tests {
             for max_rows in 0..=contiguous_rows.len().min(4) {
                 for tail in [false, true] {
                     let edge = render_test(40, |sink| {
-                        let window = render_retained_markdown_inner_edge_with_options(
-                            sink, &content, 40, "", false, None, &options, max_rows, tail,
+                        let window = render_markdown_edge(
+                            sink, &content, 40, false, &options, max_rows, tail,
                         );
                         assert_eq!(window.row_count, max_rows, "{name} tail={tail}");
                         assert_eq!(
@@ -3613,24 +2716,14 @@ mod tests {
     }
 
     #[test]
-    fn retained_markdown_edges_match_full_rendered_rows() {
+    fn markdown_edges_match_full_rendered_rows() {
         let content = TranscriptContent::from(
             "# Heading\n\nFirst paragraph with **bold** text.\n\n- one\n- two\n\n> quote\n\nLast paragraph."
                 .to_string(),
         );
         let options = InlineOptions::default();
         let full = render_test(28, |sink| {
-            render_retained_markdown_inner_range_with_options(
-                sink,
-                &content,
-                28,
-                "",
-                false,
-                None,
-                &options,
-                0,
-                usize::MAX,
-            );
+            render_markdown_rows(sink, &content, 28, false, &options, 0..usize::MAX);
         });
         let full_rows = full
             .lines
@@ -3640,9 +2733,7 @@ mod tests {
 
         for tail in [false, true] {
             let edge = render_test(28, |sink| {
-                let window = render_retained_markdown_inner_edge_with_options(
-                    sink, &content, 28, "", false, None, &options, 4, tail,
-                );
+                let window = render_markdown_edge(sink, &content, 28, false, &options, 4, tail);
                 assert_eq!(window.row_count, 4);
                 assert!(window.truncated);
             });
@@ -3661,8 +2752,8 @@ mod tests {
     }
 
     #[test]
-    fn retained_markdown_edges_do_not_build_complete_parse_or_layout_caches() {
-        RETAINED_MARKDOWN_PARSE_CACHE.with_borrow_mut(RetainedMarkdownParseCache::clear);
+    fn markdown_edges_do_not_build_complete_parse_or_layout_caches() {
+        MARKDOWN_PARSE_CACHE.with_borrow_mut(MarkdownParseCache::clear);
         let content = TranscriptContent::from(
             (0..20_000)
                 .map(|index| format!("Paragraph {index:05} with **bold** text.\n"))
@@ -3673,19 +2764,15 @@ mod tests {
         let retained_before = content.retained_bytes();
         let options = InlineOptions::default();
 
-        let measured = measure_retained_markdown_inner_edge_with_options(
-            &content, 40, "", false, None, &options, 4,
-        );
+        let measured = measure_markdown_edge(&content, 40, false, &options, 4);
         let rendered = render_test(40, |sink| {
-            render_retained_markdown_inner_edge_with_options(
-                sink, &content, 40, "", false, None, &options, 4, true,
-            );
+            render_markdown_edge(sink, &content, 40, false, &options, 4, true);
         });
 
         assert_eq!(measured.row_count, 4);
         assert!(measured.truncated);
         assert_eq!(rendered.lines.len(), 4);
-        assert!(RETAINED_MARKDOWN_PARSE_CACHE.with_borrow(|cache| cache.entries.is_empty()));
+        assert!(MARKDOWN_PARSE_CACHE.with_borrow(|cache| cache.entries.is_empty()));
         assert_eq!(content.retained_bytes(), retained_before);
     }
 
@@ -3715,7 +2802,7 @@ mod tests {
     fn markdown_collapses_leading_blank_run_before_code_block() {
         let md = "\n\nValidation run in the new worktree:\n\n```bash\ncargo test\n```\n";
         let block = render_test(80, |sink| {
-            render_markdown_inner(sink, md, 80, "", false, None);
+            render_markdown_inner(sink, md, 80, false);
         });
         let rows: Vec<&str> = block.lines.iter().map(|l| l.text.as_str()).collect();
 
@@ -3737,7 +2824,7 @@ mod tests {
                 {
                     let content = content.snapshot();
                     let block = render_test(80, |sink| {
-                        render_markdown_inner(sink, &content, 80, "", false, None);
+                        render_markdown_inner(sink, &content, 80, false);
                     });
                     rows.extend(block.lines.into_iter().map(|line| line.text));
                 }
@@ -3786,7 +2873,7 @@ mod tests {
     fn markdown_dim_survives_code_blocks() {
         let md = "before\n\n```rust\nlet x = 1;\n```\n\nafter";
         let block = render_test(80, |sink| {
-            render_markdown_inner(sink, md, 80, "", true, None);
+            render_markdown_inner(sink, md, 80, true);
         });
 
         for line in &block.lines {
@@ -3802,7 +2889,7 @@ mod tests {
     fn markdown_mermaid_fence_renders_diagram() {
         let md = "```mermaid\nflowchart LR\n  A[Start] --> B[Done]\n```";
         let block = render_test(80, |sink| {
-            render_markdown_inner(sink, md, 80, "", false, None);
+            render_markdown_inner(sink, md, 80, false);
         });
         let rows: Vec<&str> = block.lines.iter().map(|l| l.text.as_str()).collect();
 
@@ -3825,11 +2912,11 @@ mod tests {
             smelt_buffer::style::Style::new().bg(smelt_buffer::style::Color::DarkGrey),
         );
         let fill_bgs = |md: &str| {
-            let (buf, outcome) =
+            let (buf, line_count) =
                 smelt_transcript::content::builder::render_into_fresh(80, &theme, |out| {
-                    render_markdown_inner(out, md, 80, "", false, None);
+                    render_markdown_inner(out, md, 80, false);
                 });
-            (0..outcome.line_count)
+            (0..line_count)
                 .map(|row| buf.decoration_at(row).fill_bg)
                 .collect::<Vec<_>>()
         };
@@ -3846,11 +2933,11 @@ mod tests {
     fn markdown_mermaid_diagram_draws_class_colors() {
         let theme = smelt_buffer::theme::Theme::default();
         let md = "```mermaid\nflowchart LR\n  A:::new --> B\n  classDef new fill:#003300,color:#00ff00\n```";
-        let (buf, outcome) =
+        let (buf, line_count) =
             smelt_transcript::content::builder::render_into_fresh(80, &theme, |out| {
-                render_markdown_inner(out, md, 80, "", false, None);
+                render_markdown_inner(out, md, 80, false);
             });
-        let label = (0..outcome.line_count)
+        let label = (0..line_count)
             .find_map(|row| {
                 let col = buf.lines()[row].chars().position(|c| c == 'A')?;
                 buf.highlights_at(row)
@@ -3874,7 +2961,7 @@ mod tests {
     fn markdown_mermaid_diagram_copies_its_source() {
         let md = "```mermaid\nflowchart LR\n  A[Start] --> B[Done]\n```";
         let block = render_test(80, |sink| {
-            render_markdown_inner(sink, md, 80, "", false, None);
+            render_markdown_inner(sink, md, 80, false);
         });
 
         assert!(!block.lines.is_empty());
@@ -3892,7 +2979,7 @@ mod tests {
     fn markdown_mermaid_fence_keeps_source_when_unsupported() {
         let md = "```mermaid\nquadrantChart\n  title Plan\n```";
         let block = render_test(80, |sink| {
-            render_markdown_inner(sink, md, 80, "", false, None);
+            render_markdown_inner(sink, md, 80, false);
         });
         let rows: Vec<&str> = block.lines.iter().map(|l| l.text.as_str()).collect();
 
@@ -3906,7 +2993,7 @@ mod tests {
     fn markdown_mermaid_fence_keeps_source_while_unclosed() {
         let md = "```mermaid\nflowchart LR\n  A[Start] --> B[Done]";
         let block = render_test(80, |sink| {
-            render_markdown_inner(sink, md, 80, "", false, None);
+            render_markdown_inner(sink, md, 80, false);
         });
         let rows: Vec<&str> = block.lines.iter().map(|l| l.text.as_str()).collect();
 
@@ -3926,7 +3013,7 @@ mod tests {
     fn markdown_mermaid_fence_keeps_source_when_too_wide() {
         let md = "```mermaid\nflowchart LR\n  A[Start] --> B[Done]\n```";
         let block = render_test(8, |sink| {
-            render_markdown_inner(sink, md, 8, "", false, None);
+            render_markdown_inner(sink, md, 8, false);
         });
         let rows: Vec<&str> = block.lines.iter().map(|l| l.text.as_str()).collect();
 
@@ -3937,7 +3024,7 @@ mod tests {
     fn markdown_mermaid_fence_stacks_horizontal_diagram_when_narrow() {
         let md = "```mermaid\nflowchart LR\n  A[Start] --> B[Done]\n```";
         let block = render_test(12, |sink| {
-            render_markdown_inner(sink, md, 12, "", false, None);
+            render_markdown_inner(sink, md, 12, false);
         });
         let rows: Vec<&str> = block.lines.iter().map(|l| l.text.as_str()).collect();
 
@@ -3950,7 +3037,7 @@ mod tests {
     fn markdown_code_block_can_contain_shorter_fenced_block() {
         let md = "````markdown\n```rust\nfn main() {}\n```\n````";
         let block = render_test(80, |sink| {
-            render_markdown_inner(sink, md, 80, "", false, None);
+            render_markdown_inner(sink, md, 80, false);
         });
         let rows: Vec<&str> = block.lines.iter().map(|l| l.text.as_str()).collect();
 
@@ -3969,7 +3056,7 @@ mod tests {
     fn markdown_code_block_ignores_longer_opening_fence_line() {
         let md = "````markdown\n`````text\ninside\n`````\n````";
         let block = render_test(80, |sink| {
-            render_markdown_inner(sink, md, 80, "", false, None);
+            render_markdown_inner(sink, md, 80, false);
         });
         let rows: Vec<&str> = block.lines.iter().map(|l| l.text.as_str()).collect();
 
@@ -3987,7 +3074,7 @@ mod tests {
     fn markdown_code_block_keeps_fence_with_trailing_text_as_content() {
         let md = "````\n```` text\ninside\n````";
         let block = render_test(80, |sink| {
-            render_markdown_inner(sink, md, 80, "", false, None);
+            render_markdown_inner(sink, md, 80, false);
         });
         let rows: Vec<String> = block
             .lines
@@ -4002,7 +3089,7 @@ mod tests {
     fn markdown_code_block_closes_on_longer_plain_fence() {
         let md = "````\ninside\n`````\nafter";
         let block = render_test(80, |sink| {
-            render_markdown_inner(sink, md, 80, "", false, None);
+            render_markdown_inner(sink, md, 80, false);
         });
         let rows: Vec<String> = block
             .lines
@@ -4017,7 +3104,7 @@ mod tests {
     fn markdown_adjacent_nested_code_blocks_preserve_inner_fences() {
         let md = "````\n```\n```\n````\n````\n```\nnested code block\n```\n````";
         let block = render_test(80, |sink| {
-            render_markdown_inner(sink, md, 80, "", false, None);
+            render_markdown_inner(sink, md, 80, false);
         });
         let rows: Vec<String> = block
             .lines
@@ -4035,7 +3122,7 @@ mod tests {
     fn rendered_table_attaches_raw_source_to_first_row() {
         let md = "| col | val |\n| --- | --- |\n| a   | 1   |\n";
         let block = render_test(80, |sink| {
-            render_markdown_inner(sink, md, 80, "", false, None);
+            render_markdown_inner(sink, md, 80, false);
         });
         assert!(block.lines.len() >= 2);
         assert_eq!(
@@ -4058,7 +3145,7 @@ mod tests {
         // Generous header widths so per-column padding is visible.
         let md = "| LLLL | CCCC | RRRR |\n|:-----|:----:|-----:|\n| x | y | z |\n";
         let block = render_test(80, |sink| {
-            render_markdown_inner(sink, md, 80, "", false, None);
+            render_markdown_inner(sink, md, 80, false);
         });
         let data_row = block
             .lines
@@ -4075,7 +3162,7 @@ mod tests {
     fn rendered_table_keeps_escaped_pipe_inside_code_cell() {
         let md = "| System | Mechanism | Outcome |\n|---|---|---|\n| **Smelt** | Unix `flock(LOCK_EX\\|LOCK_NB)` | Second |\n";
         let block = render_test(120, |sink| {
-            render_markdown_inner(sink, md, 120, "", false, None);
+            render_markdown_inner(sink, md, 120, false);
         });
         let data_row = block
             .lines

@@ -1,5 +1,5 @@
+use crate::{ProviderStreamEvent, ToolCallStreamEvent};
 use protocol::{FunctionCall, ReasoningBlock, ReasoningKind, TokenUsage, ToolCall};
-use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompletedReasoningPart {
@@ -158,11 +158,111 @@ pub fn non_empty_blocks(v: Vec<ReasoningBlock>) -> Option<Vec<ReasoningBlock>> {
     }
 }
 
-/// Tool calls accumulated by stream index, in index order.
-pub fn collect_indexed_tool_calls(map: BTreeMap<usize, (String, String, String)>) -> Vec<ToolCall> {
-    map.into_values()
-        .map(|(id, name, arguments)| ToolCall::new(id, FunctionCall { name, arguments }))
-        .collect()
+/// Add up the token counts a provider reported, if any.
+pub fn sum_tokens(parts: impl IntoIterator<Item = Option<u32>>) -> Option<u32> {
+    parts.into_iter().flatten().reduce(u32::saturating_add)
+}
+
+/// Usage in the shape both OpenAI APIs share, which differ only in the names
+/// of the input and output counts. The reported input includes cached tokens.
+/// Keep non-cached input for pricing, but preserve total/context tokens for
+/// context-window accounting.
+pub fn parse_openai_usage(u: &serde_json::Value, input_key: &str, output_key: &str) -> TokenUsage {
+    let count = |value: &serde_json::Value| value.as_u64().map(|n| n as u32);
+    let input = count(&u[input_key]);
+    let output = count(&u[output_key]);
+    let cached = count(&u[format!("{input_key}_details")]["cached_tokens"]);
+    TokenUsage {
+        context_tokens: count(&u["total_tokens"]).or_else(|| sum_tokens([input, output])),
+        prompt_tokens: input.map(|input| input.saturating_sub(cached.unwrap_or(0))),
+        completion_tokens: output,
+        cache_read_tokens: cached,
+        cache_write_tokens: None,
+        reasoning_tokens: count(&u[format!("{output_key}_details")]["reasoning_tokens"]),
+    }
+}
+
+/// A tool call while its parts stream in. Any part may still be empty.
+#[derive(Clone, Default)]
+pub struct ToolCallDraft {
+    pub call_id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+impl ToolCallDraft {
+    /// Set the id and name that are still missing.
+    pub fn fill(&mut self, call_id: &str, name: &str) {
+        if self.call_id.is_empty() {
+            self.call_id = call_id.to_string();
+        }
+        if self.name.is_empty() {
+            self.name = name.to_string();
+        }
+    }
+
+    pub fn started<'a>(&'a self, stream_id: &'a str) -> ProviderStreamEvent<'a> {
+        ProviderStreamEvent::ToolCall(ToolCallStreamEvent::Started {
+            stream_id,
+            call_id: self.known_call_id(),
+            tool_name: self.known_name(),
+        })
+    }
+
+    pub fn push_arguments(
+        &mut self,
+        stream_id: &str,
+        delta: &str,
+        on_delta: &mut dyn FnMut(ProviderStreamEvent),
+    ) {
+        if delta.is_empty() {
+            return;
+        }
+        self.arguments.push_str(delta);
+        on_delta(ProviderStreamEvent::ToolCall(
+            ToolCallStreamEvent::ArgsDelta {
+                stream_id,
+                call_id: self.known_call_id(),
+                tool_name: self.known_name(),
+                delta,
+            },
+        ));
+    }
+
+    /// Report the call as finished, unless its id or name never arrived.
+    pub fn finish(&self, stream_id: &str, on_delta: &mut dyn FnMut(ProviderStreamEvent)) {
+        if self.call_id.is_empty() || self.name.is_empty() {
+            return;
+        }
+        on_delta(ProviderStreamEvent::ToolCall(
+            ToolCallStreamEvent::Finished {
+                stream_id,
+                call_id: &self.call_id,
+                tool_name: &self.name,
+                arguments: &self.arguments,
+            },
+        ));
+    }
+
+    fn known_call_id(&self) -> Option<&str> {
+        (!self.call_id.is_empty()).then_some(self.call_id.as_str())
+    }
+
+    fn known_name(&self) -> Option<&str> {
+        (!self.name.is_empty()).then_some(self.name.as_str())
+    }
+}
+
+impl From<ToolCallDraft> for ToolCall {
+    fn from(draft: ToolCallDraft) -> Self {
+        Self::new(
+            draft.call_id,
+            FunctionCall {
+                name: draft.name,
+                arguments: draft.arguments,
+            },
+        )
+    }
 }
 
 /// Ensure `tool_calls[].function.arguments` is valid JSON; some models emit malformed strings.

@@ -3,34 +3,29 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use super::markdown::{
-    markdown_range_has_visible_text_with_options, measure_markdown_inner_with_options,
-    measure_retained_markdown_inner_edge_with_options,
-    measure_retained_markdown_inner_with_options, render_markdown_inner_range_with_options,
-    render_retained_markdown_inner_edge_with_options,
-    render_retained_markdown_inner_range_with_options,
+    measure_markdown, measure_markdown_edge, render_markdown_edge, render_markdown_rows,
 };
 use super::temp_rows::{
     apply_temp_decoration, emit_buffer_row_clipped, emit_buffer_row_clipped_with_scratch,
 };
-use crate::source_view::{render_source_view, SourceView, SourceViewTarget};
 use smelt_buffer::buffer::{BufCreateOpts, BufId, Buffer, Span, SpanAction, SpanMeta};
 use smelt_buffer::theme::{intern, Theme};
 use smelt_transcript::content::ansi::{emit_ansi_row, wrap_ansi};
 use smelt_transcript::content::block_layout::{
-    solve_hbox_widths_with_fit, BlockLayout, CodeSpec, ContentRenderSpec, GutterSpec, IrLeaf,
-    LayoutIr, LineSpec, MarkdownSpec, PanelSpec, RetainedContentSpec, RetainedInlineSyntax,
-    RowPrefixSpec, RunsSpec, SeparatorSpec, TextSpec,
+    solve_hbox_widths, BlockLayout, ContentRenderSpec, GutterSpec, IrLeaf, LayoutIr, LineSpec,
+    PanelSpec, RetainedContentSpec, RetainedInlineSyntax, RowPrefixSpec, RunsSpec, SeparatorSpec,
+    TextSpec,
 };
 use smelt_transcript::content::builder::{
-    display_width, wrapped_segments, LineBuilder, Outcome, WrappedSegmentKind,
+    display_width, wrapped_segments, LineBuilder, WrappedSegmentKind,
 };
-use smelt_transcript::content::code_block::{measure_code_block, parse_code_block};
 use smelt_transcript::content::highlight::{
-    emit_inline_spans, parse_inline_spans_with_options, print_inline_syntax, render_code_block,
-    wrap_inline_spans, InlineOptions, InlineSpan, InlineSyntaxSpan,
+    emit_inline_spans, measure_diff_ir, parse_inline_spans, print_diff_ir, print_inline_syntax,
+    syntax_ext, wrap_inline_spans, GutterStyle, InlineOptions, InlineSpan, InlineSyntaxSpan,
+    SourceBlock,
 };
 use smelt_transcript::content::inline_line::{BreakPolicy, InlineLine, InlineRun, WrappedRun};
-use smelt_transcript::transcript_model::BlockHistory;
+use smelt_transcript::transcript_content::ContentTextWindow;
 
 #[cfg(test)]
 std::thread_local! {
@@ -39,52 +34,23 @@ std::thread_local! {
     };
 }
 
-pub fn render_layout_ir_into(out: &mut LineBuilder, layout: &LayoutIr, width: u16) -> u16 {
-    render_layout_ir_range_measured(
-        out,
-        layout,
-        width,
-        0,
-        usize::MAX,
-        None,
-        None,
-        &InlineOptions::default(),
-        RenderMeasurement::Complete,
-    )
-}
-
-pub fn render_layout_ir_into_with_history(
+pub fn render_layout_ir_into(
     out: &mut LineBuilder,
     layout: &LayoutIr,
     width: u16,
-    history: &BlockHistory,
     inline_options: &InlineOptions,
 ) -> u16 {
-    render_layout_ir_range_measured(
+    let measured = measure_layout_ir(layout, width, inline_options);
+    render_layout_ir_range(
         out,
         layout,
+        &measured,
         width,
         0,
         usize::MAX,
         None,
-        Some(history),
         inline_options,
-        RenderMeasurement::Complete,
     )
-}
-
-#[cfg(test)]
-pub fn measure_layout_ir(layout: &LayoutIr, width: u16) -> usize {
-    measure_layout_ir_with_options(layout, width, &InlineOptions::default())
-}
-
-#[cfg(test)]
-pub fn measure_layout_ir_with_options(
-    layout: &LayoutIr,
-    width: u16,
-    inline_options: &InlineOptions,
-) -> usize {
-    measure_layout_ir_full(layout, width, inline_options)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -105,50 +71,16 @@ enum MeasuredLayoutKind {
     },
 }
 
-#[derive(Clone, Copy)]
-enum RenderMeasurement<'a> {
-    Complete,
-    Measured(&'a MeasuredLayout),
-}
-
-impl RenderMeasurement<'_> {
-    fn child(self) -> Self {
-        match self {
-            Self::Complete => Self::Complete,
-            Self::Measured(measured) => Self::Measured(
-                measured
-                    .child()
-                    .expect("measured layout must match its wrapper"),
-            ),
-        }
-    }
-}
-
 impl MeasuredLayout {
     pub fn rows(&self) -> usize {
         self.rows
     }
 
-    fn child(&self) -> Option<&Self> {
+    /// The measurement of a wrapper's child.
+    fn child(&self) -> &Self {
         match &self.kind {
-            MeasuredLayoutKind::Child(child) => Some(child),
-            _ => None,
-        }
-    }
-
-    fn children(&self) -> Option<&[Self]> {
-        match &self.kind {
-            MeasuredLayoutKind::Children(children) | MeasuredLayoutKind::Hbox { children, .. } => {
-                Some(children)
-            }
-            _ => None,
-        }
-    }
-
-    fn hbox_widths(&self) -> Option<&[u16]> {
-        match &self.kind {
-            MeasuredLayoutKind::Hbox { widths, .. } => Some(widths),
-            _ => None,
+            MeasuredLayoutKind::Child(child) => child,
+            _ => unreachable!("measured layout must match its wrapper"),
         }
     }
 
@@ -165,14 +97,6 @@ impl MeasuredLayout {
                 .saturating_add(children.iter().map(Self::retained_bytes).sum::<usize>()),
         }
     }
-}
-
-pub fn measure_layout_ir_plan(
-    layout: &LayoutIr,
-    width: u16,
-    inline_options: &InlineOptions,
-) -> MeasuredLayout {
-    measure_layout_ir_plan_with_gutter(layout, width, 0, inline_options)
 }
 
 pub fn refresh_layout_ir_content_measurements(
@@ -216,7 +140,7 @@ fn refresh_layout_ir_content_measurements_inner(
             let BlockLayout::Leaf(IrLeaf::Content(spec)) = layout else {
                 return ContentMeasurementRefresh::Unchanged;
             };
-            measured.rows = measure_content_spec(spec, width, 0, inline_options);
+            measured.rows = measure_content_spec(spec, width, inline_options);
             ContentMeasurementRefresh::Updated
         }
         (BlockLayout::Vbox(items), MeasuredLayoutKind::Children(children)) => {
@@ -326,8 +250,7 @@ fn refresh_layout_ir_content_measurements_inner(
             refresh
         }
         (BlockLayout::Cap { child, spec }, MeasuredLayoutKind::Cap(cap)) => {
-            *cap = measure_cap(child, spec, width, inline_options, 0)
-                .expect("every cap has a bounded measurement policy");
+            *cap = measure_cap(child, spec, width, inline_options, 0);
             measured.rows = cap.rows();
             ContentMeasurementRefresh::Updated
         }
@@ -335,10 +258,9 @@ fn refresh_layout_ir_content_measurements_inner(
     }
 }
 
-fn measure_layout_ir_plan_with_gutter(
+pub fn measure_layout_ir(
     layout: &LayoutIr,
     width: u16,
-    gutter_cells: u16,
     inline_options: &InlineOptions,
 ) -> MeasuredLayout {
     match layout {
@@ -347,15 +269,13 @@ fn measure_layout_ir_plan_with_gutter(
             kind: MeasuredLayoutKind::Terminal,
         },
         BlockLayout::Leaf(leaf) => MeasuredLayout {
-            rows: measure_ir_leaf(leaf, width, gutter_cells, inline_options),
+            rows: measure_ir_leaf(leaf, width, inline_options),
             kind: MeasuredLayoutKind::Terminal,
         },
         BlockLayout::Vbox(items) => {
             let children = items
                 .iter()
-                .map(|child| {
-                    measure_layout_ir_plan_with_gutter(child, width, gutter_cells, inline_options)
-                })
+                .map(|child| measure_layout_ir(child, width, inline_options))
                 .collect::<Vec<_>>();
             let rows = children
                 .iter()
@@ -377,7 +297,7 @@ fn measure_layout_ir_plan_with_gutter(
                             kind: MeasuredLayoutKind::Terminal,
                         }
                     } else {
-                        measure_layout_ir_plan(&item.layout, child_width, inline_options)
+                        measure_layout_ir(&item.layout, child_width, inline_options)
                     }
                 })
                 .collect::<Vec<_>>();
@@ -389,10 +309,9 @@ fn measure_layout_ir_plan_with_gutter(
         }
         BlockLayout::Gutter { child, spec } => {
             let spec_width = display_width_u16(&spec.text);
-            let child = measure_layout_ir_plan_with_gutter(
+            let child = measure_layout_ir(
                 child,
                 child_width_after_gutter(width, spec_width),
-                spec_width,
                 inline_options,
             );
             MeasuredLayout {
@@ -403,12 +322,7 @@ fn measure_layout_ir_plan_with_gutter(
         BlockLayout::RowPrefix { child, spec } => {
             let prefix_width = row_prefix_width(spec);
             let child_width = child_width_after_gutter(width, prefix_width);
-            let measured_child = measure_layout_ir_plan_with_gutter(
-                child,
-                child_width,
-                gutter_cells,
-                inline_options,
-            );
+            let measured_child = measure_layout_ir(child, child_width, inline_options);
             let rows = measure_row_prefix_special(child, spec, width, inline_options)
                 .unwrap_or(measured_child.rows);
             MeasuredLayout {
@@ -417,7 +331,7 @@ fn measure_layout_ir_plan_with_gutter(
             }
         }
         BlockLayout::Panel { child, spec } => {
-            let child = measure_layout_ir_plan(
+            let child = measure_layout_ir(
                 child,
                 panel_child_width(width, spec.padding),
                 inline_options,
@@ -430,16 +344,14 @@ fn measure_layout_ir_plan_with_gutter(
             }
         }
         BlockLayout::Style { child, .. } | BlockLayout::Refresh { child, .. } => {
-            let child =
-                measure_layout_ir_plan_with_gutter(child, width, gutter_cells, inline_options);
+            let child = measure_layout_ir(child, width, inline_options);
             MeasuredLayout {
                 rows: child.rows,
                 kind: MeasuredLayoutKind::Child(Box::new(child)),
             }
         }
         BlockLayout::Cap { child, spec } => {
-            let cap = measure_cap(child, spec, width, inline_options, 0)
-                .expect("every cap has a bounded measurement policy");
+            let cap = measure_cap(child, spec, width, inline_options, 0);
             MeasuredLayout {
                 rows: cap.rows(),
                 kind: MeasuredLayoutKind::Cap(cap),
@@ -456,7 +368,6 @@ fn pluralize(count: usize, singular: &str, plural: &str) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn render_layout_ir_range_into_measured(
     out: &mut LineBuilder,
     layout: &LayoutIr,
@@ -464,33 +375,30 @@ pub fn render_layout_ir_range_into_measured(
     width: u16,
     row_start: usize,
     row_count: usize,
-    history: Option<&BlockHistory>,
     inline_options: &InlineOptions,
 ) -> u16 {
-    render_layout_ir_range_measured(
+    render_layout_ir_range(
         out,
         layout,
+        measured,
         width,
         row_start,
         row_count,
         None,
-        history,
         inline_options,
-        RenderMeasurement::Measured(measured),
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_layout_ir_range_measured(
+fn render_layout_ir_range(
     out: &mut LineBuilder,
     layout: &LayoutIr,
+    measured: &MeasuredLayout,
     width: u16,
     row_start: usize,
     row_count: usize,
     gutter: Option<&GutterSpec>,
-    history: Option<&BlockHistory>,
     inline_options: &InlineOptions,
-    measurement: RenderMeasurement<'_>,
 ) -> u16 {
     if row_count == 0 {
         return 0;
@@ -504,7 +412,6 @@ fn render_layout_ir_range_measured(
             row_start,
             row_count,
             gutter,
-            history,
             inline_options,
         ),
         BlockLayout::Vbox(items) => render_ir_vbox(
@@ -514,34 +421,30 @@ fn render_layout_ir_range_measured(
             row_start,
             row_count,
             gutter,
-            history,
             inline_options,
-            measurement,
+            measured,
         ),
         BlockLayout::Hbox(items) => render_ir_hbox(
             out,
             items,
-            width,
             row_start,
             row_count,
             gutter,
-            history,
             inline_options,
-            measurement,
+            measured,
         ),
         BlockLayout::Gutter { child, spec } => {
             let spec_width = display_width_u16(&spec.text);
             let child_width = child_width_after_gutter(width, spec_width);
-            render_layout_ir_range_measured(
+            render_layout_ir_range(
                 out,
                 child,
+                measured.child(),
                 child_width,
                 row_start,
                 row_count,
                 Some(spec),
-                history,
                 inline_options,
-                measurement.child(),
             )
         }
         BlockLayout::RowPrefix { child, spec } => render_ir_row_prefix(
@@ -552,9 +455,8 @@ fn render_layout_ir_range_measured(
             row_start,
             row_count,
             gutter,
-            history,
             inline_options,
-            measurement.child(),
+            measured.child(),
         ),
         BlockLayout::Panel { child, spec } => render_ir_panel(
             out,
@@ -564,9 +466,8 @@ fn render_layout_ir_range_measured(
             row_start,
             row_count,
             gutter,
-            history,
             inline_options,
-            measurement.child(),
+            measured.child(),
         ),
         BlockLayout::Style { child, spec } => render_ir_style(
             out,
@@ -576,9 +477,8 @@ fn render_layout_ir_range_measured(
             row_start,
             row_count,
             gutter,
-            history,
             inline_options,
-            measurement.child(),
+            measured.child(),
         ),
         BlockLayout::Cap { child, spec } => render_ir_cap(
             out,
@@ -589,18 +489,17 @@ fn render_layout_ir_range_measured(
             row_count,
             gutter,
             inline_options,
-            measurement,
+            measured,
         ),
-        BlockLayout::Refresh { child, .. } => render_layout_ir_range_measured(
+        BlockLayout::Refresh { child, .. } => render_layout_ir_range(
             out,
             child,
+            measured.child(),
             width,
             row_start,
             row_count,
             gutter,
-            history,
             inline_options,
-            measurement.child(),
         ),
     }
 }
@@ -613,39 +512,24 @@ fn render_ir_vbox(
     row_start: usize,
     row_count: usize,
     gutter: Option<&GutterSpec>,
-    history: Option<&BlockHistory>,
     inline_options: &InlineOptions,
-    measurement: RenderMeasurement<'_>,
+    measured: &MeasuredLayout,
 ) -> u16 {
     let mut written = 0u16;
     let mut skipped = row_start;
-    let measured_children = match measurement {
-        RenderMeasurement::Complete => None,
-        RenderMeasurement::Measured(measured) => Some(
-            measured
-                .children()
-                .expect("measured layout must match its vbox"),
-        ),
+    let MeasuredLayoutKind::Children(measured_children) = &measured.kind else {
+        unreachable!("measured layout must match its vbox")
     };
-    if let Some(children) = measured_children {
-        assert_eq!(children.len(), items.len(), "measured vbox child count");
-    }
-    for (index, child) in items.iter().enumerate() {
-        let child_measurement = measured_children.map_or(RenderMeasurement::Complete, |children| {
-            RenderMeasurement::Measured(&children[index])
-        });
+    assert_eq!(
+        measured_children.len(),
+        items.len(),
+        "measured vbox child count"
+    );
+    for (child, measured_child) in items.iter().zip(measured_children) {
         if usize::from(written) >= row_count {
             break;
         }
-        let child_rows = match child_measurement {
-            RenderMeasurement::Complete => measure_layout_ir_full_with_gutter(
-                child,
-                width,
-                gutter_width(gutter),
-                inline_options,
-            ),
-            RenderMeasurement::Measured(measured) => measured.rows(),
-        };
+        let child_rows = measured_child.rows();
         if skipped >= child_rows {
             skipped = skipped.saturating_sub(child_rows);
             continue;
@@ -653,79 +537,19 @@ fn render_ir_vbox(
         let child_count = row_count
             .saturating_sub(usize::from(written))
             .min(child_rows - skipped);
-        written = written.saturating_add(render_layout_ir_range_measured(
+        written = written.saturating_add(render_layout_ir_range(
             out,
             child,
+            measured_child,
             width,
             skipped,
             child_count,
             gutter,
-            history,
             inline_options,
-            child_measurement,
         ));
         skipped = 0;
     }
     written
-}
-
-fn measure_layout_ir_full(layout: &LayoutIr, width: u16, inline_options: &InlineOptions) -> usize {
-    measure_layout_ir_full_with_gutter(layout, width, 0, inline_options)
-}
-
-fn measure_layout_ir_full_with_gutter(
-    layout: &LayoutIr,
-    width: u16,
-    gutter_cells: u16,
-    inline_options: &InlineOptions,
-) -> usize {
-    match layout {
-        BlockLayout::Empty => 0,
-        BlockLayout::Leaf(leaf) => measure_ir_leaf(leaf, width, gutter_cells, inline_options),
-        BlockLayout::Vbox(items) => items
-            .iter()
-            .map(|child| {
-                measure_layout_ir_full_with_gutter(child, width, gutter_cells, inline_options)
-            })
-            .sum(),
-        BlockLayout::Hbox(items) => {
-            let widths = solve_ir_hbox_widths(items, width);
-            items
-                .iter()
-                .zip(widths)
-                .filter(|(_, child_width)| *child_width > 0)
-                .map(|(item, child_width)| {
-                    measure_layout_ir_full(&item.layout, child_width, inline_options)
-                })
-                .max()
-                .unwrap_or(0)
-        }
-        BlockLayout::Gutter { child, spec } => {
-            let spec_width = display_width_u16(&spec.text);
-            let child_width = child_width_after_gutter(width, spec_width);
-            measure_layout_ir_full_with_gutter(child, child_width, spec_width, inline_options)
-        }
-        BlockLayout::RowPrefix { child, spec } => {
-            if let Some(rows) = measure_row_prefix_special(child, spec, width, inline_options) {
-                rows
-            } else {
-                let prefix_width = row_prefix_width(spec);
-                let child_width = child_width_after_gutter(width, prefix_width);
-                measure_layout_ir_full_with_gutter(child, child_width, gutter_cells, inline_options)
-            }
-        }
-        BlockLayout::Panel { child, spec } => measure_ir_panel(child, spec, width, inline_options),
-        BlockLayout::Style { child, .. } => {
-            measure_layout_ir_full_with_gutter(child, width, gutter_cells, inline_options)
-        }
-        BlockLayout::Cap { child, spec } => {
-            measure_bounded_cap_rows(child, spec, width, inline_options)
-                .expect("every cap has a bounded measurement policy")
-        }
-        BlockLayout::Refresh { child, .. } => {
-            measure_layout_ir_full_with_gutter(child, width, gutter_cells, inline_options)
-        }
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -736,7 +560,6 @@ fn render_ir_leaf(
     row_start: usize,
     row_count: usize,
     gutter: Option<&GutterSpec>,
-    _history: Option<&BlockHistory>,
     inline_options: &InlineOptions,
 ) -> u16 {
     match leaf {
@@ -752,54 +575,32 @@ fn render_ir_leaf(
         ),
         IrLeaf::Runs(spec) => render_runs_spec(out, spec, width, row_start, row_count, gutter),
         IrLeaf::Line(spec) => render_line_spec(out, spec, row_start, row_count, gutter),
-        IrLeaf::Markdown(spec) => render_markdown_spec(
-            out,
-            spec,
-            width,
-            row_start,
-            row_count,
-            gutter,
-            inline_options,
-        ),
-        IrLeaf::Code(spec) => render_code_spec(out, spec, width, row_start, row_count, gutter),
         IrLeaf::Separator(spec) => {
             render_separator_spec(out, spec, width, row_start, row_count, gutter)
         }
         IrLeaf::Image(spec) => {
             super::image_leaf::render_image_spec(out, spec, width, row_start, row_count, gutter)
         }
-        IrLeaf::SourceView(smelt_transcript::content::block_layout::SourceViewIr::Diff(cache)) => {
-            let indent = gutter_width(gutter);
-            let target =
-                SourceViewTarget::new(indent, width.saturating_add(indent), row_start, row_count);
-            render_source_view(out, SourceView::DiffIr(cache), target)
-        }
+        IrLeaf::Diff(diff) => print_diff_ir(
+            out,
+            diff,
+            GutterStyle::InlineLineNumbers,
+            gutter_width(gutter),
+            width,
+            row_start..row_start.saturating_add(row_count),
+        ),
     }
 }
 
-fn measure_ir_leaf(
-    leaf: &IrLeaf,
-    width: u16,
-    gutter_cells: u16,
-    inline_options: &InlineOptions,
-) -> usize {
+fn measure_ir_leaf(leaf: &IrLeaf, width: u16, inline_options: &InlineOptions) -> usize {
     match leaf {
         IrLeaf::Text(spec) => measure_text_spec(spec, width),
-        IrLeaf::Content(spec) => measure_content_spec(spec, width, gutter_cells, inline_options),
+        IrLeaf::Content(spec) => measure_content_spec(spec, width, inline_options),
         IrLeaf::Runs(spec) => measure_runs_spec(spec, width),
         IrLeaf::Line(spec) => measure_line_spec(spec),
-        IrLeaf::Markdown(spec) => measure_markdown_spec(spec, width, inline_options),
-        IrLeaf::Code(spec) => measure_code_spec(spec, width),
         IrLeaf::Separator(spec) => measure_separator_spec(spec),
         IrLeaf::Image(spec) => super::image_leaf::measure_image_spec(spec, width),
-        IrLeaf::SourceView(smelt_transcript::content::block_layout::SourceViewIr::Diff(cache)) => {
-            smelt_transcript::content::highlight::measure_diff_ir(
-                cache,
-                width.saturating_add(gutter_cells),
-                smelt_transcript::content::highlight::GutterStyle::InlineLineNumbers,
-                gutter_cells,
-            )
-        }
+        IrLeaf::Diff(diff) => measure_diff_ir(diff, width, GutterStyle::InlineLineNumbers),
     }
 }
 
@@ -836,7 +637,7 @@ fn render_content_spec(
             dim,
             italic,
             inline,
-        } => render_retained_markdown_spec(
+        } => render_markdown_spec(
             out,
             spec,
             *dim,
@@ -848,31 +649,36 @@ fn render_content_spec(
             gutter,
             inline_options,
         ),
-        ContentRenderSpec::Code { lang, cache } => {
-            render_retained_code_spec(out, spec, lang, cache, width, row_start, row_count, gutter)
+        ContentRenderSpec::Code { .. } | ContentRenderSpec::File { .. } => {
+            let rows = row_start..row_start.saturating_add(row_count);
+            match (&spec.render, gutter) {
+                (ContentRenderSpec::Code { .. }, Some(gutter)) => {
+                    render_with_gutter(out, width, gutter, None, |col| {
+                        source_block(spec, width, 0).print(col, rows);
+                    })
+                }
+                _ => source_block(spec, width, gutter_width(gutter)).print(out, rows),
+            }
         }
-        ContentRenderSpec::File { path, lang, cache } => {
-            let indent = gutter_width(gutter);
-            let syntax_ext = lang
-                .as_deref()
-                .map(smelt_transcript::content::highlight::lang_to_ext)
-                .or_else(|| {
-                    std::path::Path::new(path)
-                        .extension()
-                        .and_then(|ext| ext.to_str())
-                })
-                .unwrap_or("txt");
-            smelt_transcript::content::highlight::print_retained_file_view(
-                out,
-                &spec.content,
-                cache,
-                syntax_ext,
-                smelt_transcript::content::highlight::GutterStyle::InlineLineNumbers,
-                indent,
-                width.saturating_add(indent),
-                row_start,
-                row_count,
-            )
+    }
+}
+
+/// The source painter of a code or file leaf, after `indent_cells` of
+/// indentation in a file view.
+fn source_block(spec: &RetainedContentSpec, width: u16, indent_cells: u16) -> SourceBlock<'_> {
+    match &spec.render {
+        ContentRenderSpec::Code { lang, cache } => {
+            SourceBlock::code(&spec.content, cache, lang, width)
+        }
+        ContentRenderSpec::File { path, lang, cache } => SourceBlock::file(
+            &spec.content,
+            cache,
+            syntax_ext(lang.as_deref(), path),
+            width,
+            indent_cells,
+        ),
+        ContentRenderSpec::Text { .. } | ContentRenderSpec::Markdown { .. } => {
+            unreachable!("only code and file content is source")
         }
     }
 }
@@ -880,7 +686,6 @@ fn render_content_spec(
 fn measure_content_spec(
     spec: &RetainedContentSpec,
     width: u16,
-    gutter_cells: u16,
     inline_options: &InlineOptions,
 ) -> usize {
     match &spec.render {
@@ -889,64 +694,11 @@ fn measure_content_spec(
             dim,
             italic,
             inline,
-        } => measure_retained_markdown_spec(spec, *dim, *italic, *inline, width, inline_options),
-        ContentRenderSpec::Code { .. } => {
-            smelt_transcript::content::highlight::measure_retained_code_block(&spec.content, width)
-        }
-        ContentRenderSpec::File { .. } => {
-            smelt_transcript::content::highlight::measure_retained_file_view(
-                &spec.content,
-                width.saturating_add(gutter_cells),
-                smelt_transcript::content::highlight::GutterStyle::InlineLineNumbers,
-                gutter_cells,
-            )
+        } => measure_markdown_spec(spec, *dim, *italic, *inline, width, inline_options),
+        ContentRenderSpec::Code { .. } | ContentRenderSpec::File { .. } => {
+            source_block(spec, width, 0).rows()
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_retained_code_spec(
-    out: &mut LineBuilder,
-    spec: &RetainedContentSpec,
-    lang: &str,
-    cache: &smelt_transcript::content::highlight::RetainedFileViewCache,
-    width: u16,
-    row_start: usize,
-    row_count: usize,
-    gutter: Option<&GutterSpec>,
-) -> u16 {
-    if row_count == 0 {
-        return 0;
-    }
-    if gutter.is_none() {
-        return smelt_transcript::content::highlight::print_retained_code_block(
-            out,
-            &spec.content,
-            cache,
-            lang,
-            width,
-            row_start,
-            row_count,
-        );
-    }
-
-    render_with_gutter(
-        out,
-        width,
-        gutter.expect("guttered retained code render requires gutter"),
-        None,
-        |col| {
-            smelt_transcript::content::highlight::print_retained_code_block(
-                col,
-                &spec.content,
-                cache,
-                lang,
-                width,
-                row_start,
-                row_count,
-            );
-        },
-    )
 }
 
 fn render_with_gutter(
@@ -956,19 +708,18 @@ fn render_with_gutter(
     style_overlay: Option<(bool, bool)>,
     render: impl FnOnce(&mut LineBuilder),
 ) -> u16 {
-    let (buf, outcome, ()) = out.nested(width, render);
-    let rows = outcome.line_count.min(u16::MAX as usize) as u16;
+    let (buf, rows) = out.nested(width, render);
     for row in 0..rows {
         print_row_gutter(out, gutter);
-        apply_temp_decoration(out, &buf, row as usize, true);
+        apply_temp_decoration(out, &buf, row, true);
         emit_buffer_row_clipped(&buf, row, width, out, style_overlay);
         out.newline();
     }
-    rows
+    rows.min(u16::MAX as usize) as u16
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_retained_markdown_spec(
+fn render_markdown_spec(
     out: &mut LineBuilder,
     spec: &RetainedContentSpec,
     dim: bool,
@@ -981,7 +732,7 @@ fn render_retained_markdown_spec(
     inline_options: &InlineOptions,
 ) -> u16 {
     if inline {
-        return render_retained_inline_markdown_spec(
+        return render_inline_markdown_spec(
             out,
             spec,
             dim,
@@ -993,9 +744,9 @@ fn render_retained_markdown_spec(
             inline_options,
         );
     }
-    if let Some(rows) = render_retained_plain_markdown_line(
-        out, spec, dim, italic, width, row_start, row_count, gutter,
-    ) {
+    if let Some(rows) =
+        render_plain_markdown_line(out, spec, dim, italic, width, row_start, row_count, gutter)
+    {
         return rows;
     }
 
@@ -1004,16 +755,13 @@ fn render_retained_markdown_spec(
             out.save_style();
             out.set_italic();
         }
-        let rows = render_retained_markdown_inner_range_with_options(
+        let rows = render_markdown_rows(
             out,
             &spec.content,
             width as usize,
-            "",
             dim,
-            None,
             inline_options,
-            row_start,
-            row_count,
+            row_start..row_start.saturating_add(row_count),
         );
         if italic {
             out.pop_style();
@@ -1032,16 +780,13 @@ fn render_retained_markdown_spec(
                 col.save_style();
                 col.set_italic();
             }
-            render_retained_markdown_inner_range_with_options(
+            render_markdown_rows(
                 col,
                 &spec.content,
                 width as usize,
-                "",
                 dim,
-                None,
                 inline_options,
-                row_start,
-                row_count,
+                row_start..row_start.saturating_add(row_count),
             );
             if italic {
                 col.pop_style();
@@ -1050,7 +795,7 @@ fn render_retained_markdown_spec(
     )
 }
 
-fn measure_retained_markdown_spec(
+fn measure_markdown_spec(
     spec: &RetainedContentSpec,
     dim: bool,
     italic: bool,
@@ -1059,23 +804,16 @@ fn measure_retained_markdown_spec(
     inline_options: &InlineOptions,
 ) -> usize {
     if inline {
-        return measure_retained_inline_markdown_spec(spec, dim, italic, width, inline_options);
+        return measure_inline_markdown_spec(spec, dim, italic, width, inline_options);
     }
-    if let Some(rows) = measure_retained_plain_markdown_line(spec, width) {
+    if let Some(rows) = measure_plain_markdown_line(spec, width) {
         return rows;
     }
-    measure_retained_markdown_inner_with_options(
-        &spec.content,
-        width as usize,
-        "",
-        dim,
-        None,
-        inline_options,
-    )
+    measure_markdown(&spec.content, width as usize, dim, inline_options)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_retained_inline_markdown_spec(
+fn render_inline_markdown_spec(
     out: &mut LineBuilder,
     spec: &RetainedContentSpec,
     dim: bool,
@@ -1094,9 +832,9 @@ fn render_retained_inline_markdown_spec(
         let Some(line) = read.line(line_index) else {
             continue;
         };
-        let spans = retained_inline_markdown_spans(&line, dim, italic, inline_options);
+        let spans = inline_markdown_spans(&line, dim, italic, inline_options);
         let wrapped = wrap_inline_spans(&spans, max_cols);
-        for segment in wrapped_segments(out, &wrapped) {
+        for segment in wrapped_segments(&wrapped) {
             if seen < row_start {
                 seen = seen.saturating_add(1);
                 continue;
@@ -1130,7 +868,7 @@ fn render_retained_inline_markdown_spec(
     rows
 }
 
-fn measure_retained_inline_markdown_spec(
+fn measure_inline_markdown_spec(
     spec: &RetainedContentSpec,
     dim: bool,
     italic: bool,
@@ -1142,19 +880,19 @@ fn measure_retained_inline_markdown_spec(
     (0..read.logical_line_count())
         .filter_map(|line| read.line(line))
         .map(|line| {
-            let spans = retained_inline_markdown_spans(&line, dim, italic, inline_options);
+            let spans = inline_markdown_spans(&line, dim, italic, inline_options);
             wrap_inline_spans(&spans, max_cols).len()
         })
         .sum()
 }
 
-fn retained_inline_markdown_spans(
+fn inline_markdown_spans(
     line: &str,
     dim: bool,
     italic: bool,
     inline_options: &InlineOptions,
 ) -> Vec<InlineSpan> {
-    let mut spans = parse_inline_spans_with_options(line, dim, inline_options);
+    let mut spans = parse_inline_spans(line, dim, inline_options);
     if italic {
         for span in &mut spans {
             span.style.italic = true;
@@ -1164,7 +902,7 @@ fn retained_inline_markdown_spans(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_retained_plain_markdown_line(
+fn render_plain_markdown_line(
     out: &mut LineBuilder,
     spec: &RetainedContentSpec,
     dim: bool,
@@ -1188,14 +926,14 @@ fn render_retained_plain_markdown_line(
         false,
         row_start..row_start.saturating_add(row_count),
         |row| {
-            render_retained_plain_markdown_row(out, row, dim, italic, gutter);
+            render_plain_markdown_row(out, row, dim, italic, gutter);
             rows = rows.saturating_add(1);
         },
     );
     Some(rows)
 }
 
-fn measure_retained_plain_markdown_line(spec: &RetainedContentSpec, width: u16) -> Option<usize> {
+fn measure_plain_markdown_line(spec: &RetainedContentSpec, width: u16) -> Option<usize> {
     let read = spec.content.read();
     let plain_markdown =
         read.logical_line_count() == 1 && read.line_is_plain_markdown(0) && !read.is_empty();
@@ -1203,25 +941,22 @@ fn measure_retained_plain_markdown_line(spec: &RetainedContentSpec, width: u16) 
     plain_markdown.then(|| spec.content.text_layout_rows(width, false))
 }
 
-fn render_retained_plain_markdown_row(
+fn render_plain_markdown_row(
     out: &mut LineBuilder,
     row: smelt_transcript::transcript_content::ContentTextRow<'_>,
     dim: bool,
     italic: bool,
     gutter: Option<&GutterSpec>,
 ) {
-    if row.wrapped() {
-        out.mark_wrapped();
-    }
     if row.continuation() {
         out.mark_soft_wrap_continuation();
     }
     let text = row.text();
-    emit_retained_plain_markdown_slice(out, &text, dim, italic, gutter);
+    emit_plain_markdown_slice(out, &text, dim, italic, gutter);
     out.newline();
 }
 
-fn emit_retained_plain_markdown_slice(
+fn emit_plain_markdown_slice(
     out: &mut LineBuilder,
     text: &str,
     dim: bool,
@@ -1285,9 +1020,6 @@ fn render_content_text_row(
     ansi: bool,
     gutter: Option<&GutterSpec>,
 ) {
-    if row.wrapped() {
-        out.mark_wrapped();
-    }
     if row.continuation() {
         out.mark_soft_wrap_continuation();
     }
@@ -1365,16 +1097,13 @@ fn render_text_spec(
         } else {
             let line_rows = count_plain_line_ranges(&expanded, width);
             if seen.saturating_add(line_rows) <= row_start {
-                if line_rows > 1 {
-                    out.mark_wrapped();
-                }
                 seen = seen.saturating_add(line_rows);
                 continue;
             }
             plain_ranges = wrap_plain_line_ranges(&expanded, width);
             &plain_ranges
         };
-        for segment in wrapped_segments(out, ranges) {
+        for segment in wrapped_segments(ranges) {
             if seen < row_start {
                 seen = seen.saturating_add(1);
                 continue;
@@ -1806,7 +1535,7 @@ fn render_runs_spec(
             row_cells,
         );
         let last_row = wrapped.len().saturating_sub(1);
-        for (row, segment) in wrapped_segments(out, &wrapped).enumerate() {
+        for (row, segment) in wrapped_segments(&wrapped).enumerate() {
             if seen < row_start {
                 seen = seen.saturating_add(1);
                 continue;
@@ -1890,401 +1619,6 @@ fn measure_line_spec(_spec: &LineSpec) -> usize {
     1
 }
 
-fn render_markdown_spec(
-    out: &mut LineBuilder,
-    spec: &MarkdownSpec,
-    width: u16,
-    row_start: usize,
-    row_count: usize,
-    gutter: Option<&GutterSpec>,
-    inline_options: &InlineOptions,
-) -> u16 {
-    if spec.inline {
-        return render_inline_markdown_spec(
-            out,
-            spec,
-            width,
-            row_start,
-            row_count,
-            gutter,
-            inline_options,
-        );
-    }
-    if can_render_markdown_as_plain(&spec.content) {
-        return render_plain_markdown_spec(out, spec, width, row_start, row_count, gutter);
-    }
-
-    if gutter.is_none() {
-        if spec.italic {
-            out.save_style();
-            out.set_italic();
-        }
-        let rows = render_markdown_inner_range_with_options(
-            out,
-            &spec.content,
-            width as usize,
-            "",
-            spec.dim,
-            None,
-            inline_options,
-            row_start,
-            row_count,
-        );
-        if spec.italic {
-            out.pop_style();
-        }
-        return rows;
-    }
-
-    render_markdown_spec_with_gutter(
-        out,
-        spec,
-        width,
-        row_start,
-        row_count,
-        gutter.expect("guttered markdown render requires gutter"),
-        inline_options,
-    )
-}
-
-fn render_markdown_spec_with_gutter(
-    out: &mut LineBuilder,
-    spec: &MarkdownSpec,
-    width: u16,
-    row_start: usize,
-    row_count: usize,
-    gutter: &GutterSpec,
-    inline_options: &InlineOptions,
-) -> u16 {
-    render_with_gutter(
-        out,
-        width,
-        gutter,
-        gutter.styled.then_some((spec.dim, spec.italic)),
-        |col| {
-            if spec.italic {
-                col.save_style();
-                col.set_italic();
-            }
-            render_markdown_inner_range_with_options(
-                col,
-                &spec.content,
-                width as usize,
-                "",
-                spec.dim,
-                None,
-                inline_options,
-                row_start,
-                row_count,
-            );
-            if spec.italic {
-                col.pop_style();
-            }
-        },
-    )
-}
-
-fn measure_markdown_spec(spec: &MarkdownSpec, width: u16, inline_options: &InlineOptions) -> usize {
-    if spec.inline {
-        return measure_inline_markdown_spec(spec, width, inline_options);
-    }
-    if can_render_markdown_as_plain(&spec.content) {
-        return measure_plain_markdown_spec(spec, width);
-    }
-    measure_markdown_inner_with_options(
-        &spec.content,
-        width as usize,
-        "",
-        spec.dim,
-        None,
-        inline_options,
-    )
-}
-
-fn can_render_markdown_as_plain(content: &str) -> bool {
-    !content.is_empty()
-        && !content.contains('\n')
-        && !content.as_bytes().iter().any(|byte| {
-            matches!(
-                byte,
-                b'\\'
-                    | b'`'
-                    | b'*'
-                    | b'_'
-                    | b'['
-                    | b']'
-                    | b'('
-                    | b')'
-                    | b'#'
-                    | b'>'
-                    | b'-'
-                    | b'+'
-                    | b'='
-                    | b'|'
-                    | b'~'
-                    | b'!'
-                    | b'&'
-                    | b'<'
-            )
-        })
-}
-
-fn render_plain_markdown_spec(
-    out: &mut LineBuilder,
-    spec: &MarkdownSpec,
-    width: u16,
-    row_start: usize,
-    row_count: usize,
-    gutter: Option<&GutterSpec>,
-) -> u16 {
-    if plain_markdown_is_single_ascii_word(&spec.content) {
-        return render_plain_markdown_ascii_word(out, spec, width, row_start, row_count, gutter);
-    }
-    let mut seen = 0usize;
-    let mut rows = 0u16;
-    'outer: for line in spec.content.lines() {
-        let expanded = expand_tabs(line);
-        let line_rows = count_plain_line_ranges(&expanded, width);
-        if seen.saturating_add(line_rows) <= row_start {
-            if line_rows > 1 {
-                out.mark_wrapped();
-            }
-            seen = seen.saturating_add(line_rows);
-            continue;
-        }
-        let ranges = wrap_plain_line_ranges(&expanded, width);
-        for segment in wrapped_segments(out, &ranges) {
-            if seen < row_start {
-                seen = seen.saturating_add(1);
-                continue;
-            }
-            if usize::from(rows) >= row_count {
-                break 'outer;
-            }
-            segment.emit(out, |out, &(ws, we), _| {
-                if let Some(gutter) = gutter.filter(|g| !g.styled) {
-                    out.print_gutter(&gutter.text);
-                }
-                if spec.dim {
-                    out.push_dim();
-                }
-                if spec.italic {
-                    out.save_style();
-                    out.set_italic();
-                }
-                if let Some(gutter) = gutter.filter(|g| g.styled) {
-                    out.print_gutter(&gutter.text);
-                }
-                out.print(smelt_buffer::text::slice(&expanded, ws..we));
-                if spec.italic {
-                    out.pop_style();
-                }
-                if spec.dim {
-                    out.pop_style();
-                }
-            });
-            out.newline();
-            rows = rows.saturating_add(1);
-            seen = seen.saturating_add(1);
-        }
-    }
-    rows
-}
-
-fn measure_plain_markdown_spec(spec: &MarkdownSpec, width: u16) -> usize {
-    if plain_markdown_is_single_ascii_word(&spec.content) {
-        return ascii_word_rows(spec.content.len(), width);
-    }
-    spec.content
-        .lines()
-        .map(|line| count_plain_line_ranges(&expand_tabs(line), width))
-        .sum()
-}
-
-fn plain_markdown_is_single_ascii_word(content: &str) -> bool {
-    content
-        .as_bytes()
-        .iter()
-        .all(|byte| byte.is_ascii_graphic() && *byte != b' ')
-}
-
-fn ascii_word_rows(len: usize, width: u16) -> usize {
-    let width = usize::from(width.max(1));
-    len.max(1).div_ceil(width)
-}
-
-fn render_plain_markdown_ascii_word(
-    out: &mut LineBuilder,
-    spec: &MarkdownSpec,
-    width: u16,
-    row_start: usize,
-    row_count: usize,
-    gutter: Option<&GutterSpec>,
-) -> u16 {
-    if row_count == 0 {
-        return 0;
-    }
-    let width = usize::from(width.max(1));
-    let total_rows = ascii_word_rows(spec.content.len(), width as u16);
-    if total_rows > 1 {
-        out.mark_wrapped();
-    }
-    let mut rows = 0u16;
-    let end_row = row_start.saturating_add(row_count).min(total_rows);
-    for row in row_start..end_row {
-        let start = row.saturating_mul(width).min(spec.content.len());
-        let end = start.saturating_add(width).min(spec.content.len());
-        emit_plain_markdown_slice(
-            out,
-            spec,
-            smelt_buffer::text::slice(&spec.content, start..end),
-            gutter,
-        );
-        out.newline();
-        rows = rows.saturating_add(1);
-    }
-    rows
-}
-
-fn emit_plain_markdown_slice(
-    out: &mut LineBuilder,
-    spec: &MarkdownSpec,
-    text: &str,
-    gutter: Option<&GutterSpec>,
-) {
-    if let Some(gutter) = gutter.filter(|g| !g.styled) {
-        out.print_gutter(&gutter.text);
-    }
-    if spec.dim {
-        out.push_dim();
-    }
-    if spec.italic {
-        out.save_style();
-        out.set_italic();
-    }
-    if let Some(gutter) = gutter.filter(|g| g.styled) {
-        out.print_gutter(&gutter.text);
-    }
-    out.print(text);
-    if spec.italic {
-        out.pop_style();
-    }
-    if spec.dim {
-        out.pop_style();
-    }
-}
-
-fn render_inline_markdown_spec(
-    out: &mut LineBuilder,
-    spec: &MarkdownSpec,
-    width: u16,
-    row_start: usize,
-    row_count: usize,
-    gutter: Option<&GutterSpec>,
-    inline_options: &InlineOptions,
-) -> u16 {
-    let max_cols = width.max(1) as usize;
-    let mut seen = 0usize;
-    let mut rows = 0u16;
-    'outer: for line in spec.content.lines() {
-        let spans = inline_markdown_spans(line, spec.dim, spec.italic, inline_options);
-        let wrapped = wrap_inline_spans(&spans, max_cols);
-        for segment in wrapped_segments(out, &wrapped) {
-            if seen < row_start {
-                seen = seen.saturating_add(1);
-                continue;
-            }
-            if usize::from(rows) >= row_count {
-                break 'outer;
-            }
-            segment.emit(out, |out, row_spans, _| {
-                if let Some(gutter) = gutter {
-                    if gutter.styled {
-                        out.save_style();
-                        if spec.dim {
-                            out.set_dim();
-                        }
-                        if spec.italic {
-                            out.set_italic();
-                        }
-                        out.print_gutter(&gutter.text);
-                        out.pop_style();
-                    } else {
-                        out.print_gutter(&gutter.text);
-                    }
-                }
-                emit_inline_spans(out, row_spans);
-            });
-            out.newline();
-            rows = rows.saturating_add(1);
-            seen = seen.saturating_add(1);
-        }
-    }
-    rows
-}
-
-fn measure_inline_markdown_spec(
-    spec: &MarkdownSpec,
-    width: u16,
-    inline_options: &InlineOptions,
-) -> usize {
-    let max_cols = width.max(1) as usize;
-    spec.content
-        .lines()
-        .map(|line| {
-            let spans = inline_markdown_spans(line, spec.dim, spec.italic, inline_options);
-            wrap_inline_spans(&spans, max_cols).len()
-        })
-        .sum()
-}
-
-fn inline_markdown_spans(
-    line: &str,
-    dim: bool,
-    italic: bool,
-    inline_options: &InlineOptions,
-) -> Vec<InlineSpan> {
-    let mut spans = parse_inline_spans_with_options(line, dim, inline_options);
-    if italic {
-        for span in &mut spans {
-            span.style.italic = true;
-        }
-    }
-    spans
-}
-
-fn render_code_spec(
-    out: &mut LineBuilder,
-    spec: &CodeSpec,
-    width: u16,
-    row_start: usize,
-    row_count: usize,
-    gutter: Option<&GutterSpec>,
-) -> u16 {
-    let block = code_block_from_spec(spec);
-    let total = measure_code_block(&block, width as usize);
-    if row_start == 0 && row_count >= total && gutter.is_none() {
-        return render_code_block(out, &block, width as usize, false, None, false);
-    }
-
-    render_via_temp(out, width, row_start, row_count, gutter, None, |col| {
-        render_code_block(col, &block, width as usize, false, None, false)
-    })
-}
-
-fn measure_code_spec(spec: &CodeSpec, width: u16) -> usize {
-    measure_code_block(&code_block_from_spec(spec), width as usize)
-}
-
-fn code_block_from_spec(spec: &CodeSpec) -> smelt_transcript::content::code_block::CodeBlock {
-    let lines: Vec<&str> = if spec.content.is_empty() {
-        vec![""]
-    } else {
-        spec.content.lines().collect()
-    };
-    parse_code_block(&lines, &spec.lang)
-}
-
 fn render_separator_spec(
     out: &mut LineBuilder,
     spec: &SeparatorSpec,
@@ -2319,34 +1653,6 @@ fn render_separator_spec(
 
 fn measure_separator_spec(_spec: &SeparatorSpec) -> usize {
     1
-}
-
-fn render_via_temp(
-    out: &mut LineBuilder,
-    width: u16,
-    row_start: usize,
-    row_count: usize,
-    gutter: Option<&GutterSpec>,
-    styled_gutter: Option<(bool, bool)>,
-    render: impl FnOnce(&mut LineBuilder) -> u16,
-) -> u16 {
-    let (buf, outcome, _) = out.nested(width, render);
-    let total = outcome.line_count;
-    let end = row_start.saturating_add(row_count).min(total);
-    let mut rows = 0u16;
-    for row in row_start..end {
-        let Ok(buffer_row) = u16::try_from(row) else {
-            break;
-        };
-        if let Some(gutter) = gutter {
-            print_row_gutter(out, gutter);
-        }
-        apply_temp_decoration(out, &buf, row, true);
-        emit_buffer_row_clipped(&buf, buffer_row, width, out, styled_gutter);
-        out.newline();
-        rows = rows.saturating_add(1);
-    }
-    rows
 }
 
 fn print_row_gutter(out: &mut LineBuilder, gutter: &GutterSpec) {
@@ -2728,9 +2034,8 @@ fn render_ir_row_prefix(
     row_start: usize,
     row_count: usize,
     gutter: Option<&GutterSpec>,
-    history: Option<&BlockHistory>,
     inline_options: &InlineOptions,
-    child_measurement: RenderMeasurement<'_>,
+    measured_child: &MeasuredLayout,
 ) -> u16 {
     if let BlockLayout::Leaf(IrLeaf::Runs(runs)) = child {
         return render_row_prefix_runs(out, runs, spec, width, row_start, row_count, gutter);
@@ -2751,28 +2056,23 @@ fn render_ir_row_prefix(
 
     let prefix_width = row_prefix_width(spec);
     let child_width = child_width_after_gutter(width, prefix_width);
-    let (buf, outcome, _) = out.nested(child_width, |col| {
-        render_layout_ir_range_measured(
+    let (buf, total) = out.nested(child_width, |col| {
+        render_layout_ir_range(
             col,
             child,
+            measured_child,
             child_width,
             row_start,
             row_count,
             None,
-            history,
             inline_options,
-            child_measurement,
-        )
+        );
     });
 
-    let total = outcome.line_count;
     let first_prefix = StyledLine::new(&spec.first);
     let rest_prefix = StyledLine::new(&spec.rest);
     let mut rows = 0u16;
     for row in 0..total {
-        let Ok(buffer_row) = u16::try_from(row) else {
-            break;
-        };
         if let Some(gutter) = gutter {
             print_row_gutter(out, gutter);
         }
@@ -2787,7 +2087,7 @@ fn render_ir_row_prefix(
         apply_temp_decoration(out, &buf, row, true);
         emit_buffer_row_clipped(
             &buf,
-            buffer_row,
+            row,
             row_limit.saturating_sub(out.current_line_width()),
             out,
             None,
@@ -2920,35 +2220,30 @@ fn print_retained_inline_syntax(
 }
 
 mod chrome;
-use chrome::{
-    measure_ir_panel, panel_background, panel_child_width, render_ir_panel, render_ir_style,
-};
+use chrome::{panel_background, panel_child_width, render_ir_panel, render_ir_style};
 
 const MAX_BOUNDED_MARKDOWN_PARSE_BYTES: usize = 64 * 1024;
 const BOUNDED_MARKDOWN_OMITTED: &str = "[large Markdown content omitted]";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum RetainedMarkdownEdgeMode {
+enum MarkdownEdgeMode {
     Parsed,
     Literal,
     Omitted,
 }
 
-fn retained_markdown_edge_mode(
-    content: &RetainedContentSpec,
-    inline: bool,
-) -> RetainedMarkdownEdgeMode {
+fn markdown_edge_mode(content: &RetainedContentSpec, inline: bool) -> MarkdownEdgeMode {
     let read = content.content.read();
     if read.is_empty() {
-        return RetainedMarkdownEdgeMode::Parsed;
+        return MarkdownEdgeMode::Parsed;
     }
     if inline {
         return if read.len() <= MAX_BOUNDED_MARKDOWN_PARSE_BYTES {
-            RetainedMarkdownEdgeMode::Parsed
+            MarkdownEdgeMode::Parsed
         } else if read.large_lines_have_ascii_cells() {
-            RetainedMarkdownEdgeMode::Literal
+            MarkdownEdgeMode::Literal
         } else {
-            RetainedMarkdownEdgeMode::Omitted
+            MarkdownEdgeMode::Omitted
         };
     }
     if read.logical_line_count() == 1 && read.line_is_plain_markdown(0) {
@@ -2957,21 +2252,21 @@ fn retained_markdown_edge_mode(
             .is_none_or(|range| range.len() <= MAX_BOUNDED_MARKDOWN_PARSE_BYTES)
             || read.line_has_ascii_cells(0);
         return if bounded {
-            RetainedMarkdownEdgeMode::Literal
+            MarkdownEdgeMode::Literal
         } else {
-            RetainedMarkdownEdgeMode::Omitted
+            MarkdownEdgeMode::Omitted
         };
     }
     if !read.markdown_has_range_larger_than(MAX_BOUNDED_MARKDOWN_PARSE_BYTES) {
-        RetainedMarkdownEdgeMode::Parsed
+        MarkdownEdgeMode::Parsed
     } else if read.large_lines_have_ascii_cells() {
-        RetainedMarkdownEdgeMode::Literal
+        MarkdownEdgeMode::Literal
     } else {
-        RetainedMarkdownEdgeMode::Omitted
+        MarkdownEdgeMode::Omitted
     }
 }
 
-fn measure_retained_markdown_edge(
+fn measure_markdown_edge_spec(
     content: &RetainedContentSpec,
     dim: bool,
     italic: bool,
@@ -2979,43 +2274,41 @@ fn measure_retained_markdown_edge(
     width: u16,
     inline_options: &InlineOptions,
     max_rows: usize,
-) -> smelt_transcript::transcript_content::ContentTextWindow {
-    match retained_markdown_edge_mode(content, inline) {
-        RetainedMarkdownEdgeMode::Literal => {
+) -> ContentTextWindow {
+    match markdown_edge_mode(content, inline) {
+        MarkdownEdgeMode::Literal => {
             return content
                 .content
                 .visit_text_layout_head_rows(width, false, max_rows, |_| {});
         }
-        RetainedMarkdownEdgeMode::Omitted => {
-            return smelt_transcript::transcript_content::ContentTextWindow {
+        MarkdownEdgeMode::Omitted => {
+            return ContentTextWindow {
                 row_count: max_rows.min(1),
                 truncated: max_rows == 0,
             };
         }
-        RetainedMarkdownEdgeMode::Parsed => {}
+        MarkdownEdgeMode::Parsed => {}
     }
 
     let total = if inline {
-        measure_retained_inline_markdown_spec(content, dim, italic, width, inline_options)
+        measure_inline_markdown_spec(content, dim, italic, width, inline_options)
     } else {
-        return measure_retained_markdown_inner_edge_with_options(
+        return measure_markdown_edge(
             &content.content,
             width as usize,
-            "",
             dim,
-            None,
             inline_options,
             max_rows,
         );
     };
-    smelt_transcript::transcript_content::ContentTextWindow {
+    ContentTextWindow {
         row_count: total.min(max_rows),
         truncated: total > max_rows,
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_retained_markdown_edge(
+fn render_markdown_edge_spec(
     out: &mut LineBuilder,
     content: &RetainedContentSpec,
     dim: bool,
@@ -3027,24 +2320,24 @@ fn render_retained_markdown_edge(
     tail: bool,
 ) {
     // The caller already clipped this edge to the measured row count.
-    match retained_markdown_edge_mode(content, inline) {
-        RetainedMarkdownEdgeMode::Literal => {
+    match markdown_edge_mode(content, inline) {
+        MarkdownEdgeMode::Literal => {
             if tail {
                 content
                     .content
                     .visit_text_layout_tail_rows(width, false, max_rows, |row| {
-                        render_retained_plain_markdown_row(out, row, dim, italic, None)
+                        render_plain_markdown_row(out, row, dim, italic, None)
                     });
             } else {
                 content
                     .content
                     .visit_text_layout_head_rows(width, false, max_rows, |row| {
-                        render_retained_plain_markdown_row(out, row, dim, italic, None)
+                        render_plain_markdown_row(out, row, dim, italic, None)
                     });
             }
             return;
         }
-        RetainedMarkdownEdgeMode::Omitted => {
+        MarkdownEdgeMode::Omitted => {
             if max_rows > 0 {
                 out.save_style();
                 if dim {
@@ -3059,17 +2352,17 @@ fn render_retained_markdown_edge(
             }
             return;
         }
-        RetainedMarkdownEdgeMode::Parsed => {}
+        MarkdownEdgeMode::Parsed => {}
     }
 
     if inline {
         let row_start = if tail {
-            measure_retained_inline_markdown_spec(content, dim, italic, width, inline_options)
+            measure_inline_markdown_spec(content, dim, italic, width, inline_options)
                 .saturating_sub(max_rows)
         } else {
             0
         };
-        render_retained_inline_markdown_spec(
+        render_inline_markdown_spec(
             out,
             content,
             dim,
@@ -3087,13 +2380,11 @@ fn render_retained_markdown_edge(
         out.save_style();
         out.set_italic();
     }
-    render_retained_markdown_inner_edge_with_options(
+    render_markdown_edge(
         out,
         &content.content,
         width as usize,
-        "",
         dim,
-        None,
         inline_options,
         max_rows,
         tail,
@@ -3109,15 +2400,15 @@ const MAX_BOUNDED_EDGE_EXACT_SPANS: usize = 4 * 1024;
 const MAX_BOUNDED_EDGE_DEPTH: usize = 32;
 const BOUNDED_TRANSIENT_OMITTED: &str = "[large transient layout omitted]";
 
-fn measure_retained_text_edge(
+fn measure_text_edge(
     content: &smelt_transcript::transcript_content::TranscriptContent,
     width: u16,
     ansi: bool,
     max_rows: usize,
-) -> smelt_transcript::transcript_content::ContentTextWindow {
+) -> ContentTextWindow {
     let logical_lines = content.read().logical_line_count();
     if max_rows != 0 && logical_lines > max_rows {
-        return smelt_transcript::transcript_content::ContentTextWindow {
+        return ContentTextWindow {
             row_count: max_rows,
             truncated: true,
         };
@@ -3125,21 +2416,21 @@ fn measure_retained_text_edge(
     content.visit_text_layout_head_rows(width, ansi, max_rows, |_| {})
 }
 
-fn measure_retained_content_edge(
+fn measure_content_edge(
     content: &RetainedContentSpec,
     width: u16,
     max_rows: usize,
     inline_options: &InlineOptions,
-) -> smelt_transcript::transcript_content::ContentTextWindow {
+) -> ContentTextWindow {
     match &content.render {
         ContentRenderSpec::Text { ansi, .. } => {
-            measure_retained_text_edge(&content.content, width, *ansi, max_rows)
+            measure_text_edge(&content.content, width, *ansi, max_rows)
         }
         ContentRenderSpec::Markdown {
             dim,
             italic,
             inline,
-        } => measure_retained_markdown_edge(
+        } => measure_markdown_edge_spec(
             content,
             *dim,
             *italic,
@@ -3148,21 +2439,8 @@ fn measure_retained_content_edge(
             inline_options,
             max_rows,
         ),
-        ContentRenderSpec::Code { .. } => {
-            smelt_transcript::content::highlight::measure_retained_code_block_edge(
-                &content.content,
-                width,
-                max_rows,
-            )
-        }
-        ContentRenderSpec::File { .. } => {
-            smelt_transcript::content::highlight::measure_retained_file_view_edge(
-                &content.content,
-                width,
-                smelt_transcript::content::highlight::GutterStyle::InlineLineNumbers,
-                0,
-                max_rows,
-            )
+        ContentRenderSpec::Code { .. } | ContentRenderSpec::File { .. } => {
+            source_block(content, width, 0).edge_rows(max_rows)
         }
     }
 }
@@ -3208,15 +2486,13 @@ fn include_leaf_in_exact_measure_budget(leaf: &IrLeaf, budget: &mut ExactLayoutB
                 .chain(&spec.note),
         ),
         IrLeaf::Line(spec) => budget.add_spans(spec.spans.iter()),
-        IrLeaf::Markdown(spec) => budget.add_bytes(spec.content.len()),
-        IrLeaf::Code(spec) => budget.add_bytes(spec.content.len()),
         IrLeaf::Separator(spec) => budget.add_spans(spec.label.iter()),
         IrLeaf::Image(spec) => budget.add_bytes(spec.label.len()),
         IrLeaf::Content(spec) => match &spec.render {
             ContentRenderSpec::Markdown { .. } => budget.add_bytes(spec.content.len()),
             _ => false,
         },
-        IrLeaf::SourceView(_) => false,
+        IrLeaf::Diff(_) => false,
     }
 }
 
@@ -3262,7 +2538,7 @@ fn bounded_exact_layout_rows(
     inline_options: &InlineOptions,
 ) -> Option<usize> {
     layout_fits_exact_measure_budget(layout, &mut ExactLayoutBudget::default())
-        .then(|| measure_layout_ir_full(layout, width, inline_options))
+        .then(|| measure_layout_ir(layout, width, inline_options).rows())
 }
 
 fn measure_bounded_layout_edge_inner(
@@ -3271,49 +2547,44 @@ fn measure_bounded_layout_edge_inner(
     max_rows: usize,
     inline_options: &InlineOptions,
     depth: usize,
-) -> Option<smelt_transcript::transcript_content::ContentTextWindow> {
-    use smelt_transcript::transcript_content::ContentTextWindow;
-
+) -> ContentTextWindow {
     if depth > MAX_BOUNDED_EDGE_DEPTH {
-        return Some(ContentTextWindow {
+        return ContentTextWindow {
             row_count: max_rows.min(1),
             truncated: true,
-        });
+        };
     }
 
     match layout {
-        BlockLayout::Empty => Some(ContentTextWindow {
+        BlockLayout::Empty => ContentTextWindow {
             row_count: 0,
             truncated: false,
-        }),
-        BlockLayout::Leaf(IrLeaf::Content(content)) => Some(measure_retained_content_edge(
-            content,
-            width,
-            max_rows,
-            inline_options,
-        )),
+        },
+        BlockLayout::Leaf(IrLeaf::Content(content)) => {
+            measure_content_edge(content, width, max_rows, inline_options)
+        }
         BlockLayout::Leaf(leaf) => {
             if !leaf_fits_exact_measure_budget(leaf) {
-                return Some(ContentTextWindow {
+                return ContentTextWindow {
                     row_count: max_rows.min(1),
                     truncated: true,
-                });
+                };
             }
-            let total = measure_ir_leaf(leaf, width, 0, inline_options);
-            Some(ContentTextWindow {
+            let total = measure_ir_leaf(leaf, width, inline_options);
+            ContentTextWindow {
                 row_count: total.min(max_rows),
                 truncated: total > max_rows,
-            })
+            }
         }
         BlockLayout::Vbox(items) => {
             let mut row_count = 0usize;
             for child in items {
                 let remaining = max_rows.saturating_sub(row_count);
                 if remaining == 0 {
-                    return Some(ContentTextWindow {
+                    return ContentTextWindow {
                         row_count,
                         truncated: true,
-                    });
+                    };
                 }
                 let child = measure_bounded_layout_edge_inner(
                     child,
@@ -3321,19 +2592,19 @@ fn measure_bounded_layout_edge_inner(
                     remaining,
                     inline_options,
                     depth.saturating_add(1),
-                )?;
+                );
                 row_count = row_count.saturating_add(child.row_count);
                 if child.truncated {
-                    return Some(ContentTextWindow {
+                    return ContentTextWindow {
                         row_count,
                         truncated: true,
-                    });
+                    };
                 }
             }
-            Some(ContentTextWindow {
+            ContentTextWindow {
                 row_count,
                 truncated: false,
-            })
+            }
         }
         BlockLayout::Gutter { child, spec } => {
             let gutter_width = display_width_u16(&spec.text);
@@ -3356,10 +2627,10 @@ fn measure_bounded_layout_edge_inner(
             let padding = usize::from(spec.padding);
             let top_rows = padding.min(max_rows);
             if top_rows == max_rows {
-                return Some(ContentTextWindow {
+                return ContentTextWindow {
                     row_count: top_rows,
                     truncated: true,
-                });
+                };
             }
             let child = measure_bounded_layout_edge_inner(
                 child,
@@ -3367,19 +2638,19 @@ fn measure_bounded_layout_edge_inner(
                 max_rows.saturating_sub(top_rows),
                 inline_options,
                 depth.saturating_add(1),
-            )?;
+            );
             let row_count = top_rows.saturating_add(child.row_count);
             if child.truncated {
-                return Some(ContentTextWindow {
+                return ContentTextWindow {
                     row_count,
                     truncated: true,
-                });
+                };
             }
             let total = row_count.saturating_add(padding);
-            Some(ContentTextWindow {
+            ContentTextWindow {
                 row_count: total.min(max_rows),
                 truncated: total > max_rows,
-            })
+            }
         }
         BlockLayout::Style { child, .. } | BlockLayout::Refresh { child, .. } => {
             measure_bounded_layout_edge_inner(
@@ -3392,11 +2663,11 @@ fn measure_bounded_layout_edge_inner(
         }
         BlockLayout::Cap { child, spec } => {
             let rows =
-                measure_cap(child, spec, width, inline_options, depth.saturating_add(1))?.rows();
-            Some(ContentTextWindow {
+                measure_cap(child, spec, width, inline_options, depth.saturating_add(1)).rows();
+            ContentTextWindow {
                 row_count: rows.min(max_rows),
                 truncated: rows > max_rows,
-            })
+            }
         }
         BlockLayout::Hbox(items) => {
             let widths = solve_ir_hbox_widths(items, width);
@@ -3412,21 +2683,19 @@ fn measure_bounded_layout_edge_inner(
                     max_rows,
                     inline_options,
                     depth.saturating_add(1),
-                )?;
+                );
                 row_count = row_count.max(child.row_count);
                 truncated |= child.truncated;
             }
-            Some(ContentTextWindow {
+            ContentTextWindow {
                 row_count,
                 truncated,
-            })
+            }
         }
     }
 }
 
-fn retained_text_cap_leaf(
-    child: &LayoutIr,
-) -> Option<(&RetainedContentSpec, &protocol::SpanStyle, bool)> {
+fn text_cap_leaf(child: &LayoutIr) -> Option<(&RetainedContentSpec, &protocol::SpanStyle, bool)> {
     let BlockLayout::Leaf(IrLeaf::Content(content)) = child else {
         return None;
     };
@@ -3434,15 +2703,6 @@ fn retained_text_cap_leaf(
         return None;
     };
     Some((content, style, *ansi))
-}
-
-fn measure_bounded_cap_rows(
-    child: &LayoutIr,
-    spec: &smelt_transcript::content::block_layout::CapSpec,
-    width: u16,
-    inline_options: &InlineOptions,
-) -> Option<usize> {
-    measure_cap(child, spec, width, inline_options, 0).map(MeasuredCap::rows)
 }
 
 /// The cap is a measurement boundary. Painting needs the clipping decision,
@@ -3481,29 +2741,28 @@ fn measure_cap(
     width: u16,
     inline_options: &InlineOptions,
     depth: usize,
-) -> Option<MeasuredCap> {
+) -> MeasuredCap {
     if depth <= MAX_BOUNDED_EDGE_DEPTH {
         if let Some(rows) = bounded_exact_layout_rows(child, width, inline_options) {
             let (kept, truncated) = spec.kept_rows(rows);
             let visible = cap_rows_for_child(rows, spec, child, width, inline_options).row_count();
-            return Some(MeasuredCap {
+            return MeasuredCap {
                 exact_child_rows: Some(rows),
                 kept,
                 truncated,
                 marker_visible: visible > kept,
-            });
+            };
         }
     }
     let probe_rows = spec.untruncated_rows() + 1;
-    let window =
-        measure_bounded_layout_edge_inner(child, width, probe_rows, inline_options, depth)?;
+    let window = measure_bounded_layout_edge_inner(child, width, probe_rows, inline_options, depth);
     let (kept, truncated) = probe_kept_rows(spec, window.row_count, window.truncated);
-    Some(MeasuredCap {
+    MeasuredCap {
         exact_child_rows: None,
         kept,
         truncated,
         marker_visible: truncated && spec.keep.has_marker(),
-    })
+    }
 }
 
 mod cap_rows;
@@ -3539,19 +2798,18 @@ fn omitted_rows_have_visible_text(
         return visible;
     }
     let theme = Theme::default();
-    let measured = measure_layout_ir_plan(child, width, inline_options);
+    let measured = measure_layout_ir(child, width, inline_options);
     let mut buf = Buffer::new(BufId(0), Default::default());
     let mut out = LineBuilder::new(&mut buf, &theme, width);
-    let rows = render_layout_ir_range_measured(
+    let rows = render_layout_ir_range(
         &mut out,
         child,
+        &measured,
         width,
         start,
         end.saturating_sub(start),
         None,
-        None,
         inline_options,
-        RenderMeasurement::Measured(&measured),
     );
     out.finish();
     rows > 0 && (0..rows as usize).any(|row| !buf.get_line(row).unwrap_or("").trim().is_empty())
@@ -3569,18 +2827,6 @@ fn layout_range_has_visible_text(
     }
     match layout {
         BlockLayout::Empty => Some(false),
-        BlockLayout::Leaf(IrLeaf::Markdown(spec)) if !spec.inline => {
-            Some(markdown_range_has_visible_text_with_options(
-                &spec.content,
-                width as usize,
-                "",
-                spec.dim,
-                None,
-                inline_options,
-                start,
-                end.saturating_sub(start),
-            ))
-        }
         BlockLayout::Leaf(IrLeaf::Content(spec)) => match &spec.render {
             ContentRenderSpec::Text { ansi, .. } => Some(
                 spec.content
@@ -3636,7 +2882,7 @@ fn vbox_range_has_visible_text(
         if base >= end {
             break;
         }
-        let rows = measure_layout_ir_full(child, width, inline_options);
+        let rows = measure_layout_ir(child, width, inline_options).rows();
         let child_end = base.saturating_add(rows);
         if child_end > start && base < end {
             let local_start = start.saturating_sub(base);
@@ -3675,7 +2921,7 @@ impl CapRenderRange {
     }
 }
 
-fn render_retained_text_cap_marker(
+fn render_text_cap_marker(
     out: &mut LineBuilder,
     state: &mut CapRenderRange,
     count: impl FnOnce() -> CapCount,
@@ -3690,7 +2936,7 @@ fn render_retained_text_cap_marker(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_retained_text_cap_edge(
+fn render_text_cap_edge(
     out: &mut LineBuilder,
     state: &mut CapRenderRange,
     content: &RetainedContentSpec,
@@ -3725,7 +2971,7 @@ fn render_retained_text_cap_edge(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_retained_text_cap(
+fn render_text_cap(
     out: &mut LineBuilder,
     child: &LayoutIr,
     spec: &smelt_transcript::content::block_layout::CapSpec,
@@ -3736,9 +2982,9 @@ fn render_retained_text_cap(
 ) -> Option<u16> {
     use smelt_transcript::content::block_layout::{CapKeep, CapMarker};
 
-    let (content, hl, ansi) = retained_text_cap_leaf(child)?;
+    let (content, hl, ansi) = text_cap_leaf(child)?;
     let probe_rows = spec.untruncated_rows().saturating_add(1);
-    let probe = measure_retained_text_edge(&content.content, width, ansi, probe_rows);
+    let probe = measure_text_edge(&content.content, width, ansi, probe_rows);
     let (kept, truncated) = probe_kept_rows(spec, probe.row_count, probe.truncated);
     let count = || CapCount::new(child, spec, width, kept, None);
     let mut state = CapRenderRange {
@@ -3751,41 +2997,41 @@ fn render_retained_text_cap(
     match spec.keep {
         CapKeep::Head { marker } => {
             if truncated && marker == Some(CapMarker::Above) {
-                render_retained_text_cap_marker(out, &mut state, count, "above", gutter);
+                render_text_cap_marker(out, &mut state, count, "above", gutter);
             }
-            render_retained_text_cap_edge(
+            render_text_cap_edge(
                 out, &mut state, content, hl, ansi, width, false, kept, gutter,
             );
             if truncated && marker == Some(CapMarker::Below) {
-                render_retained_text_cap_marker(out, &mut state, count, "below", gutter);
+                render_text_cap_marker(out, &mut state, count, "below", gutter);
             }
         }
         CapKeep::Tail { marker } => {
             if truncated && marker == Some(CapMarker::Above) {
-                render_retained_text_cap_marker(out, &mut state, count, "above", gutter);
+                render_text_cap_marker(out, &mut state, count, "above", gutter);
             }
-            render_retained_text_cap_edge(
+            render_text_cap_edge(
                 out, &mut state, content, hl, ansi, width, true, kept, gutter,
             );
             if truncated && marker == Some(CapMarker::Below) {
-                render_retained_text_cap_marker(out, &mut state, count, "below", gutter);
+                render_text_cap_marker(out, &mut state, count, "below", gutter);
             }
         }
         CapKeep::HeadTail { head, marker } => {
             if !truncated {
-                render_retained_text_cap_edge(
+                render_text_cap_edge(
                     out, &mut state, content, hl, ansi, width, false, kept, gutter,
                 );
             } else {
                 let head_rows = usize::from(head).min(kept);
                 let tail_rows = kept.saturating_sub(head_rows);
-                render_retained_text_cap_edge(
+                render_text_cap_edge(
                     out, &mut state, content, hl, ansi, width, false, head_rows, gutter,
                 );
                 if marker {
-                    render_retained_text_cap_marker(out, &mut state, count, "omitted", gutter);
+                    render_text_cap_marker(out, &mut state, count, "omitted", gutter);
                 }
-                render_retained_text_cap_edge(
+                render_text_cap_edge(
                     out, &mut state, content, hl, ansi, width, true, tail_rows, gutter,
                 );
             }
@@ -3794,7 +3040,7 @@ fn render_retained_text_cap(
     Some(state.written)
 }
 
-fn render_retained_content_edge(
+fn render_content_edge(
     out: &mut LineBuilder,
     content: &RetainedContentSpec,
     width: u16,
@@ -3818,45 +3064,15 @@ fn render_retained_content_edge(
                     });
             }
         }
-        ContentRenderSpec::Code { lang, cache } => {
-            smelt_transcript::content::highlight::print_retained_code_block_edge(
-                out,
-                &content.content,
-                cache,
-                lang,
-                width,
-                count,
-                tail,
-            );
-        }
-        ContentRenderSpec::File { path, lang, cache } => {
-            let syntax_ext = lang
-                .as_deref()
-                .map(smelt_transcript::content::highlight::lang_to_ext)
-                .or_else(|| {
-                    std::path::Path::new(path)
-                        .extension()
-                        .and_then(|ext| ext.to_str())
-                })
-                .unwrap_or("txt");
-            smelt_transcript::content::highlight::print_retained_file_view_edge(
-                out,
-                &content.content,
-                cache,
-                syntax_ext,
-                smelt_transcript::content::highlight::GutterStyle::InlineLineNumbers,
-                0,
-                width,
-                count,
-                tail,
-            );
+        ContentRenderSpec::Code { .. } | ContentRenderSpec::File { .. } => {
+            source_block(content, width, 0).print_edge(out, count, tail);
         }
         ContentRenderSpec::Markdown {
             dim,
             italic,
             inline,
         } => {
-            render_retained_markdown_edge(
+            render_markdown_edge_spec(
                 out,
                 content,
                 *dim,
@@ -3871,16 +3087,14 @@ fn render_retained_content_edge(
     }
 }
 
-fn replay_bounded_edge_buffer(out: &mut LineBuilder, buf: &Buffer, outcome: Outcome, width: u16) {
-    for row in 0..outcome.line_count {
+fn replay_bounded_edge_buffer(out: &mut LineBuilder, buf: &Buffer, rows: usize, width: u16) {
+    for row in 0..rows {
         apply_temp_decoration(out, buf, row, true);
-        let row = u16::try_from(row).expect("bounded edge exceeds the temporary buffer");
         emit_buffer_row_clipped(buf, row, width, out, None);
         out.newline();
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_bounded_layout_edge_to_buffer(
     out: &mut LineBuilder,
     layout: &LayoutIr,
@@ -3889,15 +3103,21 @@ fn render_bounded_layout_edge_to_buffer(
     tail: bool,
     inline_options: &InlineOptions,
     depth: usize,
-) -> Option<(
-    Buffer,
-    Outcome,
-    smelt_transcript::transcript_content::ContentTextWindow,
-)> {
-    let (buf, outcome, window) = out.nested(width, |col| {
-        render_bounded_layout_edge_inner(col, layout, width, max_rows, tail, inline_options, depth)
+) -> (Buffer, usize, bool) {
+    let mut truncated = false;
+    let (buf, line_count) = out.nested(width, |col| {
+        truncated = render_bounded_layout_edge_inner(
+            col,
+            layout,
+            width,
+            max_rows,
+            tail,
+            inline_options,
+            depth,
+        )
+        .truncated;
     });
-    Some((buf, outcome, window?))
+    (buf, line_count, truncated)
 }
 
 fn render_panel_edge_row(
@@ -3915,7 +3135,6 @@ fn render_panel_edge_row(
     }
     if let Some((buf, row)) = child {
         apply_temp_decoration(out, buf, row, false);
-        let row = u16::try_from(row).expect("bounded panel edge exceeds the temporary buffer");
         emit_buffer_row_clipped(buf, row, child_width, out, None);
     }
     out.fill_line_bg(panel_bg);
@@ -3931,9 +3150,9 @@ fn render_bounded_layout_edge_inner(
     tail: bool,
     inline_options: &InlineOptions,
     depth: usize,
-) -> Option<smelt_transcript::transcript_content::ContentTextWindow> {
+) -> ContentTextWindow {
     if depth > MAX_BOUNDED_EDGE_DEPTH {
-        let window = smelt_transcript::transcript_content::ContentTextWindow {
+        let window = ContentTextWindow {
             row_count: max_rows.min(1),
             truncated: true,
         };
@@ -3941,21 +3160,14 @@ fn render_bounded_layout_edge_inner(
             out.print_with_meta(BOUNDED_TRANSIENT_OMITTED, SpanMeta::unselectable());
             out.newline();
         }
-        return Some(window);
+        return window;
     }
 
-    let window = measure_bounded_layout_edge_inner(layout, width, max_rows, inline_options, depth)?;
+    let window = measure_bounded_layout_edge_inner(layout, width, max_rows, inline_options, depth);
     match layout {
         BlockLayout::Empty => {}
         BlockLayout::Leaf(IrLeaf::Content(content)) => {
-            render_retained_content_edge(
-                out,
-                content,
-                width,
-                window.row_count,
-                tail,
-                inline_options,
-            );
+            render_content_edge(out, content, width, window.row_count, tail, inline_options);
         }
         BlockLayout::Leaf(leaf) => {
             if !leaf_fits_exact_measure_budget(leaf) {
@@ -3965,7 +3177,7 @@ fn render_bounded_layout_edge_inner(
                 }
             } else {
                 let row_start = if tail && window.truncated {
-                    measure_ir_leaf(leaf, width, 0, inline_options).saturating_sub(window.row_count)
+                    measure_ir_leaf(leaf, width, inline_options).saturating_sub(window.row_count)
                 } else {
                     0
                 };
@@ -3975,7 +3187,6 @@ fn render_bounded_layout_edge_inner(
                     width,
                     row_start,
                     window.row_count,
-                    None,
                     None,
                     inline_options,
                 );
@@ -3996,7 +3207,7 @@ fn render_bounded_layout_edge_inner(
                         false,
                         inline_options,
                         depth.saturating_add(1),
-                    )?;
+                    );
                     remaining = remaining.saturating_sub(child_window.row_count);
                     if child_window.truncated {
                         break;
@@ -4009,7 +3220,7 @@ fn render_bounded_layout_edge_inner(
                     if remaining == 0 {
                         break;
                     }
-                    let (buf, outcome, child_window) = render_bounded_layout_edge_to_buffer(
+                    let (buf, line_count, truncated) = render_bounded_layout_edge_to_buffer(
                         out,
                         child,
                         width,
@@ -4017,22 +3228,22 @@ fn render_bounded_layout_edge_inner(
                         true,
                         inline_options,
                         depth.saturating_add(1),
-                    )?;
-                    remaining = remaining.saturating_sub(child_window.row_count);
-                    rendered.push((buf, outcome));
-                    if child_window.truncated {
+                    );
+                    remaining = remaining.saturating_sub(line_count);
+                    rendered.push((buf, line_count));
+                    if truncated {
                         break;
                     }
                 }
-                for (buf, outcome) in rendered.into_iter().rev() {
-                    replay_bounded_edge_buffer(out, &buf, outcome, width);
+                for (buf, line_count) in rendered.into_iter().rev() {
+                    replay_bounded_edge_buffer(out, &buf, line_count, width);
                 }
             }
         }
         BlockLayout::Gutter { child, spec } => {
             let gutter_width = display_width_u16(&spec.text);
             let child_width = child_width_after_gutter(width, gutter_width);
-            let (buf, outcome, _) = render_bounded_layout_edge_to_buffer(
+            let (buf, line_count, _) = render_bounded_layout_edge_to_buffer(
                 out,
                 child,
                 child_width,
@@ -4040,11 +3251,10 @@ fn render_bounded_layout_edge_inner(
                 tail,
                 inline_options,
                 depth.saturating_add(1),
-            )?;
-            for row in 0..outcome.line_count {
+            );
+            for row in 0..line_count {
                 print_row_gutter(out, spec);
                 apply_temp_decoration(out, &buf, row, true);
-                let row = u16::try_from(row).expect("bounded gutter exceeds temporary buffer");
                 emit_buffer_row_clipped(&buf, row, child_width, out, None);
                 out.newline();
             }
@@ -4052,7 +3262,7 @@ fn render_bounded_layout_edge_inner(
         BlockLayout::RowPrefix { child, spec } => {
             let prefix_width = row_prefix_width(spec);
             let child_width = child_width_after_gutter(width, prefix_width);
-            let (buf, outcome, _) = render_bounded_layout_edge_to_buffer(
+            let (buf, line_count, _) = render_bounded_layout_edge_to_buffer(
                 out,
                 child,
                 child_width,
@@ -4060,9 +3270,9 @@ fn render_bounded_layout_edge_inner(
                 tail,
                 inline_options,
                 depth.saturating_add(1),
-            )?;
+            );
             let starts_at_head = !tail || !window.truncated;
-            for row in 0..outcome.line_count {
+            for row in 0..line_count {
                 let prefix = if starts_at_head && row == 0 {
                     &spec.first
                 } else {
@@ -4071,7 +3281,6 @@ fn render_bounded_layout_edge_inner(
                 let prefix = StyledLine::new(prefix);
                 print_row_prefix(out, &prefix, prefix_width, width);
                 apply_temp_decoration(out, &buf, row, true);
-                let row = u16::try_from(row).expect("bounded row prefix exceeds temporary buffer");
                 emit_buffer_row_clipped(&buf, row, child_width, out, None);
                 out.newline();
             }
@@ -4089,7 +3298,7 @@ fn render_bounded_layout_edge_inner(
                     child_limit,
                     inline_options,
                     depth.saturating_add(1),
-                )?;
+                );
                 let top = if child_window.truncated {
                     0
                 } else {
@@ -4107,7 +3316,7 @@ fn render_bounded_layout_edge_inner(
                     child_limit,
                     inline_options,
                     depth.saturating_add(1),
-                )?;
+                );
                 let bottom = if child_window.truncated {
                     0
                 } else {
@@ -4121,7 +3330,7 @@ fn render_bounded_layout_edge_inner(
                 render_panel_edge_row(out, None, child_width, &spec.style, panel_bg, spec.padding);
             }
             if child_limit > 0 {
-                let (buf, outcome, _) = render_bounded_layout_edge_to_buffer(
+                let (buf, line_count, _) = render_bounded_layout_edge_to_buffer(
                     out,
                     child,
                     child_width,
@@ -4129,8 +3338,8 @@ fn render_bounded_layout_edge_inner(
                     tail,
                     inline_options,
                     depth.saturating_add(1),
-                )?;
-                for row in 0..outcome.line_count {
+                );
+                for row in 0..line_count {
                     render_panel_edge_row(
                         out,
                         Some((&buf, row)),
@@ -4156,7 +3365,7 @@ fn render_bounded_layout_edge_inner(
                 tail,
                 inline_options,
                 depth.saturating_add(1),
-            )?;
+            );
             out.pop_style();
         }
         BlockLayout::Refresh { child, .. } => {
@@ -4168,12 +3377,12 @@ fn render_bounded_layout_edge_inner(
                 tail,
                 inline_options,
                 depth.saturating_add(1),
-            )?;
+            );
         }
         BlockLayout::Cap { child, spec } => {
             let child_depth = depth.saturating_add(1);
-            let cap = measure_cap(child, spec, width, inline_options, child_depth)?;
-            let (buf, outcome, rendered) = out.nested(width, |col| {
+            let cap = measure_cap(child, spec, width, inline_options, child_depth);
+            let (buf, line_count) = out.nested(width, |col| {
                 render_bounded_layout_cap(
                     col,
                     child,
@@ -4185,20 +3394,16 @@ fn render_bounded_layout_edge_inner(
                     inline_options,
                     cap,
                     child_depth,
-                )
+                );
             });
-            rendered?;
             let start = if tail {
-                outcome.line_count.saturating_sub(window.row_count)
+                line_count.saturating_sub(window.row_count)
             } else {
                 0
             };
-            let end = start
-                .saturating_add(window.row_count)
-                .min(outcome.line_count);
+            let end = start.saturating_add(window.row_count).min(line_count);
             for row in start..end {
                 apply_temp_decoration(out, &buf, row, true);
-                let row = u16::try_from(row).expect("nested cap exceeds temporary buffer");
                 emit_buffer_row_clipped(&buf, row, width, out, None);
                 out.newline();
             }
@@ -4211,7 +3416,7 @@ fn render_bounded_layout_edge_inner(
                     columns.push(None);
                     continue;
                 }
-                let (buf, outcome, _) = render_bounded_layout_edge_to_buffer(
+                let (buf, line_count, _) = render_bounded_layout_edge_to_buffer(
                     out,
                     &item.layout,
                     child_width,
@@ -4219,8 +3424,8 @@ fn render_bounded_layout_edge_inner(
                     tail,
                     inline_options,
                     depth.saturating_add(1),
-                )?;
-                columns.push(Some((buf, outcome)));
+                );
+                columns.push(Some((buf, line_count)));
             }
 
             let copy_owner = items.iter().position(|item| item.copy_owner).unwrap_or(0);
@@ -4230,13 +3435,13 @@ fn render_bounded_layout_edge_inner(
                 for (index, (column, child_width)) in
                     columns.iter().zip(widths.iter().copied()).enumerate()
                 {
-                    let Some((buf, outcome)) = column else {
+                    let Some((buf, line_count)) = column else {
                         continue;
                     };
                     let child_row = if bottom_align {
-                        row.checked_sub(window.row_count.saturating_sub(outcome.line_count))
+                        row.checked_sub(window.row_count.saturating_sub(*line_count))
                     } else {
-                        (row < outcome.line_count).then_some(row)
+                        (row < *line_count).then_some(row)
                     };
                     if let Some(child_row) = child_row.filter(|_| index == copy_owner) {
                         apply_temp_decoration(out, buf, child_row, false);
@@ -4247,7 +3452,7 @@ fn render_bounded_layout_edge_inner(
             }
         }
     }
-    Some(window)
+    window
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4262,7 +3467,7 @@ fn render_bounded_layout_cap(
     inline_options: &InlineOptions,
     cap: MeasuredCap,
     depth: usize,
-) -> Option<u16> {
+) -> u16 {
     use smelt_transcript::content::block_layout::{CapKeep, CapMarker};
 
     let MeasuredCap {
@@ -4281,16 +3486,55 @@ fn render_bounded_layout_cap(
             false,
             inline_options,
             depth,
-        )?;
-        return Some(u16::try_from(window.row_count).expect("capped output is terminal-bounded"));
+        );
+        return u16::try_from(window.row_count).expect("capped output is terminal-bounded");
     }
     let count = || CapCount::new(child, spec, width, kept, exact_child_rows);
-    let (buf, outcome, rendered) = out.nested(width, |col| {
-        match spec.keep {
-            CapKeep::Head { marker } => {
-                if marker_visible && marker == Some(CapMarker::Above) {
-                    render_cap_marker(col, count(), "above", None);
+    let (buf, line_count) = out.nested(width, |col| match spec.keep {
+        CapKeep::Head { marker } => {
+            if marker_visible && marker == Some(CapMarker::Above) {
+                render_cap_marker(col, count(), "above", None);
+            }
+            render_bounded_layout_edge_inner(col, child, width, kept, false, inline_options, depth);
+            if marker_visible && marker == Some(CapMarker::Below) {
+                render_cap_marker(col, count(), "below", None);
+            }
+        }
+        CapKeep::Tail { marker } => {
+            if marker_visible && marker == Some(CapMarker::Above) {
+                render_cap_marker(col, count(), "above", None);
+            }
+            render_bounded_layout_edge_inner(col, child, width, kept, true, inline_options, depth);
+            if marker_visible && marker == Some(CapMarker::Below) {
+                render_cap_marker(col, count(), "below", None);
+            }
+        }
+        CapKeep::HeadTail { head, marker } => {
+            if truncated {
+                let head_rows = usize::from(head).min(kept);
+                let tail_rows = kept.saturating_sub(head_rows);
+                render_bounded_layout_edge_inner(
+                    col,
+                    child,
+                    width,
+                    head_rows,
+                    false,
+                    inline_options,
+                    depth,
+                );
+                if marker_visible && marker {
+                    render_cap_marker(col, count(), "omitted", None);
                 }
+                render_bounded_layout_edge_inner(
+                    col,
+                    child,
+                    width,
+                    tail_rows,
+                    true,
+                    inline_options,
+                    depth,
+                );
+            } else {
                 render_bounded_layout_edge_inner(
                     col,
                     child,
@@ -4299,70 +3543,11 @@ fn render_bounded_layout_cap(
                     false,
                     inline_options,
                     depth,
-                )?;
-                if marker_visible && marker == Some(CapMarker::Below) {
-                    render_cap_marker(col, count(), "below", None);
-                }
-            }
-            CapKeep::Tail { marker } => {
-                if marker_visible && marker == Some(CapMarker::Above) {
-                    render_cap_marker(col, count(), "above", None);
-                }
-                render_bounded_layout_edge_inner(
-                    col,
-                    child,
-                    width,
-                    kept,
-                    true,
-                    inline_options,
-                    depth,
-                )?;
-                if marker_visible && marker == Some(CapMarker::Below) {
-                    render_cap_marker(col, count(), "below", None);
-                }
-            }
-            CapKeep::HeadTail { head, marker } => {
-                if truncated {
-                    let head_rows = usize::from(head).min(kept);
-                    let tail_rows = kept.saturating_sub(head_rows);
-                    render_bounded_layout_edge_inner(
-                        col,
-                        child,
-                        width,
-                        head_rows,
-                        false,
-                        inline_options,
-                        depth,
-                    )?;
-                    if marker_visible && marker {
-                        render_cap_marker(col, count(), "omitted", None);
-                    }
-                    render_bounded_layout_edge_inner(
-                        col,
-                        child,
-                        width,
-                        tail_rows,
-                        true,
-                        inline_options,
-                        depth,
-                    )?;
-                } else {
-                    render_bounded_layout_edge_inner(
-                        col,
-                        child,
-                        width,
-                        kept,
-                        false,
-                        inline_options,
-                        depth,
-                    )?;
-                }
+                );
             }
         }
-        Some(())
     });
-    rendered?;
-    let end = row_start.saturating_add(row_count).min(outcome.line_count);
+    let end = row_start.saturating_add(row_count).min(line_count);
     let mut written = 0u16;
     for row in row_start..end {
         if let Some(gutter) = gutter {
@@ -4378,12 +3563,11 @@ fn render_bounded_layout_cap(
             );
         }
         apply_temp_decoration(out, &buf, row, true);
-        let buffer_row = u16::try_from(row).expect("capped output is terminal-bounded");
-        emit_buffer_row_clipped(&buf, buffer_row, width, out, None);
+        emit_buffer_row_clipped(&buf, row, width, out, None);
         out.newline();
         written = written.saturating_add(1);
     }
-    Some(written)
+    written
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4462,23 +3646,14 @@ fn render_ir_cap(
     row_count: usize,
     gutter: Option<&GutterSpec>,
     inline_options: &InlineOptions,
-    measurement: RenderMeasurement<'_>,
+    measured: &MeasuredLayout,
 ) -> u16 {
     let _perf = smelt_perf::perf::begin("render:layout:cap");
-    if let Some(rows) =
-        render_retained_text_cap(out, child, spec, width, row_start, row_count, gutter)
-    {
+    if let Some(rows) = render_text_cap(out, child, spec, width, row_start, row_count, gutter) {
         return rows;
     }
-    let cap = match measurement {
-        RenderMeasurement::Measured(measured) => {
-            let MeasuredLayoutKind::Cap(cap) = measured.kind else {
-                unreachable!("measured layout must match its cap")
-            };
-            cap
-        }
-        RenderMeasurement::Complete => measure_cap(child, spec, width, inline_options, 0)
-            .expect("every cap has a bounded measurement policy"),
+    let MeasuredLayoutKind::Cap(cap) = measured.kind else {
+        unreachable!("measured layout must match its cap")
     };
     render_bounded_layout_cap(
         out,
@@ -4492,7 +3667,6 @@ fn render_ir_cap(
         cap,
         0,
     )
-    .expect("every cap has a bounded rendering policy")
 }
 
 /// What a cap keeps and hides, as its marker says it.
@@ -4521,6 +3695,7 @@ impl CapCount {
             BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
                 content,
                 render: render @ (ContentRenderSpec::Text { .. } | ContentRenderSpec::Code { .. }),
+                ..
             })) => {
                 let ansi = matches!(render, ContentRenderSpec::Text { ansi: true, .. });
                 let (head, tail) = match spec.keep {
@@ -4630,18 +3805,31 @@ use hbox::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::display_layout::compile_layout_ir;
     use smelt_edit::{BufCreateOpts, BufId, Buffer, Theme};
     use smelt_transcript::content::block_layout::{
-        CapKeep, CapMarker, CapSpec, Constraint, GutterSpec, HboxItem, LayoutLeaf, LineSpec,
-        MarkdownSpec, RowPrefixSpec, SeparatorSpec, TextSpec,
+        CapKeep, CapMarker, CapSpec, CodeSpec, Constraint, GutterSpec, HboxItem, LayoutLeaf,
+        LineSpec, LuaLeaf, MarkdownSpec, RowPrefixSpec, SeparatorSpec, TextSpec,
     };
+
+    fn markdown_leaf(spec: MarkdownSpec) -> LayoutIr {
+        compile_layout_ir(&BlockLayout::Leaf(LuaLeaf::Markdown(spec))).unwrap()
+    }
+
+    fn code_leaf(spec: CodeSpec) -> LayoutIr {
+        compile_layout_ir(&BlockLayout::Leaf(LuaLeaf::Code(spec))).unwrap()
+    }
+
+    fn measured_rows(layout: &LayoutIr, width: u16) -> usize {
+        measure_layout_ir(layout, width, &InlineOptions::default()).rows()
+    }
 
     fn render_buffer(layout: &LayoutIr, width: u16) -> Buffer {
         let theme = Theme::default();
         let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
         {
             let mut out = LineBuilder::new(&mut buf, &theme, width);
-            render_layout_ir_into(&mut out, layout, width);
+            render_layout_ir_into(&mut out, layout, width, &InlineOptions::default());
             out.finish();
         }
         buf
@@ -4659,6 +3847,7 @@ mod tests {
 
     fn retained_text_layout(content: impl Into<String>) -> LayoutIr {
         BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
+            owned: false,
             content: smelt_transcript::transcript_content::TranscriptContent::from(content.into()),
             render: ContentRenderSpec::Text {
                 style: protocol::SpanStyle::default(),
@@ -4681,7 +3870,7 @@ mod tests {
     fn panel_renders_requested_child_range_once() {
         let layout = panel_layout(retained_text_layout("one\ntwo\nthree\nfour"), 1);
         let options = InlineOptions::default();
-        let measured = measure_layout_ir_plan(&layout, 12, &options);
+        let measured = measure_layout_ir(&layout, 12, &options);
         let theme = Theme::default();
         let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
 
@@ -4689,17 +3878,7 @@ mod tests {
         {
             let mut out = LineBuilder::new(&mut buf, &theme, 12);
             assert_eq!(
-                render_layout_ir_range_measured(
-                    &mut out,
-                    &layout,
-                    12,
-                    1,
-                    3,
-                    None,
-                    None,
-                    &options,
-                    RenderMeasurement::Measured(&measured),
-                ),
+                render_layout_ir_range(&mut out, &layout, &measured, 12, 1, 3, None, &options),
                 3
             );
             out.finish();
@@ -4769,7 +3948,7 @@ mod tests {
             let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
             {
                 let mut out = LineBuilder::new(&mut buf, &theme, 8);
-                render_layout_ir_into(&mut out, &layout, 8);
+                render_layout_ir_into(&mut out, &layout, 8, &InlineOptions::default());
                 out.finish();
             }
 
@@ -4792,23 +3971,13 @@ mod tests {
     fn panel_renders_child_ranges_past_terminal_row_limits() {
         let layout = panel_layout(retained_text_layout("x".repeat(70_001)), 1);
         let options = InlineOptions::default();
-        let measured = measure_layout_ir_plan(&layout, 3, &options);
+        let measured = measure_layout_ir(&layout, 3, &options);
         let theme = Theme::default();
         let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
         {
             let mut out = LineBuilder::new(&mut buf, &theme, 3);
             assert_eq!(
-                render_layout_ir_range_measured(
-                    &mut out,
-                    &layout,
-                    3,
-                    70_000,
-                    2,
-                    None,
-                    None,
-                    &options,
-                    RenderMeasurement::Measured(&measured),
-                ),
+                render_layout_ir_range(&mut out, &layout, &measured, 3, 70_000, 2, None, &options),
                 2
             );
             out.finish();
@@ -4823,6 +3992,7 @@ mod tests {
             smelt_transcript::transcript_content::TranscriptContent::from("one".to_string());
         let content_leaf = || {
             BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
+                owned: false,
                 content: content.clone(),
                 render: ContentRenderSpec::Text {
                     style: protocol::SpanStyle::default(),
@@ -4880,7 +4050,7 @@ mod tests {
             ]),
         ]);
         let options = InlineOptions::default();
-        let mut measured = measure_layout_ir_plan(&layout, 12, &options);
+        let mut measured = measure_layout_ir(&layout, 12, &options);
         let retained_bytes = measured.retained_bytes();
         let child_storage = match &measured.kind {
             MeasuredLayoutKind::Children(children) => children.as_ptr(),
@@ -4895,7 +4065,7 @@ mod tests {
             12,
             &options,
         ));
-        assert_eq!(measured, measure_layout_ir_plan(&layout, 12, &options));
+        assert_eq!(measured, measure_layout_ir(&layout, 12, &options));
         assert_eq!(measured.retained_bytes(), retained_bytes);
         match &measured.kind {
             MeasuredLayoutKind::Children(children) => {
@@ -4908,15 +4078,16 @@ mod tests {
     #[test]
     fn retained_code_matches_transient_code_layout_and_copy_text() {
         let source = "fn main() {\n\tprintln!(\"hello world\");\n}\n";
-        let transient = BlockLayout::Leaf(IrLeaf::Code(CodeSpec {
+        let transient = code_leaf(CodeSpec {
             content: source.to_string(),
             lang: "rust".into(),
-        }));
+        });
         let content = smelt_transcript::transcript_content::TranscriptContent::from(
             "fn main() {\n".to_string(),
         );
         content.append_owned("\tprintln!(\"hello world\");\n}\n".to_string());
         let retained = BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
+            owned: false,
             content,
             render: ContentRenderSpec::Code {
                 lang: "rust".into(),
@@ -4924,10 +4095,7 @@ mod tests {
             },
         }));
 
-        assert_eq!(
-            measure_layout_ir(&retained, 18),
-            measure_layout_ir(&transient, 18)
-        );
+        assert_eq!(measured_rows(&retained, 18), measured_rows(&transient, 18));
         assert_eq!(render_lines(&retained, 18), render_lines(&transient, 18));
         assert_eq!(
             copy_rendered_text(&retained, 18),
@@ -4943,6 +4111,7 @@ mod tests {
         let retained_bytes = content.retained_bytes();
         let layout = BlockLayout::Cap {
             child: Box::new(BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
+                owned: false,
                 content: content.clone(),
                 render: ContentRenderSpec::Code {
                     lang: "text".into(),
@@ -4958,7 +4127,7 @@ mod tests {
             },
         };
         let options = InlineOptions::default();
-        let measured = measure_layout_ir_plan(&layout, 40, &options);
+        let measured = measure_layout_ir(&layout, 40, &options);
 
         assert_eq!(measured.rows(), 3);
         assert!(matches!(measured.kind, MeasuredLayoutKind::Cap(_)));
@@ -4983,6 +4152,7 @@ mod tests {
         let retained_bytes = content.retained_bytes();
         let layout = BlockLayout::Cap {
             child: Box::new(BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
+                owned: false,
                 content: content.clone(),
                 render: ContentRenderSpec::File {
                     path: "output.txt".into(),
@@ -4997,7 +4167,7 @@ mod tests {
             },
         };
         let options = InlineOptions::default();
-        let measured = measure_layout_ir_plan(&layout, 10, &options);
+        let measured = measure_layout_ir(&layout, 10, &options);
 
         assert_eq!(measured.rows(), 2);
         assert!(matches!(measured.kind, MeasuredLayoutKind::Cap(_)));
@@ -5014,6 +4184,7 @@ mod tests {
         let content =
             smelt_transcript::transcript_content::TranscriptContent::from("x".repeat(70_001));
         let layout = BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
+            owned: false,
             content,
             render: ContentRenderSpec::Code {
                 lang: "text".into(),
@@ -5022,7 +4193,7 @@ mod tests {
         }));
         let options = InlineOptions::default();
 
-        let measured = measure_layout_ir_plan(&layout, 1, &options);
+        let measured = measure_layout_ir(&layout, 1, &options);
         assert_eq!(measured.rows(), 70_001);
         let theme = Theme::default();
         let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
@@ -5030,7 +4201,7 @@ mod tests {
             let mut out = LineBuilder::new(&mut buf, &theme, 1);
             assert_eq!(
                 render_layout_ir_range_into_measured(
-                    &mut out, &layout, &measured, 1, 69_999, 2, None, &options,
+                    &mut out, &layout, &measured, 1, 69_999, 2, &options,
                 ),
                 2
             );
@@ -5044,6 +4215,7 @@ mod tests {
         let content =
             smelt_transcript::transcript_content::TranscriptContent::from("x".repeat(70_001));
         let layout = BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
+            owned: false,
             content,
             render: ContentRenderSpec::Markdown {
                 dim: false,
@@ -5053,7 +4225,7 @@ mod tests {
         }));
         let options = InlineOptions::default();
 
-        let measured = measure_layout_ir_plan(&layout, 1, &options);
+        let measured = measure_layout_ir(&layout, 1, &options);
         assert_eq!(measured.rows(), 70_001);
         let theme = Theme::default();
         let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
@@ -5061,7 +4233,7 @@ mod tests {
             let mut out = LineBuilder::new(&mut buf, &theme, 1);
             assert_eq!(
                 render_layout_ir_range_into_measured(
-                    &mut out, &layout, &measured, 1, 69_999, 2, None, &options,
+                    &mut out, &layout, &measured, 1, 69_999, 2, &options,
                 ),
                 2
             );
@@ -5076,15 +4248,15 @@ mod tests {
             .map(|i| format!("Paragraph {i}: {}", "alpha beta gamma delta ".repeat(6)))
             .collect::<Vec<_>>()
             .join("\n\n");
-        let layout = BlockLayout::Leaf(LayoutLeaf::Markdown(MarkdownSpec {
+        let layout = markdown_leaf(MarkdownSpec {
             content,
             dim: false,
             italic: false,
             inline: false,
-        }));
+        });
         let theme = Theme::default();
         let options = InlineOptions::default();
-        let measured = measure_layout_ir_plan(&layout, 60, &options);
+        let measured = measure_layout_ir(&layout, 60, &options);
         let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
 
         smelt_perf::perf::clear();
@@ -5092,7 +4264,7 @@ mod tests {
         {
             let mut out = LineBuilder::new(&mut buf, &theme, 60);
             render_layout_ir_range_into_measured(
-                &mut out, &layout, &measured, 60, 300, 3, None, &options,
+                &mut out, &layout, &measured, 60, 300, 3, &options,
             );
             out.finish();
         }
@@ -5123,15 +4295,15 @@ mod tests {
 
     #[test]
     fn large_markdown_tail_range_matches_measured_rows() {
-        let layout = BlockLayout::Leaf(LayoutLeaf::Markdown(MarkdownSpec {
+        let layout = markdown_leaf(MarkdownSpec {
             content: "x".repeat(2_100_000),
             dim: false,
             italic: false,
             inline: false,
-        }));
+        });
         let width = 51;
         let options = InlineOptions::default();
-        let measured = measure_layout_ir_plan(&layout, width, &options);
+        let measured = measure_layout_ir(&layout, width, &options);
         let row_count = 43;
         let row_start = measured.rows() - row_count;
         let theme = Theme::default();
@@ -5140,10 +4312,9 @@ mod tests {
         let rendered = {
             let mut out = LineBuilder::new(&mut buf, &theme, width);
             let rendered = render_layout_ir_range_into_measured(
-                &mut out, &layout, &measured, width, row_start, row_count, None, &options,
+                &mut out, &layout, &measured, width, row_start, row_count, &options,
             );
-            let outcome = out.finish();
-            assert_eq!(outcome.line_count, rendered as usize);
+            assert_eq!(out.finish(), rendered as usize);
             rendered
         };
 
@@ -5152,14 +4323,13 @@ mod tests {
 
     #[test]
     fn markdown_entities_use_markdown_renderer() {
-        let layout = BlockLayout::Leaf(LayoutLeaf::Markdown(MarkdownSpec {
+        let layout = markdown_leaf(MarkdownSpec {
             content: "alpha &amp; beta".into(),
             dim: false,
             italic: false,
             inline: false,
-        }));
+        });
 
-        assert!(!can_render_markdown_as_plain("alpha &amp; beta"));
         assert_eq!(render_lines(&layout, 80), vec!["alpha & beta"]);
     }
 
@@ -5170,12 +4340,12 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n\n");
         let layout = BlockLayout::Gutter {
-            child: Box::new(BlockLayout::Leaf(LayoutLeaf::Markdown(MarkdownSpec {
+            child: Box::new(markdown_leaf(MarkdownSpec {
                 content,
                 dim: true,
                 italic: true,
                 inline: false,
-            }))),
+            })),
             spec: GutterSpec {
                 text: "│ ".into(),
                 styled: true,
@@ -5183,7 +4353,7 @@ mod tests {
         };
         let theme = Theme::default();
         let options = InlineOptions::default();
-        let measured = measure_layout_ir_plan(&layout, 60, &options);
+        let measured = measure_layout_ir(&layout, 60, &options);
         let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
 
         smelt_perf::perf::clear();
@@ -5191,7 +4361,7 @@ mod tests {
         {
             let mut out = LineBuilder::new(&mut buf, &theme, 60);
             render_layout_ir_range_into_measured(
-                &mut out, &layout, &measured, 60, 300, 3, None, &options,
+                &mut out, &layout, &measured, 60, 300, 3, &options,
             );
             out.finish();
         }
@@ -5318,12 +4488,12 @@ mod tests {
 
     #[test]
     fn inline_markdown_copy_omits_soft_wraps_and_preserves_source_newlines() {
-        let layout = BlockLayout::Leaf(LayoutLeaf::Markdown(MarkdownSpec {
+        let layout = markdown_leaf(MarkdownSpec {
             content: "alpha **beta** gamma delta\nsecond *logical* line".into(),
             dim: false,
             italic: false,
             inline: true,
-        }));
+        });
 
         assert!(render_lines(&layout, 10).len() > 2);
         assert_eq!(
@@ -5397,6 +4567,7 @@ mod tests {
         };
         let content = |text: String, render| {
             BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
+                owned: false,
                 content: smelt_transcript::transcript_content::TranscriptContent::from(text),
                 render,
             }))
@@ -5454,15 +4625,13 @@ mod tests {
             ),
             (
                 "diff",
-                BlockLayout::Leaf(IrLeaf::SourceView(
-                    smelt_transcript::content::block_layout::SourceViewIr::Diff(
-                        smelt_transcript::content::highlight::build_diff_ir_ext(
-                            "same\nold\n",
-                            "same\nnew\n",
-                            "a.rs",
-                            "",
-                            None,
-                        ),
+                BlockLayout::Leaf(IrLeaf::Diff(
+                    smelt_transcript::content::highlight::build_diff_ir(
+                        "same\nold\n",
+                        "same\nnew\n",
+                        "",
+                        "rs",
+                        "",
                     ),
                 )),
             ),
@@ -5547,9 +4716,9 @@ mod tests {
 
         let lines = render_lines(&layout, 1);
         assert_eq!(lines, vec!["x"]);
-        assert_eq!(measure_layout_ir(&layout, 1), lines.len());
+        assert_eq!(measured_rows(&layout, 1), lines.len());
         assert_eq!(
-            measure_layout_ir_plan(&layout, 1, &InlineOptions::default()).rows(),
+            measure_layout_ir(&layout, 1, &InlineOptions::default()).rows(),
             lines.len()
         );
     }
@@ -5558,6 +4727,7 @@ mod tests {
     fn fit_column_shrinks_to_retained_markdown() {
         let markdown = |text: &str| {
             BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
+                owned: false,
                 content: smelt_transcript::transcript_content::TranscriptContent::from(text),
                 render: ContentRenderSpec::Markdown {
                     dim: false,
@@ -5607,7 +4777,7 @@ mod tests {
                 "       epsilon"
             ]
         );
-        assert_eq!(measure_layout_ir(&layout, 20), 3);
+        assert_eq!(measured_rows(&layout, 20), 3);
     }
 
     #[test]
@@ -5661,7 +4831,7 @@ mod tests {
         for (name, spec, width, expected) in cases {
             let layout = BlockLayout::Leaf(LayoutLeaf::Runs(spec));
             assert_eq!(render_lines(&layout, width), expected, "{name}");
-            assert_eq!(measure_layout_ir(&layout, width), 2, "{name}");
+            assert_eq!(measured_rows(&layout, width), 2, "{name}");
         }
 
         let prefix = |text: &str| {
@@ -5684,7 +4854,7 @@ mod tests {
             render_lines(&layout, 20),
             vec!["* bash alpha beta ", "       gamma delta…"]
         );
-        assert_eq!(measure_layout_ir(&layout, 20), 2);
+        assert_eq!(measured_rows(&layout, 20), 2);
 
         let trailed = |lines: &[&str], tail: &str, note: &str| RunsSpec {
             max_rows: Some(1),
@@ -5764,7 +4934,7 @@ mod tests {
         for (name, spec, width, expected) in cases {
             let layout = BlockLayout::Leaf(LayoutLeaf::Runs(spec));
             assert_eq!(render_lines(&layout, width), vec![expected], "{name}");
-            assert_eq!(measure_layout_ir(&layout, width), 1, "{name}");
+            assert_eq!(measured_rows(&layout, width), 1, "{name}");
         }
 
         let tail_on_own_row = BlockLayout::Leaf(LayoutLeaf::Runs(RunsSpec {
@@ -5793,7 +4963,7 @@ mod tests {
             render_lines(&layout, 27),
             vec!["* bash alpha beta…  # note"]
         );
-        assert_eq!(measure_layout_ir(&layout, 27), 1);
+        assert_eq!(measured_rows(&layout, 27), 1);
     }
 
     #[test]
@@ -5808,6 +4978,7 @@ mod tests {
         let retained_before = content.retained_bytes();
         let layout = BlockLayout::Cap {
             child: Box::new(BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
+                owned: false,
                 content: content.clone(),
                 render: ContentRenderSpec::Text {
                     style: protocol::SpanStyle::default(),
@@ -5823,7 +4994,7 @@ mod tests {
             },
         };
 
-        let measured = measure_layout_ir_plan(&layout, 80, &InlineOptions::default());
+        let measured = measure_layout_ir(&layout, 80, &InlineOptions::default());
         assert_eq!(measured.rows(), 4);
         assert!(matches!(measured.kind, MeasuredLayoutKind::Cap(_)));
         assert_eq!(
@@ -5853,8 +5024,8 @@ mod tests {
     fn retained_text_edge_measurement_preserves_wrapping_ansi_and_truncation() {
         let wrapped = smelt_transcript::transcript_content::TranscriptContent::from("abcdefgh");
         assert_eq!(
-            measure_retained_text_edge(&wrapped, 4, false, 3),
-            smelt_transcript::transcript_content::ContentTextWindow {
+            measure_text_edge(&wrapped, 4, false, 3),
+            ContentTextWindow {
                 row_count: 2,
                 truncated: false,
             }
@@ -5864,8 +5035,8 @@ mod tests {
             "\u{1b}[31mabcdefgh\u{1b}[0m",
         );
         assert_eq!(
-            measure_retained_text_edge(&ansi, 4, true, 3),
-            smelt_transcript::transcript_content::ContentTextWindow {
+            measure_text_edge(&ansi, 4, true, 3),
+            ContentTextWindow {
                 row_count: 2,
                 truncated: false,
             }
@@ -5874,8 +5045,8 @@ mod tests {
         let multiline =
             smelt_transcript::transcript_content::TranscriptContent::from("one\ntwo\nthree\nfour");
         assert_eq!(
-            measure_retained_text_edge(&multiline, 80, false, 3),
-            smelt_transcript::transcript_content::ContentTextWindow {
+            measure_text_edge(&multiline, 80, false, 3),
+            ContentTextWindow {
                 row_count: 3,
                 truncated: true,
             }
@@ -5884,8 +5055,8 @@ mod tests {
         let equal_lines_with_wrap =
             smelt_transcript::transcript_content::TranscriptContent::from("abcdefgh\nx\ny");
         assert_eq!(
-            measure_retained_text_edge(&equal_lines_with_wrap, 4, false, 3),
-            smelt_transcript::transcript_content::ContentTextWindow {
+            measure_text_edge(&equal_lines_with_wrap, 4, false, 3),
+            ContentTextWindow {
                 row_count: 3,
                 truncated: true,
             }
@@ -5902,13 +5073,14 @@ mod tests {
         let retained_before = content.retained_bytes();
         let thinking = BlockLayout::Style {
             child: Box::new(BlockLayout::Vbox(vec![
-                BlockLayout::Leaf(IrLeaf::Markdown(MarkdownSpec {
+                markdown_leaf(MarkdownSpec {
                     content: "**Title**".into(),
                     dim: false,
                     italic: false,
                     inline: false,
-                })),
+                }),
                 BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
+                    owned: false,
                     content: content.clone(),
                     render: ContentRenderSpec::Markdown {
                         dim: false,
@@ -5941,7 +5113,7 @@ mod tests {
             },
         };
         let options = InlineOptions::default();
-        let measured = measure_layout_ir_plan(&layout, 40, &options);
+        let measured = measure_layout_ir(&layout, 40, &options);
 
         assert_eq!(measured.rows(), 5);
         assert_eq!(content.retained_bytes(), retained_before);
@@ -5969,6 +5141,7 @@ mod tests {
         let retained_before = content.retained_bytes();
         let layout = BlockLayout::Cap {
             child: Box::new(BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
+                owned: false,
                 content: content.clone(),
                 render: ContentRenderSpec::Markdown {
                     dim: false,
@@ -5984,7 +5157,7 @@ mod tests {
                 total_rows: Some(1_751),
             },
         };
-        let measured = measure_layout_ir_plan(&layout, 40, &InlineOptions::default());
+        let measured = measure_layout_ir(&layout, 40, &InlineOptions::default());
 
         assert_eq!(measured.rows(), 3);
         assert!(matches!(measured.kind, MeasuredLayoutKind::Cap(_)));
@@ -6009,6 +5182,7 @@ mod tests {
         let retained_before = content.retained_bytes();
         let layout = BlockLayout::Cap {
             child: Box::new(BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
+                owned: false,
                 content: content.clone(),
                 render: ContentRenderSpec::Markdown {
                     dim: true,
@@ -6024,7 +5198,7 @@ mod tests {
                 total_rows: None,
             },
         };
-        let measured = measure_layout_ir_plan(&layout, 80, &InlineOptions::default());
+        let measured = measure_layout_ir(&layout, 80, &InlineOptions::default());
 
         assert_eq!(measured.rows(), 1);
         assert!(matches!(measured.kind, MeasuredLayoutKind::Cap(_)));
@@ -6045,6 +5219,7 @@ mod tests {
         let retained_before = content.retained_bytes();
         let layout = BlockLayout::Cap {
             child: Box::new(BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
+                owned: false,
                 content: content.clone(),
                 render: ContentRenderSpec::Markdown {
                     dim: false,
@@ -6060,7 +5235,7 @@ mod tests {
                 total_rows: Some(10_002),
             },
         };
-        let measured = measure_layout_ir_plan(&layout, 80, &InlineOptions::default());
+        let measured = measure_layout_ir(&layout, 80, &InlineOptions::default());
 
         assert_eq!(measured.rows(), 3);
         assert!(matches!(measured.kind, MeasuredLayoutKind::Cap(_)));
@@ -6094,7 +5269,7 @@ mod tests {
 
         smelt_perf::perf::clear();
         smelt_perf::perf::set_enabled(true);
-        let measured = measure_layout_ir_plan(&layout, 40, &options);
+        let measured = measure_layout_ir(&layout, 40, &options);
         let lines = render_lines(&layout, 40);
         let snapshot = smelt_perf::perf::snapshot();
         smelt_perf::perf::set_enabled(false);
@@ -6347,7 +5522,7 @@ mod tests {
         ];
 
         for (name, layout, expected) in cases {
-            let measured = measure_layout_ir_plan(&layout, 40, &InlineOptions::default());
+            let measured = measure_layout_ir(&layout, 40, &InlineOptions::default());
             assert!(
                 matches!(measured.kind, MeasuredLayoutKind::Cap(_)),
                 "{name} used a full child measurement"
@@ -6448,6 +5623,7 @@ mod tests {
         let layout = BlockLayout::Gutter {
             child: Box::new(BlockLayout::Style {
                 child: Box::new(BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
+                    owned: false,
                     content,
                     render: ContentRenderSpec::Text {
                         style: protocol::SpanStyle::default(),
@@ -6462,7 +5638,7 @@ mod tests {
             },
         };
         let options = InlineOptions::default();
-        let measured = measure_layout_ir_plan(&layout, 80, &options);
+        let measured = measure_layout_ir(&layout, 80, &options);
         assert_eq!(measured.rows(), 70_000);
 
         let theme = Theme::default();
@@ -6470,7 +5646,7 @@ mod tests {
         let rendered = {
             let mut out = LineBuilder::new(&mut buffer, &theme, 80);
             let rendered = render_layout_ir_range_into_measured(
-                &mut out, &layout, &measured, 80, 69_999, 1, None, &options,
+                &mut out, &layout, &measured, 80, 69_999, 1, &options,
             );
             out.finish();
             rendered
@@ -6530,7 +5706,7 @@ mod tests {
             render_lines(&layout, 80),
             vec!["head", "… 3 lines omitted …", "tail"]
         );
-        assert_eq!(measure_layout_ir(&layout, 80), 3);
+        assert_eq!(measured_rows(&layout, 80), 3);
     }
 
     #[test]
@@ -6540,6 +5716,7 @@ mod tests {
         );
         let layout = BlockLayout::Cap {
             child: Box::new(BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
+                owned: false,
                 content,
                 render: ContentRenderSpec::Markdown {
                     dim: true,
@@ -6566,7 +5743,7 @@ mod tests {
                 "fourth paragraph",
             ]
         );
-        assert_eq!(measure_layout_ir(&layout, 80), 4);
+        assert_eq!(measured_rows(&layout, 80), 4);
     }
 
     #[test]
@@ -6598,7 +5775,7 @@ mod tests {
                 vec!["one", "two", "three"],
                 "{name}"
             );
-            assert_eq!(measure_layout_ir(&layout, 40), 3, "{name}");
+            assert_eq!(measured_rows(&layout, 40), 3, "{name}");
         }
         for (name, child) in [
             ("text", text("one\ntwo\nthree\nfour")),
@@ -6610,7 +5787,7 @@ mod tests {
                 vec!["… showing last 2 of 4 lines", "three", "four"],
                 "{name}"
             );
-            assert_eq!(measure_layout_ir(&layout, 40), 3, "{name}");
+            assert_eq!(measured_rows(&layout, 40), 3, "{name}");
         }
     }
 
@@ -6633,7 +5810,7 @@ mod tests {
         };
 
         assert_eq!(render_lines(&layout, 80), vec!["head", "tail"]);
-        assert_eq!(measure_layout_ir(&layout, 80), 2);
+        assert_eq!(measured_rows(&layout, 80), 2);
     }
 
     #[test]
@@ -6658,7 +5835,7 @@ mod tests {
             render_lines(&layout, 80),
             vec!["head", "… 3 lines omitted …", "tail"]
         );
-        assert_eq!(measure_layout_ir(&layout, 80), 3);
+        assert_eq!(measured_rows(&layout, 80), 3);
     }
 
     #[test]
@@ -6710,7 +5887,7 @@ mod tests {
             let width = display_width(grapheme).max(1) as u16;
             let lines = render_lines(&layout, width);
             assert_eq!(lines, vec![grapheme, "x"]);
-            assert_eq!(measure_layout_ir(&layout, width) as usize, lines.len());
+            assert_eq!(measured_rows(&layout, width), lines.len());
             assert_eq!(intrinsic_layout_width(&layout, 80), width + 1);
         }
     }
@@ -6772,7 +5949,7 @@ mod tests {
         let lines = render_lines(&layout, 2);
         assert_eq!(lines, vec!["9\u{fe0f}", "x"]);
         assert!(lines.iter().all(|line| display_width(line) <= 2));
-        assert_eq!(measure_layout_ir(&layout, 2) as usize, lines.len());
+        assert_eq!(measured_rows(&layout, 2), lines.len());
 
         let clipped_line = BlockLayout::RowPrefix {
             child: Box::new(BlockLayout::Leaf(LayoutLeaf::Line(LineSpec {

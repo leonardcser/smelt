@@ -33,32 +33,31 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         &[],
         |lua, ()| -> LuaResult<mlua::Table> {
             // Snapshot before allocating Lua objects: a finalizer may re-enter the UI.
-            let mut windows = crate::lua::with_ui_host(|host| {
-                host.with_ui(|ui| {
-                    ui.iter_wins()
-                        .filter_map(|(id, window)| {
-                            let rect = ui
-                                .paint_rect(id.into())
-                                .or_else(|| window.viewport.map(|v| v.rect))?;
-                            let owner = if let Some(overlay) = ui.overlay_for_leaf(id) {
-                                format!("overlay:{}", overlay.0)
-                            } else if let Some(modal) = ui.modal_for_leaf(id) {
-                                format!("dialog:{}", modal.0)
-                            } else if let Some(decoration) = ui.decoration_for_leaf(id) {
-                                format!("decoration:{}", decoration.0)
-                            } else {
-                                "screen".to_owned()
-                            };
-                            let scopes = ui
-                                .window_scopes(id)
-                                .into_iter()
-                                .map(|(_, name)| name.to_owned())
-                                .chain(ui.base_scope(id).map(str::to_owned))
-                                .collect::<Vec<_>>();
-                            Some((id, rect, owner, scopes, ui.focus() == Some(id)))
-                        })
-                        .collect::<Vec<_>>()
-                })
+            let mut windows = crate::lua::with_app(|app| {
+                let ui = &mut app.ui;
+                ui.iter_wins()
+                    .filter_map(|(id, window)| {
+                        let rect = ui
+                            .paint_rect(id.into())
+                            .or_else(|| window.viewport.map(|v| v.rect))?;
+                        let owner = if let Some(overlay) = ui.overlay_for_leaf(id) {
+                            format!("overlay:{}", overlay.0)
+                        } else if let Some(modal) = ui.modal_for_leaf(id) {
+                            format!("dialog:{}", modal.0)
+                        } else if let Some(decoration) = ui.decoration_for_leaf(id) {
+                            format!("decoration:{}", decoration.0)
+                        } else {
+                            "screen".to_owned()
+                        };
+                        let scopes = ui
+                            .window_scopes(id)
+                            .into_iter()
+                            .map(|(_, name)| name.to_owned())
+                            .chain(ui.base_scope(id).map(str::to_owned))
+                            .collect::<Vec<_>>();
+                        Some((id, rect, owner, scopes, ui.focus() == Some(id)))
+                    })
+                    .collect::<Vec<_>>()
             })?;
             windows.sort_by_key(|(id, ..)| id.0);
             let out = lua.create_table()?;

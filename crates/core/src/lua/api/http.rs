@@ -1,9 +1,6 @@
-//! `smelt.http` - asynchronous HTTP get/post. The Rust binding yields the
-//! Lua coroutine via `smelt.task.external` and resolves it from a tokio
-//! task, so the runtime never blocks on a request. `smelt.http.get` and
-//! `smelt.http.post` are defined in `bootstrap/async.lua` over the
-//! `__start_get` / `__start_post` primitives below; both
-//! require a yieldable context.
+//! `smelt.http` - asynchronous HTTP get/post. `bootstrap/async.lua` defines
+//! `smelt.http.get` and `smelt.http.post` over `__get` and `__post` below,
+//! which start the request and return the ID the calling task waits for.
 
 use mlua::prelude::*;
 use std::collections::HashMap;
@@ -12,7 +9,7 @@ use std::time::Duration;
 
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
-use crate::lua::LuaShared;
+use crate::lua::{LuaJson, LuaShared};
 use smelt_tools::http;
 
 pub(super) fn register(
@@ -29,43 +26,30 @@ pub(super) fn register(
         Tier::Host,
     )?;
 
-    {
-        let shared = Arc::clone(shared);
-        http.private_live_only_fn(
-            "__start_get",
-            &["task_id", "url", "opts"],
-            move |_, (task_id, url, opts): (u64, String, Option<mlua::Table>)| -> LuaResult<()> {
-                let parsed = parse_options(opts.as_ref())?;
-                spawn_request(&shared, task_id, RequestKind::Get { url }, parsed);
-                Ok(())
-            },
-        )?;
-    }
-    {
-        let shared = Arc::clone(shared);
-        http.private_live_only_fn(
-            "__start_post",
-            &["task_id", "url", "body", "opts"],
-            move |_,
-                  (task_id, url, body, opts): (
-                u64,
-                String,
-                Option<mlua::LuaString>,
-                Option<mlua::Table>,
-            )|
-                  -> LuaResult<()> {
-                let parsed = parse_options(opts.as_ref())?;
-                let body_bytes = body.map(|s| s.as_bytes().to_vec()).unwrap_or_default();
-                spawn_request(
-                    &shared,
-                    task_id,
-                    RequestKind::Post { url, body_bytes },
-                    parsed,
-                );
-                Ok(())
-            },
-        )?;
-    }
+    let get = Arc::clone(shared);
+    http.private_live_only_fn(
+        "__get",
+        &["url", "opts"],
+        move |_, (url, opts): (String, Option<mlua::Table>)| -> LuaResult<u64> {
+            let opts = parse_options(opts.as_ref())?;
+            let client = Arc::clone(&get.session.http_client);
+            Ok(get.start_cancellable(async move { response(client.get(&url, &opts).await) }))
+        },
+    )?;
+    let post = Arc::clone(shared);
+    http.private_live_only_fn(
+        "__post",
+        &["url", "body", "opts"],
+        move |_,
+              (url, body, opts): (String, Option<mlua::LuaString>, Option<mlua::Table>)|
+              -> LuaResult<u64> {
+            let opts = parse_options(opts.as_ref())?;
+            let body = body.map(|s| s.as_bytes().to_vec()).unwrap_or_default();
+            let client = Arc::clone(&post.session.http_client);
+            Ok(post
+                .start_cancellable(async move { response(client.post(&url, body, &opts).await) }))
+        },
+    )?;
     // The web tools' response cache, keyed by request: the stored string or
     // `nil`, and a store under `key`.
     let read_cache_root = cache_root.to_path_buf();
@@ -85,37 +69,9 @@ pub(super) fn register(
     Ok(())
 }
 
-enum RequestKind {
-    Get { url: String },
-    Post { url: String, body_bytes: Vec<u8> },
-}
-
-fn spawn_request(shared: &Arc<LuaShared>, task_id: u64, kind: RequestKind, opts: http::Options) {
-    let cancel = crate::lua::current_task_cancel().unwrap_or_default();
-    let sink = shared.resume_sink();
-    let client = Arc::clone(&shared.session.http_client);
-    tokio::spawn(async move {
-        let payload = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => serde_json::json!({ "__cancelled": true }),
-            result = run_request(&client, kind, &opts) => match result {
-                Ok(resp) => response_to_json(&resp),
-                Err(err) => serde_json::json!({ "err": err.to_string() }),
-            },
-        };
-        sink.resolve_json(task_id, payload);
-    });
-}
-
-async fn run_request(
-    client: &http::Client,
-    kind: RequestKind,
-    opts: &http::Options,
-) -> Result<http::Response, http::Error> {
-    match kind {
-        RequestKind::Get { url } => client.get(&url, opts).await,
-        RequestKind::Post { url, body_bytes } => client.post(&url, body_bytes, opts).await,
-    }
+fn response(result: Result<http::Response, http::Error>) -> Result<LuaJson, String> {
+    let response = result.map_err(|err| err.to_string())?;
+    LuaJson::new(response_to_json(&response))
 }
 
 fn parse_options(opts: Option<&mlua::Table>) -> LuaResult<http::Options> {

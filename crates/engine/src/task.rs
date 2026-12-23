@@ -1,8 +1,7 @@
 use crate::EngineConfig;
 use futures_util::future::BoxFuture;
 use protocol::{
-    AskReply, Content, EngineEvent, Message, ModelError, ModelTarget, ReasoningEffort,
-    RequestRuntimeConfig, TurnEvent, UiCommand,
+    AskReply, AskTask, Content, EngineEvent, Message, ModelError, TurnEvent, UiCommand,
 };
 use smelt_kernel::Tools;
 use smelt_llm::AgentKind;
@@ -19,7 +18,7 @@ pub(crate) fn next_request_id() -> u64 {
 /// Main engine task. Runs in a tokio::spawn and processes commands/events.
 pub(crate) async fn engine_task(
     mut config: EngineConfig,
-    core_tools: Box<dyn smelt_kernel::Tools>,
+    mcp_tools: Box<dyn smelt_kernel::Tools>,
     mut cmd_rx: mpsc::UnboundedReceiver<UiCommand>,
     event_tx: crate::EngineEventSender,
     host_tx: crate::HostCallSender,
@@ -52,11 +51,11 @@ pub(crate) async fn engine_task(
         };
         match cmd {
             UiCommand::StartTurn(payload) => {
-                if let Some(agent) = crate::native::agent_of(&payload) {
-                    crate::native::run_session(
+                if let Some(agent) = crate::external::agent_of(&payload) {
+                    crate::external::run_session(
                         agent,
                         &mut config,
-                        core_tools.as_ref(),
+                        mcp_tools.as_ref(),
                         *payload,
                         &mut cmd_rx,
                         &event_tx,
@@ -71,7 +70,7 @@ pub(crate) async fn engine_task(
                 crate::turn::run(
                     *payload,
                     &mut config,
-                    core_tools.as_ref(),
+                    mcp_tools.as_ref(),
                     &mut cmd_rx,
                     &event_tx,
                     &host_tx,
@@ -93,7 +92,7 @@ pub(crate) async fn engine_task(
                 let ctx = BackgroundCtx {
                     config: &config,
                     http_client: &client,
-                    core_tools: &*core_tools,
+                    mcp_tools: &*mcp_tools,
                     event_tx: &event_tx,
                     host_tx: &host_tx,
                     background: &background,
@@ -104,38 +103,6 @@ pub(crate) async fn engine_task(
     }
 
     let _ = event_tx.send(EngineEvent::Shutdown { reason: None });
-}
-
-/// One pending out-of-band LLM call. Mirrors the fields plumbed through
-/// `UiCommand::EngineAsk`; bundles them so the spawn surface stays a
-/// two-arg function (config + task) instead of an ever-growing arg list.
-#[derive(Clone)]
-pub(crate) struct AskTask {
-    pub id: u64,
-    pub system: String,
-    pub messages: Vec<protocol::Message>,
-    pub target: ModelTarget,
-    pub request_config: RequestRuntimeConfig,
-    pub response_format: Option<protocol::AskResponseFormat>,
-    pub reasoning_effort: ReasoningEffort,
-    pub fast_mode: bool,
-    /// Host tools of the session. When present, the request offers the
-    /// tools a main turn in `mode` offers, so it shares its prompt cache.
-    pub tools: Vec<protocol::ToolDef>,
-    /// Agent mode that selects which of `tools` the request offers.
-    pub mode: protocol::AgentMode,
-    /// Session id forwarded as `prompt_cache_key` to OpenAI / Codex so
-    /// the EngineAsk hits the same cache shard as the main turn.
-    pub session_id: String,
-    /// Whether text deltas for this auxiliary request should be forwarded
-    /// as `EngineAskDelta` events.
-    pub stream: bool,
-    /// Whether provider retries for this auxiliary request should update the
-    /// visible work state.
-    pub visible_retries: bool,
-    /// The live session history `messages` continue.
-    pub inherited: Option<Box<protocol::InheritedHistory>>,
-    pub reply: protocol::AskReply,
 }
 
 /// A turn can end while its speculative summary is still useful. The owner
@@ -178,52 +145,10 @@ impl Drop for BackgroundTasks {
 pub(crate) struct BackgroundCtx<'a> {
     pub config: &'a EngineConfig,
     pub http_client: &'a reqwest::Client,
-    pub core_tools: &'a dyn Tools,
+    pub mcp_tools: &'a dyn Tools,
     pub event_tx: &'a crate::EngineEventSender,
     pub host_tx: &'a crate::HostCallSender,
     pub background: &'a BackgroundTasks,
-}
-
-impl AskTask {
-    /// The request an `EngineAsk` describes, or any other command as it is.
-    pub(crate) fn from_command(cmd: UiCommand) -> Result<Self, Box<UiCommand>> {
-        match cmd {
-            UiCommand::EngineAsk {
-                id,
-                system,
-                messages,
-                target,
-                request_config,
-                response_format,
-                reasoning_effort,
-                fast_mode,
-                tools,
-                mode,
-                session_id,
-                stream,
-                visible_retries,
-                inherited,
-                reply,
-            } => Ok(Self {
-                id,
-                system,
-                messages,
-                target: *target,
-                request_config,
-                response_format,
-                reasoning_effort,
-                fast_mode,
-                tools,
-                mode,
-                session_id,
-                stream,
-                visible_retries,
-                inherited,
-                reply,
-            }),
-            other => Err(Box::new(other)),
-        }
-    }
 }
 
 /// Dispatch a command that doesn't depend on turn state. Returns `None`
@@ -237,12 +162,12 @@ pub(crate) fn dispatch_background_cmd(
         ctx.background.cancel_summary(id);
         return None;
     }
-    match AskTask::from_command(cmd) {
-        Ok(task) => {
-            spawn_ask_task(task, ctx);
+    match cmd {
+        UiCommand::EngineAsk(task) => {
+            spawn_ask_task(*task, ctx);
             None
         }
-        Err(other) => Some(*other),
+        other => Some(other),
     }
 }
 
@@ -300,7 +225,7 @@ impl Answerer {
         let tools = if task.tools.is_empty() {
             Vec::new()
         } else {
-            crate::turn::tool_section(ctx.core_tools.definitions(), &task.tools, &task.mode)
+            crate::turn::tool_section(ctx.mcp_tools.definitions(), &task.tools, &task.mode)
         };
         Self::Kernel {
             client: provider_client(ctx.http_client, ctx.config),
@@ -410,7 +335,10 @@ pub(crate) fn provider_client(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use protocol::{AgentMode, Content, HistoryItem, ModelConfig};
+    use protocol::{
+        AgentMode, Content, HistoryItem, ModelConfig, ModelTarget, ReasoningEffort,
+        RequestRuntimeConfig,
+    };
 
     fn model_target() -> ModelTarget {
         ModelTarget {
@@ -425,9 +353,7 @@ mod tests {
     }
 
     fn test_engine_config(clock: std::sync::Arc<dyn protocol::clock::Clock>) -> EngineConfig {
-        EngineConfig {
-            ..EngineConfig::new(std::path::PathBuf::from("/tmp"), clock)
-        }
+        EngineConfig::new(std::path::PathBuf::from("/tmp"), clock)
     }
 
     #[tokio::test]
@@ -440,8 +366,7 @@ mod tests {
             ),
             "",
         );
-        let mut config = test_engine_config(std::sync::Arc::new(protocol::clock::RealClock));
-        config.host_callbacks = crate::HostCallbacks::Disabled;
+        let config = test_engine_config(std::sync::Arc::new(protocol::clock::RealClock));
         let mut handle = crate::start(config, Box::new(smelt_kernel::NoTools));
 
         loop {

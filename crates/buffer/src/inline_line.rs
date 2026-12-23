@@ -143,22 +143,6 @@ impl<T> InlineLine<T> {
         }
         max_width.max(attached)
     }
-
-    /// Wrap the concatenated plain text into byte ranges using the transcript
-    /// output's word-boundary behavior. If a separating space does not fit at
-    /// the end of a row, it is treated as the break point rather than emitted
-    /// as the first cell of the continuation row.
-    pub fn wrap_plain_ranges(&self, max_cells: usize) -> Vec<(usize, usize)> {
-        if let [run] = self.runs.as_slice() {
-            return crate::wrap::wrap_line_ranges(&run.text, max_cells);
-        }
-
-        let mut plain = String::new();
-        for run in &self.runs {
-            plain.push_str(&run.text);
-        }
-        crate::wrap::wrap_line_ranges(&plain, max_cells)
-    }
 }
 
 impl<T: Clone> InlineLine<T> {
@@ -825,14 +809,6 @@ mod tests {
         assert_eq!(rows[0][0].range, 0..3);
         assert_eq!(rows[1][0].run_index, 1);
         assert_eq!(rows[1][0].range, 0..3);
-    }
-
-    #[test]
-    fn plain_ranges_use_overflow_space_as_break_point() {
-        let line = InlineLine::plain("abc def", ());
-        let ranges = line.wrap_plain_ranges(3);
-        let chunks: Vec<&str> = ranges.iter().map(|(s, e)| &"abc def"[*s..*e]).collect();
-        assert_eq!(chunks, vec!["abc", "def"]);
     }
 
     #[test]

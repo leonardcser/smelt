@@ -1,4 +1,4 @@
-//! smelt's tools as a native agent calls them: smelt's policy judges each
+//! smelt's tools as an external agent calls them: smelt's policy judges each
 //! call, the user decides the ones it asks about, and the host or the engine
 //! runs it. Each agent answers the call its own way, through the call's `R`.
 
@@ -34,22 +34,12 @@ pub(crate) enum Next<R> {
     Reply(Call<R>, ToolOutcome),
 }
 
-/// What finished running.
-pub(crate) enum Finished<R> {
-    /// A call of the agent, with the result to answer it with.
-    Call(Call<R>, ToolOutcome),
-    /// A core tool the host ran through the engine, as the event that reports it.
-    Core(EngineEvent),
-}
-
 pub(crate) struct SmeltTools<'a, R> {
-    evaluations: HashMap<u64, Call<R>>,
-    asks: HashMap<u64, Call<R>>,
-    /// Calls the host runs, by request ID.
-    executions: HashMap<u64, Call<R>>,
+    /// Calls that wait for the host or the user to answer a request, by its
+    /// ID: the policy evaluation, the approval, or the run.
+    waiting: HashMap<u64, Call<R>>,
     /// Calls the engine runs.
     running: FuturesUnordered<BoxFuture<'a, (Call<R>, ToolOutcome)>>,
-    core: FuturesUnordered<BoxFuture<'a, (u64, ToolOutcome)>>,
     /// Fires for the calls the engine runs when they are drained.
     cancel: CancellationToken,
 }
@@ -59,18 +49,15 @@ const STALE: &str = "Workspace or permission mode changed; retry the tool";
 impl<'a, R: Send + 'a> SmeltTools<'a, R> {
     pub(crate) fn new() -> Self {
         Self {
-            evaluations: HashMap::new(),
-            asks: HashMap::new(),
-            executions: HashMap::new(),
+            waiting: HashMap::new(),
             running: FuturesUnordered::new(),
-            core: FuturesUnordered::new(),
             cancel: CancellationToken::new(),
         }
     }
 
     /// Asks the host to judge `call` with smelt's policy in `mode`.
     pub(crate) fn evaluate(&mut self, tx: &EngineEventSender, mode: AgentMode, call: Call<R>) {
-        let request_id = crate::agent::next_request_id();
+        let request_id = crate::task::next_request_id();
         let _ = tx.send(EngineEvent::ToolEvaluationRequest {
             request_id,
             invocation_id: call.invocation_id,
@@ -79,7 +66,7 @@ impl<'a, R: Send + 'a> SmeltTools<'a, R> {
             args: call.args.clone(),
             mode,
         });
-        self.evaluations.insert(request_id, call);
+        self.waiting.insert(request_id, call);
     }
 
     /// The policy judged request `id`. A call `stale` says no longer applies
@@ -90,7 +77,7 @@ impl<'a, R: Send + 'a> SmeltTools<'a, R> {
         evaluation: ToolEvaluation,
         stale: impl FnOnce(&Call<R>) -> bool,
     ) -> Option<Next<R>> {
-        let call = self.evaluations.remove(&id)?;
+        let call = self.waiting.remove(&id)?;
         if stale(&call) {
             return Some(refusal(call, STALE));
         }
@@ -105,7 +92,7 @@ impl<'a, R: Send + 'a> SmeltTools<'a, R> {
 
     /// Keeps `call` until the user decides request `id`.
     pub(crate) fn ask(&mut self, id: u64, call: Call<R>) {
-        self.asks.insert(id, call);
+        self.waiting.insert(id, call);
     }
 
     /// The user decided request `id`; `None` when it was not about a smelt
@@ -117,7 +104,7 @@ impl<'a, R: Send + 'a> SmeltTools<'a, R> {
         message: &str,
         stale: impl FnOnce(&Call<R>) -> bool,
     ) -> Option<Next<R>> {
-        let call = self.asks.remove(&id)?;
+        let call = self.waiting.remove(&id)?;
         Some(if stale(&call) {
             refusal(call, STALE)
         } else if approved {
@@ -133,10 +120,10 @@ impl<'a, R: Send + 'a> SmeltTools<'a, R> {
         call: Call<R>,
         tx: &EngineEventSender,
         payload: &protocol::StartTurnPayload,
-        core_tools: &'a dyn Tools,
+        mcp_tools: &'a dyn Tools,
     ) {
         if payload.tools.iter().any(|tool| tool.name == call.tool_name) {
-            let request_id = crate::agent::next_request_id();
+            let request_id = crate::task::next_request_id();
             let _ = tx.send(EngineEvent::ToolDispatch {
                 request_id,
                 invocation_id: call.invocation_id,
@@ -144,7 +131,7 @@ impl<'a, R: Send + 'a> SmeltTools<'a, R> {
                 tool_name: call.tool_name.clone(),
                 args: call.args.clone(),
             });
-            self.executions.insert(request_id, call);
+            self.waiting.insert(request_id, call);
             return;
         }
         let output = {
@@ -175,58 +162,28 @@ impl<'a, R: Send + 'a> SmeltTools<'a, R> {
             output,
         };
         self.running.push(Box::pin(async move {
-            (call, crate::run_core_tool(core_tools, tool_call).await)
+            let outcome = mcp_tools.call(&tool_call).await.into_outcome();
+            (call, outcome)
         }));
     }
 
     /// The host ran request `id`.
     pub(crate) fn ran(&mut self, id: u64) -> Option<Call<R>> {
-        self.executions.remove(&id)
+        self.waiting.remove(&id)
     }
 
-    /// Runs `call` of a core tool for the host's request `request_id`.
-    pub(crate) fn run_core(
-        &mut self,
-        request_id: u64,
-        call: smelt_kernel::ToolCall,
-        core_tools: &'a dyn Tools,
-    ) {
-        self.core.push(Box::pin(async move {
-            (request_id, crate::run_core_tool(core_tools, call).await)
-        }));
-    }
-
-    /// The token of a call the engine runs, which fires when it is drained.
-    pub(crate) fn call_cancel(&self) -> CancellationToken {
-        self.cancel.child_token()
-    }
-
-    /// The next call or core tool the engine finished running.
-    pub(crate) async fn finished(&mut self) -> Finished<R> {
-        tokio::select! {
-            Some((call, outcome)) = self.running.next(), if !self.running.is_empty() => {
-                Finished::Call(call, outcome)
-            }
-            Some((request_id, result)) = self.core.next(), if !self.core.is_empty() => {
-                Finished::Core(EngineEvent::CoreToolResult {
-                    request_id,
-                    content: result.content,
-                    is_error: result.is_error,
-                    metadata: result.metadata,
-                })
-            }
-            else => std::future::pending().await,
+    /// The next call the engine finished running, with the result to answer it
+    /// with.
+    pub(crate) async fn finished(&mut self) -> (Call<R>, ToolOutcome) {
+        match self.running.next().await {
+            Some(finished) => finished,
+            None => std::future::pending().await,
         }
     }
 
     /// Calls still waiting on smelt.
     pub(crate) fn pending(&self) -> usize {
-        self.evaluations.len() + self.asks.len() + self.executions.len() + self.running.len()
-    }
-
-    /// Whether no core tool runs.
-    pub(crate) fn core_idle(&self) -> bool {
-        self.core.is_empty()
+        self.waiting.len() + self.running.len()
     }
 
     /// How many calls the engine runs.
@@ -235,22 +192,15 @@ impl<'a, R: Send + 'a> SmeltTools<'a, R> {
     }
 
     /// Forgets the calls `keep` rejects, which the agent no longer waits on.
-    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&Call<R>) -> bool) {
-        self.evaluations.retain(|_, call| keep(call));
-        self.asks.retain(|_, call| keep(call));
-        self.executions.retain(|_, call| keep(call));
+    pub(crate) fn retain(&mut self, keep: impl Fn(&Call<R>) -> bool) {
+        self.waiting.retain(|_, call| keep(call));
     }
 
     /// Takes every call still waiting, so the agent can be answered.
     pub(crate) fn drain(&mut self) -> Vec<Call<R>> {
         std::mem::take(&mut self.cancel).cancel();
         self.running.clear();
-        self.evaluations
-            .drain()
-            .chain(self.asks.drain())
-            .chain(self.executions.drain())
-            .map(|(_, call)| call)
-            .collect()
+        self.waiting.drain().map(|(_, call)| call).collect()
     }
 }
 

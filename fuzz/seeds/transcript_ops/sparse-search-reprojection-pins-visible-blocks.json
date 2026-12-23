@@ -11,18 +11,42 @@
         "ticks": 7
       }
     },
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
     {
-      "Reveal": {
-        "record": 5497
+      "Resize": {
+        "width": 165,
+        "height": 165
       }
     },
-    "UnsettledRender",
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 121
+      }
+    },
+    "SearchCommon",
+    {
+      "Scrollbar": {
+        "row": 21
+      }
+    },
     {
       "WheelBurst": {
         "down": true,
@@ -31,13 +55,6 @@
       }
     },
     {
-      "WheelBurst": {
-        "down": true,
-        "row": 21,
-        "ticks": 1
-      }
-    },
-    {
       "Wheel": {
         "down": true,
         "row": 11,
@@ -114,28 +131,61 @@
         "ticks": 7
       }
     },
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    {
-      "WheelBurst": {
-        "down": true,
-        "row": 203,
-        "ticks": 1
-      }
-    },
-    "UnsettledRender",
-    "UnsettledRender",
-    "UnsettledRender",
     {
       "Wheel": {
-        "down": false,
-        "row": 122,
+        "down": true,
+        "row": 11,
         "ticks": 7
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 121,
+        "height": 121
+      }
+    },
+    {
+      "RepeatSearch": {
+        "reverse": true
+      }
+    },
+    {
+      "RepeatSearch": {
+        "reverse": true
+      }
+    },
+    {
+      "RepeatSearch": {
+        "reverse": true
+      }
+    },
+    {
+      "RepeatSearch": {
+        "reverse": true
       }
     }
   ]

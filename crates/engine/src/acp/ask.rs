@@ -4,9 +4,9 @@
 use super::connect::Connection;
 use super::schema as acp;
 use super::{options, SETTING_TIMEOUT};
-use crate::native::{imported_history, Failure};
-use crate::{agent, EngineEventSender};
-use protocol::{Content, EngineEvent};
+use crate::external::{ask_reply, imported_history, Failure};
+use crate::EngineEventSender;
+use protocol::EngineEvent;
 use serde_json::json;
 use smelt_jsonrpc::Incoming;
 use smelt_llm::CancellationToken;
@@ -16,37 +16,20 @@ use std::time::Duration;
 /// Answers a helper request in a session of its own.
 pub(crate) async fn ask(
     cwd: &std::path::Path,
-    task: &agent::AskTask,
+    task: &protocol::AskTask,
     tx: &EngineEventSender,
     cancel: &CancellationToken,
 ) -> Result<protocol::Message, protocol::ModelError> {
     let result = tokio::select! {
-        result = auxiliary(cwd, task, tx) => result,
+        result = auxiliary(cwd, task, tx) => result.map(|text| (text, None)),
         _ = cancel.cancelled() => Err("cancelled".into()),
     };
-    match result {
-        Ok(text) => {
-            let message = protocol::Message::assistant(Some(Content::text(text)), None, None);
-            if message.is_empty_answer() {
-                Err(protocol::ModelError::empty_answer(None))
-            } else {
-                Ok(message)
-            }
-        }
-        Err(failure) => Err(protocol::ModelError {
-            kind: if cancel.is_cancelled() {
-                protocol::ModelErrorKind::Cancelled
-            } else {
-                failure.kind
-            },
-            message: failure.message,
-        }),
-    }
+    ask_reply(result, cancel)
 }
 
 async fn auxiliary(
     cwd: &std::path::Path,
-    task: &agent::AskTask,
+    task: &protocol::AskTask,
     tx: &EngineEventSender,
 ) -> Result<String, Failure> {
     let command = task

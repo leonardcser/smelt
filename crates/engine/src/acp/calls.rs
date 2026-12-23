@@ -3,9 +3,10 @@
 //! tools through smelt's MCP server.
 
 use super::schema as acp;
-use super::{agent, http, tools, Runtime, MAX_PENDING};
-use crate::native::tools::{Call, Next};
-use crate::native::{Failure, NativeToolCall};
+use super::{http, tools, Runtime, MAX_PENDING};
+use crate::external::tools::{Call, Next};
+use crate::external::{Failure, NativeToolCall};
+use crate::task;
 use protocol::{Decision, EngineEvent, ToolEvaluation};
 use serde_json::{json, Value};
 use smelt_llm::AgentKind;
@@ -101,7 +102,7 @@ impl Runtime<'_> {
             access,
         };
         let evaluation =
-            crate::native::evaluate(self.session.host, &self.payload, self.mode.clone(), call);
+            crate::external::evaluate(self.session.host, &self.payload, self.mode.clone(), call);
         self.gates
             .push(Box::pin(async move { (gate, evaluation.await) }));
     }
@@ -125,7 +126,7 @@ impl Runtime<'_> {
                 let invocation_id =
                     self.transcript
                         .invocation(&gate.call_id, || gate.call.clone(), now_ms);
-                let id = agent::next_request_id();
+                let id = task::next_request_id();
                 self.request_approval(
                     id,
                     invocation_id,
@@ -212,7 +213,7 @@ impl Runtime<'_> {
 
     /// smelt tools the agent sees through smelt's MCP server.
     pub(super) fn tool_list(&self) -> Vec<Value> {
-        crate::native::mcp::tool_list(
+        crate::external::mcp::tool_list(
             self.payload.tools.iter().filter(|tool| {
                 self.payload.tool_visibility.includes(tool.headless)
                     && tool
@@ -221,22 +222,22 @@ impl Runtime<'_> {
                         .is_none_or(|modes| modes.contains(&self.mode))
             }),
             &self.payload.tools,
-            self.session.core_tools,
+            self.session.mcp_tools,
         )
     }
 
     pub(super) fn mcp_message(&mut self, message: http::Message) {
         let http::Message { message, reply } = message;
-        let (id, name, args) = match crate::native::mcp::request(&message, || self.tool_list()) {
-            crate::native::mcp::Request::Notification => {
+        let (id, name, args) = match crate::external::mcp::request(&message, || self.tool_list()) {
+            crate::external::mcp::Request::Notification => {
                 let _ = reply.send(None);
                 return;
             }
-            crate::native::mcp::Request::Reply(response) => {
+            crate::external::mcp::Request::Reply(response) => {
                 let _ = reply.send(Some(response));
                 return;
             }
-            crate::native::mcp::Request::Call { id, name, args } => (id, name, args),
+            crate::external::mcp::Request::Call { id, name, args } => (id, name, args),
         };
         let listed = self
             .tool_list()
@@ -245,12 +246,12 @@ impl Runtime<'_> {
         if !listed || self.pending() >= MAX_PENDING {
             let result =
                 protocol::ToolOutcome::new("Tool is unavailable in this mode".into(), true, None);
-            let _ = reply.send(Some(crate::native::mcp::tool_result(&id, &result)));
+            let _ = reply.send(Some(crate::external::mcp::tool_result(&id, &result)));
             return;
         }
         let call = SmeltCall {
             policy_revision: self.policy_revision,
-            call_id: format!("smelt-{}", agent::next_request_id()),
+            call_id: format!("smelt-{}", task::next_request_id()),
             invocation_id: protocol::InvocationId::next(),
             tool_name: name,
             args,
@@ -267,7 +268,7 @@ impl Runtime<'_> {
                 call,
                 &self.session_tx(),
                 &self.payload,
-                self.session.core_tools,
+                self.session.mcp_tools,
             ),
             Some(Next::Ask(id, call, metadata)) => {
                 self.request_approval(
@@ -288,6 +289,6 @@ impl Runtime<'_> {
 
     pub(super) fn tool_reply(&mut self, call: SmeltCall, result: protocol::ToolOutcome) {
         let McpReply { id, sender } = call.reply;
-        let _ = sender.send(Some(crate::native::mcp::tool_result(&id, &result)));
+        let _ = sender.send(Some(crate::external::mcp::tool_result(&id, &result)));
     }
 }

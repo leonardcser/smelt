@@ -22,20 +22,12 @@ impl TuiApp {
             } else {
                 std::borrow::Cow::Owned(format!("/{trimmed}"))
             };
-        match crate::commands::run_command_with_context(
-            self,
-            &normalized,
-            if trimmed.starts_with(':') {
-                crate::commands::CommandContext::cmdline()
-            } else {
-                crate::commands::CommandContext::lua()
-            },
-        ) {
-            crate::app::CommandAction::Exec(handle) => {
-                self.overlays.install_execution(handle);
-            }
-            crate::app::CommandAction::Continue => {}
-        }
+        let ctx = if trimmed.starts_with(':') {
+            crate::commands::CommandContext::cmdline()
+        } else {
+            crate::commands::CommandContext::lua()
+        };
+        self.run_command_line(&normalized, ctx);
     }
 
     /// Re-read filesystem-backed inputs that feed the agent's system prompt.
@@ -88,6 +80,7 @@ impl TuiApp {
             .win_mut(crate::app::PROMPT_WIN)
             .expect("prompt window");
         self.prompt
+            .input
             .set_vim_mode(win, crate::smelt_edit::VimMode::Insert);
     }
 
@@ -99,15 +92,7 @@ impl TuiApp {
     ) {
         self.cancel_live_search(false);
         self.cancel_pending_rewind();
-        if self.conversation.is_active() {
-            self.cancel_agent();
-            self.conversation.clear_active();
-        } else if self.turn_submission_is_pending() {
-            self.cancel_turn_work();
-            self.working
-                .finish(crate::app::working::TurnOutcome::Cancelled);
-            self.cancel_pending_turn_submission();
-        }
+        self.abandon_turn();
         // A rewind restarts the native agent, which stops its background work.
         let native_stopped = self.core.native_background_work_count();
         self.cancel_native_session();
@@ -124,12 +109,13 @@ impl TuiApp {
 
     pub(super) fn restore_rewind_input(
         &mut self,
-        input: super::history::RewindInput,
+        input: super::rewind::RewindInput,
         restore_vim_insert: bool,
     ) {
         self.clear_prompt_prediction();
         let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
         self.prompt
+            .input
             .restore_from_rewind(&mut pctx, input.text, input.images, input.placement);
         let _ = self.queue_prompt_text_changed_if_dirty();
         while self.core.engine.try_recv().is_ok() {}
@@ -137,15 +123,13 @@ impl TuiApp {
     }
 
     fn finish_rewind(&mut self, restore_vim_insert: bool) {
-        self.conversation.invalidate_turn_callbacks();
+        self.conversation.runtime.turns.invalidate_callbacks();
         // Existing queued work needs explicit submission against the rewound history.
-        self.conversation
-            .set_turn_pause((!self.prompt.queue_is_empty()).then_some(
-                crate::app::agent::TurnPause {
-                    kind: Some(protocol::ModelErrorKind::Cancelled),
-                    retry_at_ms: None,
-                },
-            ));
+        self.conversation.runtime.turns.pause =
+            (!self.prompt.queue_is_empty()).then_some(crate::app::agent::TurnPause {
+                kind: Some(protocol::ModelErrorKind::Cancelled),
+                retry_at_ms: None,
+            });
         self.save_session();
         if restore_vim_insert {
             self.restore_vim_insert_after_rewind();
@@ -181,8 +165,47 @@ impl TuiApp {
     ) {
         let should_cancel = self.resolve_confirm((choice, message), entry);
         if should_cancel {
-            self.finish_turn(crate::app::TurnEnd::Cancelled);
-            self.conversation.clear_active();
+            self.discard_turn(crate::app::TurnEnd::Cancelled);
         }
+    }
+
+    /// Answer the open confirm dialog `handle_id`. Returns false unless that
+    /// dialog can take an answer now.
+    pub(crate) fn answer_confirm(
+        &mut self,
+        handle_id: u64,
+        choice: ConfirmChoice,
+        message: Option<String>,
+    ) -> bool {
+        let Some(owner) = self.ui.active_modal_owner() else {
+            return false;
+        };
+        if self.overlays.approvals.get(&owner) != Some(&handle_id)
+            || self.dialog_keys_guarded()
+            || self.lua_candidate_loading()
+        {
+            return false;
+        }
+        if matches!(choice, ConfirmChoice::SessionPath)
+            && self
+                .core
+                .confirms
+                .get(handle_id)
+                .is_none_or(|entry| entry.scope.is_none())
+        {
+            return false;
+        }
+        let Some(entry) = self.core.confirms.take(handle_id) else {
+            return false;
+        };
+        self.core.signals.emit_dyn(
+            "confirm_resolved",
+            std::rc::Rc::new(smelt_core::signals::ConfirmResolved {
+                handle_id,
+                decision: crate::lua::api::confirm::decision_label(choice).into(),
+            }),
+        );
+        self.handle_confirm_resolve(choice, message, &entry);
+        true
     }
 }

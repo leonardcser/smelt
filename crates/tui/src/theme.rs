@@ -28,7 +28,7 @@
 use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
 use smelt_core::lua::doc::record_class;
-use smelt_core::lua::lua_type::{LuaClassDecl, LuaClassField, LuaOpts, LuaType, LuaTypeTuple};
+use smelt_core::lua::lua_type::{LuaClassDecl, LuaClassField, LuaType, LuaTypeTuple};
 use smelt_core::style::{Color, Style};
 use smelt_core::theme::Theme;
 use std::collections::HashMap;
@@ -140,10 +140,6 @@ pub enum ColorDecl {
 }
 
 impl ColorDecl {
-    const DOC: &'static str = "Color value: an ANSI index, `\"#rrggbb\"`, an ANSI \
-name, `{ r, g, b }`, or `false` for the terminal default. A `{ dark, light }` \
-table instead picks a side by the terminal background.";
-
     pub fn to_color(&self, is_light: bool) -> Option<Color> {
         match self {
             ColorDecl::Color(c) => Some(*c),
@@ -155,7 +151,7 @@ table instead picks a side by the terminal background.";
     }
 }
 
-// Hand-written LuaOpts/FromLua impls because `Box<ColorDecl>` doesn't
+// Hand-written LuaType/FromLua impls because `Box<ColorDecl>` doesn't
 // satisfy the `LuaType` / `FromLua` trait bounds the derive emits, and a
 // color is a union of a literal and a branch table.
 
@@ -189,17 +185,6 @@ impl LuaTypeTuple for ColorDecl {
     fn lua_param_list(param_names: &[&'static str]) -> String {
         let name = param_names.first().copied().unwrap_or("arg1");
         format!("{}: {}", name, Self::lua_type())
-    }
-}
-
-impl LuaOpts for ColorDecl {
-    fn lua_class_decl() -> LuaClassDecl {
-        LuaClassDecl {
-            name: "smelt.theme.ColorDecl",
-            visibility: smelt_core::lua::doc::visibility_for_type("smelt.theme.ColorDecl"),
-            doc: Self::DOC,
-            fields: vec![],
-        }
     }
 }
 
@@ -307,17 +292,6 @@ impl LuaTypeTuple for ThemeSpec {
     fn lua_param_list(param_names: &[&'static str]) -> String {
         let name = param_names.first().copied().unwrap_or("arg1");
         format!("{}: {}", name, Self::lua_type())
-    }
-}
-
-impl LuaOpts for ThemeSpec {
-    fn lua_class_decl() -> LuaClassDecl {
-        LuaClassDecl {
-            name: "smelt.theme.ThemeSpec",
-            visibility: smelt_core::lua::doc::visibility_for_type("smelt.theme.ThemeSpec"),
-            doc: Self::DOC,
-            fields: vec![],
-        }
     }
 }
 

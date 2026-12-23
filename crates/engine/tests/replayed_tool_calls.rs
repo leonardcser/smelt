@@ -210,10 +210,7 @@ async fn replayed_completed_tool_call_is_not_executed_or_committed_again() {
     ));
     let executions = Arc::new(AtomicUsize::new(0));
 
-    let config = EngineConfig {
-        host_callbacks: engine::HostCallbacks::Disabled,
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
-    };
+    let config = EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock));
     let target = ModelTarget {
         model: "test-model".into(),
         api_base: format!("http://{addr}"),
@@ -322,10 +319,7 @@ async fn fresh_tool_call_rounds_continue_past_previous_checkpoint() {
     ));
     let executions = Arc::new(AtomicUsize::new(0));
 
-    let config = EngineConfig {
-        host_callbacks: engine::HostCallbacks::Disabled,
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
-    };
+    let config = EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock));
     let target = ModelTarget {
         model: "test-model".into(),
         api_base: format!("http://{addr}"),

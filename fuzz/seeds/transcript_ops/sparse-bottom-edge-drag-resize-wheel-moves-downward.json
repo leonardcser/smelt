@@ -1,0 +1,28 @@
+{
+  "records": 0,
+  "fixture": 1,
+  "width": 89,
+  "height": 5,
+  "ops": [
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    "Render",
+    {
+      "Resize": {
+        "width": 63,
+        "height": 31
+      }
+    },
+    "Render",
+    {
+      "Wheel": {
+        "down": true,
+        "row": 255,
+        "ticks": 0
+      }
+    }
+  ]
+}

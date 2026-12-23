@@ -5,10 +5,10 @@
   "height": 0,
   "ops": [
     {
-      "Reveal": {
+      "Search": {
         "record": 65476
       }
     },
-    "SearchCommon"
+    "FollowTail"
   ]
 }

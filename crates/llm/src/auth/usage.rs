@@ -1,12 +1,12 @@
 //! Account usage read through smelt-managed authentication.
 
-use super::AuthenticatedResponse;
-use crate::codex::CodexTokens;
+use super::{Account, AuthenticatedResponse};
+use crate::codex::{Codex, CodexTokens};
 use crate::usage::{
     parse_iso_time_ms, ManagedUsageReport, ManagedUsageRow, UsageResetCredit, UsageResetCredits,
 };
 use serde_json::Value;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 async fn codex_json(
     client: &reqwest::Client,
@@ -34,7 +34,7 @@ fn parse_response(response: &AuthenticatedResponse) -> Result<Value, String> {
 }
 
 pub(super) async fn codex(client: &reqwest::Client) -> Result<ManagedUsageReport, String> {
-    let tokens = super::codex::ensure_access_token_full(client).await?;
+    let tokens = Codex::account().fresh_tokens(client).await?;
     let payload = codex_json(client, &tokens, "/wham/usage").await?;
     let mut report = parse_codex(&payload)?;
     if let Some(credits) = &mut report.reset_credits {
@@ -43,10 +43,7 @@ pub(super) async fn codex(client: &reqwest::Client) -> Result<ManagedUsageReport
             if let Ok(inventory) =
                 codex_json(client, &tokens, "/wham/rate-limit-reset-credits").await
             {
-                let now_ms = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as i64;
+                let now_ms = protocol::clock::unix_ms(SystemTime::now()) as i64;
                 credits.inventory = parse_inventory(&inventory, credits.count, now_ms);
             }
         }
@@ -61,7 +58,7 @@ pub(super) async fn redeem(
     client: &reqwest::Client,
     url: &str,
 ) -> Result<String, String> {
-    if super::codex_account_scope(tokens) != scope {
+    if Account::<Codex>::fingerprint_of(tokens) != scope {
         return Err("Account changed - reopen usage before redeeming a reset.".into());
     }
     if request_id.is_empty()
@@ -315,7 +312,7 @@ mod tests {
             expires_at: u64::MAX,
             last_refresh: 0,
         };
-        let scope = super::super::codex_account_scope(&tokens);
+        let scope = Account::<Codex>::fingerprint_of(&tokens);
         let client = crate::http_client();
         let url = format!("{host}/wham/rate-limit-reset-credits/consume");
         assert!(

@@ -39,7 +39,7 @@ local compose = smelt.ui.composer("diff", { root = { "list", "preview" } }, "ove
 ---@field stop fun(self) Cancel what loads.
 
 local Header = require("smelt.diff_viewer.header")
-local kit = require("smelt.widgets.panes")
+local panes = require("smelt.widgets.panes")
 local glyphs = require("smelt.chrome.glyphs")
 local List = require("smelt.diff_viewer.list")
 local Status = require("smelt.diff_viewer.status")
@@ -330,7 +330,7 @@ end
 
 -- The main actions of the shown view and pane, ending with the keys help.
 function Viewer:hints()
-  if self.query then return { { "enter", "show" }, { "esc", "cancel" }, kit.KEYS } end
+  if self.query then return { { "enter", "show" }, { "esc", "cancel" }, panes.KEYS } end
   local v = self:current()
   local actions
   if v.name == "status" then
@@ -349,7 +349,7 @@ function Viewer:hints()
   else
     actions[#actions + 1] = { action = "next_view", label = "view" }
   end
-  actions[#actions + 1] = kit.KEYS
+  actions[#actions + 1] = panes.KEYS
   return actions
 end
 
@@ -375,7 +375,7 @@ function Viewer:layout()
   if v.info and not v.info_hidden then
     detail = ui.vbox({
       { ui.leaf(v.info), height = 3 },
-      { kit.rule(), height = 1 },
+      { panes.rule(), height = 1 },
       { detail, height = "fill" },
     })
   end
@@ -391,7 +391,7 @@ function Viewer:layout()
   local label = self.query == "base" and "comparison base" or "revision"
   return ui.vbox({
     { body, height = "min:1" },
-    { kit.filter(self.input, nil, label), height = "fit" },
+    { panes.filter(self.input, nil, label), height = "fit" },
   })
 end
 
@@ -673,7 +673,7 @@ function Viewer:open(opts, repo)
   self.scope = #self.paths > 0 and ("-- " .. table.concat(self.paths, " ")) or nil
   -- Line totals by commit ID, shared by the views. They never change.
   self.stats = {}
-  self.split = kit.split("diff", { size = 42, min_first = 26, min_second = 32 })
+  self.split = panes.split("diff", { size = 42, min_first = 26, min_second = 32 })
 
   self.views = {}
   for _, name in ipairs(VIEWS) do
@@ -682,19 +682,19 @@ function Viewer:open(opts, repo)
       surface = "readonly_text", vim_enabled = true, hide_cursor = true, cursor_line = true,
       scrollbar = true,
     })
-    kit.body(v.sidebar)
+    panes.body(v.sidebar)
     -- Scrolling past the end lets every file, the last one too, start at
     -- the top of the preview.
     v.preview, v.preview_buf = pane(name .. ".preview", {
       surface = "readonly_text", vim_enabled = true, scrollbar = true, scroll_past_end = true,
     })
-    kit.body(v.preview)
+    panes.body(v.preview)
     preview.attach(v)
     if name == "status" then
       Status.attach(self, v)
     else
       v.info, v.info_buf = pane(name .. ".commit", { surface = "readonly_text", scrollbar = true })
-      kit.body(v.info)
+      panes.body(v.info)
       List.attach(self, v)
     end
     self.views[name] = v
@@ -704,7 +704,7 @@ function Viewer:open(opts, repo)
     placeholder = "commit id or revision",
   })
   self.input = self.query_input:win()
-  kit.body(self.input)
+  panes.body(self.input)
   local workspace = self.workspace
   self.header = Header.new({
     tabs = TABS,

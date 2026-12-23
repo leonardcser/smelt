@@ -115,7 +115,7 @@ impl mlua::UserData for LuaOverlay {
         });
 
         methods.add_method("rect", |lua, this, ()| -> LuaResult<Option<mlua::Table>> {
-            crate::lua::with_ui_host(|host| host.with_ui(|ui| ui.resolved_overlay_rect(this.id)))?
+            crate::lua::with_app(|app| app.ui.resolved_overlay_rect(this.id))?
                 .map(|rect| crate::lua::parse::rect_to_lua(lua, rect))
                 .transpose()
         });
@@ -123,23 +123,23 @@ impl mlua::UserData for LuaOverlay {
         methods.add_method(
             "set_layout",
             |lua, this, node: mlua::AnyUserData| -> LuaResult<bool> {
-                if !crate::lua::with_ui_host(|host| {
-                    host.with_ui(|ui| ui.overlay(this.id).is_some())
-                })? {
+                if !crate::lua::with_app(|app| app.ui.overlay(this.id).is_some())? {
                     return Ok(false);
                 }
                 mount_layout(lua, node, Some(*this), None, |resolved| {
                     let layout = resolved.borrow::<super::overlay_layout::LuaUiLayout>()?;
-                    crate::lua::with_ui_host(|host| host.set_overlay_layout(this.id, &layout.0))?
-                        .map(|open| open.then_some(*this))
-                        .map_err(|e| LuaError::RuntimeError(format!("overlay:set_layout: {e}")))
+                    crate::lua::with_app(|app| {
+                        crate::lua::ui_ops::set_overlay_layout(app, this.id, &layout.0)
+                    })?
+                    .map(|open| open.then_some(*this))
+                    .map_err(|e| LuaError::RuntimeError(format!("overlay:set_layout: {e}")))
                 })
                 .map(|mounted| mounted.is_some())
             },
         );
 
         methods.add_method("close", |_, this, ()| -> LuaResult<()> {
-            crate::lua::with_ui_host(|host| host.close_overlay(this.id))
+            crate::lua::with_app(|app| app.close_overlay(this.id))
         });
 
         methods.add_method(
@@ -237,10 +237,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     });
 
     m.private_declaration_fn("modal_open", &[], |_, ()| {
-        Ok(crate::lua::try_with_ui_host(|host| {
-            host.with_ui(|ui| ui.active_modal_overlay().is_some())
-        })
-        .unwrap_or(false))
+        Ok(
+            crate::lua::try_with_app(|app| app.ui.active_modal_overlay().is_some())
+                .unwrap_or(false),
+        )
     })?;
     m.fn_(
         "new",
@@ -261,7 +261,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 .map_err(|_| LuaError::external("overlay: missing `layout = <smelt.ui.Node>`"))?;
             let overlay = mount_layout(lua, node, None, opts.get("on_close")?, |resolved| {
                 let layout = resolved.borrow::<super::overlay_layout::LuaUiLayout>()?;
-                let id = crate::lua::with_ui_host(|host| host.open_overlay(opts, &layout.0))??;
+                let id = crate::lua::with_app(|app| crate::lua::ui_ops::open_overlay(app, opts, &layout.0))??;
                 Ok(Some(LuaOverlay { id }))
             })?.expect("opening an overlay always returns its handle");
             if let Some(scope) = scope {

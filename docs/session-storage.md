@@ -51,14 +51,14 @@ rewrites, such as a rewind, are reused by later saves.
 
 ## Saves
 
-`crates/tui/src/app/session_document.rs` tracks what changed since the last durable
+`crates/session/src/document.rs` tracks what changed since the last durable
 save and captures a `SessionCommit`: new metadata, an optional suffix for history
 and each side table, the transcript record changes, and optional named values.
 Transcript changes are ordered operations: record inserts, removals and
 truncations in the order they happened, then puts of changed records. The
 capture copies only the changed rows.
 
-`crates/tui/src/persist.rs` owns the writer thread. It commits saves in capture
+`crates/session/src/writer.rs` owns the writer thread. It commits saves in capture
 order, one SQLite transaction each. If a commit fails, the saves captured after it
 no longer apply; the writer skips them until the document sends a resync save. It
 rewrites history and side rows after the last durable head, replays the

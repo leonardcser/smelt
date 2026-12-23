@@ -22,8 +22,6 @@ pub(super) fn notebook_edit(
     });
     let raw = serde_json::to_string_pretty(&before).expect("notebook serializes");
     let _ = notebook::render_notebook_text_from_raw(&raw, offset, limit);
-    let parsed_before = notebook::parse(&raw).expect("generated notebook parses");
-    assert_eq!(parsed_before.cells.len(), cells.len(), "parse lost cells");
 
     let dir = tempfile::tempdir().expect("notebook fuzz dir");
     let path = dir.path().join("fuzz.ipynb");
@@ -78,7 +76,6 @@ pub(super) fn notebook_edit(
     };
     let _ = notebook::render_notebook_text_from_raw(&written, offset, limit);
     let after: Value = serde_json::from_str(&written).expect("edited notebook is JSON");
-    let parsed_after = notebook::parse(&written).expect("edited notebook parses");
     let without_cells = |nb: &Value| {
         let mut nb = nb.clone();
         nb.as_object_mut().map(|fields| fields.remove("cells"));
@@ -126,15 +123,15 @@ pub(super) fn notebook_edit(
                 without_fields(&old[index], &REPLACED_FIELDS),
                 "replace changed fields besides source, type and outputs"
             );
-            let cell = &parsed_after.cells[index];
-            assert_eq!(cell.source, edit.new_source, "replaced source");
+            let cell = &new[index];
+            assert_eq!(source_text(cell), edit.new_source, "replaced source");
             let kind = edit
                 .cell_type
                 .as_deref()
                 .filter(|kind| !kind.is_empty())
-                .unwrap_or(parsed_before.cells[index].kind.as_str());
-            assert_eq!(cell.kind.as_str(), kind, "replaced cell type");
-            if kind == "code" {
+                .or(old[index]["cell_type"].as_str());
+            assert_eq!(cell["cell_type"].as_str(), kind, "replaced cell type");
+            if kind == Some("code") {
                 assert_eq!(
                     new[index]["outputs"],
                     json!([]),
@@ -150,19 +147,16 @@ pub(super) fn notebook_edit(
             let mut rest = new.clone();
             rest.remove(index);
             assert_eq!(&rest, old, "insert changed other cells");
-            let cell = &parsed_after.cells[index];
-            assert_eq!(cell.source, edit.new_source, "inserted source");
+            let cell = &new[index];
+            assert_eq!(source_text(cell), edit.new_source, "inserted source");
             assert_eq!(
-                Some(cell.kind.as_str()),
+                cell["cell_type"].as_str(),
                 edit.cell_type.as_deref(),
                 "inserted type"
             );
-            let id = cell.id.as_deref().expect("inserted cell has an id");
+            let id = cell["id"].as_str().expect("inserted cell has an id");
             assert!(
-                parsed_before
-                    .cells
-                    .iter()
-                    .all(|c| c.id.as_deref() != Some(id)),
+                old.iter().all(|c| c["id"].as_str() != Some(id)),
                 "inserted cell reuses id {id:?}"
             );
         }
@@ -173,6 +167,15 @@ pub(super) fn notebook_edit(
         }
         other => panic!("applied unknown edit mode {other:?}"),
     }
+}
+
+/// The source of an edited cell, which is written as a list of lines.
+fn source_text(cell: &Value) -> String {
+    let lines = cell["source"].as_array().expect("edited source lines");
+    lines
+        .iter()
+        .map(|line| line.as_str().expect("edited source line"))
+        .collect()
 }
 
 fn cell_json(cell: &NotebookCell) -> Value {

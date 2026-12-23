@@ -93,9 +93,7 @@ async fn run_responses(
         }
     });
 
-    let config = EngineConfig {
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
-    };
+    let config = EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock));
     let target = ModelTarget {
         model: "test-model".into(),
         api_base: format!("http://{addr}"),

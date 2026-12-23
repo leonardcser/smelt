@@ -1,7 +1,7 @@
 -- Register a command that opens a read-only view on demand. `spec.build(width)`
 -- returns the rows for the body's width; `spec.title` and `spec.context`
 -- head it. Plugins can add rows below through the `<name>.footer` slot.
-local kit = require("smelt.widgets.rows")
+local rows = require("smelt.widgets.rows")
 
 return function(name, desc, spec)
   local declare = smelt.ui.declare
@@ -16,7 +16,7 @@ return function(name, desc, spec)
       hints = spec.hints or { { "q", "close" }, { "f1", "keys" } },
       scope = "dialog.view",
       panels = {
-        { function() return (kit.body(spec.build)) end, name = "body", height = "fill" },
+        { function() return (rows.body(spec.build)) end, name = "body", height = "fill" },
         { smelt.ui.slot(footer), height = "fit" },
       },
     })

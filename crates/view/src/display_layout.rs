@@ -2,15 +2,16 @@ use crate::terminal_memory;
 use crate::transcript_scene::{
     NodeLayoutKey, RenderGroupNode, RenderNode, RenderNodeId, TranscriptDefaultViewPolicy,
 };
-use smelt_buffer::theme::intern;
 use smelt_core::lua::runtime::{LuaRuntime, TranscriptRenderNode};
 use smelt_edit::{BufCreateOpts, BufId, Buffer, Theme};
 use smelt_transcript::content::block_layout::{
     BlockLayout, ContentRenderSpec, GroupChildPart, GutterSpec, HboxItem, IrLeaf, LayoutIr,
-    LineSpec, LuaLeaf, RetainedContentSpec, RetainedInlineSyntax, SourceViewIr, TextSpec,
+    LineSpec, LuaLeaf, RetainedContentSpec, RetainedInlineSyntax, TextSpec,
 };
-use smelt_transcript::content::builder::{LineBuilder, Outcome};
-use smelt_transcript::content::highlight::InlineOptions;
+use smelt_transcript::content::builder::LineBuilder;
+use smelt_transcript::content::highlight::{
+    build_diff_ir, build_retained_diff_ir, syntax_ext, InlineOptions,
+};
 use smelt_transcript::transcript_content::TranscriptContent;
 #[cfg(any(test, feature = "harness"))]
 use smelt_transcript::transcript_model::BlockId;
@@ -405,16 +406,13 @@ impl CompileJob<'_> {
 #[derive(Clone)]
 pub struct MeasureCtx {
     pub width: u16,
-    pub view_state: ViewState,
     pub inline_options: InlineOptions,
 }
 
 #[derive(Clone)]
 pub struct RenderCtx<'a> {
     pub width: u16,
-    pub view_state: ViewState,
     pub theme: &'a Theme,
-    pub history: Option<&'a BlockHistory>,
     pub inline_options: InlineOptions,
 }
 
@@ -454,7 +452,6 @@ struct CachedMeasurement {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct RenderRangeKey {
     width: u16,
-    view_state: ViewState,
     theme_revision: u64,
     row_start: usize,
     row_count: usize,
@@ -558,11 +555,8 @@ fn ensure_cached_measurement(entry: &mut CachedLayout, key: MeasurementKey) -> i
         retained_delta -= old.retained_bytes as isize;
     }
 
-    let layout = crate::display_renderers::measure_layout_ir_plan(
-        &entry.layout,
-        key.width,
-        &key.inline_options,
-    );
+    let layout =
+        crate::display_renderers::measure_layout_ir(&entry.layout, key.width, &key.inline_options);
     let retained_bytes = layout.retained_bytes();
     entry.weight = entry.weight.saturating_add(retained_bytes);
     retained_delta += retained_bytes as isize;
@@ -1241,7 +1235,6 @@ impl LayoutCache {
         let display_key = DisplayCacheKey::from_node_key(key, renderer_generation, render_env_key);
         let range_key = RenderRangeKey {
             width: ctx.width,
-            view_state: ctx.view_state,
             theme_revision: ctx.theme.revision(),
             row_start,
             row_count,
@@ -1366,7 +1359,7 @@ impl LayoutCache {
                 .expect("measurement ensured above")
                 .layout
                 .rows() as u64;
-            (ctx.view_state.measured_height(rows), retained_delta)
+            (rows, retained_delta)
         };
         if retained_delta >= 0 {
             self.retained_bytes = self.retained_bytes.saturating_add(retained_delta as usize);
@@ -1456,6 +1449,7 @@ fn markdown_content_layout(content: TranscriptContent, dim: bool, italic: bool) 
             italic,
             inline: false,
         },
+        owned: false,
     }))
 }
 
@@ -1684,6 +1678,7 @@ fn compile_layout_ir_with_cache(
             Ok(BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
                 content,
                 render: spec.render.clone(),
+                owned: false,
             })))
         }
         BlockLayout::Leaf(LuaLeaf::ContentDiff(spec)) => {
@@ -1696,16 +1691,8 @@ fn compile_layout_ir_with_cache(
             };
             let old = source(spec.old_id)?;
             let new = source(spec.new_id)?;
-            let ext = spec
-                .lang
-                .as_deref()
-                .map(smelt_transcript::content::highlight::lang_to_ext);
-            let ir = smelt_transcript::content::highlight::build_retained_diff_ir(
-                old, new, &spec.path, ext,
-            );
-            Ok(BlockLayout::Leaf(IrLeaf::SourceView(SourceViewIr::Diff(
-                ir,
-            ))))
+            let ir = build_retained_diff_ir(old, new, syntax_ext(spec.lang.as_deref(), &spec.path));
+            Ok(BlockLayout::Leaf(IrLeaf::Diff(ir)))
         }
         BlockLayout::Leaf(LuaLeaf::GroupChildren(part)) => cache
             .group_children
@@ -1714,10 +1701,21 @@ fn compile_layout_ir_with_cache(
             .ok_or_else(|| "group child layouts are only available in group renderers".to_string()),
         BlockLayout::Leaf(LuaLeaf::Runs(spec)) => Ok(BlockLayout::Leaf(IrLeaf::Runs(spec.clone()))),
         BlockLayout::Leaf(LuaLeaf::Line(spec)) => Ok(BlockLayout::Leaf(IrLeaf::Line(spec.clone()))),
-        BlockLayout::Leaf(LuaLeaf::Markdown(spec)) => {
-            Ok(BlockLayout::Leaf(IrLeaf::Markdown(spec.clone())))
-        }
-        BlockLayout::Leaf(LuaLeaf::Code(spec)) => Ok(BlockLayout::Leaf(IrLeaf::Code(spec.clone()))),
+        BlockLayout::Leaf(LuaLeaf::Markdown(spec)) => Ok(owned_content(
+            &spec.content,
+            ContentRenderSpec::Markdown {
+                dim: spec.dim,
+                italic: spec.italic,
+                inline: spec.inline,
+            },
+        )),
+        BlockLayout::Leaf(LuaLeaf::Code(spec)) => Ok(owned_content(
+            &spec.content,
+            ContentRenderSpec::Code {
+                lang: spec.lang.clone(),
+                cache: Default::default(),
+            },
+        )),
         BlockLayout::Leaf(LuaLeaf::Separator(spec)) => {
             Ok(BlockLayout::Leaf(IrLeaf::Separator(spec.clone())))
         }
@@ -1738,48 +1736,27 @@ fn compile_layout_ir_with_cache(
             )))
         }
         BlockLayout::Leaf(LuaLeaf::Diff(spec)) => {
-            let ext = spec
-                .lang
-                .as_deref()
-                .map(smelt_transcript::content::highlight::lang_to_ext);
-            let ir = if spec.full_file {
-                smelt_transcript::content::highlight::build_diff_ir_ext_with_base(
-                    &spec.old,
-                    &spec.new,
-                    &spec.path,
-                    &spec.anchor,
-                    ext,
-                    Some(&spec.old),
-                )
-            } else {
-                smelt_transcript::content::highlight::build_diff_ir_ext_with_source(
-                    &spec.old,
-                    &spec.new,
-                    &spec.path,
-                    &spec.anchor,
-                    ext,
-                    &spec.base,
-                )
-            };
-            Ok(BlockLayout::Leaf(IrLeaf::SourceView(SourceViewIr::Diff(
-                ir,
-            ))))
+            let ir = build_diff_ir(
+                &spec.old,
+                &spec.new,
+                &spec.anchor,
+                syntax_ext(spec.lang.as_deref(), &spec.path),
+                if spec.full_file {
+                    &spec.old
+                } else {
+                    &spec.base
+                },
+            );
+            Ok(BlockLayout::Leaf(IrLeaf::Diff(ir)))
         }
-        BlockLayout::Leaf(LuaLeaf::FileView(spec)) => {
-            let ext = spec
-                .lang
-                .as_deref()
-                .map(smelt_transcript::content::highlight::lang_to_ext)
-                .or_else(|| {
-                    std::path::Path::new(&spec.path)
-                        .extension()
-                        .and_then(|e| e.to_str())
-                });
-            let ir = smelt_transcript::content::highlight::build_file_view_ir(&spec.content, ext);
-            Ok(BlockLayout::Leaf(IrLeaf::SourceView(SourceViewIr::Diff(
-                ir,
-            ))))
-        }
+        BlockLayout::Leaf(LuaLeaf::FileView(spec)) => Ok(owned_content(
+            &spec.content,
+            ContentRenderSpec::File {
+                path: spec.path.clone(),
+                lang: spec.lang.clone(),
+                cache: Default::default(),
+            },
+        )),
         BlockLayout::Vbox(items) => items
             .iter()
             .map(|layout| compile_layout_ir_with_cache(layout, cache))
@@ -1827,6 +1804,14 @@ fn compile_layout_ir_with_cache(
     }
 }
 
+fn owned_content(content: &str, render: ContentRenderSpec) -> LayoutIr {
+    BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
+        content: TranscriptContent::from(content),
+        render,
+        owned: true,
+    }))
+}
+
 fn compile_layout_syntax(
     layout: &mut LayoutIr,
     inline_syntax: &mut InlineSyntaxCache,
@@ -1836,11 +1821,9 @@ fn compile_layout_syntax(
         BlockLayout::Empty
         | BlockLayout::Leaf(IrLeaf::Text(_))
         | BlockLayout::Leaf(IrLeaf::Content(_))
-        | BlockLayout::Leaf(IrLeaf::Markdown(_))
-        | BlockLayout::Leaf(IrLeaf::Code(_))
         | BlockLayout::Leaf(IrLeaf::Separator(_))
         | BlockLayout::Leaf(IrLeaf::Image(_))
-        | BlockLayout::Leaf(IrLeaf::SourceView(_)) => {}
+        | BlockLayout::Leaf(IrLeaf::Diff(_)) => {}
         BlockLayout::Leaf(IrLeaf::Runs(spec)) => {
             spec.syntax_highlights = compile_styled_syntax(&spec.lines.0, inline_syntax, theme);
         }
@@ -1919,43 +1902,16 @@ fn has_inline_syntax(span: &protocol::StyledSpan) -> bool {
     span.selectable && span.syntax.is_some()
 }
 
-#[cfg(test)]
-pub fn measure_block(layout: &LayoutIr, ctx: MeasureCtx) -> u64 {
-    let _perf = smelt_perf::perf::begin("transcript:measure_block:layout");
-    let expanded_rows = crate::display_renderers::measure_layout_ir_with_options(
+pub fn render_block_into(buf: &mut Buffer, layout: &LayoutIr, ctx: RenderCtx<'_>) -> usize {
+    let _perf = smelt_perf::perf::begin("render:layout");
+    let mut out = LineBuilder::new(buf, ctx.theme, ctx.width);
+    crate::display_renderers::render_layout_ir_into(
+        &mut out,
         layout,
         ctx.width,
         &ctx.inline_options,
-    ) as u64;
-    ctx.view_state.measured_height(expanded_rows)
-}
-
-pub fn render_block_into(buf: &mut Buffer, layout: &LayoutIr, ctx: RenderCtx<'_>) -> Outcome {
-    render_block_into_mode(buf, layout, ctx, false)
-}
-
-fn render_block_into_mode(
-    buf: &mut Buffer,
-    layout: &LayoutIr,
-    ctx: RenderCtx<'_>,
-    replacing: bool,
-) -> Outcome {
-    let outcome = {
-        let mut out = if replacing {
-            LineBuilder::replacing(buf, ctx.theme, ctx.width)
-        } else {
-            LineBuilder::new(buf, ctx.theme, ctx.width)
-        };
-        render_expanded_block(
-            &mut out,
-            layout,
-            ctx.width as usize,
-            ctx.history,
-            &ctx.inline_options,
-        );
-        out.finish()
-    };
-    apply_view_state(buf, ctx.theme, ctx.width, ctx.view_state, outcome)
+    );
+    out.finish()
 }
 
 fn render_layout_range_to_buffer(
@@ -1966,322 +1922,22 @@ fn render_layout_range_to_buffer(
     row_count: usize,
     mut buffer: Buffer,
 ) -> (Buffer, usize) {
-    let outcome = {
-        let _perf = smelt_perf::perf::begin("transcript:layout_cache:render_range_to_buffer");
-        render_block_range_into_mode(
-            &mut buffer,
-            layout,
-            measured,
-            ctx,
-            row_start,
-            row_count,
-            true,
-        )
-    };
-    (buffer, outcome.line_count)
-}
-
-fn render_block_range_into_mode(
-    buf: &mut Buffer,
-    layout: &LayoutIr,
-    measured: &crate::display_renderers::MeasuredLayout,
-    ctx: RenderCtx<'_>,
-    row_start: usize,
-    row_count: usize,
-    replacing: bool,
-) -> Outcome {
+    let _perf = smelt_perf::perf::begin("transcript:layout_cache:render_range_to_buffer");
     if row_count == 0 {
-        return Outcome::default();
+        return (buffer, 0);
     }
-    if ctx.view_state != ViewState::Expanded {
-        return render_projected_view_range(
-            buf, layout, measured, ctx, row_start, row_count, replacing,
-        );
-    }
-    let mut out = if replacing {
-        LineBuilder::replacing(buf, ctx.theme, ctx.width)
-    } else {
-        LineBuilder::new(buf, ctx.theme, ctx.width)
-    };
-    render_expanded_block_range(&mut out, layout, measured, (row_start, row_count), &ctx);
-    out.finish()
-}
-
-fn render_projected_view_range(
-    buf: &mut Buffer,
-    layout: &LayoutIr,
-    measured: &crate::display_renderers::MeasuredLayout,
-    ctx: RenderCtx<'_>,
-    row_start: usize,
-    row_count: usize,
-    replacing: bool,
-) -> Outcome {
-    let total = measured.rows();
-    let projected_total = ctx.view_state.measured_height(total as u64) as usize;
-    let start = row_start.min(projected_total);
-    let end = start.saturating_add(row_count).min(projected_total);
-    let mut out = if replacing {
-        LineBuilder::replacing(buf, ctx.theme, ctx.width)
-    } else {
-        LineBuilder::new(buf, ctx.theme, ctx.width)
-    };
-
-    match ctx.view_state {
-        ViewState::Expanded | ViewState::Peek | ViewState::Hidden => {
-            render_expanded_block_range(
-                &mut out,
-                layout,
-                measured,
-                (start, end.saturating_sub(start)),
-                &ctx,
-            );
-        }
-        ViewState::Collapsed if total > 1 => {
-            if start == 0 && end > 0 {
-                render_expanded_block_range(&mut out, layout, measured, (0, 1), &ctx);
-            }
-            if start <= 1 && end > 1 {
-                render_view_ellipsis(&mut out, &format!("… {} more lines", total - 1));
-            }
-        }
-        ViewState::TrimmedHead { keep } if total > usize::from(keep) => {
-            let keep = usize::from(keep);
-            let source_start = start.min(keep);
-            let source_end = end.min(keep);
-            if source_start < source_end {
-                render_expanded_block_range(
-                    &mut out,
-                    layout,
-                    measured,
-                    (source_start, source_end - source_start),
-                    &ctx,
-                );
-            }
-            if start <= keep && end > keep {
-                render_view_ellipsis(&mut out, &format!("… {} more lines", total - keep));
-            }
-        }
-        ViewState::TrimmedTail { keep } if total > usize::from(keep) => {
-            let keep = usize::from(keep);
-            if start == 0 && end > 0 {
-                render_view_ellipsis(&mut out, &format!("… {} more lines above", total - keep));
-            }
-            let source_start = start.max(1);
-            if source_start < end {
-                render_expanded_block_range(
-                    &mut out,
-                    layout,
-                    measured,
-                    (
-                        total
-                            .saturating_sub(keep)
-                            .saturating_add(source_start.saturating_sub(1)),
-                        end - source_start,
-                    ),
-                    &ctx,
-                );
-            }
-        }
-        ViewState::Collapsed | ViewState::TrimmedHead { .. } | ViewState::TrimmedTail { .. } => {
-            render_expanded_block_range(
-                &mut out,
-                layout,
-                measured,
-                (start, end.saturating_sub(start)),
-                &ctx,
-            );
-        }
-    }
-    out.finish()
-}
-
-fn render_view_ellipsis(out: &mut LineBuilder, text: &str) {
-    out.push_dim();
-    out.push_hl(intern("Comment"));
-    out.print(text);
-    out.pop_style();
-    out.pop_style();
-    out.newline();
-}
-
-fn render_expanded_block(
-    out: &mut LineBuilder,
-    layout: &LayoutIr,
-    width: usize,
-    history: Option<&BlockHistory>,
-    inline_options: &InlineOptions,
-) -> u16 {
-    let _perf = smelt_perf::perf::begin("render:layout");
-    if let Some(history) = history {
-        crate::display_renderers::render_layout_ir_into_with_history(
-            out,
-            layout,
-            width as u16,
-            history,
-            inline_options,
-        )
-    } else {
-        crate::display_renderers::render_layout_ir_into(out, layout, width as u16)
-    }
-}
-
-fn render_expanded_block_range(
-    out: &mut LineBuilder,
-    layout: &LayoutIr,
-    measured: &crate::display_renderers::MeasuredLayout,
-    rows: (usize, usize),
-    ctx: &RenderCtx<'_>,
-) -> u16 {
-    let _perf = smelt_perf::perf::begin("render:layout:range");
-    let (row_start, row_count) = rows;
+    let mut out = LineBuilder::replacing(&mut buffer, ctx.theme, ctx.width);
     crate::display_renderers::render_layout_ir_range_into_measured(
-        out,
+        &mut out,
         layout,
         measured,
         ctx.width,
         row_start,
         row_count,
-        ctx.history,
         &ctx.inline_options,
-    )
-}
-
-fn apply_view_state(
-    buf: &mut Buffer,
-    theme: &Theme,
-    width: u16,
-    state: ViewState,
-    outcome: Outcome,
-) -> Outcome {
-    let total = outcome.line_count;
-    let target_total = state.measured_height(total as u64) as usize;
-    let start = buf.line_count().saturating_sub(total);
-    match state {
-        ViewState::Expanded | ViewState::Peek | ViewState::Hidden => outcome,
-        ViewState::Collapsed => {
-            if state.elides_rows(total as u64) {
-                let hidden = total - 1;
-                buf.set_lines(start + 1, start + total, vec![]);
-                let after_truncate_outcome = Outcome {
-                    line_count: 1,
-                    ..outcome
-                };
-                let with_ellipsis = append_ellipsis(
-                    buf,
-                    theme,
-                    width,
-                    &format!("… {hidden} more lines"),
-                    after_truncate_outcome,
-                );
-                Outcome {
-                    line_count: target_total,
-                    ..with_ellipsis
-                }
-            } else {
-                outcome
-            }
-        }
-        ViewState::TrimmedHead { keep } => {
-            let keep = keep as usize;
-            if state.elides_rows(total as u64) {
-                let hidden = total - keep;
-                buf.set_lines(start + keep, start + total, vec![]);
-                let after_truncate_outcome = Outcome {
-                    line_count: keep,
-                    ..outcome
-                };
-                let with_ellipsis = append_ellipsis(
-                    buf,
-                    theme,
-                    width,
-                    &format!("… {hidden} more lines"),
-                    after_truncate_outcome,
-                );
-                Outcome {
-                    line_count: target_total,
-                    ..with_ellipsis
-                }
-            } else {
-                outcome
-            }
-        }
-        ViewState::TrimmedTail { keep } => {
-            let keep = keep as usize;
-            if state.elides_rows(total as u64) {
-                let hidden = total - keep;
-                buf.set_lines(start, start + (total - keep), vec![]);
-                let mut kept_lines: Vec<String> = (0..keep)
-                    .map(|i| buf.get_line(start + i).unwrap_or("").to_string())
-                    .collect();
-                let kept_decorations: Vec<_> = (0..keep)
-                    .map(|i| buf.decoration_at(start + i).clone())
-                    .collect();
-                let kept_highlights: Vec<_> =
-                    (0..keep).map(|i| buf.highlights_at(start + i)).collect();
-                buf.set_lines(start, start + keep, vec![]);
-                append_ellipsis(
-                    buf,
-                    theme,
-                    width,
-                    &format!("… {hidden} more lines above"),
-                    Outcome {
-                        line_count: 0,
-                        ..outcome
-                    },
-                );
-                let cur_len = buf.line_count();
-                buf.set_lines(cur_len, cur_len, std::mem::take(&mut kept_lines));
-                for (i, hl_list) in kept_highlights.into_iter().enumerate() {
-                    let row = cur_len + i;
-                    for span in hl_list {
-                        buf.add_highlight_group_with_meta(
-                            row,
-                            span.col_start,
-                            span.col_end,
-                            span.hl,
-                            span.meta,
-                        );
-                    }
-                }
-                for (i, dec) in kept_decorations.into_iter().enumerate() {
-                    if dec != smelt_buffer::buffer::LineDecoration::default() {
-                        buf.set_decoration(cur_len + i, dec);
-                    }
-                }
-                Outcome {
-                    line_count: target_total,
-                    ..outcome
-                }
-            } else {
-                outcome
-            }
-        }
-    }
-}
-
-fn append_ellipsis(
-    buf: &mut Buffer,
-    theme: &Theme,
-    width: u16,
-    text: &str,
-    outcome: Outcome,
-) -> Outcome {
-    let added = {
-        let mut col = LineBuilder::new(buf, theme, width);
-        col.push_dim();
-        col.push_hl(intern("Comment"));
-        col.print(text);
-        col.pop_style();
-        col.pop_style();
-        col.newline();
-        col.finish()
-    };
-    Outcome {
-        line_count: outcome.line_count + added.line_count,
-        was_wrapped: outcome.was_wrapped || added.was_wrapped,
-        max_line_width: outcome.max_line_width.max(added.max_line_width),
-        layout_width: outcome.layout_width,
-    }
+    );
+    let line_count = out.finish();
+    (buffer, line_count)
 }
 
 #[cfg(test)]
@@ -2327,9 +1983,7 @@ mod tests {
             block,
             RenderCtx {
                 width,
-                view_state: ViewState::Expanded,
                 theme: &theme,
-                history: None,
                 inline_options: Default::default(),
             },
         );
@@ -2376,6 +2030,7 @@ mod tests {
                     lang: None,
                     cache: Default::default(),
                 },
+                owned: false,
             }))
         };
         let content = TranscriptContent::from("let x = 42;");
@@ -2391,84 +2046,9 @@ mod tests {
         assert_eq!(replacement.retained_bytes(), empty);
     }
 
-    #[test]
-    fn projected_view_ranges_render_only_requested_retained_rows() {
-        let content = TranscriptContent::from(
-            (0..100_000)
-                .map(|line| format!("line {line:06}"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
-        let layout = BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
-            content: content.clone(),
-            render: ContentRenderSpec::Text {
-                style: protocol::SpanStyle::default(),
-                ansi: false,
-            },
-        }));
-        let options = InlineOptions::default();
-        let measured = crate::display_renderers::measure_layout_ir_plan(&layout, 80, &options);
-        let retained_before = content.retained_bytes();
-        let theme = Theme::default();
-        let cases = [
-            (
-                ViewState::Collapsed,
-                0,
-                2,
-                vec!["line 000000", "… 99999 more lines"],
-            ),
-            (
-                ViewState::TrimmedHead { keep: 2 },
-                1,
-                2,
-                vec!["line 000001", "… 99998 more lines"],
-            ),
-            (
-                ViewState::TrimmedTail { keep: 2 },
-                0,
-                2,
-                vec!["… 99998 more lines above", "line 099998"],
-            ),
-            (
-                ViewState::TrimmedTail { keep: 2 },
-                1,
-                2,
-                vec!["line 099998", "line 099999"],
-            ),
-        ];
-
-        for (view_state, row_start, row_count, expected) in cases {
-            let mut buffer = Buffer::new(BufId(0), BufCreateOpts::default());
-            let outcome = render_block_range_into_mode(
-                &mut buffer,
-                &layout,
-                &measured,
-                RenderCtx {
-                    width: 80,
-                    view_state,
-                    theme: &theme,
-                    history: None,
-                    inline_options: options.clone(),
-                },
-                row_start,
-                row_count,
-                true,
-            );
-            assert_eq!(outcome.line_count, expected.len());
-            assert_eq!(buffer.lines(), expected);
-        }
-        assert_eq!(content.retained_bytes(), retained_before);
-    }
-
     fn measured_rows(block: &LayoutIr, width: u16) -> u64 {
-        measure_block(
-            block,
-            MeasureCtx {
-                width,
-                view_state: ViewState::Expanded,
-                inline_options: Default::default(),
-            },
-        )
+        crate::display_renderers::measure_layout_ir(block, width, &InlineOptions::default()).rows()
+            as u64
     }
 
     #[test]
@@ -2773,9 +2353,7 @@ mod tests {
         let theme = Theme::default();
         let ctx = RenderCtx {
             width: key.width,
-            view_state: key.view_state,
             theme: &theme,
-            history: None,
             inline_options: Default::default(),
         };
         cache
@@ -2825,9 +2403,7 @@ mod tests {
         let theme = Theme::default();
         let render_ctx = || RenderCtx {
             width: key.width,
-            view_state: key.view_state,
             theme: &theme,
-            history: None,
             inline_options: Default::default(),
         };
 

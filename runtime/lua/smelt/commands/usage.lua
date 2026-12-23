@@ -6,7 +6,7 @@
 -- unsubscribes from further updates.
 
 local glyphs = require("smelt.chrome.glyphs")
-local kit = require("smelt.widgets.rows")
+local row_kit = require("smelt.widgets.rows")
 local cache = require("smelt.commands.usage.cache")
 local usage_provider = require("smelt.usage_provider").detect
 local modal = require("smelt.modal")
@@ -30,7 +30,7 @@ smelt.keymap.scope("usage", {
   },
 })
 
-local MUTED = kit.MUTED
+local MUTED = row_kit.MUTED
 local fmt_tokens, fmt_cost = smelt.text.format_tokens, smelt.text.format_cost
 
 local function sep() return " " .. glyphs.sep .. " " end
@@ -128,8 +128,8 @@ local function session_rows(width)
   end
   local lines = {}
   for _, r in ipairs(rows) do
-    lines[#lines + 1] = kit.cells(width, {
-      { text = r[1], w = kit.LABEL, style = MUTED },
+    lines[#lines + 1] = row_kit.cells(width, {
+      { text = r[1], w = row_kit.LABEL, style = MUTED },
       { text = r[2], w = 8, align = "right" },
       { text = r[3], w = 14, align = "right", style = MUTED, min = 40 },
     })
@@ -173,11 +173,11 @@ local function limit_rows(report, width)
   local label_w = 4
   for _, item in ipairs(rows) do label_w = math.max(label_w, smelt.text.width(short_label(item.label))) end
   if report.credits then label_w = math.max(label_w, smelt.text.width("credits")) end
-  label_w = math.min(label_w, kit.LABEL)
+  label_w = math.min(label_w, row_kit.LABEL)
   local prefix = width >= 64 and "resets " or ""
   local reset_w = 0
   for _, item in ipairs(rows) do
-    local when = kit.when(item.reset_at_ms)
+    local when = row_kit.when(item.reset_at_ms)
     if when then reset_w = math.max(reset_w, smelt.text.width(prefix .. when)) end
   end
   local tail = 2 + 4 + (reset_w > 0 and reset_w + 2 or 0)
@@ -190,15 +190,15 @@ local function limit_rows(report, width)
     local value = limit > 0 and string.format("%d%%", math.floor(ratio * 100 + 0.5)) or fmt_tokens(used)
     local done = elapsed(item)
     local color = limit > 0 and pace_color(ratio, done) or nil
-    local line = { { text = kit.fit(short_label(item.label), label_w) .. "  ", style = MUTED } }
-    kit.add(line, kit.meter(ratio, bar_w, { fill = color and { fg = color } or MUTED, tick = done }))
-    line[#line + 1] = { text = "  " .. kit.fit(value, 4, { align = "right" }), style = color and { fg = color } or nil }
-    local when = kit.when(item.reset_at_ms)
+    local line = { { text = row_kit.fit(short_label(item.label), label_w) .. "  ", style = MUTED } }
+    row_kit.add(line, row_kit.meter(ratio, bar_w, { fill = color and { fg = color } or MUTED, tick = done }))
+    line[#line + 1] = { text = "  " .. row_kit.fit(value, 4, { align = "right" }), style = color and { fg = color } or nil }
+    local when = row_kit.when(item.reset_at_ms)
     if when then line[#line + 1] = { text = "  " .. prefix .. when, style = MUTED } end
     lines[#lines + 1] = line
   end
   if report.credits then
-    lines[#lines + 1] = { { text = kit.fit("credits", label_w) .. "  ", style = MUTED }, { text = tostring(report.credits) } }
+    lines[#lines + 1] = { { text = row_kit.fit("credits", label_w) .. "  ", style = MUTED }, { text = tostring(report.credits) } }
   end
   return lines, label_w
 end
@@ -213,14 +213,14 @@ local function reset_rows(credits, width, label_w)
     local expiry
     if choice.expires_at_ms then expiry = expiry_text(choice.expires_at_ms, 1)
     elseif #groups == 1 then expiry = expiry_text(groups[1].expires_at_ms, groups[1].count) end
-    lines[#lines + 1] = kit.cells(width, {
+    lines[#lines + 1] = row_kit.cells(width, {
       { text = choice.label, w = lw, style = MUTED },
       { text = tostring(choice.count) .. " left", w = 7, align = "right" },
       { text = expiry or "", flex = true, style = MUTED },
     })
     if #groups > 1 then
       for _, group in ipairs(groups) do
-        lines[#lines + 1] = kit.cells(width, {
+        lines[#lines + 1] = row_kit.cells(width, {
           { text = "", w = lw },
           { text = tostring(group.count), w = 7, align = "right" },
           { text = expiry_text(group.expires_at_ms, group.count), flex = true, style = MUTED },
@@ -228,7 +228,7 @@ local function reset_rows(credits, width, label_w)
       end
     end
     if choice.refills then
-      lines[#lines + 1] = kit.cells(width, {
+      lines[#lines + 1] = row_kit.cells(width, {
         { text = "", w = lw },
         { text = "refills " .. choice.refills, flex = true, style = MUTED },
       })
@@ -392,20 +392,20 @@ local function provider_panel(view)
   end
 
   local function limits(width)
-    local lines = { kit.section("limits", width) }
+    local lines = { row_kit.section("limits", width) }
     if not provider then
-      lines[#lines + 1] = kit.note("no plan limits for " .. provider_name(title))
+      lines[#lines + 1] = row_kit.note("no plan limits for " .. provider_name(title))
       return lines
     end
     local report = entry and entry.report
-    local label_w = kit.LABEL
+    local label_w = row_kit.LABEL
     if report then
       local rows
       rows, label_w = limit_rows(report, width)
-      if #rows == 0 then rows = { kit.note("no limits reported") } end
-      kit.add(lines, entry.fresh and rows or dimmed(rows))
+      if #rows == 0 then rows = { row_kit.note("no limits reported") } end
+      row_kit.add(lines, entry.fresh and rows or dimmed(rows))
     elseif not (entry and entry.error) then
-      lines[#lines + 1] = kit.note("loading" .. glyphs.ell)
+      lines[#lines + 1] = row_kit.note("loading" .. glyphs.ell)
     end
     if entry and entry.error then
       lines[#lines + 1] = {
@@ -415,14 +415,14 @@ local function provider_panel(view)
     end
     local resets = reset_rows(shown_credits, width, label_w)
     if #resets > 0 then
-      lines[#lines + 1] = kit.blank()
-      lines[#lines + 1] = kit.section("resets", width)
-      kit.add(lines, (entry and entry.fresh) and resets or dimmed(resets))
+      lines[#lines + 1] = row_kit.blank()
+      lines[#lines + 1] = row_kit.section("resets", width)
+      row_kit.add(lines, (entry and entry.fresh) and resets or dimmed(resets))
     end
     return lines
   end
 
-  local win, refresh = kit.body(limits)
+  local win, refresh = row_kit.body(limits)
   refresh_view = refresh
   local panel = { context = context, hints = hints, refresh = refresh_usage, redeem = redeem }
   view.provider = panel
@@ -443,9 +443,9 @@ local function provider_panel(view)
 end
 
 local function pricing(width)
-  local lines = { kit.section("session", width) }
-  kit.add(lines, session_rows(width))
-  lines[#lines + 1] = kit.blank()
+  local lines = { row_kit.section("session", width) }
+  row_kit.add(lines, session_rows(width))
+  lines[#lines + 1] = row_kit.blank()
   return lines
 end
 
@@ -462,7 +462,7 @@ local function open_usage()
     name = TARGET, kind = "view", height = "fit", title = "usage",
     context = delegate("context"), hints = delegate("hints"),
     panels = {
-      { function() return (kit.body(pricing, { interactive = false })) end, name = "pricing", height = "fit" },
+      { function() return (row_kit.body(pricing, { interactive = false })) end, name = "pricing", height = "fit" },
       { function() return provider_panel(view) end, name = "provider" },
     },
     scope = "usage",

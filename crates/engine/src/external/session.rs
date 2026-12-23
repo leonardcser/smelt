@@ -1,21 +1,28 @@
-//! What every native agent session shares with the engine: the channels it
+//! What every external agent session shares with the engine: the channels it
 //! talks to the host through, the work state the host last heard of, and the
-//! core_tools turn smelt's tools run in.
+//! MCP tools smelt offers it.
 
-use super::{emit_complete, emit_failure, Failure};
-use crate::{agent, EngineConfig, EngineEventSender, HostCallSender};
-use protocol::{EngineEvent, UiCommand};
-use std::time::Duration;
+use super::{emit_failure, Failure};
+use crate::{task, EngineConfig, EngineEventSender, HostCallSender};
+use protocol::{EngineEvent, StartTurnInput, SteerId, TurnEvent, UiCommand};
+use std::time::Instant;
 use tokio::sync::mpsc;
 
-pub(crate) struct Session<'a> {
+/// Input for the open turn that waits for the agent to take it: a steer of
+/// the host, which it may withdraw, or a note about the session.
+pub(crate) struct Followup {
+    pub(crate) steer: Option<SteerId>,
+    pub(crate) input: StartTurnInput,
+}
+
+pub(crate) struct ExternalSession<'a> {
     pub(crate) config: &'a mut EngineConfig,
-    pub(crate) core_tools: &'a dyn smelt_kernel::Tools,
+    pub(crate) mcp_tools: &'a dyn smelt_kernel::Tools,
     pub(crate) commands: &'a mut mpsc::UnboundedReceiver<UiCommand>,
     pub(crate) tx: &'a EngineEventSender,
     pub(crate) host: &'a HostCallSender,
     client: &'a reqwest::Client,
-    pub(crate) background: &'a agent::BackgroundTasks,
+    pub(crate) background: &'a task::BackgroundTasks,
     /// A command for the engine to run once the session ends, such as a
     /// turn of another session.
     pub(crate) next_command: &'a mut Option<UiCommand>,
@@ -25,22 +32,22 @@ pub(crate) struct Session<'a> {
     reported: Option<bool>,
 }
 
-impl<'a> Session<'a> {
+impl<'a> ExternalSession<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         id: String,
         config: &'a mut EngineConfig,
-        core_tools: &'a dyn smelt_kernel::Tools,
+        mcp_tools: &'a dyn smelt_kernel::Tools,
         commands: &'a mut mpsc::UnboundedReceiver<UiCommand>,
         tx: &'a EngineEventSender,
         host: &'a HostCallSender,
         client: &'a reqwest::Client,
-        background: &'a agent::BackgroundTasks,
+        background: &'a task::BackgroundTasks,
         next_command: &'a mut Option<UiCommand>,
     ) -> Self {
         Self {
             config,
-            core_tools,
+            mcp_tools,
             commands,
             tx,
             host,
@@ -96,18 +103,63 @@ impl<'a> Session<'a> {
         });
     }
 
-    /// Ends the session: reports how the open `turn` (its ID and how long it
-    /// ran) ended, then that the process stopped when one was `released`.
+    /// Drops the steers of `ids` from the `followups` of turn `turn_id`.
+    pub(crate) fn withdraw(
+        &self,
+        turn_id: Option<u64>,
+        followups: &mut Vec<Followup>,
+        ids: &[SteerId],
+    ) {
+        let withdrawn = followups
+            .extract_if(.., |followup| {
+                followup.steer.is_some_and(|id| ids.contains(&id))
+            })
+            .filter_map(|followup| followup.steer)
+            .collect();
+        self.withdrawn(turn_id, withdrawn);
+    }
+
+    /// Tells the host the steers of `ids` never join the conversation.
+    pub(crate) fn withdrawn(&self, turn_id: Option<u64>, ids: Vec<SteerId>) {
+        if let Some(turn_id) = turn_id.filter(|_| !ids.is_empty()) {
+            let _ = self.tx.send(TurnEvent::Withdrawn { turn_id, ids }.into());
+        }
+    }
+
+    /// Reports turn `turn_id`, which `started` then, complete.
+    pub(crate) fn completed(&self, turn_id: u64, started: Instant, interrupted: bool) {
+        let elapsed = self
+            .config
+            .clock
+            .instant_now()
+            .saturating_duration_since(started);
+        let _ = self.tx.send(
+            TurnEvent::TurnComplete {
+                turn_id,
+                history: None,
+                meta: Some(protocol::TurnMeta {
+                    elapsed_ms: elapsed.as_millis().min(u64::MAX as u128) as u64,
+                    interrupted,
+                    avg_tps: None,
+                    display_tps: None,
+                }),
+            }
+            .into(),
+        );
+    }
+
+    /// Ends the session: reports how the open `turn` (its ID and when it
+    /// started) ended, then that the process stopped when one was `released`.
     /// The outcome comes first, since the host drops a session's events once
     /// it ends. Without a turn, a failure is the session's.
     pub(crate) fn end(
         mut self,
-        turn: Option<(u64, Duration)>,
+        turn: Option<(u64, Instant)>,
         error: Option<Failure>,
         released: bool,
     ) {
         match (turn, error) {
-            (Some((turn_id, elapsed)), None) => emit_complete(self.tx, turn_id, elapsed, true),
+            (Some((turn_id, started)), None) => self.completed(turn_id, started, true),
             (Some(_), Some(failure)) => emit_failure(self.tx, failure),
             (None, Some(failure)) => emit_failure(&self.session_tx(), failure),
             (None, None) => {}
@@ -117,11 +169,11 @@ impl<'a> Session<'a> {
         }
     }
 
-    pub(crate) fn background_ctx(&self) -> agent::BackgroundCtx<'_> {
-        agent::BackgroundCtx {
+    pub(crate) fn background_ctx(&self) -> task::BackgroundCtx<'_> {
+        task::BackgroundCtx {
             config: self.config,
             http_client: self.client,
-            core_tools: self.core_tools,
+            mcp_tools: self.mcp_tools,
             event_tx: self.tx,
             host_tx: self.host,
             background: self.background,
@@ -130,6 +182,6 @@ impl<'a> Session<'a> {
 
     /// Runs a command that needs no agent, such as a helper request.
     pub(crate) fn background(&self, command: UiCommand) {
-        agent::dispatch_background_cmd(command, &self.background_ctx());
+        task::dispatch_background_cmd(command, &self.background_ctx());
     }
 }

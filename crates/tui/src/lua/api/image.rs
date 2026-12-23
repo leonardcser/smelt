@@ -86,15 +86,14 @@ impl mlua::UserData for LuaPicture {
         methods.add_method("buffer", |lua, this, ()| {
             let shared = super::current_shared(lua)?;
             let id = super::buf::create_or_open(&shared, None)?;
-            crate::lua::with_ui_host(|host| {
-                host.with_ui(|ui| {
-                    let buf = ui
-                        .buf_mut(id)
-                        .ok_or_else(|| LuaError::external("picture buffer unavailable"))?;
-                    buf.readonly = true;
-                    this.0.write_to(buf);
-                    Ok(LuaBuf { id })
-                })
+            crate::lua::with_app(|app| {
+                let buf = app
+                    .ui
+                    .buf_mut(id)
+                    .ok_or_else(|| LuaError::external("picture buffer unavailable"))?;
+                buf.readonly = true;
+                this.0.write_to(buf);
+                Ok(LuaBuf { id })
             })?
         });
     }

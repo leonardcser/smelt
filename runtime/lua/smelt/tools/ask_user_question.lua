@@ -9,11 +9,11 @@
 
 -- The question UI loads with the first call: headless hosts register this
 -- tool too, and have no UI to load it against.
-local frame, glyphs, kit
+local frame, glyphs, choice_kit
 local function load_ui()
   frame = frame or require("smelt.chrome.frame")
   glyphs = glyphs or require("smelt.chrome.glyphs")
-  kit = kit or require("smelt.widgets.choices")
+  choice_kit = choice_kit or require("smelt.widgets.choices")
 end
 
 local function title_of(q)
@@ -28,14 +28,14 @@ local function tab_row(questions, state, current)
   local function tab(text, active, done)
     if #spans > 0 then spans[#spans + 1] = { text = "   " } end
     if done then spans[#spans + 1] = { text = glyphs.ok .. " ", style = { fg = "SmeltSuccess" } } end
-    local look = active and { fg = "SmeltAccent", bold = true } or (done and { fg = false } or kit.MUTED)
+    local look = active and { fg = "SmeltAccent", bold = true } or (done and { fg = false } or choice_kit.MUTED)
     spans[#spans + 1] = { text = text, style = look }
   end
   for i, q in ipairs(questions) do
     tab(title_of(q), i == current, state[i].answer ~= nil)
   end
   tab("submit", current > #questions, false)
-  return kit.text({ spans }, { wrap = true })
+  return choice_kit.text({ spans }, { wrap = true })
 end
 
 -- The question, first and prominent. Plain questions are bold; questions
@@ -47,7 +47,7 @@ local function question_view(text)
   for line in (text .. "\n"):gmatch("([^\n]*)\n") do
     lines[#lines + 1] = { { text = line, style = { fg = false, bold = true } } }
   end
-  return kit.text(lines)
+  return choice_kit.text(lines)
 end
 
 local TARGET = smelt.ui.declare("ask_user_question")
@@ -58,7 +58,7 @@ local function open(show, spec, tabs)
   local items = {}
   if tabs then
     items[#items + 1] = { smelt.ui.leaf(tabs), height = "fit" }
-    items[#items + 1] = { kit.gap(), height = 1 }
+    items[#items + 1] = { choice_kit.gap(), height = 1 }
   end
   for _, row in ipairs(spec.rows) do items[#items + 1] = row end
   return show({
@@ -136,7 +136,7 @@ local function ask(show, questions, state, i, paged)
   -- submits the checked options.
   local question = question_view(q.question)
   local choices
-  choices = kit.decision(items(), {
+  choices = choice_kit.decision(items(), {
     subject = question,
     selected = st.index or 1,
     on_submit = function(index)
@@ -174,8 +174,8 @@ local function ask(show, questions, state, i, paged)
     focus   = menu_win,
     rows    = {
       { smelt.ui.leaf(question), height = "fit" },
-      kit.spaced(choices:node()),
-      kit.spaced(smelt.ui.leaf(other_win)),
+      choice_kit.spaced(choices:node()),
+      choice_kit.spaced(smelt.ui.leaf(other_win)),
     },
   }, paged and tab_row(questions, state, i))
 end
@@ -215,7 +215,7 @@ local function review(show, questions, state)
     desc = not complete and "answer every question first" or nil,
     disabled = not complete,
   }
-  local choices = kit.decision(items, {
+  local choices = choice_kit.decision(items, {
     selected = #items,
     on_submit = function(index)
       local dialog = smelt.dialog.current()

@@ -5,69 +5,56 @@
   "height": 229,
   "ops": [
     {
-      "Append": {
-        "variant": 255
-      }
-    },
-    {
-      "WheelBurst": {
-        "down": true,
-        "row": 229,
-        "ticks": 1
+      "Reveal": {
+        "record": 65535
       }
     },
     "SearchCommon",
-    "UnsettledRender",
-    "UnsettledRender",
+    "SearchCommon",
     {
-      "DragScrollbar": {
-        "row": 229
+      "RepeatSearch": {
+        "reverse": true
       }
     },
     {
-      "DragScrollbar": {
-        "row": 229
+      "RepeatSearch": {
+        "reverse": true
+      }
+    },
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    {
+      "RepeatSearch": {
+        "reverse": true
       }
     },
     {
-      "DragScrollbar": {
-        "row": 229
+      "RepeatSearch": {
+        "reverse": true
       }
     },
     {
-      "DragScrollbar": {
-        "row": 229
+      "RepeatSearch": {
+        "reverse": true
       }
     },
-    "UnsettledRender",
-    "UnsettledRender",
-    "UnsettledRender",
-    "UnsettledRender",
+    "SearchCommon",
+    "FollowTail",
     {
-      "DragScrollbar": {
-        "row": 229
-      }
-    },
-    "UnsettledRender",
-    "UnsettledRender",
-    "UnsettledRender",
-    {
-      "DragScrollbar": {
-        "row": 229
+      "RepeatSearch": {
+        "reverse": true
       }
     },
     {
-      "DragScrollbar": {
-        "row": 229
+      "RepeatSearch": {
+        "reverse": true
       }
     },
-    {
-      "Wheel": {
-        "down": true,
-        "row": 11,
-        "ticks": 7
-      }
-    },
+    "SearchCommon",
+    "SearchCommon",
     {
       "Wheel": {
         "down": true,
@@ -146,20 +133,17 @@
       }
     },
     {
-      "DragScrollbar": {
-        "row": 229
+      "Wheel": {
+        "down": true,
+        "row": 11,
+        "ticks": 7
       }
     },
-    {
-      "DragScrollbar": {
-        "row": 229
-      }
-    },
-    {
-      "DragScrollbar": {
-        "row": 229
-      }
-    },
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "NoInputRender",
     {
       "RepeatSearch": {
         "reverse": true

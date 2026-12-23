@@ -57,10 +57,6 @@ enum Op {
     ToolDispatch {
         name: String,
     },
-    CoreToolResult {
-        content: String,
-        is_error: bool,
-    },
     Shutdown {
         reason: Option<String>,
     },
@@ -342,8 +338,10 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
                         UiCommand::ToolResult {
                             request_id,
                             call_id,
-                            content,
-                            is_error,
+                            outcome:
+                                protocol::ToolOutcome {
+                                    content, is_error, ..
+                                },
                             ..
                         } => Some((*request_id, call_id.as_str(), content.as_str(), *is_error)),
                         _ => None,
@@ -356,15 +354,6 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
                 vec![(request_id, call_id.as_str(), value.as_str(), false)]
             );
         }
-        Op::CoreToolResult { content, is_error } => feed(
-            app,
-            EngineEvent::CoreToolResult {
-                request_id: model.sequence,
-                content: small_text(content),
-                is_error,
-                metadata: None,
-            },
-        ),
         Op::Shutdown { reason } => {
             ensure_turn(app, model);
             feed(
@@ -804,7 +793,7 @@ fn ask_round_trip(
         .iter()
         .find_map(|action| match action {
             Action::EngineSend(command) => match command.as_ref() {
-                UiCommand::EngineAsk { id, .. } => Some(*id),
+                UiCommand::EngineAsk(ask) => Some(ask.id),
                 _ => None,
             },
             Action::Quit => None,

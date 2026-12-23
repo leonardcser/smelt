@@ -31,7 +31,6 @@ pub enum ProviderError {
         system_fingerprint: Option<String>,
         usage: Box<protocol::TokenUsage>,
     },
-    MaxRetries,
 }
 
 impl std::fmt::Display for ProviderError {
@@ -49,7 +48,6 @@ impl std::fmt::Display for ProviderError {
             Self::InvalidResponse(message) => write!(f, "invalid response: {message}"),
             Self::ContextWindow(message) => write!(f, "context window exceeded: {message}"),
             Self::MalformedResponse { issue, .. } => write!(f, "malformed response: {issue}"),
-            Self::MaxRetries => f.write_str("max retries exceeded"),
         }
     }
 }
@@ -309,13 +307,7 @@ where
 }
 
 pub fn unix_now() -> u64 {
-    unix_secs(std::time::SystemTime::now())
-}
-
-pub fn unix_secs(time: std::time::SystemTime) -> u64 {
-    time.duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
+    protocol::clock::unix_secs(std::time::SystemTime::now())
 }
 
 impl ProviderError {

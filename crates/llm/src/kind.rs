@@ -328,24 +328,53 @@ mod tests {
 
     #[test]
     fn provider_kind_from_config_recognizes_known_types() {
-        assert_eq!(ProviderKind::from_config("openai"), ProviderKind::OpenAi);
-        assert_eq!(
-            ProviderKind::from_config("openrouter"),
-            ProviderKind::OpenAiCompatible
-        );
-        assert_eq!(ProviderKind::from_config("codex"), ProviderKind::Codex);
-        assert_eq!(
-            ProviderKind::from_config("anthropic"),
-            ProviderKind::Anthropic
-        );
-        assert_eq!(
-            ProviderKind::from_config("github-copilot"),
-            ProviderKind::Copilot
-        );
-        assert_eq!(
-            ProviderKind::from_config("unknown"),
-            ProviderKind::OpenAiCompatible
-        );
+        for (provider_type, kind) in [
+            ("openai", ProviderKind::OpenAi),
+            ("openrouter", ProviderKind::OpenAiCompatible),
+            ("codex", ProviderKind::Codex),
+            ("anthropic", ProviderKind::Anthropic),
+            ("anthropic-compatible", ProviderKind::AnthropicCompatible),
+            ("copilot", ProviderKind::Copilot),
+            ("github-copilot", ProviderKind::Copilot),
+            ("kimi-code", ProviderKind::KimiCode),
+            ("openai-compatible", ProviderKind::OpenAiCompatible),
+            ("unknown", ProviderKind::OpenAiCompatible),
+            ("", ProviderKind::OpenAiCompatible),
+        ] {
+            assert_eq!(
+                ProviderKind::from_config(provider_type),
+                kind,
+                "{provider_type}"
+            );
+            assert_eq!(ProviderKind::from_config(kind.as_config_str()), kind);
+        }
+    }
+
+    #[test]
+    fn provider_kind_detect_from_url_matches_known_provider_hosts() {
+        for (url, kind) in [
+            ("https://api.openai.com/v1", ProviderKind::OpenAi),
+            ("https://api.anthropic.com", ProviderKind::Anthropic),
+            ("https://api.anthropic.com/v1", ProviderKind::Anthropic),
+            ("api.anthropic.com/v1", ProviderKind::Anthropic),
+            (
+                "https://openrouter.ai/api/v1",
+                ProviderKind::OpenAiCompatible,
+            ),
+            ("https://chatgpt.com/backend", ProviderKind::Codex),
+            ("https://chatgpt.com/backend-api/codex", ProviderKind::Codex),
+            ("https://api.githubcopilot.com", ProviderKind::Copilot),
+            ("https://api.kimi.com/coding", ProviderKind::KimiCode),
+            ("https://api.kimi.com/coding/claude", ProviderKind::KimiCode),
+            ("https://example.com/v1", ProviderKind::OpenAiCompatible),
+            (
+                "https://api.openai.com.evil.test/v1",
+                ProviderKind::OpenAiCompatible,
+            ),
+        ] {
+            assert_eq!(ProviderKind::detect_from_url(url), kind, "{url}");
+        }
+        assert!(!is_kimi_code_api_base("https://api.kimi.com/codingevil/v1"));
     }
 
     #[test]
@@ -364,47 +393,6 @@ mod tests {
             assert!(!backend.supports_pdf_tool_results());
             assert!(!backend.supports_mid_turn_reasoning_changes());
         }
-    }
-
-    #[test]
-    fn provider_kind_detect_from_url_matches_known_provider_hosts() {
-        assert_eq!(
-            ProviderKind::detect_from_url("https://api.openai.com/v1"),
-            ProviderKind::OpenAi
-        );
-        assert_eq!(
-            ProviderKind::detect_from_url("https://api.anthropic.com/v1"),
-            ProviderKind::Anthropic
-        );
-        assert_eq!(
-            ProviderKind::detect_from_url("https://openrouter.ai/api/v1"),
-            ProviderKind::OpenAiCompatible
-        );
-        assert_eq!(
-            ProviderKind::detect_from_url("https://chatgpt.com/backend-api/codex"),
-            ProviderKind::Codex
-        );
-        assert_eq!(
-            ProviderKind::detect_from_url("https://api.githubcopilot.com"),
-            ProviderKind::Copilot
-        );
-        assert_eq!(
-            ProviderKind::detect_from_url("https://api.kimi.com/coding/claude"),
-            ProviderKind::KimiCode
-        );
-        assert_eq!(
-            ProviderKind::detect_from_url("https://example.com/v1"),
-            ProviderKind::OpenAiCompatible
-        );
-        assert_eq!(
-            ProviderKind::detect_from_url("https://api.openai.com.evil.test/v1"),
-            ProviderKind::OpenAiCompatible
-        );
-        assert_eq!(
-            ProviderKind::detect_from_url("api.anthropic.com/v1"),
-            ProviderKind::Anthropic
-        );
-        assert!(!is_kimi_code_api_base("https://api.kimi.com/codingevil/v1"));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
 use crate::lua::value;
-use crate::lua::LuaShared;
+use crate::lua::{LuaJson, LuaShared};
 use mlua::prelude::*;
 use std::sync::Arc;
 
@@ -42,19 +42,11 @@ fn register_call(m: &LuaMod, shared: &Arc<LuaShared>) -> LuaResult<()> {
     let s = shared.clone();
     m.private_live_only_fn(
         "__call",
-        &["task_id", "operation", "args"],
-        move |lua, (task_id, operation, args): (u64, String, mlua::Table)| -> LuaResult<()> {
+        &["operation", "args"],
+        move |lua, (operation, args): (String, mlua::Table)| -> LuaResult<u64> {
             let args = value::table_to_json(lua, &args)?;
             let manager = s.session.lsp.clone();
-            let sink = s.resume_sink();
-            tokio::spawn(async move {
-                let payload = match manager.call(&operation, args).await {
-                    Ok(value) => serde_json::json!({ "result": value }),
-                    Err(err) => serde_json::json!({ "err": err }),
-                };
-                sink.resolve_json(task_id, payload);
-            });
-            Ok(())
+            Ok(s.start(async move { LuaJson::new(manager.call(&operation, args).await?) }))
         },
     )
 }

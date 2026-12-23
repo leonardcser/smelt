@@ -158,16 +158,14 @@ impl TuiApp {
 
     pub(super) fn start_archived_continuation(&mut self, seed: String) {
         let now = protocol::clock::unix_time_ms(self.core.clock.as_ref());
-        let turn = self.begin_agent_turn(
+        let start = self.begin_agent_turn(
             "continue with archived history",
             protocol::Content::text(seed.clone()),
             now,
         );
-        let started = turn.is_some() || self.turn_submission_is_pending();
-        self.conversation.set_active(turn);
-        if !started {
+        if !start.is_accepted() {
             let mut context = crate::input::prompt_ctx_mut(&mut self.ui);
-            self.prompt.replace_text(&mut context, seed);
+            self.prompt.input.replace_text(&mut context, seed);
             self.notify(
                 "history archived; press Enter to continue when the model is available".into(),
             );

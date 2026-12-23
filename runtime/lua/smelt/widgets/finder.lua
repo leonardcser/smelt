@@ -5,7 +5,7 @@
 -- chrome, so the controller's title and keys reach the header; an optional
 -- `count` node sits right of the query.
 local ui = smelt.ui
-local kit = require("smelt.widgets.panes")
+local panes = require("smelt.widgets.panes")
 
 -- The panes sit side by side once both reach their minimum widths (plus the
 -- rule between them); narrower, they stack; shorter than this as well, only
@@ -32,15 +32,15 @@ return function(name)
   -- `min_preview`, `name`, `surface`, `actions` and `on_resize`.
   return function(opts)
     local selection = { on_select = opts.on_select }
-    kit.body(opts.input)
-    kit.body(opts.list)
+    panes.body(opts.input)
+    panes.body(opts.list)
     local p = {
-      list = ui.leaf(opts.list), input = kit.filter(opts.input, opts.count), count = opts.count,
+      list = ui.leaf(opts.list), input = panes.filter(opts.input, opts.count), count = opts.count,
       preview = ui.leaf(opts.preview), extra = ui.slot(extra, selection),
       header = ui.slot(header, selection), footer = ui.slot(footer, selection),
     }
     local min_list, min_preview = opts.min_size or MIN_LIST, opts.min_preview or MIN_PREVIEW
-    local split = kit.split(opts.key, { size = opts.size or "40%", min_first = min_list, min_second = min_preview })
+    local split = panes.split(opts.key, { size = opts.size or "40%", min_first = min_list, min_second = min_preview })
 
     local shown
     local function layout(width, height)
@@ -53,7 +53,7 @@ return function(name)
       if shown == "side" then
         body = split:layout(results, detail)
       elseif shown == "stack" then
-        body = ui.vbox({ { detail, height = "45%" }, { kit.rule(), height = 1 }, { results, height = "fill" } })
+        body = ui.vbox({ { detail, height = "45%" }, { panes.rule(), height = 1 }, { results, height = "fill" } })
       end
       return compose("root", {
         default = ui.vbox({

@@ -5,7 +5,6 @@ use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
 use crate::lua::{LuaShared, TaskEvent};
 use mlua::prelude::*;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
@@ -18,9 +17,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
     {
         let s = shared.clone();
-        m.private_fn("alloc", &[], move |_, ()| {
-            Ok(s.next_external_id.fetch_add(1, Ordering::Relaxed))
-        })?;
+        m.private_fn("alloc", &[], move |_, ()| Ok(s.next_external_id()))?;
     }
     m.private_fn("in_task", &[], |_, ()| {
         Ok(crate::lua::current_task_cancel().is_some())

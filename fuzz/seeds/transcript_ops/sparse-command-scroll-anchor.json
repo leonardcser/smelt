@@ -5,8 +5,9 @@
   "height": 143,
   "ops": [
     {
-      "Reveal": {
-        "record": 50297
+      "Command": {
+        "kind": 121,
+        "repeat": 11
       }
     },
     {
@@ -17,22 +18,23 @@
       }
     },
     {
-      "MixedWheelBurst": {
+      "WheelBurst": {
         "down": true,
         "row": 45,
+        "ticks": 1
+      }
+    },
+    {
+      "MixedWheelBurst": {
+        "down": true,
+        "row": 121,
         "ticks": 2
       }
     },
     {
-      "DragSelect": {
-        "from_row": 45,
-        "to_row": 121,
-        "col": 121
-      }
-    },
-    {
-      "Reveal": {
-        "record": 50297
+      "Command": {
+        "kind": 121,
+        "repeat": 11
       }
     }
   ]

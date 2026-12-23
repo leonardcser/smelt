@@ -4,14 +4,12 @@
   "width": 237,
   "height": 237,
   "ops": [
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
     {
-      "FinishScrollbarDrag": {
-        "row": 237
-      }
-    },
-    {
-      "FinishScrollbarDrag": {
-        "row": 63
+      "StartEdgeDrag": {
+        "bottom": true
       }
     },
     {
@@ -20,27 +18,25 @@
       }
     },
     {
-      "Command": {
-        "kind": 93,
-        "repeat": 11
+      "DragAutoscroll": {
+        "ticks": 15
       }
     },
     {
-      "Command": {
-        "kind": 93,
-        "repeat": 11
+      "DragAutoscroll": {
+        "ticks": 15
       }
     },
     {
-      "Command": {
-        "kind": 93,
-        "repeat": 11
+      "DragAutoscroll": {
+        "ticks": 15
       }
     },
     {
-      "Command": {
-        "kind": 128,
-        "repeat": 11
+      "Wheel": {
+        "down": false,
+        "row": 0,
+        "ticks": 0
       }
     }
   ]

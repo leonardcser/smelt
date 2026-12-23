@@ -2,11 +2,11 @@
 
 local glyphs = require("smelt.chrome.glyphs")
 local spans = require("smelt.widgets.spans")
-local kit = require("smelt.widgets.rows")
+local rows = require("smelt.widgets.rows")
 
-local browse = kit.browser("mcp")
+local browse = rows.browser("mcp")
 local SERVER = smelt.ui.declare("mcp.server")
-local MUTED = kit.MUTED
+local MUTED = rows.MUTED
 
 -- Status kind, the word for it and its glyph style.
 local STATES = {
@@ -59,19 +59,19 @@ local function details(server, width)
   local lines = {}
   local status = server.status or {}
   if status.kind == "error" and (status.error or "") ~= "" then
-    kit.add(lines, wrapped(glyphs.err .. " " .. status.error, width, { fg = "ErrorMsg" }))
+    rows.add(lines, wrapped(glyphs.err .. " " .. status.error, width, { fg = "ErrorMsg" }))
   end
-  if (server.description or "") ~= "" then kit.add(lines, wrapped(server.description, width)) end
+  if (server.description or "") ~= "" then rows.add(lines, wrapped(server.description, width)) end
   local info = server.server_info
   if info and info.name then
-    lines[#lines + 1] = kit.kv(width, "server", info.name .. (info.version and (" " .. info.version) or ""), { label_w = 8 })[1]
+    lines[#lines + 1] = rows.kv(width, "server", info.name .. (info.version and (" " .. info.version) or ""), { label_w = 8 })[1]
   end
   local tools = sorted_tools(server)
   if #tools > 0 then
     local name_w = 8
     for _, t in ipairs(tools) do name_w = math.max(name_w, smelt.text.width(t.name or "")) end
     name_w = math.min(name_w, math.max(12, width // 2))
-    lines[#lines + 1] = kit.blank()
+    lines[#lines + 1] = rows.blank()
     for _, t in ipairs(tools) do
       lines[#lines + 1] = spans.cells(width, {
         { text = t.name or "", w = name_w },
@@ -95,7 +95,7 @@ local function summary(servers)
 end
 
 local function detail(server)
-  local win = kit.body(function(width) return details(server, width) end)
+  local win = rows.body(function(width) return details(server, width) end)
   local _, word = state(server)
   return {
     name = SERVER,

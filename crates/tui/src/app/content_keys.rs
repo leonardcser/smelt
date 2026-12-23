@@ -44,7 +44,7 @@ impl TuiApp {
         if started.is_some() && !(pending && is_fold_key(k.code)) {
             // The `z` starts a vim command (`zt`, `zz`, `zb`, ...), not a fold chord.
             let z = KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE);
-            self.dispatch_viewer_vim_key(self.well_known.transcript, z);
+            self.dispatch_viewer_vim_key(crate::app::TRANSCRIPT_WIN, z);
             return None;
         }
         if pending {
@@ -68,25 +68,25 @@ impl TuiApp {
 
     /// Fold or unfold transcript blocks: the one under the cursor, or all.
     pub(crate) fn fold_transcript(&mut self, fold: Fold) -> EventOutcome {
-        let changed = match fold {
-            Fold::OpenAll => self.fold_all_transcript_nodes(FoldAction::Open),
-            Fold::CloseAll => self.fold_all_transcript_nodes(FoldAction::Close),
+        match fold {
+            Fold::OpenAll => {
+                self.fold_all_transcript_nodes(FoldAction::Open);
+            }
+            Fold::CloseAll => {
+                self.fold_all_transcript_nodes(FoldAction::Close);
+            }
             Fold::Toggle | Fold::Open | Fold::Close => {
                 let action = match fold {
                     Fold::Open => FoldAction::Open,
                     Fold::Close => FoldAction::Close,
                     _ => FoldAction::Toggle,
                 };
-                self.transcript_cursor_row().is_some_and(|row| {
-                    self.fold_transcript_node_at_row(row, action, FoldActivation::AnyNodeRow)
-                })
+                if let Some(row) = self.transcript_cursor_row() {
+                    self.fold_transcript_node_at_row(row, action, FoldActivation::AnyNodeRow);
+                }
             }
-        };
-        if changed {
-            EventOutcome::Redraw
-        } else {
-            EventOutcome::Noop
         }
+        EventOutcome::Noop
     }
 
     pub(crate) fn handle_event_app_history(&mut self, ev: &Event) -> EventOutcome {
@@ -94,14 +94,13 @@ impl TuiApp {
             Event::Key(k) => *k,
             _ => return EventOutcome::Noop,
         };
-        let win_id = self.well_known.transcript;
+        let win_id = crate::app::TRANSCRIPT_WIN;
         if let Some(outcome) = self.handle_transcript_fold_key(k) {
             return outcome;
         }
         let status = self.dispatch_viewer_vim_key(win_id, k);
         if matches!(status, crate::smelt_edit::Status::Consumed) {
             self.snap_transcript_cursor();
-            return EventOutcome::Redraw;
         }
         EventOutcome::Noop
     }

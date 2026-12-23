@@ -15,7 +15,7 @@
 -- between the text and the buttons. `hints` overrides the default hints.
 
 local frame = require("smelt.chrome.frame")
-local kit = require("smelt.widgets.choices")
+local choices = require("smelt.widgets.choices")
 
 local M = {}
 
@@ -47,7 +47,7 @@ local function normalize_lines(lines)
   local out = {}
   for i, line in ipairs(lines) do
     if type(line) == "string" then
-      out[i] = { { text = line, style = i == 1 and { fg = false, bold = true } or kit.MUTED } }
+      out[i] = { { text = line, style = i == 1 and { fg = false, bold = true } or choices.MUTED } }
     else
       out[i] = line
     end
@@ -93,7 +93,7 @@ end
 function M.open(opts)
   opts = opts or {}
   local actions = normalize_actions(opts.actions)
-  local body = kit.text(normalize_lines(opts.lines or opts.body or ""))
+  local body = choices.text(normalize_lines(opts.lines or opts.body or ""))
 
   local selected = math.max(1, math.min(#actions, tonumber(opts.selected or 1) or 1))
   local buttons_buf = smelt.buf.new()
@@ -122,7 +122,7 @@ function M.open(opts)
 
   local panels = { { smelt.ui.leaf(body), height = "fit" } }
   if opts.name then panels[#panels + 1] = { smelt.ui.slot(opts.name), height = "fit" } end
-  panels[#panels + 1] = { kit.gap(), height = 1 }
+  panels[#panels + 1] = { choices.gap(), height = 1 }
   panels[#panels + 1] = { smelt.ui.leaf(buttons), height = "fit" }
 
   -- A modal floats over whatever asked for it, such as a picker.

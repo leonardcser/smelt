@@ -23,7 +23,7 @@ renderers, or the permission or transcript UI.
 
 ```bash
 cargo nextest run -p smelt-tui -p smelt-agent \
-  --features smelt-tui/harness,smelt-tui/transcript-fixture,smelt-llm/test-support,tokio/test-util \
+  --features smelt-tui/harness,smelt-tui/transcript-fixture,tokio/test-util \
   --lib -E 'test(/<pattern>/)'
 ```
 

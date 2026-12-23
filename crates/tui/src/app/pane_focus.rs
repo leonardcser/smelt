@@ -35,7 +35,7 @@ impl TuiApp {
     /// keeps the cursor where the reader is.
     pub(crate) fn refocus_content(&mut self) {
         let viewport = self.viewport_rows_estimate();
-        let win_id = self.well_known.transcript;
+        let win_id = crate::app::TRANSCRIPT_WIN;
         let buf_id = self.transcript_win().buf;
         let (win, buf) = self.ui.win_and_buf_mut(win_id, buf_id);
         win.expect("transcript window")
@@ -53,6 +53,43 @@ impl TuiApp {
                 now,
             );
         }
+    }
+
+    /// [`Self::focus_window`] for Lua, which can focus a window before the layout
+    /// that shows it is mounted: the focus then follows once it is.
+    pub(crate) fn focus_window_once_mounted(&mut self, id: crate::smelt_edit::WinId) {
+        let focused = self.focus_window(id);
+        let owner = self.lua_owner();
+        // A source can request focus while its first layout is being built,
+        // after the pending refresh was consumed but before the leaf mounts.
+        if !focused
+            && self.ui.active_modal().is_none()
+            && (owner.layout_refresh_pending()
+                || smelt_core::lua::reg::RegistrationScope::owns("window", id.0))
+        {
+            owner.request_focus_after_layout(id);
+        }
+    }
+
+    pub(crate) fn focus_transcript(&mut self) -> bool {
+        if !self.focus_window(crate::app::TRANSCRIPT_WIN) {
+            return false;
+        }
+        self.refocus_content();
+        true
+    }
+
+    pub(crate) fn resize_window(
+        &mut self,
+        id: crate::smelt_edit::WinId,
+        axis: crate::smelt_edit::layout::Axis,
+        delta: i32,
+    ) -> bool {
+        let resized = self.ui.resize_window(id, axis, delta);
+        if resized {
+            self.refresh_main_layout();
+        }
+        resized
     }
 }
 

@@ -3,9 +3,14 @@
 use smelt_core::runtime::Core;
 
 /// What a native agent appends to its own system prompt.
-pub fn native(core: &Core, fragments: &[String]) -> protocol::NativeSystemPrompt {
+pub fn native(
+    core: &Core,
+    agent: smelt_llm::AgentKind,
+    fragments: &[String],
+) -> protocol::NativeSystemPrompt {
     let inputs = &core.prompt_inputs;
     engine::build_native_system_prompt(
+        agent,
         inputs.system_prompt_override.as_deref(),
         inputs.instructions.as_ref(),
         core.skills
@@ -19,8 +24,9 @@ pub fn native(core: &Core, fragments: &[String]) -> protocol::NativeSystemPrompt
 /// is only what smelt appends to it.
 pub fn system(core: &Core, fragments: &[String], behavior: engine::SystemPromptBehavior) -> String {
     let active = core.config.active_model();
-    if active.is_some_and(|model| smelt_llm::BackendKind::is_agent(&model.provider_type)) {
-        return native(core, fragments).append;
+    let agent = active.and_then(|model| smelt_llm::BackendKind::agent_of(&model.provider_type));
+    if let Some(agent) = agent {
+        return native(core, agent, fragments).append;
     }
     let inputs = &core.prompt_inputs;
     let mut prompt = engine::assemble_system_prompt(

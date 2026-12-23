@@ -4,7 +4,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 pub const FEED_URL: &str = "https://smeltagent.dev/releases.json";
 pub const HOUR: u64 = 3600;
@@ -15,10 +15,7 @@ pub fn cache_dir() -> std::path::PathBuf {
 }
 
 pub fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
+    protocol::clock::unix_secs(SystemTime::now())
 }
 
 pub fn recent(timestamp: u64, seconds: u64) -> bool {

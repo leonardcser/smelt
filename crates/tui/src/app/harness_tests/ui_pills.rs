@@ -52,6 +52,45 @@ fn click(app: &mut TestApp, expression: &str) {
     app.render_silent();
 }
 
+/// Whether the top and the bottom pill are on screen.
+fn visible_pills(app: &mut TestApp) -> (bool, bool) {
+    app.render_silent();
+    let visible = |kind: &str| {
+        app.ui_probe()
+            .named_win(&format!("smelt.scroll_pills.{kind}.win"))
+            .is_some()
+    };
+    (visible("top"), visible("bottom"))
+}
+
+#[test]
+fn pills_leave_the_transcript_cursor_row_uncovered() {
+    let mut app = conversation();
+    assert!(app.run_lua("local w = smelt.transcript.win; w:set_scroll(w:scroll().top - 5)"));
+    app.focus_transcript();
+    for (key, pills) in [
+        ('M', (true, true)),
+        ('H', (false, true)),
+        ('L', (true, false)),
+    ] {
+        app.type_char(key);
+        assert_eq!(visible_pills(&mut app), pills, "after {key}");
+    }
+
+    app.focus_prompt();
+    assert_eq!(visible_pills(&mut app), (true, true));
+    app.focus_transcript();
+    assert_eq!(visible_pills(&mut app), (true, false));
+}
+
+#[test]
+fn pills_hide_when_there_is_nowhere_to_jump() {
+    let mut app = conversation();
+    assert_eq!(visible_pills(&mut app), (true, false));
+    assert!(app.run_lua("smelt.transcript.win:set_scroll(0)"));
+    assert_eq!(visible_pills(&mut app), (false, true));
+}
+
 #[test]
 fn custom_bar_press_handlers_exist_only_while_enabled() {
     let mut app = TestApp::builder().build();

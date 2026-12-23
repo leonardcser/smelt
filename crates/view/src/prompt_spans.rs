@@ -84,25 +84,25 @@ pub fn build_display_spans(buf: &str, attachments: &[Attachment]) -> Vec<Span> {
     spans
 }
 
-pub fn spans_to_string(spans: &[Span]) -> String {
-    let mut s = String::new();
-    for span in spans {
-        match span {
-            Span::Plain(t)
-            | Span::Attachment(t)
-            | Span::AtRef(t)
-            | Span::AtToken(t)
-            | Span::AtQuoteStart(t)
-            | Span::Mark(t, _) => s.push_str(t),
-            Span::Tab => s.push_str(TAB_DISPLAY),
-        }
-    }
-    s
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn spans_to_string(spans: &[Span]) -> String {
+        let mut s = String::new();
+        for span in spans {
+            match span {
+                Span::Plain(t)
+                | Span::Attachment(t)
+                | Span::AtRef(t)
+                | Span::AtToken(t)
+                | Span::AtQuoteStart(t)
+                | Span::Mark(t, _) => s.push_str(t),
+                Span::Tab => s.push_str(TAB_DISPLAY),
+            }
+        }
+        s
+    }
 
     #[test]
     fn quoted_tokens_do_not_consume_attachment_markers() {

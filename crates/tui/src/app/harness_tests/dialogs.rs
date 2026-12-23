@@ -422,7 +422,7 @@ fn structured_list_scrollbar_drag_moves_thumb_with_pointer() {
     let win = app.ui_probe().win(focus).unwrap();
     let viewport = win.viewport.unwrap();
     let top = win.scroll_top();
-    super::misc::assert_painted_scrollbar_drag_follows_pointer(
+    super::transcript_scroll::assert_painted_scrollbar_drag_follows_pointer(
         &mut app,
         viewport.rect,
         viewport.scrollbar.unwrap(),
@@ -1790,8 +1790,10 @@ fn tool_result<'a>(app: &'a TestApp, call_id: &str) -> Option<(&'a str, bool)> {
         Action::EngineSend(cmd) => match cmd.as_ref() {
             protocol::UiCommand::ToolResult {
                 call_id: id,
-                content,
-                is_error,
+                outcome:
+                    protocol::ToolOutcome {
+                        content, is_error, ..
+                    },
                 ..
             } if id == call_id => Some((content.as_str(), *is_error)),
             _ => None,
@@ -3729,7 +3731,16 @@ fn ask_user_question_wrapped_options_keep_selection_aligned() {
         assert!(
             app.actions().iter().any(|action| matches!(action,
                 Action::EngineSend(cmd) if matches!(cmd.as_ref(),
-                    protocol::UiCommand::ToolResult { call_id, content, is_error: false, .. }
+                    protocol::UiCommand::ToolResult {
+                        call_id,
+                        outcome:
+                            protocol::ToolOutcome {
+                                content,
+                                is_error: false,
+                                ..
+                            },
+                        ..
+                    }
                         if call_id == "aq-wrapped-options" && content == &expected)
             )),
             "the submitted answer must match the highlighted option"
@@ -3927,8 +3938,10 @@ fn ask_user_question_multiple_questions_navigate_and_submit() {
                 protocol::UiCommand::ToolResult {
                     request_id,
                     call_id,
-                    content,
-                    is_error,
+                    outcome:
+                        protocol::ToolOutcome {
+                            content, is_error, ..
+                        },
                     ..
                 } => Some((*request_id, call_id.as_str(), content.as_str(), *is_error)),
                 _ => None,
@@ -4002,7 +4015,16 @@ fn ask_user_question_multi_select_toggles_options_and_submits_from_done() {
     assert!(app.state().active_modal.is_none());
     assert!(app.actions().iter().any(|action| matches!(action,
         Action::EngineSend(cmd) if matches!(cmd.as_ref(),
-            protocol::UiCommand::ToolResult { call_id, content, is_error: false, .. }
+            protocol::UiCommand::ToolResult {
+                call_id,
+                outcome:
+                    protocol::ToolOutcome {
+                        content,
+                        is_error: false,
+                        ..
+                    },
+                ..
+            }
                 if call_id == "aq-multi-select" && content == "q: Which extras?\na: Two")
     )));
 }
@@ -4186,13 +4208,13 @@ fn btw_dialog_paints_a_selected_delta_before_a_coalesced_final_response() {
     let selected_delta = app
         .try_receive_engine_output()
         .expect("select loop should receive the first delta");
-    app.dispatch_engine_output_in_render_loop_to(selected_delta, &mut std::io::sink(), |_| {});
-    let mut streamed_frame = None;
-    app.drain_ready_engine_outputs_for_frame_to(&mut std::io::sink(), |frame| {
-        streamed_frame = Some(frame.text())
-    });
+    app.tui
+        .dispatch_engine_output_in_render_loop_to(selected_delta, &mut std::io::sink());
+    app.tui
+        .drain_ready_engine_outputs_for_frame_to(&mut std::io::sink());
 
-    let streamed_frame = streamed_frame.expect("final response should paint the pending delta");
+    // The frame painted before the final response took effect.
+    let streamed_frame = app.presented_frame().text();
     assert!(
         streamed_frame.lines().any(|line| line.trim() == "c"),
         "no frame painted the selected delta: {streamed_frame}"
@@ -4371,7 +4393,8 @@ fn btw_dialog_streams_before_a_busy_engine_queue_reaches_the_final_response() {
     })
     .expect("queue /btw response");
 
-    app.drain_ready_engine_outputs_for_frame_to(&mut std::io::sink(), |_| {});
+    app.tui
+        .drain_ready_engine_outputs_for_frame_to(&mut std::io::sink());
     app.clock.advance(crate::app::stream_reveal::MAX_SPREAD);
     let frame = app.render_to_frame().text();
     assert!(frame.contains("live dialog marker"), "frame: {frame}");
@@ -4381,7 +4404,8 @@ fn btw_dialog_streams_before_a_busy_engine_queue_reaches_the_final_response() {
         if app.pending_ask_id().is_none() {
             break;
         }
-        app.drain_ready_engine_outputs_for_frame_to(&mut std::io::sink(), |_| {});
+        app.tui
+            .drain_ready_engine_outputs_for_frame_to(&mut std::io::sink());
     }
     assert!(
         app.pending_ask_id().is_none(),
@@ -4403,10 +4427,7 @@ fn btw_follow_up_continues_the_answered_questions() {
     let sends = app.drain_engine_sends();
     assert!(sends.iter().any(|send| matches!(
         send,
-        protocol::UiCommand::EngineAsk {
-            reply: protocol::AskReply::Text,
-            ..
-        }
+        protocol::UiCommand::EngineAsk(ask) if ask.reply == protocol::AskReply::Text
     )));
     let first = ask_messages(sends).remove(0).1;
 
@@ -4734,4 +4755,30 @@ fn dialog_input_undoes_a_line_delete() {
     assert_eq!(line(&mut app), "my answer");
     app.press_mod(KeyCode::Char('_'), KeyModifiers::CONTROL);
     assert_eq!(line(&mut app), "my ");
+
+    let clipboard = &app.core_probe().clipboard;
+    assert_eq!(clipboard.kill_ring.last_clipboard_write(), None);
+}
+
+#[test]
+fn dialog_input_pastes_lines_over_the_selection_as_one_line() {
+    let mut app = TestApp::builder().build();
+    assert!(app.run_lua(
+        r#"
+        local input = smelt.input.new({ text = "keep old" })
+        _G.__pasted_buf = input:buf()
+        smelt.dialog.new({
+          title = "question",
+          focus = input:win(),
+          panels = { { input:win(), height = "fit" } },
+        })
+        "#
+    ));
+
+    app.press_mod(KeyCode::Left, KeyModifiers::ALT | KeyModifiers::SHIFT);
+    app.feed_one(SourceEvent::Term(crossterm::event::Event::Paste(
+        "one\r\ntwo".into(),
+    )));
+    let line = app.eval_lua::<String>("return _G.__pasted_buf:line(1)");
+    assert_eq!(line.unwrap(), "keep one two");
 }

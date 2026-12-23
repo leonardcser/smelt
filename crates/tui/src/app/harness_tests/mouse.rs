@@ -407,7 +407,7 @@ fn transcript_triple_click_event_pipeline_yanks_clicked_display_line() {
 fn transcript_cell_of(app: &TestApp, needle: &str, byte_offset: usize) -> (u16, u16) {
     let win = app.transcript_window();
     let vp = win.viewport.expect("transcript viewport after render");
-    let local_scroll = win.local_visual_row(win.scroll_top()) as usize;
+    let local_scroll = win.local_row(win.scroll_top()) as usize;
     let buf = app.ui_probe().buf(win.buf).expect("transcript buffer");
     let (line_idx, byte_col) = buf
         .lines()
@@ -660,7 +660,7 @@ fn transcript_triple_click_wrapped_markdown_highlights_and_copies_paragraph() {
         let scroll_top = win.scroll_top();
         let pad_left = win.gutter_pad_left;
         let buf = app.ui_probe().buf(win.buf).expect("transcript buffer");
-        let local_scroll = win.local_visual_row(scroll_top) as usize;
+        let local_scroll = win.local_row(scroll_top) as usize;
         let visible_end = local_scroll
             .saturating_add(vp.rect.height as usize)
             .min(buf.line_count());
@@ -1034,7 +1034,7 @@ fn transcript_wheel_during_drag_moves_selection_end_to_text_under_pointer() {
         let win = app.transcript_window();
         let buf = app.ui_probe().buf(win.buf).expect("transcript buffer");
         let vp = win.viewport.expect("transcript viewport");
-        let local = win.local_visual_row(win.scroll_top()) as usize + usize::from(row - vp.rect.y);
+        let local = win.local_row(win.scroll_top()) as usize + usize::from(row - vp.rect.y);
         buf.get_line(local).unwrap_or_default().trim().to_string()
     };
     let press = transcript_cell_of(&app, "row 098", 0);

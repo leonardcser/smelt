@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use engine::{HostCall, RequestReply};
 use protocol::Message;
-use smelt_kernel::PreparedRequestMessages;
+use smelt_kernel::{PreparedRequestMessages, RequestDecision};
 use tokio::sync::oneshot;
 
 use super::SessionFrontend;
@@ -35,18 +35,22 @@ pub struct PendingRequest {
 }
 
 /// What a hook decided about its request.
-pub enum RequestDecision {
-    Continue,
-    Stop,
-    ReplaceCanonical(Vec<Message>),
+enum HookDecision {
+    Request(RequestDecision),
+    /// Send the session's model history, read once the hook resolves.
     ReplaceModelHistory,
-    Abort(String),
+}
+
+impl From<RequestDecision> for HookDecision {
+    fn from(decision: RequestDecision) -> Self {
+        Self::Request(decision)
+    }
 }
 
 struct PendingHook {
     run: TurnRun,
     reply: RefCell<Option<Reply>>,
-    decision: RefCell<Option<RequestDecision>>,
+    decision: RefCell<Option<HookDecision>>,
     /// The request a prepare hook may read. Dropped when the hook resolves,
     /// so Lua GC timing never holds a full history copy.
     messages: RefCell<Option<PreparedRequestMessages>>,
@@ -85,9 +89,11 @@ pub fn defer_for_compaction(host: &mut impl SessionFrontend, compacting: bool) -
     hooks.handoff == Some(run)
 }
 
-fn complete(hook: &PendingHook, decision: RequestDecision) {
+fn complete(hook: &PendingHook, decision: impl Into<HookDecision>) {
     if hook.reply.borrow().is_some() {
-        hook.decision.borrow_mut().get_or_insert(decision);
+        hook.decision
+            .borrow_mut()
+            .get_or_insert_with(|| decision.into());
     }
 }
 
@@ -101,24 +107,25 @@ impl Drop for ReplyGuard {
     }
 }
 
-fn decision_from_lua(lua: &mlua::Lua, value: mlua::Value) -> mlua::Result<RequestDecision> {
+fn decision_from_lua(lua: &mlua::Lua, value: mlua::Value) -> mlua::Result<HookDecision> {
     let mlua::Value::Table(table) = value else {
-        return Ok(RequestDecision::Continue);
+        return Ok(RequestDecision::Continue.into());
     };
-    Ok(match table.get::<Option<String>>("action")?.as_deref() {
+    let decision = match table.get::<Option<String>>("action")?.as_deref() {
         Some("abort") => RequestDecision::Abort(table.get("message")?),
         Some("replace")
             if table.get::<Option<String>>("source")?.as_deref() == Some("model_history") =>
         {
-            RequestDecision::ReplaceModelHistory
+            return Ok(HookDecision::ReplaceModelHistory);
         }
         Some("replace") => table
             .get::<mlua::Value>("messages")
             .ok()
             .and_then(|messages| smelt_core::lua::lua_to_serde::<Vec<Message>>(lua, &messages))
-            .map_or(RequestDecision::Continue, RequestDecision::ReplaceCanonical),
+            .map_or(RequestDecision::Continue, RequestDecision::Replace),
         _ => RequestDecision::Continue,
-    })
+    };
+    Ok(decision.into())
 }
 
 fn reply_function(lua: &mlua::Lua, hook: Rc<PendingHook>) -> mlua::Result<mlua::Function> {
@@ -129,7 +136,7 @@ fn reply_function(lua: &mlua::Lua, hook: Rc<PendingHook>) -> mlua::Result<mlua::
         }
         let (decision, result) = match decision_from_lua(lua, value) {
             Ok(decision) => (decision, Ok(())),
-            Err(error) => (RequestDecision::Continue, Err(error)),
+            Err(error) => (RequestDecision::Continue.into(), Err(error)),
         };
         complete(&guard.0, decision);
         result
@@ -152,7 +159,7 @@ pub fn drain<F: SessionFrontend>(frontend: &mut F) {
 fn resolve<F: SessionFrontend>(
     frontend: &mut F,
     hook: &Rc<PendingHook>,
-    decision: RequestDecision,
+    decision: HookDecision,
 ) -> RequestReply {
     hook.messages.borrow_mut().take();
     frontend.request_hooks().pending = None;
@@ -160,47 +167,42 @@ fn resolve<F: SessionFrontend>(
     frontend.request_hook_resolved();
     let held = current
         && frontend.request_hooks().handoff == Some(hook.run)
-        && !matches!(decision, RequestDecision::Abort(_) | RequestDecision::Stop)
+        && !matches!(
+            decision,
+            HookDecision::Request(RequestDecision::Abort(_) | RequestDecision::Stop)
+        )
         && frontend.has_queued_request();
     if !held {
         frontend.request_hooks().handoff = None;
     }
     if !current {
-        return smelt_kernel::RequestDecision::Stop.into();
+        return RequestDecision::Stop.into();
     }
     if held {
-        return smelt_kernel::RequestDecision::Finish.into();
+        return RequestDecision::Finish.into();
     }
-    let decision = match decision {
-        RequestDecision::Continue => smelt_kernel::RequestDecision::Continue,
-        RequestDecision::Stop => smelt_kernel::RequestDecision::Stop,
-        RequestDecision::ReplaceCanonical(messages) => {
-            smelt_kernel::RequestDecision::Replace(messages)
-        }
-        RequestDecision::ReplaceModelHistory => {
-            return match frontend
-                .open_session()
-                .document()
-                .model_history_read()
-                .read()
-            {
-                Ok(source) => RequestReply {
-                    decision: smelt_kernel::RequestDecision::ReplaceHistory(source.items),
-                    coordinates: source.coordinates,
-                },
-                Err(error) => smelt_kernel::RequestDecision::Abort(error).into(),
-            };
-        }
-        RequestDecision::Abort(message) => smelt_kernel::RequestDecision::Abort(message),
-    };
-    decision.into()
+    match decision {
+        HookDecision::Request(decision) => decision.into(),
+        HookDecision::ReplaceModelHistory => match frontend
+            .open_session()
+            .document()
+            .model_history_read()
+            .read()
+        {
+            Ok(source) => RequestReply {
+                decision: RequestDecision::ReplaceHistory(source.items),
+                coordinates: source.coordinates,
+            },
+            Err(error) => RequestDecision::Abort(error).into(),
+        },
+    }
 }
 
 /// Stops the request of the hook waiting on Lua.
 pub fn cancel<F: SessionFrontend>(frontend: &mut F) {
     frontend.request_hooks().handoff = None;
     if let Some(hook) = frontend.request_hooks().pending.clone() {
-        let decision = resolve(frontend, &hook, RequestDecision::Stop);
+        let decision = resolve(frontend, &hook, RequestDecision::Stop.into());
         if let Some(reply) = hook.reply.borrow_mut().take() {
             let _ = reply.send(decision);
         }
@@ -269,7 +271,7 @@ pub fn dispatch<F: SessionFrontend>(frontend: &mut F, call: HostCall) {
             reply,
         } => {
             if !active(frontend, turn_id) {
-                let _ = reply.send(smelt_kernel::RequestDecision::Stop.into());
+                let _ = reply.send(RequestDecision::Stop.into());
                 return;
             }
             recover_from_context_limit(frontend, messages, reply);
@@ -296,7 +298,7 @@ pub fn dispatch<F: SessionFrontend>(frontend: &mut F, call: HostCall) {
             reply,
         } => {
             if !active(frontend, turn_id) {
-                let _ = reply.send(smelt_kernel::RequestDecision::Stop.into());
+                let _ = reply.send(RequestDecision::Stop.into());
                 return;
             }
             prepare(
@@ -332,18 +334,18 @@ pub fn prepare<F: SessionFrontend>(
         .shared()
         .hooks
         .prepare_request
-        .snapshot_for(&lua.lua, "")
+        .snapshot(&lua.lua)
         .into_iter()
         .next()
     else {
-        let _ = reply.send(smelt_kernel::RequestDecision::Continue.into());
+        let _ = reply.send(RequestDecision::Continue.into());
         return;
     };
     let messages = if context_changed {
         match frontend.open_session().document().model_messages() {
             Ok(messages) => PreparedRequestMessages::model_only(messages),
             Err(error) => {
-                let _ = reply.send(smelt_kernel::RequestDecision::Abort(error).into());
+                let _ = reply.send(RequestDecision::Abort(error).into());
                 return;
             }
         }
@@ -384,11 +386,11 @@ fn recover_from_context_limit<F: SessionFrontend>(
         .shared()
         .hooks
         .context_limit
-        .snapshot_for(&lua.lua, "")
+        .snapshot(&lua.lua)
         .into_iter()
         .next()
     else {
-        let _ = reply.send(smelt_kernel::RequestDecision::Continue.into());
+        let _ = reply.send(RequestDecision::Continue.into());
         return;
     };
     call_hook(
@@ -409,7 +411,7 @@ fn call_hook<F: SessionFrontend>(
 ) {
     cancel(frontend);
     let Some(run) = frontend.active_run() else {
-        let _ = reply.send(smelt_kernel::RequestDecision::Stop.into());
+        let _ = reply.send(RequestDecision::Stop.into());
         return;
     };
     let hook = Rc::new(PendingHook {
@@ -477,7 +479,7 @@ pub fn run_response_hooks<F: SessionFrontend>(
     message: Message,
 ) -> Option<Message> {
     let lua = frontend.lua();
-    let functions = lua.shared().hooks.response.snapshot_for(&lua.lua, "");
+    let functions = lua.shared().hooks.response.snapshot(&lua.lua);
     if functions.is_empty() {
         return None;
     }

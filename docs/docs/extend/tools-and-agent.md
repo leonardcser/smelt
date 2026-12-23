@@ -44,8 +44,8 @@ reads (for a `"read"` tool) or changes, so smelt can check them against the
 ```
 
 `execute` returns a string (success) or `{ content, is_error }`. It runs in a
-coroutine, so it can open a [dialog](ui.md#dialogs), call another tool with
-`smelt.tools.call("name", args, { parent_call_id = ctx.call_id })`, or wait for another task. See
+coroutine, so it can open a [dialog](ui.md#dialogs), call an MCP tool with
+`smelt.tools.call("name", args)`, or wait for another task. See
 [Tasks and I/O](async.md) for waiting and cancellation.
 
 The commands a call starts with `smelt.process` run in the call's

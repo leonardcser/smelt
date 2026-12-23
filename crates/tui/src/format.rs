@@ -13,7 +13,7 @@ use smelt_transcript::content::ansi::{emit_ansi_row, wrap_ansi_with_state, AnsiS
 use smelt_transcript::content::builder::render_into as render_into_buffer;
 use smelt_transcript::content::builder::{wrapped_segments, LineBuilder};
 use smelt_transcript::content::highlight::{
-    print_inline_diff_ext, print_syntax_file_ext, GutterStyle,
+    build_diff_ir, lang_to_ext, print_diff_ir, print_syntax_file, GutterStyle,
 };
 
 /// Content kind a parser-backed buffer renders.
@@ -85,9 +85,7 @@ impl BufferParser for ModeParser {
                         sink,
                         source,
                         width as usize,
-                        "",
                         false,
-                        None,
                     );
                 });
             }
@@ -96,15 +94,7 @@ impl BufferParser for ModeParser {
                 diff_base: None,
             } => {
                 render_into_buffer(buf, width, &theme, |sink| {
-                    print_syntax_file_ext(
-                        sink,
-                        source,
-                        "",
-                        Some(lang),
-                        GutterStyle::Stamped,
-                        0,
-                        u16::MAX,
-                    );
+                    print_syntax_file(sink, source, lang);
                 });
             }
             BufFormat::Code {
@@ -112,18 +102,8 @@ impl BufferParser for ModeParser {
                 diff_base: Some(old),
             } => {
                 render_into_buffer(buf, width, &theme, |sink| {
-                    print_inline_diff_ext(
-                        sink,
-                        old,
-                        source,
-                        "",
-                        old,
-                        Some(lang),
-                        GutterStyle::Stamped,
-                        0,
-                        0,
-                        u16::MAX,
-                    );
+                    let diff = build_diff_ir(old, source, "", lang_to_ext(lang), old);
+                    print_diff_ir(sink, &diff, GutterStyle::Stamped, 0, width, 0..usize::MAX);
                 });
             }
         }
@@ -162,7 +142,7 @@ where
     F: FnMut(&mut LineBuilder, &str),
 {
     let wrapped = crate::smelt_edit::text::wrap_line(line, width);
-    for segment in wrapped_segments(out, &wrapped) {
+    for segment in wrapped_segments(&wrapped) {
         segment.emit_with_source(out, line, |out, segment, _| emit(out, segment));
         out.newline();
     }
@@ -221,6 +201,22 @@ mod tests {
             buf.decoration_at(0).external_source_text.as_deref(),
             Some("# Heading")
         );
+    }
+
+    #[test]
+    fn code_diff_shows_the_lines_around_a_change() {
+        let mut buf = new_buf().attach(
+            BufFormat::Code {
+                lang: "txt".into(),
+                diff_base: Some("one\ntwo\nthree\nfour\n".into()),
+            }
+            .into_parser(),
+        );
+        buf.set_source("one\ntwo\nTHREE\nfour\n".into());
+        buf.ensure_rendered_at(40);
+
+        let rows: Vec<&str> = buf.lines().iter().map(|line| line.trim_end()).collect();
+        assert_eq!(rows, ["  one", "  two", "- three", "+ THREE", "  four"]);
     }
 
     #[test]

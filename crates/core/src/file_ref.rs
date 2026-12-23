@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use smelt_tools::fs::FileStateCache;
 use smelt_tools::workspace::{EntryKind, Workspace};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,19 +87,6 @@ pub fn resolve_at_path(workspace: &dyn Workspace, cwd: &str, token: &str) -> Opt
 pub struct ExpandedFileRefs {
     pub text: String,
     pub observations: Vec<(String, smelt_tools::fs::FileState)>,
-}
-
-pub fn expand_at_file_refs(
-    workspace: &dyn Workspace,
-    text: &str,
-    cwd: &str,
-    files: &FileStateCache,
-) -> String {
-    let expanded = prepare_at_file_refs(workspace, text, cwd);
-    for (path, state) in expanded.observations {
-        files.set(&path, state);
-    }
-    expanded.text
 }
 
 /// Read and render references without publishing observations to a shared cache.
@@ -197,6 +183,7 @@ fn xml_escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smelt_tools::fs::FileStateCache;
     use smelt_tools::workspace::LocalWorkspace;
 
     #[test]
@@ -257,6 +244,12 @@ mod tests {
         );
     }
 
+    fn observe(cache: &FileStateCache, observations: Vec<(String, smelt_tools::fs::FileState)>) {
+        for (path, state) in observations {
+            cache.set(&path, state);
+        }
+    }
+
     #[test]
     fn expansion_marks_attachment_as_read_file_output() {
         let tmp = tempfile::tempdir().unwrap();
@@ -264,12 +257,15 @@ mod tests {
         std::fs::write(&file, "hello\nworld").unwrap();
         let cache = FileStateCache::new();
 
-        let expanded = expand_at_file_refs(
+        let ExpandedFileRefs {
+            text: expanded,
+            observations,
+        } = prepare_at_file_refs(
             &LocalWorkspace::new(),
             "summarize @note.txt",
             &tmp.path().to_string_lossy(),
-            &cache,
         );
+        observe(&cache, observations);
         let path = file.to_string_lossy();
 
         assert!(expanded.contains("Called the read_file tool with the following input:"));
@@ -290,12 +286,9 @@ mod tests {
         let cache = FileStateCache::new();
 
         let workspace = LocalWorkspace::new();
-        let _ = expand_at_file_refs(
-            &workspace,
-            "edit @note.txt",
-            &tmp.path().to_string_lossy(),
-            &cache,
-        );
+        let expanded =
+            prepare_at_file_refs(&workspace, "edit @note.txt", &tmp.path().to_string_lossy());
+        observe(&cache, expanded.observations);
         let path = file.to_string_lossy();
 
         smelt_tools::fs::checked_edit_file(&workspace, &path, "hello", "hi", false, &cache, None)

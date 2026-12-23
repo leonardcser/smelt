@@ -4,7 +4,34 @@
   "width": 0,
   "height": 0,
   "ops": [
-    "UnsettledRender",
-    "SearchCommon"
+    "Render",
+    {
+      "Append": {
+        "variant": 196
+      }
+    },
+    {
+      "Search": {
+        "record": 52685
+      }
+    },
+    {
+      "Command": {
+        "kind": 196,
+        "repeat": 11
+      }
+    },
+    {
+      "Append": {
+        "variant": 121
+      }
+    },
+    {
+      "Wheel": {
+        "down": false,
+        "row": 0,
+        "ticks": 0
+      }
+    }
   ]
 }

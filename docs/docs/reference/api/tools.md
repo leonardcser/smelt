@@ -27,12 +27,11 @@ and `preflight` run the built-in. Add presentation fields such as
 ## `smelt.tools.call`
 
 ```lua
-fun(name: string, args: table?, opts?: { parent_call_id: string? }): { content: string, is_error: boolean?, metadata: table? }
+fun(name: string, args: table?): { content: string, is_error: boolean }
 ```
 
-Call another tool from within `execute`. Pass `opts.parent_call_id` so
-streamed output groups under the parent invocation. Returns
-`{ content, is_error, metadata? }`.
+Call MCP tool `name` from within `execute` and wait for its result.
+Cancelling the calling tool cancels the call.
 
 ## `smelt.tools.default_summary`
 

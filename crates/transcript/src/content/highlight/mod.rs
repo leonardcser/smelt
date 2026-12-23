@@ -13,20 +13,14 @@ pub mod syntax;
 /// How the highlight renderers paint the left margin / gutter.
 ///
 /// The set is closed and exhaustive - each variant corresponds to a real consumer:
-/// - `None` - minimalist render (snippets, inline previews) with no gutter at all.
 /// - `InlineLineNumbers` - paint a single ` N ` line-number column as text inside
 ///   the content area; the host window needs no gutter config. Used by transcript
 ///   tool blocks (`write_file`, `edit_file`, file/diff previews).
 /// - `Stamped` - emits `SourceLine` metadata only; a host window with a
 ///   `LineNumberGutter` paints the actual column. Used by file-viewer panes
 ///   (`BufFormat::Code`) where the gutter belongs to the window chrome.
-///
-/// `print_syntax_file*` understands `None | Stamped` (inline-gutter callers
-/// route through `build_file_view_ir` + `print_diff_ir` instead).
-/// `print_diff_ir` understands `None | InlineLineNumbers | Stamped`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GutterStyle {
-    None,
     InlineLineNumbers,
     Stamped,
 }
@@ -77,23 +71,15 @@ pub(crate) fn syntax_theme(theme: &crate::theme::Theme) -> &'static syntect::hig
 }
 
 pub use diff::{
-    build_diff_ir_ext, build_diff_ir_ext_with_base, build_diff_ir_ext_with_source,
-    build_file_view_ir, build_retained_diff_ir, compute_split_diff, measure_diff_ir,
-    measure_retained_code_block, measure_retained_code_block_edge, measure_retained_file_view,
-    measure_retained_file_view_edge, print_diff_ir, print_diff_ir_with_width, print_inline_diff,
-    print_inline_diff_ext, print_retained_code_block, print_retained_code_block_edge,
-    print_retained_file_view, print_retained_file_view_edge, print_split_diff,
-    print_split_diff_side, DiffIr, RetainedFileViewCache, SplitDiffPlan, SplitSide,
+    build_diff_ir, build_retained_diff_ir, measure_diff_ir, print_diff_ir, DiffIr,
+    RetainedFileViewCache, SourceBlock,
 };
 pub use inline::{
-    emit_inline_spans, inline_spans_width, lower_inline_event_lines,
-    lower_inline_event_lines_with_options, lower_inline_events, lower_inline_events_with_options,
-    measure_markdown_table, measure_markdown_table_with_options,
-    measure_markdown_table_with_prepare, parse_inline_spans, parse_inline_spans_with_options,
-    render_markdown_table, render_markdown_table_with_options, render_markdown_table_with_prepare,
-    wrap_inline_spans, InlineOptions, InlineSpan, InlineStyle,
+    emit_inline_spans, inline_spans_width, lower_inline_event_lines, measure_markdown_table,
+    parse_inline_spans, render_markdown_table, wrap_inline_spans, InlineOptions, InlineSpan,
+    InlineStyle,
 };
 pub use syntax::{
-    inline_syntax_spans, lang_to_ext, print_code_lines, print_inline_syntax, print_syntax_file,
-    print_syntax_file_ext, render_code_block, render_code_block_range, InlineSyntaxSpan,
+    inline_syntax_spans, lang_to_ext, print_inline_syntax, print_syntax_file, render_code_block,
+    render_code_block_range, syntax_ext, InlineSyntaxSpan,
 };

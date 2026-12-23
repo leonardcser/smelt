@@ -22,7 +22,7 @@ use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Cursor, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
@@ -30,13 +30,6 @@ use tokio::time::Instant;
 
 use crate::pricing::ModelPricing;
 use archive::Archive;
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
 
 /// One row in the catalog. New fields slot in here as they're needed -
 /// new consumers don't pay a separate fetch.
@@ -151,7 +144,7 @@ impl State {
             && (self
                 .source
                 .as_ref()
-                .is_none_or(|source| now_secs() >= source.expires())
+                .is_none_or(|source| crate::unix_now() >= source.expires())
                 || self
                     .requested
                     .values()
@@ -326,7 +319,7 @@ impl Service {
             archive::write(
                 BufReader::new(download),
                 BufWriter::new(&mut file),
-                now_secs() + CACHE_TTL.as_secs(),
+                crate::unix_now() + CACHE_TTL.as_secs(),
             )?;
             persist(&mut file, service.cache_dir.as_deref());
             service.install(Archive::open(file)?);
@@ -675,7 +668,7 @@ mod tests {
     fn local_load_prefers_cache_even_when_stale_for_offline_use() {
         let dir = tempfile::tempdir().unwrap();
         let json = r#"{"openai": {"models": {"gpt-4": {"limit": {"output": 4096}}}}}"#;
-        for expires in [1, now_secs() + CACHE_TTL.as_secs()] {
+        for expires in [1, crate::unix_now() + CACHE_TTL.as_secs()] {
             std::fs::write(dir.path().join(CACHE_FILE), packed(json, expires)).unwrap();
             let catalog = load_local(Some(dir.path())).unwrap();
             assert_eq!(catalog.expires(), expires);

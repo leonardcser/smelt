@@ -4,11 +4,12 @@
 //!
 //! Claude Code's control protocol reports usage but not reset credits.
 
+use protocol::clock::unix_ms;
 use serde_json::{json, Value};
 use smelt_llm::usage::{parse_iso_time_ms, UsageResetCredit, UsageResetCredits, UsageResetOption};
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 pub(super) const API_BASE: &str = "https://api.anthropic.com";
 const PROGRAM: &str = "cedar_ember";
@@ -24,11 +25,7 @@ pub(super) struct Login {
 impl Login {
     /// Whether the token stays valid long enough for a request.
     pub fn lasts(&self) -> bool {
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-        self.expires_at_ms > now_ms + 5 * 60 * 1000
+        self.expires_at_ms > unix_ms(SystemTime::now()) + 5 * 60 * 1000
     }
 }
 
@@ -187,7 +184,11 @@ pub(super) async fn reset_credits(
     let login = login().ok().filter(Login::lasts)?;
     let version = super::transport::version().await.ok()?;
     let credits = match usage(client, API_BASE, &login, &version).await {
-        Ok(usage) => credits(&usage["cedar_ember"], model, now_ms()),
+        Ok(usage) => credits(
+            &usage["cedar_ember"],
+            model,
+            unix_ms(SystemTime::now()) as i64,
+        ),
         Err(_) => known.and_then(|(_, credits)| credits),
     };
     *KNOWN_CREDITS
@@ -205,13 +206,6 @@ pub(super) fn forget_credits() {
     *KNOWN_CREDITS
         .lock()
         .unwrap_or_else(|poison| poison.into_inner()) = None;
-}
-
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64
 }
 
 fn valid_grant_id(id: &str) -> bool {

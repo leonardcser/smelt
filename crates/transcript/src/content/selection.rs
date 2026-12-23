@@ -2,25 +2,6 @@
 
 use smelt_buffer::cell_width;
 
-pub fn truncate_str(s: &str, max: usize) -> String {
-    if cell_width::text_width(s) <= max {
-        return s.to_string();
-    }
-    let target = max.saturating_sub(1);
-    let mut truncated = String::new();
-    let mut col = 0;
-    for grapheme in cell_width::graphemes(s) {
-        let width = cell_width::text_width(grapheme);
-        if col + width > target {
-            break;
-        }
-        truncated.push_str(grapheme);
-        col += width;
-    }
-    truncated.push('…');
-    truncated
-}
-
 pub(crate) fn trim_sentence_punctuation(s: &str) -> &str {
     let end = cell_width::grapheme_indices(s)
         .rev()
@@ -114,24 +95,6 @@ mod tests {
             trim_sentence_punctuation("path.txt!\u{301}"),
             "path.txt!\u{301}"
         );
-    }
-
-    #[test]
-    fn truncate_str_fits_width_with_ellipsis() {
-        assert_eq!(truncate_str("hello", 5), "hello");
-        assert_eq!(truncate_str("hello world", 8), "hello w…");
-        assert_eq!(truncate_str("x", 0), "…");
-        let wide = truncate_str("日本語", 5);
-        assert!(wide.ends_with('…'));
-        assert!(cell_width::text_width(wide.as_str()) <= 5);
-    }
-
-    #[test]
-    fn truncate_str_keeps_multi_scalar_graphemes_atomic() {
-        assert_eq!(truncate_str("e\u{301}xyz", 3), "e\u{301}x…");
-        assert_eq!(truncate_str("👩\u{200d}💻xyz", 3), "👩\u{200d}💻…");
-        assert_eq!(truncate_str("9\u{fe0f}xyz", 3), "9\u{fe0f}…");
-        assert_eq!(truncate_str("🇨🇦xyz", 3), "🇨🇦…");
     }
 
     // ── scan_at_token ─────────────────────────────────────────────────

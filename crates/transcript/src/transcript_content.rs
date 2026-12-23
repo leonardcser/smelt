@@ -12,6 +12,8 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use crate::content::{markdown_closes_fence, markdown_opening_fence, MarkdownFence};
+
 static NEXT_CONTENT_ID: AtomicU64 = AtomicU64::new(1);
 const CHECKPOINT_BYTES: usize = 4 * 1024;
 const MAX_MARKDOWN_FENCE_SCAN_BYTES: usize = 4 * 1024;
@@ -264,7 +266,7 @@ struct ContentEntry {
     markdown_stable_ends: Vec<usize>,
     markdown_max_completed_bytes: usize,
     markdown_scanned_lines: usize,
-    markdown_fence: Option<(u8, usize)>,
+    markdown_fence: Option<MarkdownFence>,
     markdown_block_has_content: bool,
     markdown_pending_end: Option<usize>,
     markdown_container: MarkdownContainer,
@@ -526,10 +528,6 @@ impl TranscriptContent {
 
     pub fn content_hash(&self) -> u64 {
         self.raw_read().hash
-    }
-
-    pub fn push_owned(&mut self, chunk: String) -> Range<usize> {
-        self.append_owned(chunk)
     }
 
     pub fn append_owned(&self, chunk: String) -> Range<usize> {
@@ -1273,7 +1271,7 @@ fn text_layout_ranges(prefix_rows: &[usize], row_range: Range<usize>) -> Vec<Con
 }
 
 enum MarkdownLineAction {
-    FenceOpen((u8, usize)),
+    FenceOpen(MarkdownFence),
     FenceClose(bool),
     Blank,
     Content,
@@ -1605,24 +1603,12 @@ impl ContentEntry {
             let source = self.slice(range.start..scan_end);
             let body = source.trim_end();
             let line_kind = markdown_line_kind(body);
-            let action = if let Some((marker, len)) = self.markdown_fence {
-                let closes = if range.len() <= MAX_MARKDOWN_FENCE_SCAN_BYTES {
-                    let indent = body
-                        .bytes()
-                        .take_while(|byte| *byte == b' ')
-                        .take(3)
-                        .count();
-                    let fence_body = smelt_buffer::text::slice(body, indent..body.len());
-                    markdown_fence_marker(body).is_some_and(|candidate| {
-                        candidate.0 == marker
-                            && candidate.1 >= len
-                            && fence_body[candidate.1..].trim().is_empty()
-                    })
-                } else {
-                    false
-                };
-                MarkdownLineAction::FenceClose(closes)
-            } else if let Some(fence) = markdown_fence_marker(body) {
+            let action = if let Some(open) = &self.markdown_fence {
+                MarkdownLineAction::FenceClose(
+                    range.len() <= MAX_MARKDOWN_FENCE_SCAN_BYTES
+                        && markdown_closes_fence(open, body),
+                )
+            } else if let Some(fence) = markdown_opening_fence(body) {
                 MarkdownLineAction::FenceOpen(fence)
             } else if self.line_blank.get(line).copied().unwrap_or(false) {
                 MarkdownLineAction::Blank
@@ -1864,7 +1850,7 @@ impl ContentEntry {
                     return false;
                 };
                 let in_code = self.markdown_fence.is_some()
-                    || markdown_fence_marker(source.trim_end()).is_some();
+                    || markdown_opening_fence(source.trim_end()).is_some();
                 previous_adjacent = self.markdown_tail_adjacent;
                 last_nonempty = Some(MarkdownTailLine { line, in_code });
             }
@@ -2109,24 +2095,6 @@ fn markdown_line_may_use_reference(line: &str) -> bool {
         }
     }
     false
-}
-
-fn markdown_fence_marker(line: &str) -> Option<(u8, usize)> {
-    let indent = line
-        .bytes()
-        .take_while(|byte| *byte == b' ')
-        .take(4)
-        .count();
-    if indent > 3 {
-        return None;
-    }
-    let line = smelt_buffer::text::slice(line, indent..line.len());
-    let marker = line.as_bytes().first().copied()?;
-    if marker != b'`' && marker != b'~' {
-        return None;
-    }
-    let len = line.bytes().take_while(|byte| *byte == marker).count();
-    (len >= 3).then_some((marker, len))
 }
 
 impl ContentFileLayout {
@@ -2702,14 +2670,6 @@ impl ContentRead<'_> {
         self.entry.line(line)
     }
 
-    pub fn line_is_ascii_word(&self, line: usize) -> bool {
-        self.entry
-            .line_ascii_words
-            .get(line)
-            .copied()
-            .unwrap_or(false)
-    }
-
     pub fn line_has_ascii_cells(&self, line: usize) -> bool {
         self.entry
             .line_ascii_cells
@@ -2914,9 +2874,9 @@ mod tests {
 
     #[test]
     fn owned_appends_retain_chunks_and_increment_metadata() {
-        let mut content = TranscriptContent::from("alpha\n".to_string());
+        let content = TranscriptContent::from("alpha\n".to_string());
         let first_hash = content.content_hash();
-        assert_eq!(content.push_owned("βeta".to_string()), 6..11);
+        assert_eq!(content.append_owned("βeta".to_string()), 6..11);
 
         let read = content.read();
         assert_eq!(read.chunks().len(), 2);
@@ -3105,9 +3065,9 @@ mod tests {
 
     #[test]
     fn ranges_and_lines_cross_chunk_boundaries() {
-        let mut content = TranscriptContent::from("abc".to_string());
-        content.push_owned("def\r".to_string());
-        content.push_owned("\nghi\n".to_string());
+        let content = TranscriptContent::from("abc".to_string());
+        content.append_owned("def\r".to_string());
+        content.append_owned("\nghi\n".to_string());
 
         let read = content.read();
         assert_eq!(read.entry.chunk_starts, [0, 3, 7]);
@@ -3135,7 +3095,7 @@ mod tests {
     #[test]
     fn truncate_snaps_utf8_and_rebuilds_indexes() {
         let mut content = TranscriptContent::from("one\n".to_string());
-        content.push_owned("éé".to_string());
+        content.append_owned("éé".to_string());
         let revision = content.revision();
         content.truncate(7);
 
@@ -3338,7 +3298,7 @@ mod tests {
             assert!(read.line_has_ascii_cells(0));
             assert!(read.large_lines_have_ascii_cells());
             assert!(read.line_is_plain_markdown(0));
-            assert!(!read.line_is_ascii_word(0));
+            assert!(!read.entry.line_ascii_words[0]);
             assert!(line_uses_hard_cell_wrap(&read.entry, 0, &range));
         }
         let retained_before = content.retained_bytes();
@@ -3588,24 +3548,25 @@ mod tests {
     }
 
     #[test]
-    fn retained_markdown_heading_tail_matches_contiguous_parser() {
-        for source in [
-            "",
-            "Paragraph\n\n# Tail\n",
-            "Paragraph\n---\n",
-            "Paragraph\n\n---\n",
-            "# Not tail\n\nParagraph",
-            "> # Quoted heading\n",
-            "```markdown\n# Not heading\n```",
-            "```markdown\n# Not heading",
-            "Paragraph\n\n## Tail without newline",
-            "Paragraph\n\n## Tail\n\n",
+    fn markdown_heading_tail_follows_the_last_block() {
+        for (source, ends_with_heading) in [
+            ("", false),
+            ("Paragraph\n\n# Tail\n", true),
+            ("Paragraph\n---\n", true),
+            ("Paragraph\n\n---\n", false),
+            ("# Not tail\n\nParagraph", false),
+            ("> # Quoted heading\n", false),
+            ("```markdown\n# Not heading\n```", false),
+            ("```markdown\n# Not heading", false),
+            ("```inline code```\n# Tail\n", true),
+            ("Paragraph\n\n## Tail without newline", true),
+            ("Paragraph\n\n## Tail\n\n", true),
         ] {
             let content = TranscriptContent::from(source.to_string());
             assert_eq!(
                 content.ends_with_markdown_heading(),
-                crate::content::markdown_ir::ends_with_heading(source),
-                "heading tail differs for {source:?}"
+                ends_with_heading,
+                "{source:?}"
             );
         }
 

@@ -979,10 +979,6 @@ pub enum ViewState {
     Collapsed,
     /// No rows at all.
     Hidden,
-    /// Show the first `keep` rows of the block's content, elide the rest.
-    TrimmedHead { keep: u16 },
-    /// Show the last `keep` rows of the block's content, elide the rest.
-    TrimmedTail { keep: u16 },
 }
 
 impl std::str::FromStr for ViewState {
@@ -1010,38 +1006,15 @@ impl ViewState {
             Self::Collapsed => "collapsed",
             Self::Peek => "peek",
             Self::Expanded => "expanded",
-            Self::TrimmedHead { .. } => "trimmed_head",
-            Self::TrimmedTail { .. } => "trimmed_tail",
         }
     }
 
-    pub fn measured_height(self, total_rows: u64) -> u64 {
+    /// Rows this view shows at most of a block with `rows` content rows.
+    pub fn estimated_rows(self, rows: u64) -> u64 {
         match self {
-            Self::Expanded | Self::Peek => total_rows,
+            Self::Expanded | Self::Peek => rows,
             Self::Hidden => 0,
-            Self::Collapsed => {
-                if total_rows > 1 {
-                    2
-                } else {
-                    total_rows
-                }
-            }
-            Self::TrimmedHead { keep } | Self::TrimmedTail { keep } => {
-                let keep = keep as u64;
-                if total_rows > keep {
-                    keep.saturating_add(1)
-                } else {
-                    total_rows
-                }
-            }
-        }
-    }
-
-    pub fn elides_rows(self, total_rows: u64) -> bool {
-        match self {
-            Self::Expanded | Self::Peek | Self::Hidden => false,
-            Self::Collapsed => total_rows > 1,
-            Self::TrimmedHead { keep } | Self::TrimmedTail { keep } => total_rows > keep as u64,
+            Self::Collapsed => rows.min(2),
         }
     }
 }
@@ -2490,16 +2463,6 @@ impl BlockHistory {
         Some(entry)
     }
 
-    /// Marks externally-mutated history as changed so snapshots and projections rebuild.
-    pub fn mark_changed(&mut self) {
-        self.window.recount(persisted_in(&self.entries));
-        self.tail.recount(persisted_in(&self.entries));
-        self.rebuild_content_store();
-        self.bump_order_generation();
-        self.require_full_record_rewrite();
-        self.record_patch(vec![TranscriptPatchOperation::Reset], true, true, true);
-    }
-
     /// Records in the window.
     pub fn persisted_block_count(&self) -> usize {
         self.window.records()
@@ -2853,16 +2816,6 @@ impl BlockHistory {
         id
     }
 
-    /// Ids above every block of the transcript, stored or resident, start
-    /// after `max_id`.
-    pub fn reserve_ids_through(&mut self, max_id: Option<BlockId>) {
-        if let Some(max_id) = max_id {
-            self.next_id = self.next_id.max(max_id.0.saturating_add(1));
-        }
-    }
-
-    /// Whether resident block `id` may leave memory: it is finished, durable,
-    /// not the last block, and its record is outside `keep`.
     /// Whether block `id` may leave memory: the store holds it whole,
     /// nothing will change it, and no window needs it.
     fn is_evictable(&self, id: BlockId, keep: &std::ops::Range<usize>) -> bool {
@@ -4403,14 +4356,6 @@ impl BlockHistory {
         gap_between(above, below)
     }
 
-    pub fn rendered_block_gap(&self, i: usize, rendered_rows: usize) -> u16 {
-        if rendered_rows == 0 {
-            0
-        } else {
-            self.block_gap(i)
-        }
-    }
-
     pub fn sidecar_hash(&self, id: BlockId) -> u64 {
         self.tool_states
             .get(&id)
@@ -4924,24 +4869,6 @@ mod tests {
         history.remove_block(block_id);
         assert!(history.content_by_id(old_id).is_none());
         assert!(history.content_by_id(new_id).is_none());
-    }
-
-    #[test]
-    fn mark_changed_rebuilds_content_store_after_external_mutation() {
-        let original: TranscriptContent = "original".into();
-        let original_id = original.id();
-        let mut history = BlockHistory::new();
-        let id = history.push(Block::Text { content: original });
-        let replacement: TranscriptContent = "replacement".into();
-        let replacement_id = replacement.id();
-        history.entries.get_mut(&id).expect("resident block").block = Block::Text {
-            content: replacement,
-        };
-
-        history.mark_changed();
-
-        assert!(history.content_by_id(original_id).is_none());
-        assert!(history.content_by_id(replacement_id).is_some());
     }
 
     fn edit_file_block(old_string: &str, new_string: &str) -> Block {
@@ -5708,7 +5635,7 @@ mod tests {
         history.acknowledge_records(changes.generation);
         let before = history.stored_layout().expect("every save is durable");
 
-        history.mark_changed();
+        history.require_full_record_rewrite();
         assert_eq!(history.stored_layout(), None);
         let changes = history.capture_records(None);
         history.acknowledge_records(changes.generation);
@@ -6313,7 +6240,6 @@ mod tests {
     fn blocks_outside_the_window_stay_only_while_they_may_change() {
         let mut history = BlockHistory::from_record_window(10, 5, text_records(5..10), None);
         assert!(history.window_at_end());
-        history.reserve_ids_through(Some(BlockId::new(9)));
         let streaming = history.push(Block::Text {
             content: "streaming".into(),
         });

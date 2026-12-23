@@ -57,7 +57,8 @@ fn stored_session_info_counts_canonical_users_without_opening_history() {
         .history
         .push(HistoryItem::user(Content::text("unrecorded request")));
     let id = session.id.clone();
-    let transcript = crate::app::history::build_transcript_from_session(&app.tui.lua, &session);
+    let transcript =
+        crate::app::transcript_rebuild::build_transcript_from_session(&app.tui.lua, &session);
     let record = transcript.history.block_records_with_ids_from(0).remove(0);
     commit_session_fixture(
         &app,
@@ -73,7 +74,7 @@ fn stored_session_info_counts_canonical_users_without_opening_history() {
     );
     assert!(app.resume_session(&id));
     app.ensure_writer_ready();
-    assert!(app.tui.conversation.has_live_session());
+    assert!(app.tui.conversation.document().is_stored());
     let perf_enabled = smelt_perf::perf::enabled();
     smelt_perf::perf::set_enabled(true);
     smelt_perf::perf::clear();
@@ -114,7 +115,7 @@ fn enter_dispatches_and_repaints_while_the_writer_is_paused() {
         1
     );
     assert_eq!(
-        app.tui.prompt.history().entries().last(),
+        app.tui.prompt.history.entries().last(),
         Some("submitted request α")
     );
     let store = app.tui.core.sessions.store().clone();
@@ -158,12 +159,7 @@ fn enter_prepares_history_without_waiting_for_the_writer() {
                     }
                 })
                 .collect();
-            app.tui.load_session(session);
-            app.ensure_writer_ready();
-            save_full_history_fixture(&mut app);
-            app.save_session_and_flush();
-            let id = app.session_snapshot().id.clone();
-            assert!(app.resume_session(&id));
+            app.load_session(session);
         }
         app.ensure_writer_ready();
         let mut enters = Vec::new();
@@ -204,14 +200,7 @@ fn stored_history_preparation_is_responsive_and_rejects_invalid_results() {
         ));
         app.session_append_history(baseline.clone());
         app.save_session_and_flush();
-        assert_eq!(
-            app.tui
-                .conversation
-                .live_session()
-                .unwrap()
-                .live_suffix_len(),
-            0
-        );
+        assert_eq!(app.tui.conversation.document().history().items().len(), 0);
         let identity = smelt_session::store_identity(&app.session_snapshot());
         let (input_started, release) = app.tui.conversation.submissions.pause_input();
         app.drain_engine_sends();
@@ -745,8 +734,10 @@ fn durable_saves(app: &TestApp) -> u64 {
 }
 
 fn save_full_history_fixture(app: &mut TestApp) {
-    let transcript =
-        crate::app::history::build_transcript_from_session(&app.tui.lua, &app.session_snapshot());
+    let transcript = crate::app::transcript_rebuild::build_transcript_from_session(
+        &app.tui.lua,
+        &app.session_snapshot(),
+    );
     app.tui
         .conversation
         .replace_transcript_from_history(transcript);
@@ -955,7 +946,8 @@ fn user_timestamp_survives_submission_save_resume_and_history_rebuild() {
                 ..
             }
         )));
-        let rebuilt = crate::app::history::build_transcript_from_session(&app.tui.lua, &saved);
+        let rebuilt =
+            crate::app::transcript_rebuild::build_transcript_from_session(&app.tui.lua, &saved);
         assert!(rebuilt.history.window().iter().any(|id| matches!(
             rebuilt.history.block(*id),
             Some(Block::User {
@@ -1786,13 +1778,14 @@ fn answered_btw(app: &mut TestApp, question: &str, answer: &str) {
         .drain_engine_sends()
         .into_iter()
         .find_map(|command| match command {
-            protocol::UiCommand::EngineAsk { id, messages, .. } => messages
+            protocol::UiCommand::EngineAsk(ask) => ask
+                .messages
                 .last()?
                 .content
                 .as_ref()?
                 .text_content()
                 .ends_with(question)
-                .then_some(id),
+                .then_some(ask.id),
             _ => None,
         })
         .expect("/btw asks the engine");
@@ -2121,7 +2114,7 @@ fn current_compacted_read_only_session_forks_without_loading_or_cloning_history(
             "fork source row {index}\nexact suffix {index} {payload}"
         ))));
     }
-    app.restore_screen();
+    app.show_history();
     app.save_session();
     let persistence_deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     loop {
@@ -2222,7 +2215,7 @@ fn large_sparse_fork_preserves_every_canonical_history_and_record_row() {
                 "fork source row {index}\nexact suffix {index}"
             ))));
         }
-        app.restore_screen();
+        app.show_history();
         app.save_session_and_flush();
         app.session_snapshot().id.clone()
     };
@@ -2450,8 +2443,14 @@ fn store_backed_resume_uses_provider_snapshot_for_pre_request_compaction() {
 
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
     resumed.load_session_by_id(&session_id);
-    assert!(resumed.conversation_probe().has_live_session());
-    assert!(resumed.tui.conversation.session().history.is_empty());
+    assert!(resumed.conversation_probe().document().is_stored());
+    assert!(resumed
+        .tui
+        .conversation
+        .document()
+        .history()
+        .items()
+        .is_empty());
 
     let mut settings = resumed.core_probe().config.settings.clone();
     settings.auto_compact = true;
@@ -2619,7 +2618,7 @@ fn successful_compactions_remain_after_canonical_transcript_rebuild() {
             vec![("first checkpoint", 2, 4), ("second checkpoint", 4, 6)]
         );
         let lua = crate::lua::LuaRuntime::new();
-        let rebuilt = crate::app::history::build_transcript_from_session(&lua, &loaded);
+        let rebuilt = crate::app::transcript_rebuild::build_transcript_from_session(&lua, &loaded);
         let rebuilt_positions = rebuilt
             .history
             .window()
@@ -2712,7 +2711,7 @@ fn resumed_rewind_restores_prior_turn_context_before_next_request() {
     resumed.load_session_by_id(&session_id);
     resumed.set_terminal_size(80, 24);
     resumed.set_context_window(Some(1_000));
-    assert!(resumed.conversation_probe().has_live_session());
+    assert!(resumed.conversation_probe().document().is_stored());
     resumed.render_silent();
 
     resumed.rewind_to_history_index(Some(2), false);
@@ -2924,7 +2923,13 @@ fn store_backed_resume_restores_tool_calls_for_model_history() {
 
     assert_eq!(resumed.session_snapshot().id, session_id);
     assert!(
-        resumed.tui.conversation.session().history.is_empty(),
+        resumed
+            .tui
+            .conversation
+            .document()
+            .history()
+            .items()
+            .is_empty(),
         "resume should use the production sparse SQLite session path"
     );
     assert_eq!(resumed.session_message_count(), 2);
@@ -2953,7 +2958,7 @@ fn repeated_store_backed_resume_cycles_preserve_all_history() {
             resumed.toast().map(|notification| notification.summary)
         );
         assert_eq!(resumed.session_snapshot().id, session_id);
-        assert!(resumed.conversation_probe().has_live_session());
+        assert!(resumed.conversation_probe().document().is_stored());
         resumed.session_append_history(HistoryItem::user(Content::text(format!("cycle {cycle}"))));
         resumed.save_session_and_flush();
         resumed
@@ -3048,7 +3053,7 @@ fn resume_recovery_contention_does_not_block_the_ui() {
     resumed.wait_for_session_lifecycle();
     assert!(!resumed.session_is_read_only());
     assert_eq!(
-        resumed.tui.conversation.last_terminal_turn_id(),
+        resumed.tui.conversation.runtime.turns.last_terminal(),
         Some(turn_id)
     );
 }
@@ -3434,7 +3439,7 @@ fn ownership_recovery_loads_interrupted_turn_before_writer_startup() {
     drop(owner);
     wait_for_ownership_recovery(&mut reader);
     assert_eq!(
-        reader.tui.conversation.last_terminal_turn_id(),
+        reader.tui.conversation.runtime.turns.last_terminal(),
         Some(interrupted_turn)
     );
     reader.start_submitted_turn("continue after interruption");
@@ -3671,8 +3676,14 @@ fn ownership_loss_with_dirty_state_can_fork_to_a_writable_session() {
     assert_ne!(fork_id, session_id);
     assert!(!resumed.session_is_read_only());
     assert!(!resumed.session_document_has_unflushed_work());
-    assert!(resumed.tui.conversation.session().history.is_empty());
-    assert!(resumed.conversation_probe().has_live_session());
+    assert!(resumed
+        .tui
+        .conversation
+        .document()
+        .history()
+        .items()
+        .is_empty());
+    assert!(resumed.conversation_probe().document().is_stored());
     let reader = session_reader(&fork_id);
     let state = reader.state().unwrap();
     let record_rows = reader
@@ -3715,13 +3726,10 @@ fn saved_new_session_keeps_only_unsaved_history_in_memory() {
     }));
     app.save_session_and_flush();
 
-    assert!(app.tui.conversation.session().history.is_empty());
-    let live = app
-        .conversation_probe()
-        .live_session()
-        .expect("saved session reads history from the store");
-    assert_eq!((live.live_start, live.history_len()), (4, 4));
-    assert_eq!(live.live_suffix_len(), 0);
+    assert!(app.tui.conversation.document().history().items().is_empty());
+    let live = app.conversation_probe().document().history();
+    assert_eq!((live.start(), live.len()), (4, 4));
+    assert_eq!(live.items().len(), 0);
     let rows: Vec<_> = app
         .session_history()
         .into_iter()
@@ -3744,7 +3752,7 @@ fn live_save_restarts_at_stored_prefix_when_dirty_marker_skips_missing_row() {
     assert_eq!(stored_len, 1);
 
     resumed.session_append_history(HistoryItem::user(Content::text("kept live row")));
-    assert!(resumed.conversation_probe().has_live_session());
+    assert!(resumed.conversation_probe().document().is_stored());
     resumed.set_history_resave_from_for_harness(stored_len + 1);
 
     resumed.save_session();
@@ -3754,12 +3762,9 @@ fn live_save_restarts_at_stored_prefix_when_dirty_marker_skips_missing_row() {
         resumed.toast().is_none(),
         "save should not surface a prefix-exceeds-stored integrity error"
     );
-    let live = resumed
-        .conversation_probe()
-        .live_session()
-        .expect("store-backed session");
-    assert_eq!(live.live_suffix_len(), 0);
-    assert_eq!(live.live_start, stored_len + 1);
+    let live = resumed.conversation_probe().document().history();
+    assert_eq!(live.items().len(), 0);
+    assert_eq!(live.start(), stored_len + 1);
 
     let loaded = loaded_session(&resumed, &session_id);
     assert_eq!(loaded.history.len(), stored_len + 1);
@@ -3843,7 +3848,7 @@ async fn pre_request_compaction_append_save_resume_keeps_canonical_history() {
         .drain_engine_sends()
         .into_iter()
         .filter_map(|command| match command {
-            protocol::UiCommand::EngineAsk { id, .. } => Some(id),
+            protocol::UiCommand::EngineAsk(ask) => Some(ask.id),
             _ => None,
         })
         .next_back()
@@ -4004,7 +4009,13 @@ fn sparse_resume_compaction_keeps_completed_marker_at_tail() {
 
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
     resumed.load_session_by_id(&session_id);
-    assert!(resumed.tui.conversation.session().history.is_empty());
+    assert!(resumed
+        .tui
+        .conversation
+        .document()
+        .history()
+        .items()
+        .is_empty());
     let initial_loaded_len = resumed
         .conversation_probe()
         .transcript()

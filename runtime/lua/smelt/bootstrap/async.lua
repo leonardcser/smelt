@@ -5,12 +5,6 @@
 local internal = __smelt_internal
 local require_yieldable = internal.require_yieldable
 
-local function external_or_err(start)
-  local result = smelt.task.external(start)
-  if result.err ~= nil then return nil, result.err end
-  return result, nil
-end
-
 ---@class smelt.text.Prediction
 ---@field suffix string Text to append to the draft.
 ---@field confidence number Estimated probability from 0 to 1.
@@ -58,10 +52,7 @@ if smelt.transcript then
   ---@tier ui_host
   ---@type fun(opts?: smelt.transcript.ReferenceOpts): smelt.text.Reference[]?, string?
   function smelt.transcript.references(opts)
-    require_yieldable("smelt.transcript.references")
-    local rows = smelt.task.external(function(id) internal.transcript.__start_references(id, opts) end)
-    if type(rows) == "string" then return nil, rows end
-    return rows, nil
+    return internal.await("smelt.transcript.references", internal.transcript.__references, opts)
   end
 end
 
@@ -75,10 +66,14 @@ if smelt.history then
   ---@tier ui_host
   ---@type fun(prefix: string, opts?: { limit?: integer, max_bytes?: integer }): string[]
   function smelt.history.continuations(prefix, opts)
-    require_yieldable("smelt.history.continuations")
-    return smelt.task.external(function(id)
-      internal.history.__start_continuations(id, prefix, opts and opts.limit, opts and opts.max_bytes)
-    end)
+    local rows = internal.await(
+      "smelt.history.continuations",
+      internal.history.__continuations,
+      prefix,
+      opts and opts.limit,
+      opts and opts.max_bytes
+    )
+    return rows
   end
 
   --- Predict a suffix from local prompt history and the current draft.
@@ -88,10 +83,8 @@ if smelt.history then
   ---@tier ui_host
   ---@type fun(text: string): smelt.text.Prediction?
   function smelt.history.complete(text)
-    require_yieldable("smelt.history.complete")
-    return smelt.task.external(function(id)
-      internal.history.__start_complete(id, text)
-    end)
+    local prediction = internal.await("smelt.history.complete", internal.history.__complete, text)
+    return prediction
   end
 end
 
@@ -101,9 +94,7 @@ if smelt.session then
   local function read_history(name, prepare, opts)
     require_yieldable(name)
     local result = prepare(opts)
-    if type(result) ~= "table" then
-      result = smelt.task.external(function(id) internal.session.__start_history(id, result) end)
-    end
+    if type(result) ~= "table" then return internal.await(name, internal.session.__history, result) end
     if result.err then return nil, result.err end
     return result.rows, nil
   end
@@ -149,9 +140,7 @@ if smelt.session then
     require_yieldable("smelt.session.turns")
     local request = internal.session.__prepare_turns(before)
     if type(request) == "table" then return request, nil end
-    local result = smelt.task.external(function(id) internal.session.__start_turns(id, request) end)
-    if result.err then return nil, result.err end
-    return result.page, nil
+    return internal.await("smelt.session.turns", internal.session.__turns, request)
   end
 
   --- Save a copy of the current session as a new one, and stay in this one.
@@ -187,10 +176,7 @@ if smelt.session then
   ---@tier ui_host
   ---@type fun(): table[]?, string?
   function smelt.session.list()
-    require_yieldable("smelt.session.list")
-    local result = smelt.task.external(function(id) internal.session.__start_list(id) end)
-    if result.err then return nil, result.err end
-    return result.entries, nil
+    return internal.await("smelt.session.list", internal.session.__list)
   end
 
   --- One matching saved session.
@@ -207,9 +193,7 @@ if smelt.session then
   ---@tier ui_host
   ---@type fun(query: string): smelt.session.SearchMatch[]?, string?
   function smelt.session.search(query)
-    require_yieldable("smelt.session.search")
-    local result = smelt.task.external(function(id) internal.session.__start_search(id, query) end)
-    return result.matches, result.err
+    return internal.await("smelt.session.search", internal.session.__search, query)
   end
 end
 
@@ -231,13 +215,16 @@ if smelt.worktree then
     local name = smelt.text.trim(opts and opts.name or "")
     if name == "" then return nil, "worktree name is required" end
     local base = smelt.text.trim(opts.base or "")
-    local result = smelt.task.external(function(id)
-      internal.worktree.__start_enter(id, name, base ~= "" and base or nil)
-    end)
-    if result.err then return nil, result.err end
-    local switched, err = smelt.session.switch_cwd(result.path)
-    if not switched then return nil, err end
-    return result, nil
+    local entered, err = internal.await(
+      "smelt.worktree.enter",
+      internal.worktree.__enter,
+      name,
+      base ~= "" and base or nil
+    )
+    if not entered then return nil, err end
+    local switched, switch_err = smelt.session.switch_cwd(entered.path)
+    if not switched then return nil, switch_err end
+    return entered, nil
   end
 
   --- List managed worktrees off the UI thread, sorted by name. Must run in a
@@ -246,10 +233,7 @@ if smelt.worktree then
   ---@tier ui_host
   ---@type fun(): { name: string, branch: string, path: string, base: string, current: boolean }[]?, string?
   function smelt.worktree.list()
-    require_yieldable("smelt.worktree.list")
-    local result = smelt.task.external(function(id) internal.worktree.__start_list(id) end)
-    if result.err then return nil, result.err end
-    return result.worktrees, nil
+    return internal.await("smelt.worktree.list", internal.worktree.__list)
   end
 end
 
@@ -258,11 +242,7 @@ end
 -- file extension. Returns `(url, nil)` or `(nil, err)`.
 ---@type fun(path: string, mime?: string): string?, string?
 function smelt.image.read_as_data_url_async(path, mime)
-  local result = smelt.task.external(function(id)
-    internal.image.__start_read_as_data_url(id, path, mime)
-  end)
-  if result.url ~= nil then return result.url, nil end
-  return nil, result.err
+  return internal.await("smelt.image.read_as_data_url_async", internal.image.__read_as_data_url, path, mime)
 end
 
 -- Decode an image off the main thread into a small display copy for
@@ -270,11 +250,7 @@ end
 -- dimensions, or `(nil, err)` when the file cannot be read or decoded.
 ---@type fun(path: string): { data: string, width: integer, height: integer }?, string?
 function smelt.image.display_snapshot_async(path)
-  local result = smelt.task.external(function(id)
-    internal.image.__start_display_snapshot(id, path)
-  end)
-  if result.data ~= nil then return result, nil end
-  return nil, result.err
+  return internal.await("smelt.image.display_snapshot_async", internal.image.__display_snapshot, path)
 end
 
 -- Apply a notebook edit (cell insert/replace/delete) described by `args` off
@@ -282,11 +258,7 @@ end
 -- Returns `{ message, metadata }` or `nil, err`. `expected_revision` rejects
 -- the write if the notebook changed after preparation.
 function internal.notebook.apply_edit(args, expected_revision)
-  local result = smelt.task.external(function(id)
-    internal.notebook.__start_apply_edit(id, args or {}, expected_revision)
-  end)
-  if result.err ~= nil then return nil, result.err end
-  return { message = result.message, metadata = result.metadata }, nil
+  return internal.await("notebook.apply_edit", internal.notebook.__apply_edit, args or {}, expected_revision)
 end
 
 -- Spawn `command` as a contained background shell job. Yields while smelt
@@ -298,11 +270,9 @@ end
 -- called from inside `smelt.spawn(fn)` or a `tool.execute`.
 ---@type fun(command: string, opts?: { notify_on_completion?: boolean, sandbox?: boolean }): string
 function smelt.process.spawn_bg(command, opts)
-  local result = smelt.task.external(function(id)
-    internal.process.__start_spawn_bg(id, command, opts)
-  end)
-  if result.err ~= nil then error(result.err, 2) end
-  return result.id
+  local id, err = internal.await("smelt.process.spawn_bg", internal.process.__spawn_bg, command, opts)
+  if err ~= nil then error(err, 2) end
+  return id
 end
 
 -- Run `cmd` with `args` off the main thread. Yields the calling
@@ -315,11 +285,11 @@ end
 -- `(nil, err)` on spawn failure. If the calling coroutine is cancelled
 -- (e.g. by `smelt.task.timeout` or by `:remove()` on the parent spawn),
 -- the child process is killed (SIGTERM to its process group) and
--- `smelt.task.external` raises `{ kind = "cancelled" }` - same as every
+-- this call raises `{ kind = "cancelled" }` - same as every
 -- other yielding API.
 ---@type fun(cmd: string, args: string[]?, opts: table?): { stdout: string, stderr: string, exit_code: integer, timed_out: boolean }?, string?
 function smelt.process.run(cmd, args, opts)
-  return external_or_err(function(id) internal.process.__start_run(id, cmd, args, opts) end)
+  return internal.await("smelt.process.run", internal.process.__run, cmd, args, opts)
 end
 
 --- Options of `smelt.process.spawn`. Handlers run in one task, in the order
@@ -405,10 +375,7 @@ end
 --- `src` or `*.rs`.
 ---@type fun(opts: { cwd: string?, context: integer?, revision: string?, base: string?, paths: string[]? }?): smelt.git.Snapshot?, string?
 function smelt.git.diff(opts)
-  require_yieldable("smelt.git.diff")
-  local job
-  smelt.task.external(function(id) job = internal.git.__start_diff(id, opts) end)
-  return job:take()
+  return internal.await("smelt.git.diff", internal.git.__diff, opts or {})
 end
 
 --- Read the repository that contains `cwd` (default: the runtime workspace):
@@ -417,10 +384,7 @@ end
 --- runs. Returns `nil, err` outside a Git repository.
 ---@type fun(opts: { cwd: string? }?): smelt.git.Repo?, string?
 function smelt.git.repo(opts)
-  require_yieldable("smelt.git.repo")
-  local job
-  smelt.task.external(function(id) job = internal.git.__start_repo(id, opts or {}) end)
-  return job:take()
+  return internal.await("smelt.git.repo", internal.git.__repo, opts or {})
 end
 
 --- Load up to 50 commits, including merge commits.
@@ -430,10 +394,7 @@ end
 --- `paths` keeps only commits that touch those pathspecs, relative to `cwd`.
 ---@type fun(opts: { cwd: string?, base: string?, branch: boolean?, head: string?, skip: integer?, paths: string[]? }?): { commits: smelt.git.Commit[], base: string?, base_id: string?, head: string?, more: boolean }?, string?
 function smelt.git.history(opts)
-  require_yieldable("smelt.git.history")
-  local job
-  smelt.task.external(function(id) job = internal.git.__start_history(id, opts or {}) end)
-  return job:take()
+  return internal.await("smelt.git.history", internal.git.__history, opts or {})
 end
 
 -- Apply `action` to the files or rows `sel` picks from `diff`, off the UI
@@ -445,15 +406,8 @@ local function change(name, diff, sel, action)
   end
   local range = sel.files or sel.rows
   local first, last = range[1], range[2] or range[1]
-  local job
-  smelt.task.external(function(id)
-    if sel.files then
-      job = internal.git.__start_change(id, diff, first, action, last)
-    else
-      job = internal.git.__start_hunk_change(id, diff, first, last, action)
-    end
-  end)
-  return job:take()
+  local start = sel.files and internal.git.__change or internal.git.__change_hunks
+  return internal.await(name, start, diff, first, last, action)
 end
 
 --- Stage, unstage, or toggle part of a Git snapshot. `sel` picks either
@@ -493,10 +447,7 @@ end
 --- only lines within those pathspecs, relative to `cwd`.
 ---@type fun(opts: { cwd: string?, commits: string[], paths: string[]? }): table<string, { additions: integer, deletions: integer, binary: boolean }>?, string?
 function smelt.git.stats(opts)
-  require_yieldable("smelt.git.stats")
-  local job
-  smelt.task.external(function(id) job = internal.git.__start_stats(id, opts) end)
-  return job:take()
+  return internal.await("smelt.git.stats", internal.git.__stats, opts)
 end
 
 -- Perform an HTTP GET against `url`. Yields the calling coroutine until the
@@ -509,14 +460,14 @@ end
 -- this call.
 ---@type fun(url: string, opts: table?): { status: integer, final_url: string, body: string, body_encoding: string?, headers: table, truncated: boolean }?, string?
 function smelt.http.get(url, opts)
-  return external_or_err(function(id) internal.http.__start_get(id, url, opts) end)
+  return internal.await("smelt.http.get", internal.http.__get, url, opts)
 end
 
 -- Perform an HTTP POST against `url` with `body` bytes. Yields the calling
 -- coroutine until the response lands. Same return shape as `smelt.http.get`.
 ---@type fun(url: string, body: string?, opts: table?): { status: integer, final_url: string, body: string, body_encoding: string?, headers: table, truncated: boolean }?, string?
 function smelt.http.post(url, body, opts)
-  return external_or_err(function(id) internal.http.__start_post(id, url, body, opts) end)
+  return internal.await("smelt.http.post", internal.http.__post, url, body, opts)
 end
 
 --- Run an authenticated request against a provider-owned endpoint using
@@ -525,7 +476,7 @@ end
 --- URL scheme; `opts.method` defaults to `GET`.
 ---@type fun(provider: string, opts: { path: string, method: string?, body: string? }): { status: integer, body: string }?, string?
 function smelt.auth.request(provider, opts)
-  return external_or_err(function(id) internal.auth.__start_request(id, provider, opts or {}) end)
+  return internal.await("smelt.auth.request", internal.auth.__request, provider, opts or {})
 end
 
 --- Fetch parsed managed-provider usage. Credentials stay in Rust; Lua receives
@@ -538,7 +489,7 @@ end
 --- kinds to choose from as `options` of `{ id, label, refills, description, count, expires_at_ms? }`.
 ---@type fun(provider: string): { summary: table?, limits: table[], plan: string?, credits: string?, reset_credits: table? }?, string?
 function smelt.auth.managed_usage(provider)
-  return external_or_err(function(id) internal.auth.__start_managed_usage(id, provider) end)
+  return internal.await("smelt.auth.managed_usage", internal.auth.__managed_usage, provider)
 end
 
 --- Redeem one usage limit reset credit of `provider` (`codex` or `claude-code`)
@@ -549,8 +500,12 @@ end
 --- `nil, err`.
 ---@type fun(provider: string, opts: { scope: string, request_id: string, credit_id: string? }): string?, string?
 function smelt.auth.redeem_usage_reset(provider, opts)
-  local result, err = external_or_err(function(id)
-    internal.auth.__start_redeem_usage_reset(id, provider, opts.scope, opts.request_id, opts.credit_id)
-  end)
-  return result and result.message, err
+  return internal.await(
+    "smelt.auth.redeem_usage_reset",
+    internal.auth.__redeem_usage_reset,
+    provider,
+    opts.scope,
+    opts.request_id,
+    opts.credit_id
+  )
 end

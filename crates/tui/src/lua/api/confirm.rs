@@ -40,8 +40,14 @@ impl mlua::UserData for LuaRequest {
         methods.add_method(
             "preview",
             |lua, this, width: Option<u16>| -> LuaResult<Option<LuaBuf>> {
-                let Some(request) = crate::lua::with_agent_host(|host| {
-                    host.confirm_preview_request(this.0.handle_id)
+                let Some(request) = crate::lua::with_app(|app| {
+                    app.core.confirms.get(this.0.handle_id).map(|entry| {
+                        (
+                            entry.req.tool_name.clone(),
+                            entry.req.args.clone(),
+                            entry.req.invocation_id,
+                        )
+                    })
                 })?
                 else {
                     return Ok(None);
@@ -80,23 +86,25 @@ impl mlua::UserData for LuaRequest {
                     .filter(|width| *width > 0)
                     .unwrap_or_else(|| smelt_view::term_width() as u16);
                 let id = super::buf::create_or_open(&preview_shared, None)?;
-                crate::lua::with_ui_host(|host| {
-                    host.with_ui(|ui| {
-                        let theme = ui.theme().clone();
-                        let buffer = ui.buf_mut(id)?;
-                        buffer.readonly = true;
-                        smelt_transcript::content::builder::render_into(
-                            buffer,
-                            width,
-                            &theme,
-                            |sink| {
-                                smelt_view::display_renderers::render_layout_ir_into(
-                                    sink, &preview, width,
-                                );
-                            },
-                        );
-                        Some(LuaBuf { id })
-                    })
+                crate::lua::with_app(|app| {
+                    let ui = &mut app.ui;
+                    let theme = ui.theme().clone();
+                    let buffer = ui.buf_mut(id)?;
+                    buffer.readonly = true;
+                    smelt_transcript::content::builder::render_into(
+                        buffer,
+                        width,
+                        &theme,
+                        |sink| {
+                            smelt_view::display_renderers::render_layout_ir_into(
+                                sink,
+                                &preview,
+                                width,
+                                &Default::default(),
+                            );
+                        },
+                    );
+                    Some(LuaBuf { id })
                 })
             },
         );
@@ -110,9 +118,7 @@ impl mlua::UserData for LuaRequest {
                     "session_path" => ConfirmChoice::SessionPath,
                     _ => return Ok(false),
                 };
-                crate::lua::with_agent_host(|host| {
-                    host.resolve_confirm(this.0.handle_id, choice, message)
-                })
+                crate::lua::with_app(|app| app.answer_confirm(this.0.handle_id, choice, message))
             },
         );
     }

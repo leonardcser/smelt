@@ -36,14 +36,24 @@ pub trait WallClock: Send + Sync {
 pub trait Clock: MonoClock + WallClock {}
 impl<T: MonoClock + WallClock + ?Sized> Clock for T {}
 
-/// Read wall time as Unix epoch milliseconds, clamped to the protocol's `u64` range.
+/// Read wall time as Unix epoch milliseconds.
 pub fn unix_time_ms(clock: &dyn WallClock) -> u64 {
-    clock
-        .system_now()
-        .duration_since(SystemTime::UNIX_EPOCH)
+    unix_ms(clock.system_now())
+}
+
+/// `time` as Unix epoch milliseconds, clamped to the protocol's `u64` range.
+pub fn unix_ms(time: SystemTime) -> u64 {
+    since_epoch(time).as_millis().min(u128::from(u64::MAX)) as u64
+}
+
+/// `time` as Unix epoch seconds. Times before the epoch read as 0.
+pub fn unix_secs(time: SystemTime) -> u64 {
+    since_epoch(time).as_secs()
+}
+
+fn since_epoch(time: SystemTime) -> Duration {
+    time.duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
-        .as_millis()
-        .min(u128::from(u64::MAX)) as u64
 }
 
 /// Production clock: delegates to `Instant::now` / `SystemTime::now`.
@@ -117,14 +127,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn real_clock_instant_now_is_monotonically_non_decreasing() {
-        let c = RealClock;
-        let a = c.instant_now();
-        let b = c.instant_now();
-        assert!(b >= a);
-    }
-
-    #[test]
     fn real_clock_system_now_is_close_to_std_system_now() {
         let c = RealClock;
         let before = SystemTime::now();
@@ -160,13 +162,6 @@ mod tests {
         std::thread::sleep(Duration::from_millis(5));
         assert_eq!(c.instant_now(), mono);
         assert_eq!(c.system_now(), wall);
-    }
-
-    #[test]
-    fn clock_alias_is_satisfied_by_both_impls() {
-        fn takes_clock(_: &dyn Clock) {}
-        takes_clock(&RealClock);
-        takes_clock(&VirtualClock::new(Instant::now(), SystemTime::now()));
     }
 
     #[test]

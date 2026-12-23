@@ -696,3 +696,185 @@ fn lua_stdlib_leaves_files_and_processes_to_smelt() {
         .unwrap();
     assert_eq!(present, "");
 }
+
+#[test]
+fn signal_api_reads_sets_and_subscribes_to_values() {
+    let mut app = TestApp::builder().build();
+
+    assert!(app.run_lua(
+        r#"
+        _G.initial_work_state = smelt.signal.get("work_state")
+        smelt.signal.on("work_state", function(value, previous)
+            _G.signal_transition = previous .. "->" .. value
+        end)
+        smelt.signal.set("work_state", "testing")
+        "#
+    ));
+    app.drain_signals_pending();
+
+    let globals = app.lua_probe().lua.globals();
+    assert_eq!(
+        globals.get::<String>("initial_work_state").ok().as_deref(),
+        Some("idle")
+    );
+    assert_eq!(
+        globals.get::<String>("signal_transition").ok().as_deref(),
+        Some("idle->testing")
+    );
+}
+
+#[test]
+fn events_deliver_payload_to_handlers() {
+    let mut app = TestApp::builder().build();
+
+    assert!(app.run_lua(
+        r#"
+        smelt.events.on("plugin:tick", function(payload)
+            _G.tick_payload = payload.value
+        end)
+        smelt.events.on("tool_start", function(payload, event)
+            _G.tool_start_seen = event .. ":" .. payload.tool .. ":" .. payload.args.command
+        end)
+        smelt.events.emit("plugin:tick", { value = 7 })
+        "#
+    ));
+    app.start_turn(1);
+    app.tool_started(
+        "call-1",
+        "bash",
+        [("command".to_string(), serde_json::json!("ls"))].into(),
+    );
+    app.drain_signals_pending();
+
+    let globals = app.lua_probe().lua.globals();
+    assert_eq!(globals.get::<i64>("tick_payload").ok(), Some(7));
+    assert_eq!(
+        globals.get::<String>("tool_start_seen").ok().as_deref(),
+        Some("tool_start:bash:ls")
+    );
+}
+
+#[test]
+fn signal_and_event_lists_share_one_handler_and_reg() {
+    let mut app = TestApp::builder().build();
+
+    assert!(app.run_lua(
+        r#"
+        _G.seen = {}
+        smelt.signal.new("plugin:a", 0)
+        smelt.signal.new("plugin:b", 0)
+        local signals = smelt.signal.on({ "plugin:a", "plugin:b" }, function(value, _, name)
+            table.insert(_G.seen, name .. "=" .. value)
+        end)
+        local events = smelt.events.on({ "plugin:x", "plugin:y" }, function(payload, name)
+            table.insert(_G.seen, name .. "=" .. payload)
+        end)
+        smelt.signal.set("plugin:a", 1)
+        smelt.signal.set("plugin:b", 2)
+        smelt.events.emit("plugin:x", 3)
+        smelt.events.emit("plugin:y", 4)
+        _G.remove_all = function()
+            signals:remove()
+            events:remove()
+            smelt.signal.set("plugin:a", 5)
+            smelt.events.emit("plugin:x", 6)
+        end
+        "#
+    ));
+    app.drain_signals_pending();
+    assert!(app.run_lua("remove_all()"));
+    app.drain_signals_pending();
+
+    let seen: Vec<String> = app.eval_lua("return seen").expect("seen");
+    assert_eq!(
+        seen,
+        ["plugin:a=1", "plugin:b=2", "plugin:x=3", "plugin:y=4"]
+    );
+}
+
+#[test]
+fn signal_and_events_apis_reject_misuse() {
+    let mut app = TestApp::builder().build();
+
+    assert!(app.run_lua(
+        r#"
+        smelt.events.on("plugin:tick", function() end)
+        smelt.signal.new("plugin:level", 1)
+
+        local function rejects(fn, needle)
+            local ok, err = pcall(fn)
+            assert(not ok, "expected an error mentioning " .. needle)
+            assert(tostring(err):find(needle, 1, true), tostring(err))
+        end
+
+        rejects(function() smelt.signal.get("plugin:tick") end, "is an event")
+        rejects(function() smelt.signal.set("turn_start", 1) end, "is an event")
+        rejects(function() smelt.signal.on("turn_end", function() end) end, "is an event")
+        rejects(function() smelt.signal.new("plugin:tick", 0) end, "is an event")
+        rejects(function() smelt.signal.set("plugin:typo", 1) end, "is not declared")
+        rejects(function() smelt.signal.on("plugin:typo", function() end) end, "is not declared")
+
+        rejects(function() smelt.events.on("plugin:level", function() end) end, "is a state signal")
+        rejects(function() smelt.events.emit("mode", "plan") end, "is a state signal")
+        rejects(function() smelt.events.emit("turn_start", {}) end, "is a built-in event")
+        rejects(function() smelt.events.emit("ready", { kind = "launch" }) end, "is a built-in event")
+
+        assert(smelt.signal.get("plugin:level") == 1)
+        "#
+    ));
+}
+
+#[test]
+fn lua_tool_watchdog_timeout_is_reported_only_as_tool_result() {
+    let mut app = TestApp::builder().build();
+    app.start_turn(1);
+    app.run_lua_result(
+        r#"
+        smelt.tools.register({
+            name = "watchdog_timeout_probe",
+            description = "wait past the tool watchdog",
+            parameters = { type = "object", properties = {} },
+            watchdog_timeout_ms = 100,
+            execute = function()
+                smelt.sleep(1000)
+                return "unexpected completion"
+            end,
+        })
+        "#,
+    )
+    .expect("register timeout probe");
+
+    app.feed_one(SourceEvent::engine(EngineEvent::ToolDispatch {
+        request_id: 41,
+        invocation_id: protocol::InvocationId::new(41),
+        call_id: "watchdog-timeout".into(),
+        tool_name: "watchdog_timeout_probe".into(),
+        args: std::collections::HashMap::new(),
+    }));
+    app.feed_one(SourceEvent::Tick(101));
+    app.feed_one(SourceEvent::LuaWakeup);
+
+    assert!(app.actions().iter().any(|action| matches!(
+        action,
+        Action::EngineSend(command)
+            if matches!(
+                command.as_ref(),
+                protocol::UiCommand::ToolResult {
+                    request_id: 41,
+                    call_id,
+                    outcome:
+                        protocol::ToolOutcome {
+                            content,
+                            is_error: true,
+                            ..
+                        },
+                    ..
+                } if call_id == "watchdog-timeout" && content.contains("timed out after 0.1s")
+            )
+    )));
+    assert!(
+        app.toast().is_none(),
+        "tool timeout also opened a notification: {:?}",
+        app.toast()
+    );
+}

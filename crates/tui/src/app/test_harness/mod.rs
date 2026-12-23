@@ -21,8 +21,7 @@ use smelt_test_support::ProcessEnvironmentGuard;
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::mpsc;
 
-pub use crate::event_source::SourceEvent;
-pub use driver::key_press;
+pub use driver::{key_press, SourceEvent};
 
 /// Pause between polls while a wait helper watches a background worker finish.
 const POLL_INTERVAL: Duration = Duration::from_micros(100);
@@ -171,7 +170,7 @@ impl TranscriptWindowSnapshot {
         self.materialized_rows.is_some()
     }
 
-    pub fn local_visual_row(
+    pub fn local_row(
         &self,
         absolute_row: crate::smelt_edit::RowIndex,
     ) -> crate::smelt_edit::RowIndex {
@@ -666,7 +665,7 @@ impl TestAppBuilder {
         if let Some(error) = failure.filter(|_| !self.lua_launch_may_fail) {
             panic!("test app Lua launch failed: {error}");
         }
-        app.conversation.clear_pending_history_appends();
+        app.conversation.runtime.pending.take();
         app.pump_lua();
         app.drain_idle_work();
         if let Some(rx) = cmd_rx.as_mut() {
@@ -733,12 +732,6 @@ pub(crate) fn test_environment_guard() -> TestEnvironmentGuard {
 
 pub(crate) fn test_home_guard() -> ProcessEnvironmentGuard {
     test_environment_guard()
-}
-
-pub(crate) fn initialized_test_home_guard() -> ProcessEnvironmentGuard {
-    let guard = test_environment_guard();
-    reset_test_home(&guard);
-    guard
 }
 
 pub(super) fn managed_harness_dir(kind: &str) -> PathBuf {

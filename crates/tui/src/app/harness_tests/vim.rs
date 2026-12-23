@@ -1507,3 +1507,123 @@ fn a_change_and_the_text_typed_after_it_undo_together() {
     app.type_char('u');
     assert_eq!(app.state().prompt_text, "hello world");
 }
+
+/// A focused read-only dialog window over the lines of the Lua list `lines`.
+/// The buffer is the Lua global `viewer_buf`.
+fn open_viewer(app: &mut TestApp, lines: &str) -> crate::smelt_edit::WinId {
+    assert!(app.run_lua(&format!(
+        r#"
+        viewer_buf = smelt.buf.new({{ readonly = true }})
+        viewer_buf:set_lines({lines})
+        local leaf = smelt.ui.text({{ buf = viewer_buf, interactive = true }})
+        smelt.dialog.new({{
+          title = "viewer",
+          height = 8,
+          panels = {{ {{ leaf, height = "fill" }} }},
+        }})
+        "#
+    )));
+    app.render_silent();
+    app.ui_probe().focus().expect("viewer focused")
+}
+
+/// The text on screen where the cursor of viewer `win` is.
+fn viewer_cursor_row(app: &mut TestApp, win: crate::smelt_edit::WinId) -> String {
+    let frame = app.render_to_frame();
+    let win = app.ui_probe().win(win).expect("viewer");
+    let rect = win.viewport.expect("viewport").rect;
+    let row = win
+        .cursor_abs_row()
+        .checked_sub(win.scroll_top())
+        .filter(|row| *row < rect.height.into())
+        .expect("cursor is on screen");
+    let text = frame.text();
+    let line = text.lines().nth(usize::from(rect.y) + row as usize);
+    line.unwrap_or_default().trim().to_string()
+}
+
+#[test]
+fn viewer_motions_reach_every_line_of_wrapped_text_without_vim() {
+    let mut app = TestApp::builder().build();
+    let lines =
+        r#"{ ("a"):rep(300), "second", ("b"):rep(300), "fourth", ("c"):rep(300), "sixth" }"#;
+    let win = open_viewer(&mut app, lines);
+
+    app.press(KeyCode::Down);
+    assert_eq!(viewer_cursor_row(&mut app, win), "second");
+    app.press(KeyCode::Down);
+    app.press(KeyCode::Down);
+    assert_eq!(viewer_cursor_row(&mut app, win), "fourth");
+    app.press_mod(KeyCode::Down, KeyModifiers::SUPER);
+    assert_eq!(viewer_cursor_row(&mut app, win), "sixth");
+    app.press(KeyCode::Up);
+    app.press(KeyCode::Up);
+    assert_eq!(viewer_cursor_row(&mut app, win), "fourth");
+}
+
+#[test]
+fn viewer_motions_follow_a_buffer_that_changes_after_the_first_key() {
+    let mut app = TestApp::builder().build();
+    let win = open_viewer(&mut app, r#"{ "one", "two", "three" }"#);
+    app.press(KeyCode::Down);
+    assert_eq!(viewer_cursor_row(&mut app, win), "two");
+
+    assert!(app.run_lua(
+        r#"
+        local lines = {}
+        for i = 1, 60 do lines[i] = "line " .. i end
+        viewer_buf:set_lines(lines)
+        "#
+    ));
+    app.press_mod(KeyCode::Down, KeyModifiers::SUPER);
+    assert_eq!(viewer_cursor_row(&mut app, win), "line 60");
+}
+
+/// Shift+key selections cover the character under the cursor at both ends, in
+/// a buffer viewer as in the transcript, with Vim on or off.
+#[test]
+fn shift_selections_of_a_viewer_copy_what_they_highlight() {
+    use KeyCode::{Char, Down, End, Left, Right, Up};
+    type Keys<'a> = &'a [(KeyCode, KeyModifiers)];
+    let (none, shift, alt) = (KeyModifiers::NONE, KeyModifiers::SHIFT, KeyModifiers::ALT);
+    let first = "row 000 alpha beta";
+    let cases: [(Keys, Option<&str>); 9] = [
+        (&[], None),
+        (&[(Right, shift)], Some("ro")),
+        (&[(Right, shift), (Right, shift)], Some("row")),
+        (&[(End, none), (Left, shift)], Some("ta")),
+        (&[(End, shift)], Some(first)),
+        (&[(Right, alt | shift)], Some("row 0")),
+        // The second line is empty.
+        (&[(Down, shift)], Some(first)),
+        (&[(Right, shift), (Down, shift)], Some(first)),
+        (&[(Down, shift), (Up, shift)], Some("r")),
+    ];
+    for vim in [false, true] {
+        for transcript in [false, true] {
+            for (keys, expected) in cases {
+                let mut app = if transcript {
+                    let mut app = super::row_document_transcript_app(100, vim);
+                    app.press_mod(Up, KeyModifiers::SUPER);
+                    app
+                } else {
+                    let mut app = TestApp::builder().with_vim(vim).build();
+                    open_viewer(
+                        &mut app,
+                        r#"{ "row 000 alpha beta", "", "row 001 alpha beta" }"#,
+                    );
+                    app
+                };
+                for (code, modifiers) in keys {
+                    app.press_mod(*code, *modifiers);
+                }
+                app.press_mod(Char('c'), KeyModifiers::SUPER);
+                assert_eq!(
+                    app.core_probe().clipboard.kill_ring.last_clipboard_write(),
+                    expected,
+                    "{keys:?} with vim {vim} in the transcript {transcript}"
+                );
+            }
+        }
+    }
+}

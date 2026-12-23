@@ -5,10 +5,17 @@
   "height": 15,
   "ops": [
     {
-      "Scrollbar": {
-        "row": 255
+      "Command": {
+        "kind": 255,
+        "repeat": 11
       }
     },
-    "UnsettledRender"
+    {
+      "Wheel": {
+        "down": false,
+        "row": 255,
+        "ticks": 0
+      }
+    }
   ]
 }

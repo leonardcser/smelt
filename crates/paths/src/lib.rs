@@ -153,23 +153,6 @@ fn windows_local_app_dir() -> PathBuf {
         .join(APP_NAME)
 }
 
-/// Detect the git repository root. Returns `None` outside a git repo, or when
-/// the root is `~` or `/` (too broad to be a useful workspace boundary).
-pub fn git_root(cwd: &std::path::Path) -> Option<PathBuf> {
-    let output = std::process::Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .current_dir(cwd)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let root_text = String::from_utf8_lossy(&output.stdout);
-    workspace_boundary(PathBuf::from(smelt_text::trim_whitespace(&root_text)))
-}
-
 /// `root` as a workspace boundary, or `None` when it is too broad.
 pub fn workspace_boundary(root: PathBuf) -> Option<PathBuf> {
     (!is_broad_root(&root)).then_some(root)
@@ -181,25 +164,6 @@ pub fn is_broad_root(root: &Path) -> bool {
     let home = home_dir();
     let home = std::fs::canonicalize(&home).unwrap_or(home);
     root.parent().is_none() || home.starts_with(root)
-}
-
-pub fn git_branch(cwd: &std::path::Path) -> Option<String> {
-    let output = std::process::Command::new("git")
-        .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .current_dir(cwd)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let branch = String::from_utf8_lossy(&output.stdout);
-    let branch = smelt_text::trim_whitespace(&branch).to_owned();
-    if branch.is_empty() || branch == "HEAD" {
-        return None;
-    }
-    Some(branch)
 }
 
 /// Replace `path` with `bytes` atomically, creating parent directories.
@@ -216,12 +180,57 @@ pub fn write_atomic_with(
     path: &Path,
     write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
+    let permissions = std::fs::metadata(path).ok().map(|meta| meta.permissions());
+    replace(path, permissions, write)
+}
+
+/// Replace `path` atomically with `bytes`, creating parent directories. On
+/// unix only the owner can access the new file, from its creation on and
+/// whatever the permissions of the file it replaces. A symbolic link stays,
+/// and its target is replaced.
+pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::{ErrorKind, Write};
+
+    #[cfg(unix)]
+    let permissions = {
+        use std::os::unix::fs::PermissionsExt;
+        Some(std::fs::Permissions::from_mode(0o600))
+    };
+    #[cfg(not(unix))]
+    let permissions = None;
+
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    match replace(&path, permissions.clone(), |file| file.write_all(bytes)) {
+        // A mount point, such as a file bound into a container, can only be
+        // rewritten in place.
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::ResourceBusy | ErrorKind::CrossesDevices
+            ) =>
+        {
+            let mut file = std::fs::OpenOptions::new().write(true).open(&path)?;
+            if let Some(permissions) = permissions {
+                file.set_permissions(permissions)?;
+            }
+            file.set_len(0)?;
+            file.write_all(bytes)?;
+            file.sync_all()
+        }
+        result => result,
+    }
+}
+
+fn replace(
+    path: &Path,
+    permissions: Option<std::fs::Permissions>,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let dir = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     };
     std::fs::create_dir_all(dir)?;
-    let permissions = std::fs::metadata(path).ok().map(|meta| meta.permissions());
     let temporary = stage_write(dir, permissions, write)?;
     temporary.persist(path).map_err(|error| error.error)?;
     #[cfg(unix)]
@@ -351,6 +360,44 @@ mod tests {
 
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o750);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_write_replaces_a_readable_file_with_an_owner_only_one() {
+        use std::io::Read;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let mut opened_while_readable = std::fs::File::open(&path).unwrap();
+
+        write_private(&path, b"secret").unwrap();
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(std::fs::read(&path).unwrap(), b"secret");
+        let mut seen = String::new();
+        opened_while_readable.read_to_string(&mut seen).unwrap();
+        assert_eq!(seen, "old");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_write_keeps_a_symbolic_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.json");
+        let link = dir.path().join("link.json");
+        std::fs::write(&target, b"old").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        write_private(&link, b"new").unwrap();
+
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
     }
 
     // ---- XDG-based dir helpers ----
@@ -541,39 +588,5 @@ mod tests {
         let cwd = process_cwd();
         std::env::set_current_dir(original).unwrap();
         assert_eq!(cwd, gone);
-    }
-
-    // ---- git_root / git_branch (best-effort, depends on the test workspace being a git repo) ----
-
-    #[test]
-    #[serial]
-    fn git_root_returns_some_inside_repo_and_none_outside() {
-        let cwd = std::env::current_dir().unwrap();
-        // The crate's own repo; should return some path under the workspace.
-        let root = git_root(&cwd);
-        assert!(root.is_some());
-
-        // Outside any git repo: a tempdir.
-        let dir = tempfile::tempdir().unwrap();
-        assert!(git_root(dir.path()).is_none());
-    }
-
-    #[test]
-    #[serial]
-    fn git_root_returns_none_when_root_equals_home() {
-        // Spoof HOME to equal git's --show-toplevel by setting HOME to the actual git root.
-        let cwd = std::env::current_dir().unwrap();
-        let Some(actual_root) = git_root(&cwd) else {
-            return; // Not a git repo in test env; skip.
-        };
-        with_env(&[("HOME", Some(actual_root.to_str().unwrap()))], || {
-            assert!(git_root(&cwd).is_none());
-        });
-    }
-
-    #[test]
-    fn git_branch_returns_none_outside_git_repo() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(git_branch(dir.path()).is_none());
     }
 }

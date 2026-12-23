@@ -1,0 +1,30 @@
+{
+  "records": 246,
+  "fixture": 0,
+  "width": 0,
+  "height": 0,
+  "ops": [
+    "Render",
+    {
+      "Append": {
+        "variant": 196
+      }
+    },
+    {
+      "Search": {
+        "record": 52685
+      }
+    },
+    {
+      "Command": {
+        "kind": 4,
+        "repeat": 11
+      }
+    },
+    {
+      "Append": {
+        "variant": 121
+      }
+    }
+  ]
+}

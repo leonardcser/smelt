@@ -3493,9 +3493,7 @@ fn native_documents_do_not_overwrite_a_shared_backing_buffer() {
 
 #[test]
 fn native_view_demand_tracks_mounts_and_copy_uses_each_window_width() {
-    use crate::smelt_edit::{
-        BufferDisplayDocument, DisplayDocument, DocPosition, DocRange, TextRange,
-    };
+    use crate::smelt_edit::{DocPosition, DocRange};
     use smelt_buffer::document::{
         DocumentRow, DocumentSnapshot, DocumentViewport, RowSource, ViewId,
     };
@@ -3574,9 +3572,13 @@ fn native_view_demand_tracks_mounts_and_copy_uses_each_window_width() {
             "first frame used the width before reserving the gutter"
         );
         assert!(demands.values().any(|viewport| viewport.width == width));
-        let copy = BufferDisplayDocument::new(&mut app.tui.ui, win)
+        let copy = app
+            .tui
+            .ui
+            .display_document(win)
+            .unwrap()
             .copy_range(
-                TextRange::Rows(DocRange {
+                DocRange {
                     start: DocPosition {
                         row: 0,
                         byte_col: 0,
@@ -3585,7 +3587,7 @@ fn native_view_demand_tracks_mounts_and_copy_uses_each_window_width() {
                         row: 700,
                         byte_col: 0,
                     },
-                }),
+                },
                 crate::smelt_edit::BlockMarkdown::default(),
             )
             .unwrap();
@@ -5035,7 +5037,7 @@ async fn diff_q_closes_the_viewer_and_quits_a_standalone_run() {
         drive_lua_tasks(&mut app);
         app.settle_frame();
         assert!(diff_closed(&app), "standalone = {standalone}");
-        assert_eq!(app.tui.pending_quit, standalone);
+        assert_eq!(app.tui.quit_is_pending(), standalone);
         assert_eq!(app.tui.quit_exit().map(|exit| exit.code), None);
     }
 }

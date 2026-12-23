@@ -5,88 +5,90 @@
   "height": 207,
   "ops": [
     {
-      "Resize": {
-        "width": 207,
-        "height": 207
+      "Search": {
+        "record": 53199
       }
     },
     {
-      "RepeatSearch": {
-        "reverse": true
+      "Append": {
+        "variant": 207
       }
     },
     {
-      "RepeatSearch": {
-        "reverse": true
+      "Append": {
+        "variant": 207
       }
     },
     {
-      "RepeatSearch": {
-        "reverse": true
+      "Append": {
+        "variant": 207
       }
     },
     {
-      "Resize": {
-        "width": 133,
-        "height": 133
+      "Command": {
+        "kind": 133,
+        "repeat": 11
       }
     },
     {
-      "Scrollbar": {
-        "row": 15
+      "Command": {
+        "kind": 15,
+        "repeat": 11
       }
     },
-    {
-      "WheelBurst": {
-        "down": true,
-        "row": 15,
-        "ticks": 1
-      }
-    },
-    {
-      "WheelBurst": {
-        "down": true,
-        "row": 15,
-        "ticks": 1
-      }
-    },
-    {
-      "WheelBurst": {
-        "down": true,
-        "row": 15,
-        "ticks": 1
-      }
-    },
-    {
-      "WheelBurst": {
-        "down": true,
-        "row": 15,
-        "ticks": 1
-      }
-    },
-    {
-      "WheelBurst": {
-        "down": true,
-        "row": 15,
-        "ticks": 1
-      }
-    },
-    {
-      "Scrollbar": {
-        "row": 133
-      }
-    },
-    {
-      "Scrollbar": {
-        "row": 133
-      }
-    },
-    "UnsettledRender",
-    "UnsettledRender",
-    "UnsettledRender",
     {
       "Wheel": {
         "down": true,
+        "row": 15,
+        "ticks": 7
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 15,
+        "ticks": 7
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 15,
+        "ticks": 7
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 15,
+        "ticks": 7
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 15,
+        "ticks": 7
+      }
+    },
+    {
+      "Command": {
+        "kind": 43,
+        "repeat": 11
+      }
+    },
+    "Render",
+    "Render",
+    "Render",
+    {
+      "Command": {
+        "kind": 121,
+        "repeat": 11
+      }
+    },
+    {
+      "Wheel": {
+        "down": false,
         "row": 0,
         "ticks": 0
       }

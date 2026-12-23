@@ -111,10 +111,9 @@ pub use overlay::{
 };
 pub use row::{
     add_signed_row, display_row_matches, doc_range_for_match, row_match_is_selectable,
-    row_to_usize, BufferDocument, DisplayAction, DisplayDocument, DisplayRow, DisplayRows,
-    DisplaySnapshot, DocMarks, DocPosition, DocRange, DocumentHandle, MaterializeRequest,
-    MaterializedRows, PreparedWindowRequest, RowBreak, RowIndex, RowsCopy, SearchPattern,
-    StaticRowsDocument, TextRange,
+    row_to_usize, DisplayAction, DisplayDocument, DisplayRow, DisplayRows, DisplaySnapshot,
+    DocMarks, DocPosition, DocRange, DocumentHandle, MaterializeRequest, MaterializedRows,
+    PreparedWindowRequest, RowBreak, RowIndex, RowsCopy, SearchPattern,
 };
 pub use smelt_buffer::copy::BlockMarkdown;
 pub use vim::VimMode;
@@ -131,20 +130,6 @@ pub use window::{
 /// Byte offsets of hard `\n` line breaks in `text`.
 pub fn hard_breaks_for_text(text: &str) -> Vec<usize> {
     text.match_indices('\n').map(|(idx, _)| idx).collect()
-}
-
-/// Hard break offsets for `lines.join("\n")` without allocating the joined text.
-pub fn hard_breaks_for_lines(lines: &[String]) -> Vec<usize> {
-    let mut hard = Vec::with_capacity(lines.len().saturating_sub(1));
-    let mut pos = 0usize;
-    for (i, line) in lines.iter().enumerate() {
-        pos += line.len();
-        if i + 1 < lines.len() {
-            hard.push(pos);
-            pos += 1;
-        }
-    }
-    hard
 }
 
 /// Byte ranges in `line` that are selectable/searchable after non-selectable
@@ -1088,6 +1073,24 @@ impl Ui {
             .leaf_rect(PaintId::from(win), self.surface.area(), self)
     }
 
+    /// The document `win` shows: its row source, or the rows its buffer holds.
+    pub fn display_document(&self, win: WinId) -> Option<Box<dyn DisplayDocument + '_>> {
+        let window = self.win(win)?;
+        if let Some(source) = window.row_source() {
+            return Some(Box::new(crate::row::RowSourceDocument {
+                source: source.as_ref(),
+                theme: self.theme(),
+                width: window
+                    .viewport
+                    .map(|viewport| viewport.content_width)
+                    .or_else(|| self.win_content_width(win))
+                    .unwrap_or(0),
+            }));
+        }
+        let buf = self.buf(window.buf)?;
+        Some(Box::new(window.buffer_document(buf)))
+    }
+
     pub fn win_content_width(&self, win: WinId) -> Option<u16> {
         if let Some(rect) = self.paint_rect(PaintId::from(win)) {
             return self.win_content_width_at(win, rect.width);
@@ -1172,10 +1175,6 @@ impl Ui {
         self.bufs.get_mut(&id)
     }
 
-    pub fn buffers_mut(&mut self) -> impl Iterator<Item = &mut Buffer> {
-        self.bufs.values_mut()
-    }
-
     pub fn buf_destroy(&mut self, id: BufId) -> Option<Buffer> {
         // Native views own their projection and retain their original backing
         // until detachment. Neither resource can be destroyed out from under one.
@@ -1231,7 +1230,7 @@ impl Ui {
         let Some(win) = self.wins.get(&id) else {
             return false;
         };
-        if win.backing_buf() == buf {
+        if win.backing_buffer() == buf {
             return true;
         }
         self.set_window_host_document(id, None);
@@ -2908,13 +2907,6 @@ impl Ui {
         })
     }
 
-    /// Current edge-drag autoscroll owner and row delta, if an in-flight drag
-    /// is requesting a tick. Hosts can inspect this before calling
-    /// [`Self::tick_drag_autoscroll`] to preserve semantic scroll intent.
-    pub fn drag_autoscroll_delta(&self) -> Option<(WinId, isize)> {
-        self.edge_drag_delta()
-    }
-
     /// Begin an edge-drag autoscroll tick without moving any window rows.
     /// Hosts with document-owned viewport projection can use this to keep the
     /// autoscroll ramp timing while applying the movement semantically.
@@ -4190,244 +4182,6 @@ impl Default for Ui {
     }
 }
 
-/// Compositor-bearing surface exposed by frontends. `TuiApp` implements this; `HeadlessApp`
-/// does not - UiHost-only Lua bindings raise a runtime error in headless context.
-/// `Ui` also impls it so tests can exercise compositor code without a full frontend.
-pub trait UiHost {
-    fn ui(&mut self) -> &mut Ui;
-    fn set_focus(&mut self, win: WinId) -> bool;
-    fn buf_create(&mut self, opts: BufCreateOpts) -> BufId;
-    fn buf_mut(&mut self, id: BufId) -> Option<&mut Buffer>;
-    fn win_open_split(&mut self, buf: BufId, config: WindowConfig) -> Option<WinId>;
-    #[must_use]
-    fn win_close(&mut self, id: WinId) -> Vec<u64>;
-    fn win_mut(&mut self, id: WinId) -> Option<&mut Window>;
-    fn overlay_open(&mut self, overlay: Overlay) -> OverlayId;
-
-    /// Last-painted viewport for `win`. Hosts override when they project geometry differently.
-    fn viewport_for(&self, win: WinId) -> Option<WindowViewport>;
-
-    /// Last-painted visible row range for `win`.
-    fn visible_range(&self, win: WinId) -> Option<std::ops::Range<RowIndex>> {
-        let viewport = self.viewport_for(win)?;
-        Some(
-            viewport.scroll_top
-                ..viewport
-                    .scroll_top
-                    .saturating_add(viewport.rect.height as RowIndex),
-        )
-    }
-}
-
-/// The buffer lines behind document rows `start..start + count` of `win`,
-/// and the document row of the first one.
-fn buffer_lines_for_ui_range(
-    ui: &Ui,
-    win: WinId,
-    start: RowIndex,
-    count: RowIndex,
-) -> Option<(&Buffer, std::ops::Range<usize>, RowIndex)> {
-    let window = ui.win(win)?;
-    let buf = ui.buf(window.buf)?;
-    let len = buf.lines().len();
-    let requested = start..start.saturating_add(count);
-    let (lines, first) = if let Some(materialized) = window.materialized_rows() {
-        let available = materialized.materialized_range();
-        let first = requested.start.max(available.start);
-        let end = requested.end.min(available.end);
-        if first >= end {
-            return Some((buf, 0..0, first));
-        }
-        (
-            row_to_usize(materialized.local_row(first)).min(len)
-                ..row_to_usize(materialized.local_row(end)).min(len),
-            first,
-        )
-    } else {
-        (
-            row_to_usize(requested.start).min(len)..row_to_usize(requested.end).min(len),
-            requested.start,
-        )
-    };
-    Some((buf, lines, first))
-}
-
-fn display_rows_for_ui_range(
-    ui: &Ui,
-    win: WinId,
-    start: RowIndex,
-    count: RowIndex,
-) -> Option<DisplayRows> {
-    let (buf, lines, _) = buffer_lines_for_ui_range(ui, win, start, count)?;
-    let display_rows: Vec<DisplayRow> = buf.lines()[lines.clone()]
-        .iter()
-        .zip(lines.clone())
-        .map(|(row, line)| {
-            let spans = buf.highlights_at(line);
-            let display_row =
-                DisplayRow::new(row.clone(), selectable_byte_ranges_for_line(row, &spans))
-                    .with_actions(display_actions_for_spans(&spans));
-            if line == lines.start {
-                display_row
-            } else {
-                display_row.with_break_before(RowBreak::Hard)
-            }
-        })
-        .collect();
-    Some(DisplayRows { rows: display_rows })
-}
-
-pub struct BufferDisplayDocument<'a> {
-    ui: &'a mut Ui,
-    win: WinId,
-}
-
-impl<'a> BufferDisplayDocument<'a> {
-    pub fn new(ui: &'a mut Ui, win: WinId) -> Self {
-        Self { ui, win }
-    }
-
-    fn native(&self) -> Option<crate::row::RowSourceDocument<'_>> {
-        let window = self.ui.win(self.win)?;
-        Some(crate::row::RowSourceDocument {
-            source: window.row_source()?.as_ref(),
-            theme: self.ui.theme(),
-            width: window
-                .viewport
-                .map(|viewport| viewport.content_width)
-                .or_else(|| self.ui.win_content_width(self.win))
-                .unwrap_or(0),
-        })
-    }
-}
-
-impl DisplayDocument for BufferDisplayDocument<'_> {
-    fn snapshot(&mut self) -> DisplaySnapshot {
-        if let Some(mut document) = self.native() {
-            return document.snapshot();
-        }
-        let total_rows = self
-            .ui
-            .win(self.win)
-            .and_then(|win| {
-                win.materialized_rows()
-                    .map(|rows| rows.total_rows)
-                    .or_else(|| self.ui.buf(win.buf).map(|buf| buf.line_count() as RowIndex))
-            })
-            .unwrap_or(0);
-        DisplaySnapshot {
-            generation: 0,
-            total_rows,
-        }
-    }
-
-    fn materialize(&mut self, range: std::ops::Range<RowIndex>) -> DisplayRows {
-        if let Some(mut document) = self.native() {
-            return document.materialize(range);
-        }
-        let count = range.end.saturating_sub(range.start);
-        display_rows_for_ui_range(self.ui, self.win, range.start, count)
-            .unwrap_or_else(DisplayRows::empty)
-    }
-
-    fn copy_range(&mut self, range: TextRange, markdown: BlockMarkdown) -> Option<CopyOutput> {
-        if let Some(mut document) = self.native() {
-            return document.copy_range(range, markdown);
-        }
-        let range = match range {
-            TextRange::Rows(range) => range,
-            TextRange::Bytes(_) => return None,
-        };
-        let win = self.ui.win(self.win)?;
-        let buf = self.ui.buf(win.buf)?;
-        let range = if let Some(materialized) = win.materialized_rows() {
-            DocRange {
-                start: DocPosition {
-                    row: materialized.local_row(range.start.row),
-                    byte_col: range.start.byte_col,
-                },
-                end: DocPosition {
-                    row: materialized.local_row(range.end.row),
-                    byte_col: range.end.byte_col,
-                },
-            }
-        } else {
-            range
-        };
-        crate::row::copy_buffer_doc_range(buf, range)
-    }
-
-    fn search_text(
-        &mut self,
-        rows: std::ops::Range<RowIndex>,
-        visit: &mut dyn FnMut(RowIndex, Option<&str>),
-    ) -> bool {
-        if let Some(mut document) = self.native() {
-            return document.search_text(rows, visit);
-        }
-        // A buffer row renders as its line, so the line holds every match.
-        let count = rows.end.saturating_sub(rows.start);
-        let Some((buf, lines, first)) =
-            buffer_lines_for_ui_range(self.ui, self.win, rows.start, count)
-        else {
-            return true;
-        };
-        for (row, line) in (first..).zip(&buf.lines()[lines]) {
-            visit(row, Some(line));
-        }
-        true
-    }
-
-    fn search_matches(
-        &mut self,
-        query: &str,
-        origin: DocPosition,
-        _forward: bool,
-        chunk_rows: RowIndex,
-    ) -> Vec<DocRange> {
-        let Some(win) = self.ui.win(self.win) else {
-            return Vec::new();
-        };
-        let row_document = win.row_cursor().is_some() || win.materialized_rows().is_some();
-        let total_rows = self.snapshot().total_rows;
-        if row_document {
-            crate::row::scan_document_row_window(self, query, origin, total_rows, chunk_rows)
-        } else {
-            crate::row::scan_document_rows(self, query, 0, total_rows, chunk_rows)
-        }
-    }
-}
-
-impl UiHost for Ui {
-    fn ui(&mut self) -> &mut Ui {
-        self
-    }
-    fn set_focus(&mut self, win: WinId) -> bool {
-        Ui::set_focus(self, win)
-    }
-    fn buf_create(&mut self, opts: BufCreateOpts) -> BufId {
-        Ui::buf_create(self, opts)
-    }
-    fn buf_mut(&mut self, id: BufId) -> Option<&mut Buffer> {
-        Ui::buf_mut(self, id)
-    }
-    fn win_open_split(&mut self, buf: BufId, config: WindowConfig) -> Option<WinId> {
-        Ui::win_open_split(self, buf, config)
-    }
-    fn win_close(&mut self, id: WinId) -> Vec<u64> {
-        Ui::win_close(self, id)
-    }
-    fn win_mut(&mut self, id: WinId) -> Option<&mut Window> {
-        Ui::win_mut(self, id)
-    }
-    fn overlay_open(&mut self, overlay: Overlay) -> OverlayId {
-        Ui::overlay_open(self, overlay)
-    }
-    fn viewport_for(&self, win: WinId) -> Option<WindowViewport> {
-        Ui::win(self, win).and_then(|w| w.viewport)
-    }
-}
-
 /// Minimum `(width, height)` a resize gesture can shrink an overlay to.
 const MIN_OVERLAY_SIZE: (u16, u16) = (8, 3);
 
@@ -4746,7 +4500,6 @@ impl PreparedFrameBuilder<'_> {
                         CursorShape::Hidden
                     },
                     theme: std::sync::Arc::clone(self.theme),
-                    vim_mode: win.vim_mode(),
                     now: self.now,
                 },
             });
@@ -4763,7 +4516,6 @@ impl PreparedFrameBuilder<'_> {
                     focused: false,
                     cursor_shape: CursorShape::Hidden,
                     theme: std::sync::Arc::clone(self.theme),
-                    vim_mode: VimMode::default(),
                     now: self.now,
                 },
                 resizing: self.resizing,
@@ -5029,26 +4781,20 @@ mod tests {
             );
         }
 
-        let mut doc = BufferDisplayDocument::new(&mut ui, win);
+        let mut doc = ui.display_document(win).unwrap();
 
         assert_eq!(
-            DisplayDocument::action_at(
-                &mut doc,
-                DocPosition {
-                    row: 0,
-                    byte_col: 6
-                }
-            ),
+            doc.action_at(DocPosition {
+                row: 0,
+                byte_col: 6
+            }),
             Some(action)
         );
         assert_eq!(
-            DisplayDocument::action_at(
-                &mut doc,
-                DocPosition {
-                    row: 0,
-                    byte_col: 4
-                }
-            ),
+            doc.action_at(DocPosition {
+                row: 0,
+                byte_col: 4
+            }),
             None
         );
     }
@@ -5080,27 +4826,21 @@ mod tests {
                 materialized_rows: 2,
             });
 
-        let mut doc = BufferDisplayDocument::new(&mut ui, win);
+        let mut doc = ui.display_document(win).unwrap();
 
         assert_eq!(doc.snapshot().total_rows, 100);
         assert_eq!(
-            DisplayDocument::action_at(
-                &mut doc,
-                DocPosition {
-                    row: 39,
-                    byte_col: 6
-                }
-            ),
+            doc.action_at(DocPosition {
+                row: 39,
+                byte_col: 6
+            }),
             None
         );
         assert_eq!(
-            DisplayDocument::action_at(
-                &mut doc,
-                DocPosition {
-                    row: 41,
-                    byte_col: 6
-                }
-            ),
+            doc.action_at(DocPosition {
+                row: 41,
+                byte_col: 6
+            }),
             Some(action)
         );
     }
@@ -7457,56 +7197,27 @@ mod tests {
         assert_eq!(ui.hit_test(30, 10), Some(HitTarget::Window(below)));
     }
 
-    // ── UiHost trait dispatch ────────────────────────────────────────
-
-    // ── UiHost per-pane data accessors ───────────────────────────────
-
     #[test]
     fn hard_break_helpers_return_newline_byte_offsets() {
         assert_eq!(hard_breaks_for_text("first\nsecond\nthird"), vec![5, 12]);
         assert_eq!(hard_breaks_for_text("é\nz"), vec![2]);
-        assert_eq!(
-            hard_breaks_for_lines(&["first".into(), "second".into(), "third".into()]),
-            vec![5, 12]
-        );
     }
 
     #[test]
-    fn ui_host_per_pane_data_default_impl() {
-        // Ui's default display-row / rows / breaks / viewport accessors cover
-        // any window the host hasn't overridden - buffer lines as rows,
-        // join positions as hard breaks, no soft wraps. Drives them through
-        // `&mut dyn UiHost` so the trait shape is exercised end-to-end.
+    fn display_document_reads_the_buffer_of_a_window() {
         let mut ui = make_ui();
         let buf = ui.buf_create(BufCreateOpts::default());
         ui.buf_mut(buf)
             .unwrap()
             .set_all_lines(vec!["hello".into(), "world!".into(), "ok".into()]);
         let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
-        let rect = layout::Rect::new(0, 0, 20, 10);
-        ui.win_mut(win).unwrap().viewport = Some(window::WindowViewport::new(rect, 20, 0, 0, None));
 
-        fn assert_default_shape(ui: &Ui, win: WinId) {
-            let vp = UiHost::viewport_for(ui, win).unwrap();
-            assert_eq!(vp.rect.width, 20);
-            let display_rows = display_rows_for_ui_range(ui, win, 1, 2).unwrap();
-            let display_text: Vec<_> = display_rows
-                .rows
-                .iter()
-                .map(|row| row.text.as_str())
-                .collect();
-            assert_eq!(display_text, vec!["world!", "ok"]);
-            assert!(display_rows.soft_breaks().is_empty());
-            assert_eq!(display_rows.hard_breaks(), vec![6]);
-            // "world!\nok" - the join between the two ranged rows lives at
-            // byte 6 and is a hard break for an unwrapped buffer.
-        }
-        assert_default_shape(&ui, win);
+        let rows = ui.display_document(win).unwrap().materialize(1..9);
+        assert_eq!(rows.text_rows(), ["world!", "ok"]);
+        assert!(rows.soft_breaks().is_empty());
+        assert_eq!(rows.hard_breaks(), [6]);
 
-        // Unknown window → `None` for viewport and bounded display access.
-        let stranger = WinId(9999);
-        assert!(UiHost::viewport_for(&ui, stranger).is_none());
-        assert!(display_rows_for_ui_range(&ui, stranger, 0, 1).is_none());
+        assert!(ui.display_document(WinId(9999)).is_none());
     }
 
     #[test]

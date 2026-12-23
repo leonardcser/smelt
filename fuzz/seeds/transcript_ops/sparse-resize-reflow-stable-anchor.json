@@ -5,11 +5,15 @@
   "height": 21,
   "ops": [
     {
-      "Resize": {
-        "width": 137,
-        "height": 137
+      "Reveal": {
+        "record": 35209
       }
     },
-    "Render"
+    {
+      "Resize": {
+        "width": 0,
+        "height": 0
+      }
+    }
   ]
 }

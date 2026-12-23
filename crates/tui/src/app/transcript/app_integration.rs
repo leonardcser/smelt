@@ -24,7 +24,7 @@ impl TuiApp {
 
     pub(crate) fn update_compaction_preview(&mut self, summary: String) {
         let follow_tail = self.transcript_win().is_following_tail();
-        let existing = self.conversation.transcript_compaction_preview_id();
+        let existing = self.conversation.transcript().compaction_preview_id();
         let arrived_at = self
             .stream_event_arrived_at
             .unwrap_or_else(|| self.core.clock.instant_now());
@@ -36,7 +36,7 @@ impl TuiApp {
         };
         if existing.is_none() {
             let width = self.transcript_width() as u16;
-            self.conversation.fold_transcript_node(
+            self.conversation.transcript_mut().fold_node(
                 &self.lua,
                 width,
                 smelt_view::transcript_scene::RenderNodeId::Block(id),
@@ -158,7 +158,8 @@ impl TuiApp {
         let theme = self.ui.theme().clone();
         let rows = self
             .conversation
-            .build_transcript_rows(&self.lua, width, &theme);
+            .transcript_mut()
+            .build_rows(&self.lua, width, &theme);
         self.restore_transcript_view_anchors(width, anchors);
         rows
     }
@@ -180,13 +181,13 @@ impl TuiApp {
         let search_current = self
             .overlays
             .search_session()
-            .filter(|session| session.target == self.well_known.transcript)
+            .filter(|session| session.target == crate::app::TRANSCRIPT_WIN)
             .and_then(|session| session.transcript_anchor());
         TranscriptViewAnchors {
             following_tail,
             pinned_to_tail,
             scroll_top: (!following_tail && !pinned_to_tail).then(|| {
-                self.conversation.mark_transcript_position(
+                self.conversation.transcript_mut().mark_position(
                     &self.lua,
                     width,
                     crate::smelt_edit::DocPosition {
@@ -198,7 +199,8 @@ impl TuiApp {
             cursor_screen_row: marks.cursor.row.checked_sub(scroll_top),
             marks: self
                 .conversation
-                .mark_transcript_view(&self.lua, width, marks),
+                .transcript_mut()
+                .mark_view(&self.lua, width, marks),
             search_current,
         }
     }
@@ -209,25 +211,29 @@ impl TuiApp {
         anchors: TranscriptViewAnchors,
     ) {
         let theme = self.ui.theme().clone();
-        let marks =
-            self.conversation
-                .transcript_view_marks_position(&self.lua, width, anchors.marks);
+        let marks = self.conversation.transcript_mut().position_of_view_marks(
+            &self.lua,
+            width,
+            anchors.marks,
+        );
         let scroll_top = anchors
             .cursor_screen_row
             .map(|screen_row| marks.cursor.row.saturating_sub(screen_row))
             .or_else(|| {
                 anchors.scroll_top.map(|anchor| {
                     self.conversation
-                        .transcript_position_of_mark(&self.lua, width, anchor)
+                        .transcript_mut()
+                        .position_of_mark(&self.lua, width, anchor)
                         .row
                 })
             });
         let search_current = anchors.search_current.map(|anchor| {
             self.conversation
-                .resolve_transcript_search_range_anchor(&self.lua, width, &theme, anchor)
+                .transcript_mut()
+                .resolve_search_range_anchor(&self.lua, width, &theme, &anchor)
         });
 
-        if let Some(win) = self.ui.win_mut(self.well_known.transcript) {
+        if let Some(win) = self.ui.win_mut(crate::app::TRANSCRIPT_WIN) {
             let restored_scroll_top = marks
                 .selection_anchor
                 .map(|position| position.row)

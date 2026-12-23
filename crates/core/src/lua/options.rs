@@ -58,13 +58,19 @@ impl LuaOptions {
         }
     }
 
+    /// Read an integer, also one held as a float, such as the result of `4 / 2`.
     pub fn integer<T: TryFrom<i64>>(&mut self, key: &'static str) -> LuaResult<Option<T>> {
-        match self.get::<mlua::Value>(key)? {
-            mlua::Value::Nil => Ok(None),
-            mlua::Value::Integer(value) => T::try_from(value).map(Some).map_err(|_| {
+        let value = match self.get::<mlua::Value>(key)? {
+            mlua::Value::Nil => return Ok(None),
+            mlua::Value::Integer(value) => Some(value),
+            mlua::Value::Number(value) if value.fract() == 0.0 => Some(value as i64),
+            _ => None,
+        };
+        match value {
+            Some(value) => T::try_from(value).map(Some).map_err(|_| {
                 LuaError::external(format!("{}.{key}: integer out of range", self.context))
             }),
-            _ => Err(LuaError::external(format!(
+            None => Err(LuaError::external(format!(
                 "{}.{key}: expected integer",
                 self.context
             ))),

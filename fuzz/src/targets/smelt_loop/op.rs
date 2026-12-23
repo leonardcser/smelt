@@ -304,16 +304,6 @@ pub enum FuzzOp {
         tool_name: String,
         args: ArgsBag,
     },
-    /// Emit `CoreToolResult`. Active-turn dispatch routes to
-    /// `lua.resolve_core_tool_call`, which is a no-op when no pending
-    /// coroutine carries the `request_id`. Fuzz value: prove
-    /// table-construction and `resolve_external` don't panic on arbitrary
-    /// payloads.
-    EngineCoreToolResult {
-        req_id: u8,
-        content: String,
-        is_error: bool,
-    },
     /// Emit `Shutdown`. Active-turn dispatch ends the turn without starting
     /// queued follow-up input; idle dispatch is a no-op.
     EngineShutdown {
@@ -402,13 +392,6 @@ pub enum FuzzOp {
     /// Exercises the mid-turn steering queue shrink path.
     Unsteer {
         count: u8,
-    },
-    /// Side channel: send a `CallCoreTool` UiCommand. Exercises the
-    /// tool-call round-trip initiation path (pair with
-    /// `EngineCoreToolResult` for the full lifecycle).
-    CallCoreTool {
-        tool_name: String,
-        args: ArgsBag,
     },
     /// Side channel: change the active agent mode. Exercises mode-
     /// dependent rendering and permission rule-sets.
@@ -525,7 +508,6 @@ impl FuzzOp {
             DenyFirstConfirm { .. } => "deny confirm".into(),
             EngineToolDispatch { tool_name, .. } => format!("tool dispatch {tool_name}"),
             EngineToolEvaluationRequest { tool_name, .. } => format!("tool hooks {tool_name}"),
-            EngineCoreToolResult { .. } => "core tool result".into(),
             EngineShutdown { .. } => "shutdown".into(),
             InsertAttachment { label } => format!("insert attachment {label}"),
             TogglePaneFocus => "toggle pane focus".into(),
@@ -541,7 +523,6 @@ impl FuzzOp {
             EngineRequestPermissionBash { .. } => "request permission (bash)".into(),
             Steer { .. } => "steer".into(),
             Unsteer { count } => format!("unsteer {count}"),
-            CallCoreTool { tool_name, .. } => format!("call core tool {tool_name}"),
             SetAgentMode { mode } => format!("set mode {mode:?}"),
             InstallPromptCursorTrap { variant } => format!("prompt cursor trap v={variant}"),
             StartCustomCommand { variant } => format!("custom command v={variant}"),

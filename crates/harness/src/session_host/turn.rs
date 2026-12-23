@@ -145,7 +145,7 @@ impl SessionTurns {
         self.last_terminal
     }
 
-    pub fn mark_terminal(&mut self, id: u64) {
+    fn mark_terminal(&mut self, id: u64) {
         self.last_terminal = Some(self.last_terminal.unwrap_or_default().max(id));
     }
 
@@ -249,45 +249,37 @@ pub fn start<F: SessionFrontend>(
     frontend: &mut F,
     request: TurnRequest,
 ) -> Result<(), engine::EngineDisconnected> {
-    let TurnRequest {
-        turn_id,
-        input,
-        mode,
-        model_target,
-        request_config,
-        reasoning_effort,
-        fast_mode,
-        system_prompt,
-        tools,
-        history,
-    } = request;
-    frontend.turns().begin(turn_id);
+    frontend.turns().begin(request.turn_id);
     let open = frontend.open_session_mut();
-    open.document_mut().record_started_turn(turn_id);
+    open.document_mut().record_started_turn(request.turn_id);
     let session_id = open.session().id.clone();
     let artifact_dir = open.artifact_dir();
     let ephemeral = open.is_ephemeral();
     let tool_visibility = frontend.tool_visibility();
     let fragments = frontend.lua().system_prompt_fragments();
     let core = frontend.core();
-    core.session_control.begin_turn(&session_id, turn_id);
+    core.session_control
+        .begin_turn(&session_id, request.turn_id);
+    let native_prompt = smelt_llm::BackendKind::agent_of(&request.model_target.provider_type)
+        .map(|agent| super::prompt::native(core, agent, &fragments))
+        .unwrap_or_default();
     let payload = protocol::StartTurnPayload {
-        turn_id,
-        input,
-        mode,
-        model_target,
-        request_config,
-        reasoning_effort,
-        fast_mode,
+        turn_id: request.turn_id,
+        input: request.input,
+        mode: request.mode,
+        model_target: request.model_target,
+        request_config: request.request_config,
+        reasoning_effort: request.reasoning_effort,
+        fast_mode: request.fast_mode,
         control_env: core.session_control.agent_env(),
-        history,
+        history: request.history,
         session_id,
         artifact_dir,
         ephemeral,
-        system_prompt,
-        native_prompt: super::prompt::native(core, &fragments),
+        system_prompt: request.system_prompt,
+        native_prompt,
         tool_visibility,
-        tools,
+        tools: request.tools,
     };
     core.engine
         .try_send(protocol::UiCommand::StartTurn(Box::new(payload)))

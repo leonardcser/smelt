@@ -2,6 +2,7 @@
 //! navigation, and rendered transcript inspection.
 
 use crate::app::transcript::TranscriptNavigationDirection;
+use crate::app::transcript_detail::TranscriptDetailKind;
 use lua_doc_derive::{LuaAlias, LuaOpts};
 use mlua::prelude::*;
 use smelt_core::lua::doc::{record_class, Tier};
@@ -153,15 +154,17 @@ impl LuaTranscriptView {
         let session_id = self.view.state.session_id.clone();
         let role = role.unwrap_or(LuaTranscriptRole::User).as_str();
         let direction = TranscriptNavigationDirection::from_forward(!previous);
-        crate::lua::try_with_conversation_host(|host| {
-            host.transcript_navigation_block(
-                &session_id,
-                self.view.state.navigation_generation,
-                anchor,
-                &[role],
-                direction,
-            )
-            .map(|block| LuaTranscriptTarget::from_block(session_id, block))
+        crate::lua::try_with_app(|app| {
+            let transcript = app.conversation.transcript();
+            if app.conversation.session().id != session_id
+                || transcript.history().navigation_generation()
+                    != self.view.state.navigation_generation
+            {
+                return None;
+            }
+            transcript
+                .navigation_block(anchor, &[role], direction)
+                .map(|block| LuaTranscriptTarget::from_block(session_id, block))
         })
         .flatten()
     }
@@ -274,30 +277,53 @@ impl LuaTranscriptStream {
             raw_text: String::new(),
             reveal: Default::default(),
         }));
-        crate::lua::with_conversation_host(|host| {
-            host.register_transcript_stream(std::rc::Rc::downgrade(&state));
+        crate::lua::with_app(|app| {
+            app.plugin_streams.push(std::rc::Rc::downgrade(&state));
         })?;
         Ok(Self { state })
     }
 
     fn update(
         &self,
-        edit: impl FnOnce(&mut TranscriptStreamState, &crate::lua::app_ref::ConversationLuaHost<'_>),
+        edit: impl FnOnce(&mut TranscriptStreamState, &crate::app::TuiApp),
     ) -> LuaResult<()> {
-        crate::lua::with_conversation_host(|host| {
+        crate::lua::with_app(|app| {
             let state = &mut *self.state.borrow_mut();
-            edit(state, host);
-            host.render_transcript_stream(
-                state.buf.id,
-                state.width,
-                &mut state.projection,
-                &mut state.transcript.history,
-            );
+            edit(state, app);
+            state.render(app);
         })
     }
 }
 
 impl TranscriptStreamState {
+    /// Project the stream into its buffer, at its own width or that of the
+    /// widest window showing it.
+    fn render(&mut self, app: &mut crate::app::TuiApp) {
+        let buffer_id = self.buf.id;
+        let width = self
+            .width
+            .or_else(|| {
+                app.ui
+                    .iter_wins()
+                    .filter(|(_, window)| window.buf == buffer_id)
+                    .filter_map(|(window, _)| app.ui.win_content_width(window))
+                    .max()
+            })
+            .unwrap_or_else(|| smelt_view::term_width().saturating_sub(2).max(1) as u16)
+            .max(1);
+        let theme = app.ui.theme().clone();
+        let Some(buffer) = app.ui.buf_mut(buffer_id) else {
+            return;
+        };
+        self.projection.project_all(
+            &app.lua,
+            buffer,
+            &mut self.transcript.history,
+            width,
+            &theme,
+        );
+    }
+
     pub(crate) fn buf(&self) -> crate::smelt_edit::BufId {
         self.buf.id
     }
@@ -359,11 +385,15 @@ impl mlua::UserData for LuaTranscriptStream {
             if delta.is_empty() {
                 return Ok(());
             }
-            this.update(|state, host| {
+            this.update(|state, app| {
                 if !state.reveal.tracks(&()) {
                     state.track();
                 }
-                state.reveal.arrive(&(), host.stream_arrival_time());
+                state.reveal.arrive(
+                    &(),
+                    app.stream_event_arrived_at
+                        .unwrap_or_else(|| app.core.clock.instant_now()),
+                );
                 state.raw_text.push_str(&delta);
                 state
                     .parser
@@ -586,12 +616,12 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         &["callback"],
         |_, callback: Option<LuaCallback<(String,), ()>>| -> LuaResult<String> {
             if let Some(callback) = callback {
-                crate::lua::with_conversation_host(|host| {
-                    host.request_loaded_transcript_text(callback.into_inner())
+                crate::lua::with_app(|app| {
+                    app.request_transcript_detail(TranscriptDetailKind::LoadedText, callback.into_inner())
                 })?;
                 return Ok(String::new());
             }
-            Ok(crate::lua::try_with_conversation_host(|host| host.loaded_transcript_text())
+            Ok(crate::lua::try_with_app(|app| app.materialize_loaded_transcript_display_rows_expensive().join("\n"))
                 .unwrap_or_default())
         },
     )?;
@@ -599,14 +629,14 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "focus",
         "Focus the transcript for reading. Keep the current view when scrolled back, or land on the last line when following output. Returns false when focus cannot move there.",
         &[],
-        |_, ()| crate::lua::with_ui_host(|host| host.focus_transcript()),
+        |_, ()| crate::lua::with_app(|app| app.focus_transcript()),
     )?;
     m.declaration_fn(
         "is_empty",
         "Return `true` when the transcript history holds no blocks (user, assistant, thinking, tool, exec, code, compacted). Reads `transcript.history` directly, so unlike `loaded_blocks_expensive()` it works before the first frame projects and is the right signal for empty-state plugins (logo splash, onboarding hints).",
         &[],
         |_, ()| -> LuaResult<bool> {
-            Ok(crate::lua::try_with_conversation_host(|host| host.transcript_is_empty()).unwrap_or(true))
+            Ok(crate::lua::try_with_app(|app| app.conversation.transcript().is_empty()).unwrap_or(true))
         },
     )?;
     m.declaration_fn(
@@ -615,12 +645,12 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         &["callback"],
         |lua, callback: Option<LuaCallback<(mlua::Table,), ()>>| -> LuaResult<mlua::Table> {
             if let Some(callback) = callback {
-                crate::lua::with_conversation_host(|host| {
-                    host.request_loaded_transcript_blocks(callback.into_inner())
+                crate::lua::with_app(|app| {
+                    app.request_transcript_detail(TranscriptDetailKind::LoadedBlocks, callback.into_inner())
                 })?;
                 return lua.create_table();
             }
-            let snaps = crate::lua::try_with_conversation_host(|host| host.loaded_transcript_blocks())
+            let snaps = crate::lua::try_with_app(|app| app.loaded_transcript_block_snapshots())
                 .unwrap_or_default();
             let out = lua.create_table_with_capacity(snaps.len(), 0)?;
             for (i, snap) in snaps.into_iter().enumerate() {
@@ -634,7 +664,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Return transcript blocks materialized in the current visible projection as `{ record_index, block_id, role, first_row, rows, first_line, streaming, rect?, top? }` entries. `rect` is `{ x, y, width, height }`: the screen cells of the block's rows that are on screen, inside the transcript's gutter and padding. `top` is the block row shown at `rect.y`, nonzero when the view cuts off the start of the block, so screen row `y` shows block row `top + y - rect.y`. Both are absent while the block is scrolled out of view. Called from a paint, it matches the frame being painted. Unlike `loaded_blocks_expensive()`, this does not force loaded-window block layout beyond the visible projection.",
         &[],
         |lua, ()| -> LuaResult<mlua::Table> {
-            let blocks = crate::lua::try_with_conversation_host(|host| host.visible_transcript_blocks())
+            let blocks = crate::lua::try_with_app(|app| app.visible_transcript_blocks())
                 .unwrap_or_default();
             let out = lua.create_table_with_capacity(blocks.len(), 0)?;
             for (i, visible) in blocks.into_iter().enumerate() {
@@ -653,7 +683,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Return rendered transcript display rows in `[start, start + count)`, materializing only the bounded range needed for the query. Rows outside the loaded record window are returned as empty strings until a window load brings their records in.",
         &["start", "count"],
         |lua, (start, count): (crate::smelt_edit::RowIndex, crate::smelt_edit::RowIndex)| -> LuaResult<mlua::Table> {
-            let rows = crate::lua::try_with_conversation_host(|host| host.transcript_rows(start, count))
+            let rows = crate::lua::try_with_app(|app| app.transcript_visible_rows(start, count))
                 .unwrap_or_default();
             let out = lua.create_table_with_capacity(rows.len(), 0)?;
             for (i, row) in rows.into_iter().enumerate() {
@@ -667,8 +697,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Return the latest committed transcript view, or nil before the first projection. The returned snapshot remains immutable; use `watch_view` to observe later revisions.",
         &[],
         |_, ()| -> LuaResult<Option<LuaTranscriptView>> {
-            Ok(crate::lua::try_with_conversation_host(|host| {
-                host.committed_transcript_view().map(LuaTranscriptView::new)
+            Ok(crate::lua::try_with_app(|app| {
+                app.conversation.committed_transcript_view().map(LuaTranscriptView::new)
             })
             .flatten())
         },
@@ -694,16 +724,14 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             let opts = opts.unwrap_or_default();
             let align = opts.align.unwrap_or(LuaTranscriptRevealAlign::Top);
             let move_cursor = opts.move_cursor.unwrap_or(true);
-            Ok(crate::lua::try_with_conversation_host(|host| {
-                let top_padding = opts.top_padding.unwrap_or_else(|| host.transcript_top_inset());
+            Ok(crate::lua::try_with_app(|app| {
+                let top_padding = opts.top_padding.unwrap_or_else(|| app.transcript_top_inset());
                 match align {
-                    LuaTranscriptRevealAlign::Top => host.reveal_transcript_target_at_top(
-                        &target.session_id,
-                        target.record_index,
+                    LuaTranscriptRevealAlign::Top => app.conversation.session().id == target.session_id
+                        && app.reveal_transcript_target_at_top(target.record_index,
                         target.block_id,
                         top_padding,
-                        move_cursor,
-                    ),
+                        move_cursor),
                 }
             }).unwrap_or(false))
         },
@@ -759,8 +787,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 forward: opts.forward.unwrap_or(false),
             };
             let count = opts.count.unwrap_or(1) as usize;
-            crate::lua::with_ui_host(|host| {
-                host.move_transcript_block(motion, count)
+            crate::lua::with_app(|app| {
+                app.move_transcript_block(motion, count)
             })
         },
     )?;
@@ -769,8 +797,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Jump the transcript to its semantic tail and enable tail-follow mode.",
         &[],
         |_, ()| -> LuaResult<()> {
-            crate::lua::with_ui_host(|host| {
-                host.scroll_window(
+            crate::lua::with_app(|app| {
+                crate::lua::ui_ops::scroll_window(
+                    app,
                     crate::app::TRANSCRIPT_WIN,
                     crate::app::transcript_scroll::WindowScrollCommand::Tail,
                 );
@@ -782,7 +811,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Return the image under the transcript cursor: the one behind an image label of a user message, or the one a tool block shows as its `display_content` field named `image`. Nil if absent.",
         &[],
         |_, ()| -> LuaResult<Option<super::image::LuaImage>> {
-            Ok(crate::lua::try_with_conversation_host(|host| host.transcript_image_at_cursor())
+            Ok(crate::lua::try_with_app(|app| app.transcript_image_at_cursor())
                 .flatten()
                 .map(super::image::LuaImage))
         },
@@ -793,7 +822,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         &["row"],
         |lua, row: Option<crate::smelt_edit::RowIndex>| -> LuaResult<Option<mlua::Table>> {
             let Some(output) =
-                crate::lua::try_with_conversation_host(|host| host.transcript_output_at_row(row)).flatten()
+                crate::lua::try_with_app(|app| app.transcript_output_at_row(row)).flatten()
             else {
                 return Ok(None);
             };
@@ -818,17 +847,17 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             use smelt_view::transcript_buf::FoldActivation;
             let target = FoldTarget::from_lua(target)?;
             let action = fold_action(&action)?;
-            Ok(crate::lua::try_with_conversation_host(|host| match target {
-                FoldTarget::All => host.fold_all_transcript_nodes(action),
+            Ok(crate::lua::try_with_app(|app| match target {
+                FoldTarget::All => app.fold_all_transcript_nodes(action),
                 FoldTarget::Row { row, explicit } => {
                     let activation = if explicit {
                         FoldActivation::ExplicitTargetOnly
                     } else {
                         FoldActivation::AnyNodeRow
                     };
-                    host.fold_transcript_node_at_row(row, action, activation)
+                    app.fold_transcript_node_at_row(row, action, activation)
                 }
-                FoldTarget::Kind(kind) => host.fold_transcript_block_kind(&kind, action),
+                FoldTarget::Kind(kind) => app.fold_transcript_block_kind(&kind, action),
             })
             .unwrap_or(false))
         },

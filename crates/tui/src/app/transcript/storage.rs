@@ -17,17 +17,6 @@ impl SqliteTranscriptStore {
         })
     }
 
-    pub(super) fn read_tail_record_slice_for_rows(
-        &self,
-        width: u16,
-        target_rows: u16,
-    ) -> smelt_store::Result<smelt_store::TranscriptRecordSlice> {
-        self.reader.read_snapshot(|reader| {
-            let total = reader.head()?.transcript_record_count.as_usize();
-            reader.transcript_tail_for_rows_with_total(total, width, target_rows)
-        })
-    }
-
     pub(super) fn read_record_slice(
         &self,
         range: smelt_store::TranscriptRecordRange,

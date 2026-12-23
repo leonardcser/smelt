@@ -12,7 +12,6 @@ pub mod display_renderers;
 pub mod picture;
 pub mod prompt_parser;
 pub mod prompt_spans;
-pub mod source_view;
 pub mod terminal_memory;
 pub mod transcript_buf;
 pub mod transcript_scene;

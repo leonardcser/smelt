@@ -35,7 +35,7 @@ tool snapshots.
 
 Provider events, local exec output, draft deltas, record window loads, rewind,
 and lifecycle changes all become explicit `TranscriptMutation` values. A
-mutation is applied once and returns a compact `TranscriptChangeSet` describing
+mutation is applied once and returns a compact `TranscriptChange` describing
 which stable nodes and semantic properties changed.
 
 ### Ownership transfer instead of copying
@@ -78,16 +78,16 @@ provider / local exec / draft / persistence
           TranscriptMutation
                     |
                     v
-        Transcript::apply_mutation
+            apply mutation
           |                  |
           v                  v
- retained typed nodes   TranscriptChangeSet
+ retained typed nodes   TranscriptChange
           |                  |
           |                  v
           |          semantic frame scheduler
           |                  |
           v                  v
-      RenderStore <---- apply pending changes
+      render tree <---- apply pending changes
           |
           v
  width-specific retained row and extent indexes
@@ -194,7 +194,7 @@ does not reparse a completed prefix.
 
 A draft owns one incremental JSON parser and typed field state. Characters are
 appended to field content storage without cloning the growing value or rebuilding
-a map. The render store sees an immutable revisioned field view only when a frame
+a map. The render tree sees an immutable revisioned field view only when a frame
 consumes pending changes.
 
 Final arguments reuse parser results and content chunks. Finalization does not
@@ -204,8 +204,8 @@ replay all streamed characters through a second preview path.
 
 ### Rust-owned structural render tree
 
-`RenderStore` retains one render node per transcript node and one lightweight
-container per group. Applying a `TranscriptChangeSet` updates only referenced
+The render tree retains one node per transcript node and one lightweight
+container per group. Applying a `TranscriptChange` updates only referenced
 nodes. Nodes expose measurement and row rendering over bounded ranges.
 
 The render tree owns structural correctness, source mappings, copy ranges,

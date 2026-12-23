@@ -5,20 +5,19 @@
 
 pub(crate) mod mcp;
 pub(crate) mod session;
-pub(crate) use session::Session;
+pub(crate) use session::{ExternalSession, Followup};
 pub(crate) mod stdio;
 pub(crate) mod tools;
 
 use crate::{EngineConfig, EngineEventSender, HostCall, HostCallSender};
 use protocol::{
-    Access, AgentMode, EngineEvent, HistoryItem, ModelErrorKind, StartTurnInput, StartTurnPayload,
-    ToolEvaluation, UiCommand,
+    Access, AgentMode, Content, EngineEvent, HistoryItem, Message, ModelError, ModelErrorKind,
+    StartTurnInput, StartTurnPayload, ToolEvaluation, UiCommand,
 };
 use serde_json::Value;
-use smelt_llm::{AgentKind, BackendKind};
+use smelt_llm::{AgentKind, BackendKind, CancellationToken};
 use std::collections::HashMap;
 use std::future::Future;
-use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
 /// Runs agent turns until the session ends or a command needs another
@@ -27,19 +26,19 @@ use tokio::sync::{mpsc, oneshot};
 pub(crate) async fn run_session(
     agent: AgentKind,
     config: &mut EngineConfig,
-    core_tools: &dyn smelt_kernel::Tools,
+    mcp_tools: &dyn smelt_kernel::Tools,
     payload: StartTurnPayload,
     commands: &mut mpsc::UnboundedReceiver<UiCommand>,
     tx: &EngineEventSender,
     host: &HostCallSender,
     client: &reqwest::Client,
-    background: &crate::agent::BackgroundTasks,
+    background: &crate::task::BackgroundTasks,
     next_command: &mut Option<UiCommand>,
 ) {
-    let session = Session::new(
+    let session = ExternalSession::new(
         payload.session_id.clone(),
         config,
-        core_tools,
+        mcp_tools,
         commands,
         tx,
         host,
@@ -253,6 +252,32 @@ impl From<&str> for Failure {
     }
 }
 
+/// The reply to a helper request an agent answered with text and why its model
+/// stopped, or failed.
+pub(crate) fn ask_reply(
+    answer: Result<(String, Option<String>), Failure>,
+    cancel: &CancellationToken,
+) -> Result<Message, ModelError> {
+    match answer {
+        Ok((text, stop_reason)) => {
+            let message = Message::assistant(Some(Content::text(text)), None, None);
+            if message.is_empty_answer() {
+                Err(ModelError::empty_answer(stop_reason.as_deref()))
+            } else {
+                Ok(message)
+            }
+        }
+        Err(failure) => Err(ModelError {
+            kind: if cancel.is_cancelled() {
+                ModelErrorKind::Cancelled
+            } else {
+                failure.kind
+            },
+            message: failure.message,
+        }),
+    }
+}
+
 pub(crate) fn emit_error(tx: &EngineEventSender, message: String) {
     emit_failure(tx, message.into());
 }
@@ -265,28 +290,9 @@ pub(crate) fn emit_failure(tx: &EngineEventSender, failure: Failure) {
     }));
 }
 
-pub(crate) fn emit_complete(
-    tx: &EngineEventSender,
-    turn_id: u64,
-    elapsed: Duration,
-    interrupted: bool,
-) {
-    let _ = tx.send(EngineEvent::Turn(protocol::TurnEvent::TurnComplete {
-        turn_id,
-        history: None,
-        meta: Some(protocol::TurnMeta {
-            elapsed_ms: elapsed.as_millis().min(u64::MAX as u128) as u64,
-            interrupted,
-            avg_tps: None,
-            display_tps: None,
-        }),
-    }));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use protocol::Content;
 
     #[test]
     fn imported_history_is_readable_and_keeps_the_latest_turns() {

@@ -2,9 +2,9 @@ use crate::app::{
     EventOutcome, PendingChordPolicy, PromptWorkState, QueueStage, QueuedInput, TuiApp,
 };
 
+use crate::app::agent::TurnStart;
 use crate::app::lua_bridge::KeymapReach;
 use crate::input::{Action, PromptSubmission};
-use crate::smelt_edit::UiHost;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,11 +130,7 @@ impl TuiApp {
         if matches!(ev, Event::Key(_) | Event::Paste(_)) {
             self.timers.last_keypress = Some(self.core.clock.instant_now());
         }
-        let outcome = if self.prompt_work_state().is_busy() {
-            self.handle_event_running(ev)
-        } else {
-            self.handle_event_idle(ev)
-        };
+        let outcome = self.dispatch_event(ev);
 
         // Notify Lua subscribers if the prompt buffer changed (drives filter-as-you-type pickers).
         self.emit_prompt_text_changed_if_dirty();
@@ -147,7 +143,7 @@ impl TuiApp {
 
     pub(super) fn apply_event_outcome(&mut self, outcome: EventOutcome) -> bool {
         match outcome {
-            EventOutcome::Noop | EventOutcome::Redraw => false,
+            EventOutcome::Noop => false,
             EventOutcome::Quit => {
                 self.discard_turn(crate::app::TurnEnd::Cancelled);
                 true
@@ -169,106 +165,88 @@ impl TuiApp {
             }
             EventOutcome::ContinueTurn => {
                 let sent_at_ms = protocol::clock::unix_time_ms(self.core.clock.as_ref());
-                let turn = self.begin_agent_turn("", protocol::Content::text(""), sent_at_ms);
-                self.conversation.set_active(turn);
-                false
-            }
-            EventOutcome::Exec(handle) => {
-                self.overlays.install_execution(handle);
+                self.begin_agent_turn("", protocol::Content::text(""), sent_at_ms);
                 false
             }
             EventOutcome::Submit {
-                mut submission,
+                submission,
                 cut,
+                stage,
             } => {
-                let sent_at_ms = protocol::clock::unix_time_ms(self.core.clock.as_ref());
-                self.clear_prompt_prediction();
-                let state = self.prompt_work_state();
-                let accepted = match state {
-                    PromptWorkState::TurnActive
-                    | PromptWorkState::BackgroundBusy
-                    | PromptWorkState::Paused => {
-                        // Queue while an active turn or background plugin owns the
-                        // input lifecycle so messages run against the next stable state.
-                        if submission.content.is_empty() {
-                            false
-                        } else {
-                            let accepted = self.queue_explicit_submission(
-                                QueuedInput::from_prompt(submission, sent_at_ms),
-                                QueueStage::Turn,
-                            );
-                            if accepted {
-                                self.commit_prompt_submission(cut);
-                            }
-                            accepted
-                        }
-                    }
-                    PromptWorkState::Idle => {
-                        let text = submission.content.text_content().into_owned();
-                        let has_images = submission.content.image_count() > 0;
-                        if !text.is_empty() || has_images {
-                            let accepted = if let Some(line) = self.prompt_command(&text) {
-                                self.commit_prompt_submission(cut);
-                                self.run_prompt_command(line, sent_at_ms);
-                                false
-                            } else {
-                                let placement = submission
-                                    .replay
-                                    .as_ref()
-                                    .map(crate::input::PromptReplay::image_placement);
-                                let replay = submission.replay.take().unwrap_or_else(|| {
-                                    crate::input::PromptReplay {
-                                        source: submission.display.clone(),
-                                        attachments: Vec::new(),
-                                        image_indices: Vec::new(),
-                                    }
-                                });
-                                match self.begin_agent_turn_with_placement(
-                                    &submission.display,
-                                    submission.content,
-                                    sent_at_ms,
-                                    placement,
-                                ) {
-                                    Some(turn) => {
-                                        self.commit_prompt_submission(cut);
-                                        self.conversation.set_active(Some(turn));
-                                        true
-                                    }
-                                    None if self.turn_submission_is_pending() => {
-                                        let recovery = self.prompt.prepare_submission_recovery(
-                                            crate::input::prompt_ctx_ref(&self.ui),
-                                            &cut,
-                                            replay,
-                                        );
-                                        self.commit_prompt_submission(cut);
-                                        self.preserve_pending_prompt_submission(recovery);
-                                        true
-                                    }
-                                    None => false,
-                                }
-                            };
-                            if self.pending_quit {
-                                return true;
-                            }
-                            if !has_images || !text.trim().is_empty() {
-                                self.remember_prompt(text);
-                            }
-                            accepted
-                        } else {
-                            let outcome = self.handle_empty_submit();
-                            return self.apply_event_outcome(outcome);
-                        }
-                    }
-                };
-                if accepted {
-                    self.emit_prompt_submit(match state {
-                        PromptWorkState::Idle => None,
-                        _ => Some(QueueStage::Turn),
-                    });
+                if self.prompt_work_state() == PromptWorkState::Idle {
+                    return self.submit_now(submission, cut);
                 }
-                false
+                let outcome = self.submit_while_busy(submission, cut, stage);
+                self.apply_event_outcome(outcome)
             }
         }
+    }
+
+    /// Runs the submitted command or starts a turn with the submission.
+    /// Returns whether the app quits.
+    fn submit_now(
+        &mut self,
+        mut submission: PromptSubmission,
+        cut: crate::input::PromptCut,
+    ) -> bool {
+        let sent_at_ms = protocol::clock::unix_time_ms(self.core.clock.as_ref());
+        self.clear_prompt_prediction();
+        let text = submission.content.text_content().into_owned();
+        let has_images = submission.content.image_count() > 0;
+        if text.is_empty() && !has_images {
+            let outcome = self.handle_empty_submit();
+            return self.apply_event_outcome(outcome);
+        }
+        let accepted = if let Some(line) = self.prompt_command(&text) {
+            self.commit_prompt_submission(cut);
+            self.run_prompt_command(line, sent_at_ms);
+            false
+        } else {
+            let placement = submission
+                .replay
+                .as_ref()
+                .map(crate::input::PromptReplay::image_placement);
+            let replay = submission
+                .replay
+                .take()
+                .unwrap_or_else(|| crate::input::PromptReplay {
+                    source: submission.display.clone(),
+                    attachments: Vec::new(),
+                    image_indices: Vec::new(),
+                });
+            match self.begin_agent_turn_with_placement(
+                &submission.display,
+                submission.content,
+                sent_at_ms,
+                placement,
+            ) {
+                TurnStart::Started => {
+                    self.commit_prompt_submission(cut);
+                    true
+                }
+                TurnStart::Pending => {
+                    let recovery = self.prompt.prepare_submission_recovery(
+                        crate::input::prompt_ctx_ref(&self.ui),
+                        &cut,
+                        replay,
+                    );
+                    self.commit_prompt_submission(cut);
+                    self.preserve_pending_prompt_submission(recovery);
+                    true
+                }
+                TurnStart::Rejected(_) => false,
+            }
+        };
+        if self.quit_is_pending() {
+            return true;
+        }
+        if !has_images || !text.trim().is_empty() {
+            self.remember_prompt(text);
+        }
+        if accepted {
+            self.emit_prompt_submit(None);
+        }
+        false
     }
 
     /// Submits the prompt for Lua as Enter (`Turn`) or steer (`Request`) does,
@@ -278,15 +256,11 @@ impl TuiApp {
         let action = {
             let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
             if let Some(text) = text {
-                self.prompt.replace_text(&mut pctx, text);
+                self.prompt.input.replace_text(&mut pctx, text);
             }
-            self.prompt.submit_action(&mut pctx, stage)
+            self.prompt.input.submit_action(&mut pctx, stage)
         };
-        let outcome = if self.prompt_work_state().is_busy() {
-            self.dispatch_running_input_action(action)
-        } else {
-            self.dispatch_input_action(action)
-        };
+        let outcome = self.dispatch_input_action(action);
         self.finish_outside_dispatch(outcome);
     }
 
@@ -295,15 +269,14 @@ impl TuiApp {
     pub(super) fn finish_outside_dispatch(&mut self, outcome: EventOutcome) {
         self.emit_prompt_text_changed_if_dirty();
         self.emit_split_resizes();
-        if matches!(outcome, EventOutcome::Quit) {
-            self.pending_quit = true;
+        if self.apply_event_outcome(outcome) {
+            self.request_quit(None);
         }
-        self.apply_event_outcome(outcome);
     }
 
     fn commit_prompt_submission(&mut self, cut: crate::input::PromptCut) {
         let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
-        self.prompt.apply_cut(&mut pctx, cut);
+        self.prompt.input.apply_cut(&mut pctx, cut);
         // Publish the edit before the submission runs, so a picker it opens
         // does not take the cleared prompt for its query.
         let _ = self.queue_prompt_text_changed_if_dirty();
@@ -530,24 +503,24 @@ impl TuiApp {
             tokens: vec![token],
             vim_mode_at_start: self
                 .prompt
+                .input
                 .vim_enabled(self.prompt_win())
                 .then(|| self.prompt_win().vim_mode()),
         });
         (!observe_prefix).then_some(EventOutcome::Noop)
     }
 
-    // ── Idle event handler ───────────────────────────────────────────────
+    // ── Input dispatch ───────────────────────────────────────────────────
 
-    /// Shared preamble for idle and agent-running paths.
-    ///
-    /// Returns `Some(outcome)` when consumed; `None` to continue with path-specific logic.
+    /// Routes an event to everything before the prompt's own editing. Returns
+    /// `None` when nothing took it.
     ///
     /// Dispatch priority: resize/mouse → pending
     /// prompt or transcript Vim input → window keys
     /// (`win:key`) → keymap scopes, the native `prompt` or `transcript` scope
     /// included, then global bindings → content
     /// focus.
-    fn dispatch_common(&mut self, ev: &Event, running: bool) -> Option<EventOutcome> {
+    fn dispatch_before_prompt(&mut self, ev: &Event) -> Option<EventOutcome> {
         if let Event::Resize(w, h) = *ev {
             self.handle_resize(w, h);
             return Some(EventOutcome::Noop);
@@ -566,12 +539,12 @@ impl TuiApp {
             }
             if self.editor_vim_owns_key(k) {
                 self.dispatch_editor_event(ev);
-                return Some(EventOutcome::Redraw);
+                return Some(EventOutcome::Noop);
             }
             if self.vim_pending_input_owns_key(k) {
                 return Some(match self.app_focus {
                     crate::app::AppFocus::Prompt => {
-                        self.dispatch_prompt_event_to_input(Event::Key(k), running)
+                        self.dispatch_prompt_event_to_input(Event::Key(k))
                     }
                     crate::app::AppFocus::Content => self.handle_event_app_history(&Event::Key(k)),
                 });
@@ -584,14 +557,14 @@ impl TuiApp {
                 return Some(outcome);
             }
         }
-        if let Some(outcome) = self.return_to_prompt_for(ev, running) {
+        if let Some(outcome) = self.return_to_prompt_for(ev) {
             return Some(outcome);
         }
         let editor = self.focused_editor();
         // A focused plugin editor takes every other key and paste.
         if editor.is_some() && matches!(ev, Event::Key(_) | Event::Paste(_)) {
             self.dispatch_editor_event(ev);
-            return Some(EventOutcome::Redraw);
+            return Some(EventOutcome::Noop);
         }
         if self.app_focus == crate::app::AppFocus::Content {
             return Some(self.handle_event_app_history(ev));
@@ -601,7 +574,7 @@ impl TuiApp {
 
     /// Without Vim, unhandled text on the transcript goes to the prompt.
     /// A conditional keymap can decline a printable key by returning false.
-    fn return_to_prompt_for(&mut self, ev: &Event, running: bool) -> Option<EventOutcome> {
+    fn return_to_prompt_for(&mut self, ev: &Event) -> Option<EventOutcome> {
         if self.focused_pane() != Some(crate::app::AppFocus::Content)
             || self.transcript_win().vim_enabled()
             || self.timers.pending_chord.is_some()
@@ -620,86 +593,24 @@ impl TuiApp {
             return None;
         }
         self.focus_window(crate::app::PROMPT_WIN);
-        Some(self.dispatch_prompt_event_to_input(ev.clone(), running))
+        Some(self.dispatch_prompt_event_to_input(ev.clone()))
     }
 
-    fn handle_event_idle(&mut self, ev: Event) -> EventOutcome {
-        if let Some(outcome) = self.dispatch_common(&ev, false) {
+    fn dispatch_event(&mut self, ev: Event) -> EventOutcome {
+        if let Some(outcome) = self.dispatch_before_prompt(&ev) {
             return outcome;
         }
-
         if let Event::Key(KeyEvent {
             code: KeyCode::Esc, ..
         }) = ev
         {
             return self.handle_prompt_esc(ev);
         }
-
-        let now = self.core.clock.instant_now();
-        let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
-        let action = self
-            .prompt
-            .handle_event(&mut pctx, ev, true, &mut self.core.clipboard, now);
-        self.dispatch_input_action(action)
+        self.dispatch_prompt_event_to_input(ev)
     }
 
-    // ── Running event handler ────────────────────────────────────────────
-
-    fn handle_event_running(&mut self, ev: Event) -> EventOutcome {
-        if let Some(outcome) = self.dispatch_common(&ev, true) {
-            return outcome;
-        }
-
-        if matches!(
-            ev,
-            Event::Key(KeyEvent {
-                code: KeyCode::Esc,
-                ..
-            })
-        ) {
-            return self.handle_prompt_esc(ev);
-        }
-
-        let now = self.core.clock.instant_now();
-        let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
-        let input_action =
-            self.prompt
-                .handle_event(&mut pctx, ev, true, &mut self.core.clipboard, now);
-        self.dispatch_running_input_action(input_action)
-    }
-
-    pub(super) fn dispatch_running_input_action(&mut self, input_action: Action) -> EventOutcome {
-        match input_action {
-            Action::Submit {
-                submission,
-                cut,
-                stage,
-            } => {
-                return self.handle_running_submit(submission, cut, stage);
-            }
-            Action::SubmitEmpty => {
-                return self.handle_empty_submit();
-            }
-            Action::Redraw => {}
-            Action::ViewImage => {
-                let opened = self.view_image();
-                self.notice_unless_opened(opened);
-            }
-            Action::CenterScroll => {
-                self.prompt_win_mut().pending_recenter = true;
-            }
-            Action::PanColumns(d) => {
-                self.pan_prompt_columns(d);
-            }
-            Action::NotifyError(msg) => {
-                self.notify_error(msg);
-            }
-            Action::Noop => {}
-        }
-        EventOutcome::Noop
-    }
-
-    fn handle_running_submit(
+    /// Runs the submitted command or queues the submission for `target`.
+    fn submit_while_busy(
         &mut self,
         submission: PromptSubmission,
         cut: crate::input::PromptCut,
@@ -714,7 +625,7 @@ impl TuiApp {
             if let Some(line) = self.prompt_command(&text) {
                 self.commit_prompt_submission(cut);
                 self.run_prompt_command(line, sent_at_ms);
-                if self.pending_quit {
+                if self.quit_is_pending() {
                     return EventOutcome::Quit;
                 }
                 self.remember_prompt(text);
@@ -820,7 +731,7 @@ impl TuiApp {
         let interrupted = self.prompt.suspend_for_interrupt();
         self.discard_turn(crate::app::TurnEnd::Cancelled);
         if self.prompt.restore_after_interrupt(interrupted) {
-            self.conversation.set_turn_pause(None);
+            self.conversation.runtime.turns.pause = None;
             self.start_next_queued_input();
         }
     }
@@ -859,22 +770,18 @@ impl TuiApp {
         self.prompt_win().vim_has_pending_input()
     }
 
-    fn dispatch_prompt_event_to_input(&mut self, ev: Event, running: bool) -> EventOutcome {
+    fn dispatch_prompt_event_to_input(&mut self, ev: Event) -> EventOutcome {
         let now = self.core.clock.instant_now();
         let action = {
             let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
             self.prompt
                 .handle_event(&mut pctx, ev, true, &mut self.core.clipboard, now)
         };
-        if running {
-            self.dispatch_running_input_action(action)
-        } else {
-            self.dispatch_input_action(action)
-        }
+        self.dispatch_input_action(action)
     }
 
     fn prompt_escape_owned_by_vim(&self) -> bool {
-        if !self.prompt.vim_enabled(self.prompt_win()) {
+        if !self.prompt.input.vim_enabled(self.prompt_win()) {
             return false;
         }
         match self.prompt_win().vim_mode() {
@@ -897,12 +804,11 @@ impl TuiApp {
                 submission,
                 cut,
                 stage,
-            } if self.prompt_work_state() == PromptWorkState::Paused => {
-                self.handle_running_submit(submission, cut, stage)
-            }
-            Action::Submit {
-                submission, cut, ..
-            } => EventOutcome::Submit { submission, cut },
+            } => EventOutcome::Submit {
+                submission,
+                cut,
+                stage,
+            },
             Action::SubmitEmpty => self.handle_empty_submit(),
             Action::ViewImage => {
                 let opened = self.view_image();
@@ -915,14 +821,13 @@ impl TuiApp {
             }
             Action::PanColumns(d) => {
                 self.pan_prompt_columns(d);
-                EventOutcome::Redraw
+                EventOutcome::Noop
             }
-            Action::Redraw => EventOutcome::Redraw,
             Action::NotifyError(msg) => {
                 self.notify_error(msg);
-                EventOutcome::Redraw
+                EventOutcome::Noop
             }
-            Action::Noop => EventOutcome::Noop,
+            Action::Redraw | Action::Noop => EventOutcome::Noop,
         }
     }
 
@@ -959,6 +864,7 @@ impl TuiApp {
     pub(super) fn edit_in_editor(&mut self) {
         let text = self
             .prompt
+            .input
             .labelled_text(crate::input::prompt_ctx_ref(&self.ui));
         let lua = self.lua.execution();
         if crate::lua::scope_app(self, || lua.call_editor("edit_prompt", text.as_str())) {
@@ -975,7 +881,7 @@ impl TuiApp {
         match crate::input::editor::finalize(req, status) {
             Ok(text) => {
                 let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
-                self.prompt.replace_labelled_text(&mut pctx, &text);
+                self.prompt.input.replace_labelled_text(&mut pctx, &text);
             }
             Err(msg) => self.notify_error(msg),
         }
@@ -998,14 +904,14 @@ impl TuiApp {
     // ── Input processing (commands, settings, rewind, shell) ─────────────
 
     fn remember_prompt(&mut self, text: String) {
-        if let Some(entry) = self.prompt.push_history(text) {
+        if let Some(entry) = self.prompt.history.push(text) {
             self.conversation.open_mut().record_prompt(entry);
         }
     }
 
     fn prompt_command<'a>(&self, input: &'a str) -> Option<&'a str> {
         let trimmed = smelt_buffer::text::trim_whitespace(input);
-        let is_from_paste = self.prompt.skip_shell_escape();
+        let is_from_paste = self.prompt.input.skip_shell_escape();
         let is_command = match crate::commands::parse_command_line(trimmed) {
             crate::commands::ParsedCommand::Slash { name, .. } => self.has_command_name(name),
             _ => {
@@ -1027,8 +933,9 @@ impl TuiApp {
     /// Close an overlay leaf and clean up its callback registrations.
     /// `Ui::win_close` cascades to overlay close when the leaf belongs to one.
     pub(crate) fn close_overlay_leaf(&mut self, win_id: crate::smelt_edit::WinId) {
-        self.prompt.clear_placeholder(win_id);
-        let released = self.win_close(win_id);
+        self.prompt.placeholders.clear(win_id);
+        self.scroll.cancel_window(win_id);
+        let released = self.ui.win_close(win_id);
         self.release_lua_callbacks(released);
     }
 
@@ -1078,7 +985,7 @@ impl TuiApp {
 
     /// Snap the transcript cursor to the nearest selectable cell, skipping gutters and padding.
     pub(crate) fn snap_transcript_cursor(&mut self) {
-        let win_id = self.well_known.transcript;
+        let win_id = crate::app::TRANSCRIPT_WIN;
         let buf_id = self.transcript_win().buf;
         // Row-backed windows manage their own cursor; snapping the local cpos would
         // overwrite the document cursor via sync_from_cpos in resync.
@@ -1604,249 +1511,98 @@ impl TuiApp {
         action: crate::keymap::TextAction,
     ) -> crate::smelt_edit::Status {
         use crate::keymap::TextAction;
-        use crate::smelt_edit::Status;
+        use crate::smelt_edit::text::{next_grapheme_boundary, prev_grapheme_boundary, CharClass};
+        use crate::smelt_edit::{DocumentCommand, Motion, Status, WordTo};
 
         let Some((buf_id, viewport_rows, uses_vim)) = self.viewer_cursor_context(win_id) else {
             return Status::Ignored;
         };
-        let (readonly, readonly_text) = match (self.ui.win(win_id), self.ui.buf(buf_id)) {
-            (Some(w), Some(b)) => (b.readonly, w.surface().is_readonly_text()),
-            _ => return Status::Ignored,
-        };
-
-        if readonly_text
-            || self
-                .ui
-                .win(win_id)
-                .is_some_and(|win| win.has_materialized_rows())
-        {
-            let extending = matches!(
-                action,
-                TextAction::SelectUp
-                    | TextAction::SelectDown
-                    | TextAction::SelectStartOfLine
-                    | TextAction::SelectEndOfLine
-                    | TextAction::SelectWordForward
-                    | TextAction::SelectWordBackward
-            );
-            use crate::smelt_edit::text::CharClass;
-            use crate::smelt_edit::{Motion, WordTo};
-            let move_command = |motion| crate::smelt_edit::DocumentCommand::Move {
-                motion,
-                count: None,
-            };
-            let command = match action {
-                TextAction::MoveUp | TextAction::SelectUp => {
-                    Some(crate::smelt_edit::DocumentCommand::MoveRows(-1))
-                }
-                TextAction::MoveDown | TextAction::SelectDown => {
-                    Some(crate::smelt_edit::DocumentCommand::MoveRows(1))
-                }
-                TextAction::MoveWordForward | TextAction::SelectWordForward => {
-                    Some(move_command(Motion::Word(WordTo::Next, CharClass::Word)))
-                }
-                TextAction::MoveWordBackward | TextAction::SelectWordBackward => {
-                    Some(move_command(Motion::Word(WordTo::Prev, CharClass::Word)))
-                }
-                TextAction::PageUp => Some(crate::smelt_edit::DocumentCommand::PageRows(-1)),
-                TextAction::PageDown => Some(crate::smelt_edit::DocumentCommand::PageRows(1)),
-                TextAction::HalfPageUp => {
-                    Some(crate::smelt_edit::DocumentCommand::HalfPageRows(-1))
-                }
-                TextAction::HalfPageDown => {
-                    Some(crate::smelt_edit::DocumentCommand::HalfPageRows(1))
-                }
-                TextAction::ScrollLineUp => {
-                    Some(crate::smelt_edit::DocumentCommand::ScrollRows(-1))
-                }
-                TextAction::ScrollLineDown => {
-                    Some(crate::smelt_edit::DocumentCommand::ScrollRows(1))
-                }
-                TextAction::MoveStartOfBuffer => Some(move_command(Motion::BufferStart)),
-                TextAction::MoveEndOfBuffer => Some(move_command(Motion::BufferEnd)),
-                TextAction::MoveStartOfLine | TextAction::SelectStartOfLine => {
-                    Some(move_command(Motion::LineStart))
-                }
-                TextAction::MoveEndOfLine | TextAction::SelectEndOfLine => {
-                    Some(move_command(Motion::LineEnd))
-                }
-                TextAction::CopySelection => {
-                    Some(crate::smelt_edit::DocumentCommand::YankSelection)
-                }
-                _ => None,
-            };
-            if let Some(command) = command {
-                // Under Vim, motions run as the Vim engine runs them.
-                if uses_vim && !extending {
-                    return self.execute_viewer_command(win_id, buf_id, command, viewport_rows);
-                }
-                let now = self.core.clock.instant_now();
-                let anchor_active = self
-                    .ui
-                    .win(win_id)
-                    .is_some_and(|win| win.row_selection_anchor_active());
-                if extending && !anchor_active {
-                    self.execute_document_view_command_for_win(
-                        win_id,
-                        crate::smelt_edit::DocumentCommand::StartVisual,
-                        viewport_rows,
-                        now,
-                    );
-                } else if !extending
-                    && !matches!(command, crate::smelt_edit::DocumentCommand::YankSelection)
-                {
-                    self.execute_document_view_command_for_win(
-                        win_id,
-                        crate::smelt_edit::DocumentCommand::ClearSelection,
-                        viewport_rows,
-                        now,
-                    );
-                }
-                let copied =
-                    self.execute_document_view_command_for_win(win_id, command, viewport_rows, now);
-                if let Some(copy) = copied {
-                    if let Some(out) = self.copy_document_rows(win_id, copy) {
-                        self.yank_to_clipboard(out);
-                    }
-                }
-                return Status::Consumed;
-            }
-        }
-
         let extending = matches!(
             action,
             TextAction::SelectLeft
                 | TextAction::SelectRight
                 | TextAction::SelectUp
                 | TextAction::SelectDown
-                | TextAction::SelectWordForward
-                | TextAction::SelectWordBackward
                 | TextAction::SelectStartOfLine
                 | TextAction::SelectEndOfLine
+                | TextAction::SelectWordForward
+                | TextAction::SelectWordBackward
         );
-        let is_motion = matches!(
-            action,
+        let move_command = |motion| DocumentCommand::Move {
+            motion,
+            count: None,
+        };
+        let command = match action {
+            // One character left or right, across line ends.
             TextAction::MoveLeft
-                | TextAction::MoveRight
-                | TextAction::MoveUp
-                | TextAction::MoveDown
-                | TextAction::MoveStartOfLine
-                | TextAction::MoveEndOfLine
-                | TextAction::MoveWordForward
-                | TextAction::MoveWordBackward
-                | TextAction::MoveStartOfBuffer
-                | TextAction::MoveEndOfBuffer
-                | TextAction::PageUp
-                | TextAction::PageDown
-                | TextAction::HalfPageUp
-                | TextAction::HalfPageDown
-                | TextAction::ScrollLineUp
-                | TextAction::ScrollLineDown
-        );
-
-        let cpos_before = self.ui.win(win_id).expect("window").cpos();
-        let win = self.ui.win_mut(win_id).expect("window");
-        if is_motion {
-            win.clear_selection_anchor();
-        } else if extending {
-            win.extend_selection(cpos_before);
-        }
-
-        // Line-delta motions resolve through the window's display-line API,
-        // which respects soft-wrap and gutter math.
-        let line_delta: Option<isize> = match action {
-            TextAction::MoveUp | TextAction::SelectUp => Some(-1),
-            TextAction::MoveDown | TextAction::SelectDown => Some(1),
-            TextAction::PageUp => Some(-(viewport_rows as isize)),
-            TextAction::PageDown => Some(viewport_rows as isize),
-            TextAction::HalfPageUp => Some(-((viewport_rows as isize) / 2).max(1)),
-            TextAction::HalfPageDown => Some(((viewport_rows as isize) / 2).max(1)),
-            TextAction::ScrollLineUp => Some(-1),
-            TextAction::ScrollLineDown => Some(1),
-            _ => None,
-        };
-        if let Some(d) = line_delta {
-            let (win, buf) = self.ui.win_and_buf_mut(win_id, buf_id);
-            let win = win.expect("window");
-            let buf = buf.expect("buffer");
-            win.move_cursor_by_lines(buf, d, viewport_rows);
-            win.update_tail_state(buf, viewport_rows);
-            return Status::Consumed;
-        }
-
-        let buf = match self.ui.buf(buf_id) {
-            Some(b) => b,
-            None => return Status::Ignored,
-        };
-        let text = buf.text().to_string();
-        let cpos = self.ui.win(win_id).expect("window").cpos();
-        let mv: Option<usize> = match action {
-            TextAction::MoveLeft | TextAction::SelectLeft => {
-                Some(crate::smelt_edit::text::prev_grapheme_boundary(&text, cpos))
-            }
-            TextAction::MoveRight | TextAction::SelectRight => {
-                Some(crate::smelt_edit::text::next_grapheme_boundary(&text, cpos))
-            }
-            TextAction::MoveStartOfLine | TextAction::SelectStartOfLine => {
-                Some(crate::smelt_edit::text::line_start(&text, cpos))
-            }
-            TextAction::MoveEndOfLine | TextAction::SelectEndOfLine => {
-                Some(crate::smelt_edit::text::line_end(&text, cpos))
-            }
+            | TextAction::SelectLeft
+            | TextAction::MoveRight
+            | TextAction::SelectRight => None,
+            TextAction::MoveUp | TextAction::SelectUp => Some(DocumentCommand::MoveRows(-1)),
+            TextAction::MoveDown | TextAction::SelectDown => Some(DocumentCommand::MoveRows(1)),
             TextAction::MoveWordForward | TextAction::SelectWordForward => {
-                Some(crate::smelt_edit::text::word_end_after(
-                    &text,
-                    cpos,
-                    crate::smelt_edit::text::CharClass::Word,
-                ))
+                Some(move_command(Motion::Word(WordTo::Next, CharClass::Word)))
             }
             TextAction::MoveWordBackward | TextAction::SelectWordBackward => {
-                Some(crate::smelt_edit::text::word_backward_pos(
-                    &text,
-                    cpos,
-                    crate::smelt_edit::text::CharClass::Word,
-                ))
+                Some(move_command(Motion::Word(WordTo::Prev, CharClass::Word)))
             }
-            TextAction::MoveStartOfBuffer => Some(0),
-            TextAction::MoveEndOfBuffer => Some(text.len()),
-            TextAction::CopySelection => {
-                let win = self.ui.win(win_id).expect("window");
-                if let Some((s, e)) = win.selection_range(buf) {
-                    let s = crate::smelt_edit::text::snap_grapheme(&text, s);
-                    let e = crate::smelt_edit::text::snap_grapheme(&text, e);
-                    if s < e {
-                        let out = buf.copy_range(s..e);
-                        if !out.clipboard.is_empty() {
-                            let _ = self.core.clipboard.write(&out.clipboard);
-                        }
-                    }
-                }
-                return Status::Consumed;
+            TextAction::PageUp => Some(DocumentCommand::PageRows(-1)),
+            TextAction::PageDown => Some(DocumentCommand::PageRows(1)),
+            TextAction::HalfPageUp => Some(DocumentCommand::HalfPageRows(-1)),
+            TextAction::HalfPageDown => Some(DocumentCommand::HalfPageRows(1)),
+            TextAction::ScrollLineUp => Some(DocumentCommand::ScrollRows(-1)),
+            TextAction::ScrollLineDown => Some(DocumentCommand::ScrollRows(1)),
+            TextAction::MoveStartOfBuffer => Some(move_command(Motion::BufferStart)),
+            TextAction::MoveEndOfBuffer => Some(move_command(Motion::BufferEnd)),
+            TextAction::MoveStartOfLine | TextAction::SelectStartOfLine => {
+                Some(move_command(Motion::LineStart))
             }
-            // Read-only buffers silently drop editing actions; the prompt
-            // path is the only consumer for these.
-            _ if readonly => return Status::Ignored,
-            _ => None,
+            TextAction::MoveEndOfLine | TextAction::SelectEndOfLine => {
+                Some(move_command(Motion::LineEnd))
+            }
+            TextAction::CopySelection => Some(DocumentCommand::YankSelection),
+            _ => return Status::Ignored,
         };
-        drop(text);
-        if let Some(new_cpos) = mv {
-            let (win, buf) = self.ui.win_and_buf_mut(win_id, buf_id);
-            let win = win.expect("window");
-            let buf = buf.expect("buffer");
-            win.set_cpos(new_cpos);
-            win.set_curswant(None);
-            // A shift-motion that resolved to no movement (e.g. Shift+End at
-            // EOL) leaves `selection_anchor == cpos` - a degenerate, empty
-            // selection that downstream code treats as "no selection" but
-            // whose anchor still points into the buffer. Clear it so a
-            // follow-up source-shrinking edit can't orphan it.
-            if win.selection_anchor() == Some(win.cpos()) {
-                win.clear_selection_anchor();
-            }
-            win.resync(buf, viewport_rows);
+
+        let selecting = self
+            .ui
+            .win(win_id)
+            .is_some_and(|win| win.selection_active());
+        if action == TextAction::CopySelection && !selecting {
             return Status::Consumed;
         }
-        Status::Ignored
+        if extending && !selecting {
+            self.execute_viewer_command(
+                win_id,
+                buf_id,
+                DocumentCommand::StartVisual,
+                viewport_rows,
+            );
+        } else if !extending && !uses_vim && action != TextAction::CopySelection {
+            self.execute_viewer_command(
+                win_id,
+                buf_id,
+                DocumentCommand::ClearSelection,
+                viewport_rows,
+            );
+        }
+        if let Some(command) = command {
+            return self.execute_viewer_command(win_id, buf_id, command, viewport_rows);
+        }
+
+        let (Some(win), Some(buf)) = self.ui.win_and_buf_mut(win_id, buf_id) else {
+            return Status::Ignored;
+        };
+        let text = buf.text();
+        let step = if matches!(action, TextAction::MoveLeft | TextAction::SelectLeft) {
+            prev_grapheme_boundary
+        } else {
+            next_grapheme_boundary
+        };
+        win.set_cpos(step(&text, win.cpos()));
+        win.set_curswant(None);
+        win.resync(buf, viewport_rows);
+        Status::Consumed
     }
 }
 
@@ -1922,7 +1678,7 @@ mod tests {
 
     fn insert_prompt_image(app: &mut TestApp, label: &str) {
         let mut pctx = crate::input::prompt_ctx_mut(&mut app.tui.ui);
-        app.tui.prompt.insert_image_for_harness(
+        app.tui.prompt.input.insert_image(
             &mut pctx,
             label.to_string(),
             format!("data:image/png;base64,{label}"),
@@ -2158,7 +1914,7 @@ mod tests {
         assert_eq!(
             app.tui
                 .prompt
-                .render_input()
+                .input
                 .build_content(app.tui.prompt_buf())
                 .image_count(),
             1
@@ -2268,11 +2024,7 @@ mod tests {
         assert_eq!(labels, ["pic.png", "pic.png", "copy.png"]);
         assert_eq!(pctx.buf.attachments[0], pctx.buf.attachments[1]);
         assert_eq!(
-            app.tui
-                .prompt
-                .render_input()
-                .build_content(pctx.buf)
-                .image_count(),
+            app.tui.prompt.input.build_content(pctx.buf).image_count(),
             1
         );
     }
@@ -2308,11 +2060,7 @@ mod tests {
             app.state().prompt_text,
             format!("inspect {0} then {0}", crate::input::ATTACHMENT_MARKER)
         );
-        let content = app
-            .tui
-            .prompt
-            .render_input()
-            .build_content(app.tui.prompt_buf());
+        let content = app.tui.prompt.input.build_content(app.tui.prompt_buf());
         assert_eq!(content.image_count(), 2);
         assert_eq!(content.image_labels(), vec!["[first.png]", "[second.png]"]);
     }
@@ -2371,7 +2119,7 @@ mod tests {
         assert_eq!(
             app.tui
                 .prompt
-                .render_input()
+                .input
                 .build_content(app.tui.prompt_buf())
                 .image_count(),
             1
@@ -2399,7 +2147,7 @@ mod tests {
         assert_eq!(
             app.tui
                 .prompt
-                .render_input()
+                .input
                 .build_content(app.tui.prompt_buf())
                 .image_count(),
             1
@@ -2707,7 +2455,7 @@ mod tests {
                         kind,
                         retry_at_ms: Some(123_000),
                     };
-                    app.tui.conversation.set_turn_pause(Some(pause));
+                    app.tui.conversation.runtime.turns.pause = Some(pause);
                     if full {
                         for _ in 0..crate::app::queue::MAX_QUEUED_MESSAGES {
                             assert!(app.tui.prompt.try_queue_turn(QueuedInput::request(
@@ -2729,7 +2477,7 @@ mod tests {
                         !full,
                     );
                     assert_eq!(
-                        app.tui.conversation.turn_pause(),
+                        app.tui.conversation.runtime.turns.pause,
                         if !full && !waits { None } else { Some(pause) },
                     );
                     if !full {
@@ -3098,7 +2846,7 @@ mod tests {
             })
             .expect("the queued message starts the next turn");
         assert!(delivery < message);
-        assert!(app.tui.conversation.pending_history_appends().is_empty());
+        assert!(app.tui.conversation.runtime.pending.appends().is_empty());
     }
 
     #[test]

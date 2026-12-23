@@ -93,10 +93,8 @@ impl TestApp {
     pub fn start_submitted_turn(&mut self, text: &str) {
         self.ensure_writer_ready();
         let sent_at_ms = protocol::clock::unix_time_ms(self.tui.core.clock.as_ref());
-        let turn = self
-            .tui
+        self.tui
             .begin_agent_turn(text, protocol::Content::text(text), sent_at_ms);
-        self.tui.conversation.set_active(turn);
         self.wait_for_turn_dispatch();
         assert!(self.agent_running(), "test app has a usable model");
     }
@@ -202,6 +200,7 @@ impl TestApp {
     pub fn session_history(&self) -> Vec<protocol::HistoryItem> {
         let conversation = &self.tui.conversation;
         conversation
+            .document()
             .history_range(0..conversation.history_len())
             .expect("read session history")
     }
@@ -250,12 +249,12 @@ impl TestApp {
 
     /// The id the app allocates to its next turn.
     pub fn next_turn_id(&self) -> u64 {
-        self.tui.conversation.next_turn_id()
+        self.tui.conversation.runtime.turns.next_id()
     }
 
     /// Whether the conversation is paused after an interrupted or failed turn.
     pub fn turn_is_paused(&self) -> bool {
-        self.tui.conversation.turn_pause().is_some()
+        self.tui.conversation.runtime.turns.pause.is_some()
     }
 
     /// Whether no input of any stage waits behind the running work.
@@ -295,10 +294,7 @@ impl TestApp {
         let context = self.tui.current_context_note_text();
         if let Some(first_live_index) = self.checkpoint_first_live_index() {
             return !self
-                .tui
-                .conversation
-                .session()
-                .history
+                .session_history()
                 .iter()
                 .take(first_live_index)
                 .filter_map(protocol::HistoryItem::as_note)
@@ -332,7 +328,7 @@ impl TestApp {
     /// Side-channel: seed prompt history without submitting through the engine.
     /// Storybook uses this to open reverse-history UI deterministically.
     pub fn push_history_entry(&mut self, text: String) {
-        self.tui.prompt.push_history(text);
+        self.tui.prompt.history.push(text);
     }
 
     /// Snapshot of the working-status bar's live state. Used by fuzz
@@ -375,7 +371,7 @@ impl TestApp {
     /// Number of deferred model-history notes that will be committed when the
     /// active turn finishes successfully.
     pub fn pending_history_append_count(&self) -> usize {
-        self.tui.conversation.pending_history_append_count()
+        self.tui.conversation.runtime.pending.appends().len()
     }
 
     /// Whether an unconsumed deferred note will start a follow-up turn after
@@ -416,7 +412,9 @@ impl TestApp {
             });
         self.tui
             .conversation
-            .pending_history_appends()
+            .runtime
+            .pending
+            .appends()
             .iter()
             .any(|append| {
                 append.is_delivery()
@@ -744,8 +742,14 @@ impl TestApp {
         self.tui.core.prompt_inputs.skill_section = skill_section;
     }
 
-    pub(crate) fn task_label(&self) -> Option<&str> {
-        self.tui.task_label.as_deref()
+    /// The `task_label` signal once the app published its state.
+    pub(crate) fn task_label(&mut self) -> String {
+        self.tui.publish_diff_signals();
+        self.tui
+            .core
+            .signals
+            .get("task_label")
+            .expect("task_label is declared")
     }
 
     /// Snapshot one well-known window without exposing the mutable UI tree.
@@ -777,18 +781,7 @@ impl TestApp {
     pub fn prompt_selection_range(&self) -> Option<(usize, usize)> {
         let buf = self.tui.ui.buf(crate::app::PROMPT_EDIT_BUF)?;
         let win = self.tui.ui.win(crate::app::PROMPT_WIN)?;
-        let endpoint = win.effective_endpoint();
-        if win.vim_enabled() {
-            if let Some(range) = crate::smelt_edit::vim::visual_range(
-                win.vim_state(),
-                buf.source(),
-                endpoint,
-                win.vim_mode(),
-            ) {
-                return Some(range);
-            }
-        }
-        win.selection_range_at(endpoint, buf.source())
+        win.selection_range_in(buf, buf.source())
     }
 
     /// Whether paste should target prompt insertion or replace its active selection.
@@ -886,15 +879,6 @@ impl TestApp {
         self.tui.save_session();
     }
 
-    pub(crate) fn set_transcript_store_for_harness(
-        &mut self,
-        store: Option<smelt_session::SessionStoreAddress>,
-    ) {
-        self.tui
-            .conversation
-            .set_transcript_store_for_harness(store);
-    }
-
     /// Stalls the persistence actor until the returned sender is dropped or
     /// sent to.
     #[cfg(test)]
@@ -914,17 +898,33 @@ impl TestApp {
         self.tui.session_is_read_only()
     }
 
+    /// Saves `session` with the transcript of its history, then resumes it
+    /// from the store.
     pub(crate) fn load_session(&mut self, session: smelt_session::Session) {
-        self.tui.load_session(session);
-        self.wait_for_session_lifecycle();
+        self.store_session(&session);
+        assert!(self.resume_session(&session.id), "resume session fixture");
     }
 
-    pub(crate) fn load_store_backed_session(
-        &mut self,
-        document: crate::app::session_document::StoreBackedSessionDocument,
-    ) {
-        self.tui.load_store_backed_session(document);
-        self.wait_for_session_lifecycle();
+    /// Saves `session` with the transcript of its history to the store.
+    pub(crate) fn store_session(&self, session: &smelt_session::Session) {
+        let transcript =
+            crate::app::transcript_rebuild::build_transcript_from_session(&self.tui.lua, session);
+        let mut commit = smelt_session::full_commit(session).expect("prepare session fixture");
+        commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
+            0,
+            transcript
+                .history
+                .stored_rows()
+                .expect("project session fixture records"),
+        ));
+        self.tui
+            .core
+            .sessions
+            .store()
+            .writer(&session.id)
+            .expect("open session fixture writer")
+            .commit(&smelt_session::store_identity(session), &commit)
+            .expect("save session fixture");
     }
 
     pub(crate) fn load_session_by_id(&mut self, id: &str) -> bool {
@@ -940,8 +940,9 @@ impl TestApp {
         self.tui.reset_session();
     }
 
-    pub(crate) fn restore_screen(&mut self) {
-        self.tui.restore_screen();
+    /// Shows the session's whole history in the transcript.
+    pub(crate) fn show_history(&mut self) {
+        self.tui.rebuild_transcript_from_history();
     }
 
     pub(crate) fn set_settings_for_harness(
@@ -971,7 +972,7 @@ impl TestApp {
         &self,
         note: &protocol::HistoryNote,
     ) -> Option<smelt_transcript::transcript_model::Block> {
-        crate::app::history::history_note_to_block(&self.tui.lua, note)
+        crate::app::transcript_rebuild::history_note_to_block(&self.tui.lua, note)
     }
 
     pub(crate) fn session_append_history(&mut self, item: protocol::HistoryItem) {
@@ -1328,7 +1329,7 @@ impl TestApp {
         while self.tui.overlays.search_state().awaiting_worker() {
             match self.tui.platform.try_recv_app_event() {
                 Some(event) => self.tui.handle_app_event(event),
-                None if self.tui.conversation.transcript_window_load_is_pending() => {
+                None if self.tui.conversation.transcript().window_load_is_pending() => {
                     self.render_unchecked();
                 }
                 None => {
@@ -1359,29 +1360,20 @@ impl TestApp {
 
     #[cfg(test)]
     pub(crate) fn set_session_id_for_harness(&mut self, id: String) {
-        self.tui.conversation.set_session_id_for_harness(id);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn install_live_session_for_harness(
-        &mut self,
-        live_session: smelt_session::live::LiveSession,
-    ) {
-        self.tui
-            .conversation
-            .install_live_session_for_harness(live_session);
+        self.tui.conversation.document_mut().session_mut().id = id;
     }
 
     #[cfg(test)]
     pub(crate) fn set_history_resave_from_for_harness(&mut self, history_index: usize) {
         self.tui
             .conversation
-            .set_history_resave_from_for_harness(history_index);
+            .document_mut()
+            .set_history_resave_from_for_test(history_index);
     }
 
     #[cfg(test)]
     pub(crate) fn inject_commit_failure(&self, failure: smelt_store::StoreError) {
-        self.tui.conversation.inject_commit_failure(failure);
+        self.tui.conversation.open().inject_commit_failure(failure);
     }
 
     pub(crate) fn set_mode(&mut self, mode: protocol::AgentMode) {
@@ -1424,10 +1416,6 @@ impl TestApp {
 
     pub(crate) fn timers_probe(&self) -> &crate::app::Timers {
         &self.tui.timers
-    }
-
-    pub(crate) fn well_known_probe(&self) -> &crate::app::WellKnown {
-        &self.tui.well_known
     }
 
     pub(crate) fn auto_reload_probe(&self) -> &crate::auto_reload::AutoReloadController {

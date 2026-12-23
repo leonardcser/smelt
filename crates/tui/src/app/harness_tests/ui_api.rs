@@ -1043,6 +1043,38 @@ fn lua_scroll_by_is_independent_of_wheel_settings_and_other_windows() {
     app.exec_lua_entry("assert(win:scroll().top == 9)").unwrap();
 }
 
+#[test]
+fn win_reveal_and_jump_reject_options_of_the_wrong_type() {
+    let mut app = TestApp::builder().build();
+    app.exec_lua_entry(
+        r#"
+        local buf = smelt.buf.new()
+        buf:set_lines({ "one", "two", "three" })
+        local win = smelt.win.new(buf)
+        smelt.overlay.new({ layout = smelt.ui.leaf(win), modal = false })
+
+        local function rejects(expected, method, ...)
+            local ok, err = pcall(win[method], win, ...)
+            assert(not ok, expected)
+            assert(tostring(err):find(expected, 1, true), tostring(err))
+        end
+        rejects("win:reveal.top_padding: expected integer", "reveal", 1, { top_padding = "two" })
+        rejects("win:reveal.bottom_padding: integer out of range", "reveal", 1, { bottom_padding = -1 })
+        rejects("win:reveal.cursor: expected boolean", "reveal", 1, { cursor = "false" })
+        rejects("win:reveal.jump: expected boolean", "reveal", 1, { jump = 1 })
+        rejects("win:jump.older: expected integer", "jump", { older = true })
+        rejects("win:jump.newer: expected integer", "jump", { newer = 1.5 })
+        rejects("win:jump.previous: expected boolean", "jump", { previous = "yes" })
+
+        win:reveal(3, { top_padding = 4 / 2, jump = true })
+        assert(win:cursor() == 3)
+        assert(win:jump({ older = 1 }))
+        assert(win:cursor() == 1)
+    "#,
+    )
+    .unwrap();
+}
+
 /// Reopening a named window returns it showing the new buffer; the same
 /// buffer keeps its view.
 #[test]
@@ -1305,4 +1337,355 @@ fn dialog_body_may_mix_windows_and_paints() {
     )
     .unwrap();
     assert!(app.render_to_frame().text().contains("painted rule"));
+}
+
+#[test]
+fn lua_paint_callback_uses_scoped_tui_host_after_ui_paint() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(40, 12);
+    assert!(app.run_lua(
+        r#"
+        _G.__paint_host_seen = false
+        _G.__paint = smelt.paint.new(function(slice)
+            _G.__paint_host_seen = smelt.session.id() ~= ""
+            _G.__paint_size = { slice:width(), slice:height() }
+            _G.__paint_set_ok, _G.__paint_set_err = pcall(function()
+                slice:set(0, 0, "X", { bold = true })
+            end)
+        end)
+        _G.__paint_overlay = smelt.overlay.new({
+            anchor = "screen_at",
+            corner = "nw",
+            row = 0,
+            col = 0,
+            width = 5,
+            height = 3,
+            layout = smelt.ui.leaf(_G.__paint),
+        })
+        "#,
+    ));
+
+    let frame = app.render_to_frame();
+
+    assert!(app.eval_lua::<bool>("return _G.__paint_host_seen").unwrap());
+    let (set_ok, set_error) = app
+        .eval_lua::<(bool, Option<String>)>("return _G.__paint_set_ok, _G.__paint_set_err")
+        .unwrap();
+    assert!(set_ok, "paint write failed: {set_error:?}");
+    let (paint_width, paint_height) = app
+        .eval_lua::<(u16, u16)>("return _G.__paint_size[1], _G.__paint_size[2]")
+        .unwrap();
+    assert!(
+        frame.text().contains('X'),
+        "paint size: {paint_width}x{paint_height}; frame: {}",
+        frame.text()
+    );
+}
+
+#[test]
+fn statusline_explicit_invalidation_repaints_plugin_state() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(40, 12);
+    assert!(app.run_lua(
+        r#"
+        _G.__plugin_status_text = "retained status before"
+        smelt.statusline.win:set_renderer(function(win)
+          win:buf():set_lines({ _G.__plugin_status_text })
+        end)
+        "#,
+    ));
+
+    let initial = app.render_to_frame();
+    assert!(initial.rows[11].contains("retained status before"));
+
+    assert!(app.run_lua(r#"_G.__plugin_status_text = "retained status after""#));
+    let retained = app.render_to_frame();
+    assert!(retained.rows[11].contains("retained status before"));
+    assert!(!retained.rows[11].contains("retained status after"));
+
+    assert!(app.run_lua(r#"smelt.statusline:invalidate()"#));
+    let invalidated = app.render_to_frame();
+    assert!(invalidated.rows[11].contains("retained status after"));
+}
+
+#[test]
+fn headerline_explicit_invalidation_recomposes_plugin_visibility() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(40, 12);
+    assert!(app.run_lua(
+        r#"
+        _G.__plugin_header_visible = false
+        smelt.headerline:add("retained-visibility-probe", function()
+          if _G.__plugin_header_visible then return { text = "retained header visible" } end
+        end)
+        "#,
+    ));
+
+    let initial = app.render_to_frame();
+    assert!(!initial.text().contains("retained header visible"));
+
+    assert!(app.run_lua(r#"_G.__plugin_header_visible = true"#));
+    let retained = app.render_to_frame();
+    assert!(!retained.text().contains("retained header visible"));
+
+    assert!(app.run_lua(r#"smelt.headerline:invalidate()"#));
+    let invalidated = app.render_to_frame();
+    assert!(invalidated.rows[0].contains("retained header visible"));
+}
+
+#[test]
+fn statusline_grows_with_item_rows_in_the_same_frame() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(40, 12);
+    app.render_silent();
+    assert!(app.run_lua(
+        r#"
+        _G.__reg = smelt.statusline:add("rows", function()
+          return {
+            { text = "second row", row = 2 },
+            { text = "third row", row = 3, align_right = true },
+          }
+        end)
+        "#,
+    ));
+
+    let grown = app.render_to_frame();
+    assert_eq!(
+        app.eval_lua::<u16>("return smelt.statusline:rows()")
+            .unwrap(),
+        3
+    );
+    assert!(grown.rows[10].contains("second row"), "{}", grown.text());
+    assert!(
+        grown.rows[11].trim_end().ends_with("third row"),
+        "{}",
+        grown.text()
+    );
+    let prompt = app
+        .ui_probe()
+        .split_rect(crate::app::PROMPT_WIN)
+        .expect("prompt rect");
+    assert!(
+        prompt.bottom() <= 9,
+        "prompt chrome must sit above the statusline"
+    );
+
+    assert!(app.run_lua("_G.__reg:remove()"));
+    let shrunk = app.render_to_frame();
+    assert_eq!(
+        app.eval_lua::<u16>("return smelt.statusline:rows()")
+            .unwrap(),
+        1
+    );
+    assert!(!shrunk.text().contains("second row"), "{}", shrunk.text());
+}
+
+#[test]
+fn statusline_negative_rows_count_from_the_bottom() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(40, 12);
+    app.render_silent();
+    assert!(app.run_lua(
+        r#"
+        smelt.statusline:add("rows", function()
+          return {
+            { text = "last row", row = -1 },
+            { text = "above last", row = -2 },
+            { text = "after top", row = 5 },
+          }
+        end)
+        "#,
+    ));
+
+    let frame = app.render_to_frame();
+    assert!(frame.rows[9].contains("after top"), "{}", frame.text());
+    assert!(frame.rows[10].contains("above last"), "{}", frame.text());
+    assert!(frame.rows[11].contains("last row"), "{}", frame.text());
+}
+
+#[test]
+fn statusline_view_can_be_replaced_by_a_paint() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(40, 12);
+    assert!(app.run_lua(
+        r#"
+        smelt.statusline:set_view(function()
+          local paint = smelt.paint.new(function(slice)
+            for y = 0, slice:height() - 1 do slice:put_str(0, y, "painted " .. y) end
+          end)
+          return smelt.ui.leaf(paint, { size = { 0, 2 } })
+        end)
+        "#,
+    ));
+
+    let frame = app.render_to_frame();
+    assert!(frame.rows[10].starts_with("painted 0"), "{}", frame.text());
+    assert!(frame.rows[11].starts_with("painted 1"), "{}", frame.text());
+
+    assert!(app.run_lua("smelt.statusline:set_view(nil)"));
+    let restored = app.render_to_frame();
+    assert!(!restored.text().contains("painted"), "{}", restored.text());
+}
+
+#[test]
+fn bar_namespaces_are_public_and_match_required_modules() {
+    let mut app = TestApp::builder().build();
+    assert!(app.run_lua(
+        r#"
+        assert(smelt.statusline == require("smelt.statusline"))
+        assert(smelt.headerline == require("smelt.headerline"))
+        assert(smelt.tips == require("smelt.tips"))
+        "#,
+    ));
+}
+
+#[test]
+fn statusline_add_returns_identity_guarded_reg() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(40, 12);
+    assert!(app.run_lua(
+        r#"
+        _G.__first = smelt.statusline:add("probe", function()
+          return { { text = "first source", align_right = true } }
+        end)
+        "#,
+    ));
+    assert!(app.render_to_frame().rows[11].contains("first source"));
+
+    assert!(app.run_lua(
+        r#"
+        smelt.statusline:add("probe", function()
+          return { { text = "second source", align_right = true } }
+        end)
+        _G.__first:remove()
+        "#,
+    ));
+    let replaced = app.render_to_frame();
+    assert!(replaced.rows[11].contains("second source"));
+    assert!(!replaced.rows[11].contains("first source"));
+
+    assert!(app.run_lua(r#"smelt.statusline:remove("probe")"#));
+    assert!(!app.render_to_frame().rows[11].contains("second source"));
+}
+
+#[test]
+fn statusline_add_rejects_invalid_arguments() {
+    let mut app = TestApp::builder().build();
+    assert!(app.run_lua(
+        r#"
+        assert(not pcall(smelt.statusline.add, "", function() return {} end))
+        assert(not pcall(smelt.statusline.add, "x", "not a function"))
+        assert(not pcall(smelt.headerline.add, "", function() return { text = "" } end))
+        assert(not pcall(smelt.headerline.add, "x", "not a function"))
+        "#,
+    ));
+}
+
+#[test]
+fn headerline_add_reg_removes_only_its_own_source() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(40, 12);
+    assert!(app.run_lua(
+        r#"
+        _G.__reg = smelt.headerline:add("probe", function()
+          return { text = "header one" }
+        end)
+        "#,
+    ));
+    assert!(app.render_to_frame().rows[0].contains("header one"));
+
+    assert!(app.run_lua(
+        r#"
+        smelt.headerline:add("probe", function()
+          return { text = "header two" }
+        end)
+        _G.__reg:remove()
+        "#,
+    ));
+    assert!(app.render_to_frame().rows[0].contains("header two"));
+
+    assert!(app.run_lua(r#"smelt.headerline:remove("probe")"#));
+    assert!(!app.render_to_frame().text().contains("header two"));
+}
+
+#[test]
+fn statusline_cursor_position_follows_each_keystroke() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(40, 12);
+    app.render_silent();
+    for (typed, col) in [("a", 2), ("b", 3), ("c", 4)] {
+        app.type_text(typed);
+        let frame = app.render_to_frame();
+        let position = format!("1:{col} ");
+        assert!(
+            frame.rows.iter().any(|row| row.contains(&position)),
+            "after typing {typed:?} the statusline shows {position:?}: {:#?}",
+            frame.rows
+        );
+    }
+}
+
+#[test]
+fn lua_examples_load_as_init_lua_and_render_without_errors() {
+    for (name, source) in [
+        (
+            "statusline",
+            include_str!("../../../../../docs/lua-examples/statusline.lua"),
+        ),
+        (
+            "override",
+            include_str!("../../../../../docs/lua-examples/override.lua"),
+        ),
+        (
+            "mode_keybinds",
+            include_str!("../../../../../docs/lua-examples/mode_keybinds.lua"),
+        ),
+        (
+            "plugin",
+            include_str!("../../../../../docs/lua-examples/plugin.lua"),
+        ),
+        (
+            "per_project",
+            include_str!("../../../../../docs/lua-examples/per_project.lua"),
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let init = tmp.path().join("init.lua");
+        std::fs::write(&init, source).unwrap();
+        let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
+        app.set_terminal_size(100, 20);
+        app.fire_launch_ready();
+        let frame = app.render_to_frame();
+        let notification = app.toast().map(|n| n.summary);
+        assert_eq!(notification, None, "{name}.lua\n{}", frame.text());
+    }
+}
+
+#[test]
+fn statusline_sources_get_the_width_and_clip_what_overflows() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(40, 12);
+    assert!(app.run_lua(
+        r#"
+        smelt.statusline:clear()
+        smelt.statusline:add("rows", function(ctx)
+          _G.__width = ctx.width
+          return { { text = string.rep("=", ctx.width), row = 2 }, { text = string.rep("x", 60), row = 3 } }
+        end)
+        "#,
+    ));
+    let frame = app.render_to_frame();
+    let width = app.eval_lua::<u16>("return _G.__width").unwrap();
+    assert_eq!(width, 40);
+    assert_eq!(frame.rows[10], "=".repeat(40), "{}", frame.text());
+    assert_eq!(
+        frame.rows[11],
+        format!("{}…", "x".repeat(39)),
+        "an item wider than the bar is cut, not dropped"
+    );
+
+    app.set_terminal_size(30, 12);
+    let frame = app.render_to_frame();
+    assert_eq!(app.eval_lua::<u16>("return _G.__width").unwrap(), 30);
+    assert_eq!(frame.rows[10], "=".repeat(30), "{}", frame.text());
 }

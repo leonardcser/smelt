@@ -150,14 +150,15 @@ impl IntoLua for LuaDiffRun {
     }
 }
 
-pub(super) fn prediction(lua: &Lua, hit: Option<Prediction>) -> LuaResult<LuaValue> {
-    let Some(hit) = hit else {
-        return Ok(LuaValue::Nil);
-    };
-    let row = lua.create_table_with_capacity(0, 2)?;
-    row.raw_set("suffix", hit.suffix)?;
-    row.raw_set("confidence", hit.confidence)?;
-    Ok(LuaValue::Table(row))
+pub(super) struct LuaPrediction(pub(super) Prediction);
+
+impl IntoLua for LuaPrediction {
+    fn into_lua(self, lua: &Lua) -> LuaResult<LuaValue> {
+        let row = lua.create_table_with_capacity(0, 2)?;
+        row.raw_set("suffix", self.0.suffix)?;
+        row.raw_set("confidence", self.0.confidence)?;
+        Ok(LuaValue::Table(row))
+    }
 }
 
 struct LuaWordModel(WordModel);
@@ -174,8 +175,8 @@ impl LuaUserData for LuaWordModel {
             model.0.observe(&text.to_str()?);
             Ok(())
         });
-        methods.add_method("complete", |lua, model, text: LuaString| {
-            prediction(lua, model.0.complete(&text.to_str()?))
+        methods.add_method("complete", |_, model, text: LuaString| {
+            Ok(model.0.complete(&text.to_str()?).map(LuaPrediction))
         });
     }
 }

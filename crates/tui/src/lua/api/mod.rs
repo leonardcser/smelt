@@ -243,7 +243,7 @@ impl LuaRuntime {
             "cancel_shell",
             "Cancel the supervised `:!` job identified by a `shell` event. Returns false if the job already ended or a different command is running.",
             &["id"],
-            |_, id: u64| crate::lua::with_ui_host(|host| host.cancel_shell(id)),
+            |_, id: u64| crate::lua::with_app(|app| app.overlays.cancel_shell(id)),
         )?;
         cmd.live_only_fn(
             "run",
@@ -263,7 +263,7 @@ impl LuaRuntime {
             |_, mode: String| -> LuaResult<()> {
                 let mode = protocol::AgentMode::parse(&mode)
                     .ok_or_else(|| LuaError::RuntimeError(format!("invalid mode `{mode}`")))?;
-                crate::lua::with_agent_host(|host| host.set_mode(mode))?;
+                crate::lua::with_app(|app| app.set_mode(mode, true))?;
                 Ok(())
             },
         )?;
@@ -281,7 +281,7 @@ impl LuaRuntime {
                 let effort = protocol::ReasoningEffort::parse(&effort).ok_or_else(|| {
                     LuaError::RuntimeError("reasoning effort must not be empty".into())
                 })?;
-                crate::lua::with_agent_host(|host| host.set_reasoning_effort(effort))?
+                crate::lua::with_app(|app| app.set_reasoning_effort(effort, true))?
                     .map_err(LuaError::RuntimeError)
             },
         )?;
@@ -291,10 +291,14 @@ impl LuaRuntime {
             "Return which top-level pane currently has focus: `\"transcript\"` or `\"prompt\"`.",
             &[],
             |_, ()| -> LuaResult<String> {
-                Ok(
-                    crate::lua::try_with_agent_host(|host| host.focus_name().to_string())
-                        .unwrap_or_default(),
-                )
+                Ok(crate::lua::try_with_app(|app| {
+                    match app.app_focus {
+                        crate::app::AppFocus::Content => "transcript",
+                        crate::app::AppFocus::Prompt => "prompt",
+                    }
+                    .to_string()
+                })
+                .unwrap_or_default())
             },
         )?;
         smelt_root.live_only_fn(
@@ -310,7 +314,7 @@ impl LuaRuntime {
                         })
                     })
                     .transpose()?;
-                crate::lua::with_agent_host(|host| host.request_quit(exit))?;
+                crate::lua::with_app(|app| app.request_quit(exit))?;
                 Ok(())
             },
         )?;
@@ -319,7 +323,7 @@ impl LuaRuntime {
             "Queue a transactional reload of the Lua config and prompt inputs such as AGENTS.md, skills and `--system-prompt` for the next safe point. The candidate evaluates in a fresh Lua runtime and replaces commands, keymaps, tools, hooks, timers, signals, providers, settings and generation-owned UI resources only after it loads and resolves. The reload waits until the agent is idle and no dialog is open. Returns `true` when this call queued a new reload and `false` when one was already pending.",
             &[],
             |_, ()| -> LuaResult<bool> {
-                Ok(crate::lua::try_with_agent_host(|host| host.reload_lua()).unwrap_or(false))
+                Ok(crate::lua::try_with_app(|app| app.schedule_lua_reload()).unwrap_or(false))
             },
         )?;
         smelt_root.live_only_fn(
@@ -330,7 +334,7 @@ impl LuaRuntime {
                 if let Some(reason) = crate::lua::unsaved_reason(lua)? {
                     return Err(LuaError::RuntimeError(reason));
                 }
-                crate::lua::with_agent_host(|host| host.request_restart())?
+                crate::lua::with_app(|app| app.request_restart())?
                     .map_err(LuaError::RuntimeError)
             },
         )?;

@@ -133,6 +133,19 @@ enum ResponseSteeringCase {
     DroppedReply,
 }
 
+/// Awaits `wait` while taking the engine's output, as a host does; the engine
+/// waits for each host call it makes to be answered or dropped.
+async fn while_receiving<T>(
+    handle: &mut engine::EngineHandle,
+    wait: impl std::future::Future<Output = T>,
+) -> T {
+    tokio::select! {
+        biased;
+        value = wait => value,
+        () = async { while handle.recv().await.is_some() {} } => panic!("engine stopped"),
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn response_callback_steering_commits_answer_before_follow_ups() {
     for case in [
@@ -186,9 +199,7 @@ async fn check_response_callback_steering(case: ResponseSteeringCase) {
         .await;
         Some(request)
     });
-    let config = EngineConfig {
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
-    };
+    let config = EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock));
     let target = ModelTarget {
         model: "test-model".into(),
         api_base: format!("http://{addr}"),
@@ -202,22 +213,24 @@ async fn check_response_callback_steering(case: ResponseSteeringCase) {
         request_audit: protocol::RequestAuditMode::Off,
         ..Default::default()
     };
-    let barrier = |id| UiCommand::EngineAsk {
-        id,
-        system: "command barrier".into(),
-        messages: vec![Message::user(Content::text("ack"))],
-        target: Box::new(target.clone()),
-        request_config: runtime,
-        response_format: None,
-        reasoning_effort: ReasoningEffort::Off,
-        fast_mode: false,
-        tools: Vec::new(),
-        mode: protocol::AgentMode::default(),
-        session_id: "sess".into(),
-        stream: false,
-        visible_retries: false,
-        inherited: None,
-        reply: protocol::AskReply::Any,
+    let barrier = |id| {
+        UiCommand::EngineAsk(Box::new(protocol::AskTask {
+            id,
+            system: "command barrier".into(),
+            messages: vec![Message::user(Content::text("ack"))],
+            target: target.clone(),
+            request_config: runtime,
+            response_format: None,
+            reasoning_effort: ReasoningEffort::Off,
+            fast_mode: false,
+            tools: Vec::new(),
+            mode: protocol::AgentMode::default(),
+            session_id: "sess".into(),
+            stream: false,
+            visible_retries: false,
+            inherited: None,
+            reply: protocol::AskReply::Any,
+        }))
     };
     let mut handle = engine::start(config, Box::new(smelt_kernel::NoTools));
     while !matches!(handle.recv().await, Some(EngineEvent::Ready)) {}
@@ -462,10 +475,7 @@ async fn engine_ask_during_tool_execution_is_not_silently_dropped() {
     let (request_tx, mut request_rx) = tokio::sync::mpsc::unbounded_channel();
     let server = tokio::spawn(run_server(listener, req_counter.clone(), request_tx));
 
-    let config = EngineConfig {
-        host_callbacks: engine::HostCallbacks::Disabled,
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
-    };
+    let config = EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock));
     let target = ModelTarget {
         model: "test-model".into(),
         api_base: format!("http://{addr}"),
@@ -573,11 +583,11 @@ async fn engine_ask_during_tool_execution_is_not_silently_dropped() {
                             target: Box::new(switched_target.clone()),
                             system_prompt: "switched system".into(),
                         });
-                        handle.send(UiCommand::EngineAsk {
+                        handle.send(UiCommand::EngineAsk(Box::new(protocol::AskTask {
                             id: ask_id,
                             system: "sub-system".into(),
                             messages: vec![Message::user(Content::text("sub-q"))],
-                            target: Box::new(ask_target.clone()),
+                            target: ask_target.clone(),
                             request_config: RequestRuntimeConfig::default(),
                             response_format: None,
                             reasoning_effort: ReasoningEffort::Off,
@@ -589,7 +599,7 @@ async fn engine_ask_during_tool_execution_is_not_silently_dropped() {
                             visible_retries: false,
                             inherited: None,
                             reply: protocol::AskReply::Any,
-                        });
+                        })));
                     }
                 }
                 Some(EngineEvent::EngineAskResponse { id, .. }) if id == ask_id => {
@@ -600,11 +610,7 @@ async fn engine_ask_during_tool_execution_is_not_silently_dropped() {
                             request_id,
                             invocation_id,
                             call_id: TOOL_CALL_ID.into(),
-                            content: "tool finished".into(),
-                            is_error: false,
-                            metadata: None,
-                            display_content: Vec::new(),
-                            attachments: Vec::new(),
+                            outcome: protocol::ToolOutcome::ok("tool finished"),
                         });
                     }
                 }
@@ -705,10 +711,7 @@ async fn queued_message_during_streamed_tool_call_is_acknowledged_after_tool_fin
     let dispatcher = BlockingTools {
         releases: HashMap::from([(TOOL_NAME.to_string(), Arc::clone(&release_tool))]),
     };
-    let config = EngineConfig {
-        host_callbacks: engine::HostCallbacks::Disabled,
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
-    };
+    let config = EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock));
     let target = ModelTarget {
         model: "test-model".into(),
         api_base: format!("http://{addr}"),
@@ -740,18 +743,20 @@ async fn queued_message_during_streamed_tool_call_is_acknowledged_after_tool_fin
         tools: Vec::new(),
     })));
 
-    draft_streamed_rx.await.unwrap();
+    while_receiving(&mut handle, draft_streamed_rx)
+        .await
+        .unwrap();
     handle.send(UiCommand::Steer {
         id: protocol::SteerId::new(3),
         input: protocol::StartTurnInput::user(Content::text("queued follow-up"))
             .with_sent_at_ms(1_742_567_823_000),
     });
     let barrier_id = 0xA11CE;
-    handle.send(UiCommand::EngineAsk {
+    handle.send(UiCommand::EngineAsk(Box::new(protocol::AskTask {
         id: barrier_id,
         system: "command barrier".into(),
         messages: vec![Message::user(Content::text("ack"))],
-        target: Box::new(target),
+        target,
         request_config: RequestRuntimeConfig::default(),
         response_format: None,
         reasoning_effort: ReasoningEffort::Off,
@@ -763,7 +768,7 @@ async fn queued_message_during_streamed_tool_call_is_acknowledged_after_tool_fin
         visible_retries: false,
         inherited: None,
         reply: protocol::AskReply::Any,
-    });
+    })));
     tokio::time::timeout(TEST_DEADLINE, async {
         loop {
             match handle.recv().await {
@@ -853,7 +858,7 @@ async fn queued_message_during_streamed_tool_call_is_acknowledged_after_tool_fin
     })
     .await
     .expect("queued message acknowledgement after tool completion");
-    server.await.unwrap();
+    while_receiving(&mut handle, server).await.unwrap();
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -878,10 +883,7 @@ async fn queued_message_is_acknowledged_after_all_parallel_tools_finish() {
             (PARALLEL_TOOL_B.to_string(), Arc::clone(&release_b)),
         ]),
     };
-    let config = EngineConfig {
-        host_callbacks: engine::HostCallbacks::Disabled,
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
-    };
+    let config = EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock));
     let target = ModelTarget {
         model: "test-model".into(),
         api_base: format!("http://{addr}"),
@@ -1031,10 +1033,7 @@ async fn chat_reasoning_replay_tracks_model_switches_during_tool_execution() {
             }
             requests
         });
-        let config = EngineConfig {
-            host_callbacks: engine::HostCallbacks::Disabled,
-            ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
-        };
+        let config = EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock));
         let target = ModelTarget {
             model: "original-model".into(),
             api_base: format!("http://{addr}"),
@@ -1114,11 +1113,9 @@ async fn chat_reasoning_replay_tracks_model_switches_during_tool_execution() {
                             request_id,
                             invocation_id,
                             call_id,
-                            content: format!("step {dispatched} finished"),
-                            is_error: false,
-                            metadata: None,
-                            display_content: Vec::new(),
-                            attachments: Vec::new(),
+                            outcome: protocol::ToolOutcome::ok(format!(
+                                "step {dispatched} finished"
+                            )),
                         });
                     }
                     Some(EngineEvent::Turn(TurnEvent::HistoryAppended { delta, .. })) => {
@@ -1202,10 +1199,7 @@ async fn model_switch_during_in_flight_request_applies_at_next_request_boundary(
         write_sse_response(&mut second, &aux_text_sse()).await;
     });
 
-    let config = EngineConfig {
-        host_callbacks: engine::HostCallbacks::Disabled,
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
-    };
+    let config = EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock));
     let original_target = ModelTarget {
         model: "original-model".into(),
         api_base: format!("http://{addr}"),
@@ -1253,7 +1247,9 @@ async fn model_switch_during_in_flight_request_applies_at_next_request_boundary(
         tools: Vec::new(),
     })));
 
-    let first_request = first_request_rx.await.unwrap();
+    let first_request = while_receiving(&mut handle, first_request_rx)
+        .await
+        .unwrap();
     assert_eq!(first_request["model"], "original-model");
     assert_eq!(first_request["max_tokens"], 111);
     handle.send(UiCommand::SetTurnModel {
@@ -1266,7 +1262,9 @@ async fn model_switch_during_in_flight_request_applies_at_next_request_boundary(
     });
     release_first_tx.send(()).unwrap();
 
-    let second_request = second_request_rx.await.unwrap();
+    let second_request = while_receiving(&mut handle, second_request_rx)
+        .await
+        .unwrap();
     assert_eq!(second_request["model"], "next-model");
     assert_eq!(second_request["max_tokens"], 222);
     assert_eq!(
@@ -1294,10 +1292,7 @@ async fn updates_during_sequential_tool_wait_apply_after_tool_finishes() {
     let counter = Arc::new(AtomicUsize::new(0));
     let (request_tx, mut request_rx) = tokio::sync::mpsc::unbounded_channel();
     let server = tokio::spawn(run_server(listener, counter, request_tx));
-    let config = EngineConfig {
-        host_callbacks: engine::HostCallbacks::Disabled,
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
-    };
+    let config = EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock));
     let original_target = ModelTarget {
         model: "sequential-original".into(),
         api_base: format!("http://{addr}"),
@@ -1378,11 +1373,7 @@ async fn updates_during_sequential_tool_wait_apply_after_tool_finishes() {
                     request_id,
                     invocation_id,
                     call_id,
-                    content: "done".into(),
-                    is_error: false,
-                    metadata: None,
-                    display_content: Vec::new(),
-                    attachments: Vec::new(),
+                    outcome: protocol::ToolOutcome::ok("done"),
                 });
             }
             Some(EngineEvent::Turn(TurnEvent::ToolFinished { call_id, .. }))
@@ -1441,11 +1432,11 @@ async fn engine_ask_without_an_answer_reports_an_error() {
     let config = EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock));
     let mut handle = engine::start(config, Box::new(smelt_kernel::NoTools));
     while !matches!(handle.recv().await, Some(EngineEvent::Ready)) {}
-    handle.send(UiCommand::EngineAsk {
+    handle.send(UiCommand::EngineAsk(Box::new(protocol::AskTask {
         id: 7,
         system: "side question".into(),
         messages: vec![Message::user(Content::text("what changed?"))],
-        target: Box::new(ModelTarget {
+        target: ModelTarget {
             model: "test-model".into(),
             api_base: format!("http://{addr}"),
             api_key: "test-key".into(),
@@ -1453,7 +1444,7 @@ async fn engine_ask_without_an_answer_reports_an_error() {
             provider: "anthropic-compatible".into(),
             config: ModelConfig::default(),
             agent: None,
-        }),
+        },
         request_config: RequestRuntimeConfig {
             request_audit: protocol::RequestAuditMode::Off,
             ..Default::default()
@@ -1468,7 +1459,7 @@ async fn engine_ask_without_an_answer_reports_an_error() {
         visible_retries: false,
         inherited: None,
         reply: protocol::AskReply::Any,
-    });
+    })));
     let (message, error) = tokio::time::timeout(TEST_DEADLINE, async {
         loop {
             if let Some(EngineEvent::EngineAskResponse {
@@ -1509,11 +1500,11 @@ async fn text_only_ask_denies_tool_calls_and_answers_in_text() {
     let config = EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock));
     let mut handle = engine::start(config, Box::new(smelt_kernel::NoTools));
     while !matches!(handle.recv().await, Some(EngineEvent::Ready)) {}
-    handle.send(UiCommand::EngineAsk {
+    handle.send(UiCommand::EngineAsk(Box::new(protocol::AskTask {
         id: 7,
         system: "side question".into(),
         messages: vec![Message::user(Content::text("what changed?"))],
-        target: Box::new(ModelTarget {
+        target: ModelTarget {
             model: "test-model".into(),
             api_base: format!("http://{addr}"),
             api_key: "test-key".into(),
@@ -1521,7 +1512,7 @@ async fn text_only_ask_denies_tool_calls_and_answers_in_text() {
             provider: "anthropic-compatible".into(),
             config: ModelConfig::default(),
             agent: None,
-        }),
+        },
         request_config: RequestRuntimeConfig {
             request_audit: protocol::RequestAuditMode::Off,
             ..Default::default()
@@ -1536,7 +1527,7 @@ async fn text_only_ask_denies_tool_calls_and_answers_in_text() {
         visible_retries: false,
         inherited: None,
         reply: protocol::AskReply::Text,
-    });
+    })));
     let mut drafts_rejected = 0;
     let (message, error) = tokio::time::timeout(TEST_DEADLINE, async {
         loop {
@@ -1597,39 +1588,41 @@ async fn background_summary_survives_turn_cancel_until_explicitly_invalidated() 
     let config = EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock));
     let mut handle = engine::start(config, Box::new(smelt_kernel::NoTools));
     while !matches!(handle.recv().await, Some(EngineEvent::Ready)) {}
-    let ask = |id, ahead| UiCommand::EngineAsk {
-        id,
-        system: "summarize".into(),
-        messages: vec![
-            Message::user(Content::text("history")),
-            Message::user(Content::text("recent")),
-        ],
-        target: Box::new(ModelTarget {
-            model: "test-model".into(),
-            api_base: format!("http://{addr}"),
-            api_key: "test-key".into(),
-            provider_type: "anthropic-compatible".into(),
-            provider: "anthropic-compatible".into(),
-            config: ModelConfig::default(),
-            agent: None,
-        }),
-        request_config: RequestRuntimeConfig {
-            request_audit: protocol::RequestAuditMode::Off,
-            ..Default::default()
-        },
-        response_format: None,
-        reasoning_effort: ReasoningEffort::Off,
-        fast_mode: false,
-        tools: Vec::new(),
-        mode: protocol::AgentMode::default(),
-        session_id: "sess".into(),
-        stream: true,
-        visible_retries: false,
-        inherited: None,
-        reply: protocol::AskReply::Summary(protocol::Compaction {
-            ahead,
-            ..Default::default()
-        }),
+    let ask = |id, ahead| {
+        UiCommand::EngineAsk(Box::new(protocol::AskTask {
+            id,
+            system: "summarize".into(),
+            messages: vec![
+                Message::user(Content::text("history")),
+                Message::user(Content::text("recent")),
+            ],
+            target: ModelTarget {
+                model: "test-model".into(),
+                api_base: format!("http://{addr}"),
+                api_key: "test-key".into(),
+                provider_type: "anthropic-compatible".into(),
+                provider: "anthropic-compatible".into(),
+                config: ModelConfig::default(),
+                agent: None,
+            },
+            request_config: RequestRuntimeConfig {
+                request_audit: protocol::RequestAuditMode::Off,
+                ..Default::default()
+            },
+            response_format: None,
+            reasoning_effort: ReasoningEffort::Off,
+            fast_mode: false,
+            tools: Vec::new(),
+            mode: protocol::AgentMode::default(),
+            session_id: "sess".into(),
+            stream: true,
+            visible_retries: false,
+            inherited: None,
+            reply: protocol::AskReply::Summary(protocol::Compaction {
+                ahead,
+                ..Default::default()
+            }),
+        }))
     };
     handle.send(ask(3, true));
     tokio::time::timeout(TEST_DEADLINE, received_rx.recv())

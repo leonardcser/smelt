@@ -2,8 +2,8 @@ use std::path::Path;
 
 pub fn display_path(path: &str) -> String {
     let cwd = std::env::current_dir().ok();
-    let home = dirs::home_dir();
-    display_path_with_roots(path, cwd.as_deref(), home.as_deref())
+    let home = smelt_paths::home_dir();
+    display_path_with_roots(path, cwd.as_deref(), Some(&home))
 }
 
 pub fn display_path_from(path: &str, cwd: &Path, home: &Path) -> String {
@@ -42,8 +42,8 @@ fn display_path_with_roots(path: &str, cwd: Option<&Path>, home: Option<&Path>) 
 
 pub fn display_path_streaming(path: &str) -> String {
     let cwd = std::env::current_dir().ok();
-    let home = dirs::home_dir();
-    display_path_streaming_with_roots(path, cwd.as_deref(), home.as_deref())
+    let home = smelt_paths::home_dir();
+    display_path_streaming_with_roots(path, cwd.as_deref(), Some(&home))
 }
 
 pub fn display_path_streaming_from(path: &str, cwd: &Path, home: &Path) -> String {

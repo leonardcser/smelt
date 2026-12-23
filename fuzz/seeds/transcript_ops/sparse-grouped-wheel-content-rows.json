@@ -12,74 +12,89 @@
       }
     },
     {
-      "Reveal": {
-        "record": 31097
+      "Command": {
+        "kind": 121,
+        "repeat": 11
       }
     },
     {
-      "Resize": {
-        "width": 134,
-        "height": 134
+      "Command": {
+        "kind": 134,
+        "repeat": 11
       }
     },
     {
-      "Reveal": {
-        "record": 31097
+      "Command": {
+        "kind": 121,
+        "repeat": 11
       }
     },
     {
-      "Reveal": {
-        "record": 31097
+      "Command": {
+        "kind": 121,
+        "repeat": 11
       }
     },
     {
-      "Reveal": {
-        "record": 31097
+      "Command": {
+        "kind": 121,
+        "repeat": 11
       }
     },
     {
-      "Reveal": {
-        "record": 31067
+      "Command": {
+        "kind": 91,
+        "repeat": 11
       }
     },
     {
-      "Reveal": {
-        "record": 31097
+      "Command": {
+        "kind": 121,
+        "repeat": 11
       }
     },
     {
-      "Reveal": {
-        "record": 31097
+      "Command": {
+        "kind": 121,
+        "repeat": 11
       }
     },
     {
-      "Reveal": {
-        "record": 31097
+      "Command": {
+        "kind": 121,
+        "repeat": 11
+      }
+    },
+    "FollowTail",
+    {
+      "Command": {
+        "kind": 121,
+        "repeat": 11
       }
     },
     {
-      "StartScrollbarDrag": {
-        "row": 121
+      "Command": {
+        "kind": 121,
+        "repeat": 11
       }
     },
     {
-      "Reveal": {
-        "record": 31097
+      "Command": {
+        "kind": 121,
+        "repeat": 11
       }
     },
     {
-      "Reveal": {
-        "record": 31097
+      "Command": {
+        "kind": 121,
+        "repeat": 0
       }
     },
     {
-      "Reveal": {
-        "record": 31089
-      }
-    },
-    {
-      "Reveal": {
-        "record": 30976
+      "Wheel": {
+        "down": false,
+        "row": 0,
+        "ticks": 0
       }
     }
   ]

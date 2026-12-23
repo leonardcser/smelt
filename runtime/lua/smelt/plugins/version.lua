@@ -6,7 +6,7 @@
 -- `y` copies all of it.
 
 local glyphs = require("smelt.chrome.glyphs")
-local kit = require("smelt.widgets.rows")
+local rows = require("smelt.widgets.rows")
 
 local TARGET = smelt.ui.declare("version")
 
@@ -54,25 +54,25 @@ local function lines(width)
   local b = smelt.build or {}
   local out = {}
   local latest = newer()
-  kit.add(out, kit.kv(width, "version", display()))
+  rows.add(out, rows.kv(width, "version", display()))
   if latest then
-    kit.add(out, kit.kv(width, "latest", {
+    rows.add(out, rows.kv(width, "latest", {
       { text = latest },
       { text = " " .. glyphs.up .. " available", style = { fg = "SmeltSuccess" } },
     }))
   end
-  if b.target and b.target ~= "" and b.target ~= "unknown" then kit.add(out, kit.kv(width, "target", b.target)) end
+  if b.target and b.target ~= "" and b.target ~= "unknown" then rows.add(out, rows.kv(width, "target", b.target)) end
   local commit = {}
   if b.sha then commit[#commit + 1] = b.sha end
   if b.date then commit[#commit + 1] = b.date:sub(1, 10) end
-  if #commit > 0 then kit.add(out, kit.kv(width, "commit", table.concat(commit, " " .. glyphs.sep .. " "))) end
+  if #commit > 0 then rows.add(out, rows.kv(width, "commit", table.concat(commit, " " .. glyphs.sep .. " "))) end
   local mode = smelt.settings.autoupgrade or "auto"
-  kit.add(out, kit.kv(width, "upgrades", mode == "off" and "off" or (mode .. " " .. glyphs.sep .. " " .. (smelt.settings.autoupgrade_channel or "stable"))))
+  rows.add(out, rows.kv(width, "upgrades", mode == "off" and "off" or (mode .. " " .. glyphs.sep .. " " .. (smelt.settings.autoupgrade_channel or "stable"))))
   return out
 end
 
 smelt.cmd.register("version", function()
-  local win = kit.body(lines)
+  local win = rows.body(lines)
   smelt.dialog.new({
     name = TARGET,
     kind = "view",

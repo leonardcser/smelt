@@ -1,12 +1,10 @@
 //! Headless frontend (`smelt --headless`): one prompt, its output on stdout
 //! and stderr.
 
-use protocol::TurnEvent;
+use protocol::{EngineEvent, TurnEvent};
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::sync::Arc;
-
-use crate::session::SessionOutput;
 
 mod sink;
 
@@ -151,7 +149,7 @@ impl HeadlessClient {
     fn show_started(&mut self, handle: &SessionHandle, events: &mut SessionEvents) {
         while let Some(event) = events.try_next() {
             // Engine readiness belongs to the turn stream, not startup notices.
-            if !matches!(event, SessionEvent::Output(SessionOutput::Ready)) {
+            if !matches!(event, SessionEvent::Output(EngineEvent::Ready)) {
                 self.show(handle, event);
             }
         }
@@ -184,16 +182,16 @@ impl HeadlessClient {
         }
     }
 
-    fn event(&mut self, event: &SessionOutput) {
+    fn event(&mut self, event: &EngineEvent) {
         if self.sink.format == OutputFormat::Json {
             self.sink.emit_json(event);
             return;
         }
         match event {
-            SessionOutput::Turn(TurnEvent::Reasoning { content, .. }) => {
+            EngineEvent::Turn(TurnEvent::Reasoning { content, .. }) => {
                 self.sink.log_thinking(content);
             }
-            SessionOutput::Turn(
+            EngineEvent::Turn(
                 TurnEvent::HistoryAppended { delta, .. }
                 | TurnEvent::HistoryUpdated { update: delta, .. }
                 | TurnEvent::TurnComplete {
@@ -211,7 +209,7 @@ impl HeadlessClient {
                     .and_then(|step| step.content.as_ref())
                     .map(|content| content.as_text().to_owned());
             }
-            SessionOutput::Turn(TurnEvent::ToolStarted {
+            EngineEvent::Turn(TurnEvent::ToolStarted {
                 invocation_id,
                 tool_name,
                 args,
@@ -223,7 +221,7 @@ impl HeadlessClient {
                 self.pending_tools
                     .insert(*invocation_id, (tool_name.clone(), summary, Vec::new()));
             }
-            SessionOutput::Turn(TurnEvent::ToolOutput {
+            EngineEvent::Turn(TurnEvent::ToolOutput {
                 invocation_id,
                 line,
                 ..
@@ -232,7 +230,7 @@ impl HeadlessClient {
                     output.push(line.clone());
                 }
             }
-            SessionOutput::Turn(TurnEvent::ToolFinished {
+            EngineEvent::Turn(TurnEvent::ToolFinished {
                 invocation_id,
                 result,
                 elapsed_ms,
@@ -255,17 +253,17 @@ impl HeadlessClient {
                     *elapsed_ms,
                 );
             }
-            SessionOutput::Turn(TurnEvent::TokenUsage(call)) => {
+            EngineEvent::Turn(TurnEvent::TokenUsage(call)) => {
                 self.total_cost += call.cost_usd.unwrap_or(0.0);
                 self.total_usage.accumulate(&call.usage);
                 self.last_tps = call.tokens_per_sec.or(self.last_tps);
             }
-            SessionOutput::Turn(TurnEvent::Retrying { delay_ms, attempt }) => {
+            EngineEvent::Turn(TurnEvent::Retrying { delay_ms, attempt }) => {
                 self.sink.log_retry(*attempt, *delay_ms);
             }
-            SessionOutput::RequestAuditError { message }
-            | SessionOutput::TurnPreparationError { message, .. }
-            | SessionOutput::Turn(TurnEvent::TurnError { message, .. }) => {
+            EngineEvent::RequestAuditError { message }
+            | EngineEvent::TurnPreparationError { message, .. }
+            | EngineEvent::Turn(TurnEvent::TurnError { message, .. }) => {
                 self.sink.log_error(message);
             }
             _ => {}
@@ -276,7 +274,7 @@ impl HeadlessClient {
     fn turn_error(&mut self, message: &str) {
         if self.sink.format == OutputFormat::Json {
             self.sink
-                .emit_json(&SessionOutput::Turn(TurnEvent::TurnError {
+                .emit_json(&EngineEvent::Turn(TurnEvent::TurnError {
                     message: message.into(),
                     kind: None,
                     retry_at_ms: None,

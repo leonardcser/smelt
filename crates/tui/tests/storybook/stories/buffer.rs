@@ -6,7 +6,7 @@ use smelt_core::buffer::{
 use smelt_core::style::{Color, Style};
 use smelt_core::theme::{intern, Theme};
 use smelt_transcript::content::builder::render_into;
-use smelt_transcript::content::highlight::render_markdown_table;
+use smelt_transcript::content::highlight::{render_markdown_table, InlineOptions};
 use tui::smelt_edit::layout::Constraint;
 use tui::smelt_edit::{BufId, LayoutTree, WindowConfig};
 
@@ -99,7 +99,15 @@ story!(table_selection_masks_chrome_and_padding, |ctx| {
         ];
         let theme = Theme::default();
         render_into(buf, 18, &theme, |out| {
-            render_markdown_table(out, &rows, &[], 18, false, None, "");
+            render_markdown_table(
+                out,
+                &rows,
+                &[],
+                18,
+                false,
+                &InlineOptions::default(),
+                &mut |_, _| {},
+            );
         });
         let selection = smelt_buffer::coords::byte_range_to_row_ranges(buf, 0, buf.text().len());
         buf.set_range_layer(tui::smelt_edit::RangeLayer::Selection, selection);

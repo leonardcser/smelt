@@ -33,8 +33,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         Tier::UiHost,
     )?;
     let host = LuaMod::extend(lua, m.tbl.clone(), "smelt.model", Tier::Host);
-    host.fn_(
-        "list",
+    host.fn_("list",
         "Return picker-visible `{ key, name, display_name?, provider, api_base, provider_type }` records. Hidden catalog models remain selectable by explicit key.",
         &[],
         |lua, ()| -> LuaResult<mlua::Table> {
@@ -58,11 +57,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 out.set(index + 1, entry)?;
             }
             Ok(out)
-        },
-    )?;
+        })?;
 
-    host.fn_(
-        "config",
+    host.fn_("config",
         "Sampling overrides configured for the active model as `{ temperature, top_p, top_k, min_p, repeat_penalty, thinking_token_budget, thinking_budgets }`. Each field is `nil` unless the provider config sets it; `thinking_budgets` is `{ low, medium, high, max }`. Returns `nil` when no model is active. Capabilities, pricing and reasoning levels live in `capabilities()`, `pricing()` and `smelt.reasoning.options()`.",
         &[],
         |lua, ()| -> LuaResult<Option<mlua::Table>> {
@@ -88,15 +85,14 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 t.set("thinking_budgets", b)?;
             }
             Ok(Some(t))
-        },
-    )?;
+        })?;
 
     m.declaration_fn(
         "pricing",
         "Resolved pricing for the active model as `{ input, output, cache_read, cache_write, source }`. `source` is one of `\"config override\"`, `\"models.dev\"`, or `\"none\"`. Prices are USD per 1M tokens.",
         &[],
         |lua, ()| -> LuaResult<Option<mlua::Table>> {
-            let Some(active) = crate::lua::try_with_runtime_host(|host| host.active_model()).flatten()
+            let Some(active) = crate::lua::try_with_app(|app| app.core.config.active_model().cloned()).flatten()
             else {
                 return Ok(None);
             };
@@ -116,8 +112,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         },
     )?;
 
-    host.fn_(
-        "capabilities",
+    host.fn_("capabilities",
         "Resolved capabilities for the active model/provider as `{ provider, provider_type, model, api_base, input_modalities, supports_image, supports_pdf, supports_video, supports_reasoning, tool_calling, max_tokens, context_window, transport = { ... }, sources = { ... } }`.",
         &[],
         |lua, ()| -> LuaResult<Option<mlua::Table>> {
@@ -244,8 +239,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             )?;
             t.set("sources", sources)?;
             Ok(Some(t))
-        },
-    )?;
+        })?;
 
     m.declaration_fn(
         "status",
@@ -253,7 +247,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         &[],
         |lua, ()| -> LuaResult<mlua::Table> {
             let out = lua.create_table()?;
-            let Some(status) = crate::lua::try_with_runtime_host(|host| host.model_status()) else {
+            let Some(status) = crate::lua::try_with_app(|app| app.model_status_snapshot()) else {
                 out.set("availability", "none")?;
                 return Ok(out);
             };
@@ -297,7 +291,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Return `{ supported, active }`: whether the active model supports accelerated inference, and whether it is on for this session.",
         &[],
         |lua, ()| -> LuaResult<mlua::Table> {
-            let (supported, active) = crate::lua::try_with_session_host(|host| host.fast_mode())
+            let (supported, active) = crate::lua::try_with_app(|app| (app.fast_mode_supported(), app.fast_mode_active()))
                 .unwrap_or((false, false));
             let out = lua.create_table()?;
             out.set("supported", supported)?;
@@ -310,7 +304,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Enable or disable accelerated inference for the current session. See `fast()`.",
         &["enabled"],
         |_, enabled: bool| -> LuaResult<()> {
-            crate::lua::with_session_host(|host| host.set_fast_mode(enabled))
+            crate::lua::with_app(|app| app.set_fast_mode(enabled))
         },
     )?;
     m.live_only_fn(
@@ -318,7 +312,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Switch the active model by key. Errors when the name cannot be resolved.",
         &["name"],
         |_, name: String| -> LuaResult<()> {
-            crate::lua::try_with_runtime_host(|host| host.apply_model_ref(&name))
+            crate::lua::try_with_app(|app| app.apply_model_ref(&name))
                 .ok_or_else(|| LuaError::external("smelt.model.set: app not initialized"))?
                 .map_err(LuaError::external)
         },

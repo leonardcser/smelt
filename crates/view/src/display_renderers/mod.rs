@@ -5,11 +5,9 @@ mod layout_ir;
 mod markdown;
 mod temp_rows;
 
-#[cfg(test)]
-pub use layout_ir::measure_layout_ir_with_options;
 pub use layout_ir::{
-    measure_layout_ir_plan, refresh_layout_ir_content_measurements, render_layout_ir_into,
-    render_layout_ir_into_with_history, render_layout_ir_range_into_measured, MeasuredLayout,
+    measure_layout_ir, refresh_layout_ir_content_measurements, render_layout_ir_into,
+    render_layout_ir_range_into_measured, MeasuredLayout,
 };
 pub use markdown::render_markdown_inner;
 
@@ -20,10 +18,8 @@ mod tests {
     use smelt_buffer::cell_width;
     use smelt_buffer::theme::Theme;
     use smelt_transcript::content::builder::test_util::{read_buffer, TestLine};
-    use smelt_transcript::content::{markdown_stream::thinking_summary, LayoutContext};
-    use smelt_transcript::transcript_model::{
-        gap_between, Block, ToolState, ToolStatus, ViewState,
-    };
+    use smelt_transcript::content::markdown_stream::thinking_summary;
+    use smelt_transcript::transcript_model::{gap_between, Block};
     use std::collections::HashMap;
 
     const W: usize = 80;
@@ -38,37 +34,21 @@ mod tests {
         )
     }
 
-    fn render_block_test_into(
-        buf: &mut Buffer,
-        theme: &Theme,
-        block: &Block,
-        _state: Option<&ToolState>,
-        _body: Option<()>,
-        ctx: LayoutContext,
-    ) -> u16 {
-        let display = compile_block(block);
+    fn render_block_test_into(buf: &mut Buffer, theme: &Theme, block: &Block, width: u16) -> u16 {
         render_block_into(
             buf,
-            &display,
+            &compile_block(block),
             RenderCtx {
-                width: ctx.width,
-                view_state: ctx.view_state,
+                width,
                 theme,
-                history: None,
                 inline_options: Default::default(),
             },
-        )
-        .line_count as u16
+        ) as u16
     }
 
-    fn layout_block_test(
-        block: &Block,
-        state: Option<&ToolState>,
-        ctx: &LayoutContext,
-    ) -> Vec<TestLine> {
-        let theme = Theme::default();
-        let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
-        let rows = render_block_test_into(&mut buf, &theme, block, state, None, *ctx) as usize;
+    fn layout_block_test(block: &Block, width: u16) -> Vec<TestLine> {
+        let (mut buf, theme) = mk_collector_buf();
+        let rows = render_block_test_into(&mut buf, &theme, block, width) as usize;
         read_buffer(&buf, &theme, rows)
     }
 
@@ -114,35 +94,9 @@ mod tests {
         }
     }
 
-    fn pending_tool_state() -> ToolState {
-        ToolState {
-            status: ToolStatus::Pending,
-            elapsed: None,
-            called_at_ms: None,
-            elapsed_active: true,
-            output: None,
-            user_message: None,
-            preview_output: None,
-            in_background: false,
-            background_outcome: None,
-        }
-    }
-
-    fn state_for(block: &Block) -> Option<ToolState> {
-        matches!(block, Block::ToolCall { .. }).then(pending_tool_state)
-    }
-
     fn block_rows(block: &Block) -> u16 {
         let (mut buf, theme) = mk_collector_buf();
-        let st = state_for(block);
-        render_block_test_into(
-            &mut buf,
-            &theme,
-            block,
-            st.as_ref(),
-            None,
-            LayoutContext::new(W as u16, ViewState::Expanded),
-        )
+        render_block_test_into(&mut buf, &theme, block, W as u16)
     }
 
     fn tool_gap_for(blocks: &[Block]) -> u16 {
@@ -161,17 +115,7 @@ mod tests {
             } else {
                 0
             };
-            let rows = {
-                let st = state_for(&blocks[i]);
-                render_block_test_into(
-                    &mut buf,
-                    &theme,
-                    &blocks[i],
-                    st.as_ref(),
-                    None,
-                    LayoutContext::new(W as u16, ViewState::Expanded),
-                )
-            };
+            let rows = render_block_test_into(&mut buf, &theme, &blocks[i], W as u16);
             total += gap + rows;
         }
         let tg = tool_gap_for(blocks);
@@ -254,11 +198,7 @@ mod tests {
 
     #[test]
     fn user_text_sanitizes_display_controls() {
-        let rows = layout_block_test(
-            &user("a\0\tb\nc\r"),
-            None,
-            &LayoutContext::new(40, ViewState::Expanded),
-        );
+        let rows = layout_block_test(&user("a\0\tb\nc\r"), 40);
         let text = rows
             .iter()
             .map(|row| row.text.as_str())
@@ -279,8 +219,7 @@ mod tests {
                 output: "Rebasing (1/1)\r\x1b[KSuccessfully rebased and updated refs/heads/topic."
                     .into(),
             },
-            None,
-            &LayoutContext::new(W as u16, ViewState::default()),
+            W as u16,
         );
         let text = rows
             .iter()
@@ -303,14 +242,7 @@ mod tests {
             command: command.into(),
             output: String::new().into(),
         };
-        let rows = render_block_test_into(
-            &mut buf,
-            &theme,
-            &block,
-            None,
-            None,
-            LayoutContext::new(107, ViewState::Expanded),
-        ) as usize;
+        let rows = render_block_test_into(&mut buf, &theme, &block, 107) as usize;
 
         assert!(rows > 3, "long command should wrap inside chrome");
         for row in 0..rows {
@@ -327,37 +259,22 @@ mod tests {
     }
 
     #[test]
-    fn thinking_peek_renders_full_block() {
+    fn thinking_rows_keep_the_gutter_when_wrapped() {
         let content = concat!(
             "first\n",
-            "middle line that should remain visible in presentation-state peek\n",
+            "middle line that is wider than the block and wraps\n",
             "tail words tail words tail words tail words tail words tail words tail words tail words tail words"
         );
-        let rows = layout_block_test(
-            &thinking(content),
-            None,
-            &LayoutContext::new(32, ViewState::Peek),
-        );
+        let rows = layout_block_test(&thinking(content), 32);
 
-        let expanded_rows = layout_block_test(
-            &thinking(content),
-            None,
-            &LayoutContext::new(32, ViewState::Expanded),
-        );
-
-        assert_eq!(rows.len(), expanded_rows.len());
         assert_eq!(rows[0].text, "│ first");
         assert!(rows.iter().all(|row| row.text.starts_with("│ ")));
         assert!(rows.iter().any(|row| row.text.contains("middle line")));
     }
 
     #[test]
-    fn thinking_peek_does_not_duplicate_short_blocks() {
-        let rows = layout_block_test(
-            &thinking("one\ntwo\nthree"),
-            None,
-            &LayoutContext::new(80, ViewState::Peek),
-        );
+    fn short_thinking_lines_render_once() {
+        let rows = layout_block_test(&thinking("one\ntwo\nthree"), 80);
         let text: Vec<_> = rows.into_iter().map(|row| row.text).collect();
         assert_eq!(text, vec!["│ one", "│ two", "│ three"]);
     }
@@ -403,15 +320,11 @@ mod tests {
     #[test]
     fn leftmost_padding_matches_shared_constants() {
         let chrome_pad: String = " ".repeat(CHROME_INNER_PAD);
-        let ctx = LayoutContext {
-            width: W as u16,
-            view_state: ViewState::Expanded,
-        };
-        let render = |b: &Block, st: Option<&ToolState>| layout_block_test(b, st, &ctx);
+        let render = |block: &Block| layout_block_test(block, W as u16);
 
         // User: content rows in the chrome panel start with the chrome pad.
         // Blank padding rows carry row-fill metadata instead of fake text.
-        let lines = render(&user("hello"), None);
+        let lines = render(&user("hello"));
         for line in lines.iter().filter(|line| !line.text.is_empty()) {
             assert!(
                 line.text.starts_with(&chrome_pad),
@@ -425,7 +338,7 @@ mod tests {
             command: "ls".into(),
             output: String::new().into(),
         };
-        let lines = render(&exec_no_output, None);
+        let lines = render(&exec_no_output);
         for line in lines.iter().filter(|line| !line.text.is_empty()) {
             assert!(
                 line.text.starts_with(&chrome_pad),
@@ -439,7 +352,7 @@ mod tests {
             command: "echo hi".into(),
             output: "hello\nworld".into(),
         };
-        let lines = render(&exec_with_output, None);
+        let lines = render(&exec_with_output);
         let output_tail = &lines[lines.len() - 2..];
         for line in output_tail {
             assert!(
@@ -450,7 +363,7 @@ mod tests {
         }
 
         // Thinking expanded: every row prefixed with the thinking gutter.
-        let lines = layout_block_test(&thinking("**title**\nbody line"), None, &ctx);
+        let lines = render(&thinking("**title**\nbody line"));
         for line in &lines {
             assert!(
                 line.text.starts_with(THINKING_GUTTER),
@@ -460,7 +373,7 @@ mod tests {
         }
 
         // Text/markdown: renderer emits no left indent.
-        let lines = render(&text("hello world"), None);
+        let lines = render(&text("hello world"));
         for line in &lines {
             assert!(
                 !line.text.starts_with(' '),
@@ -475,7 +388,7 @@ mod tests {
             content: "fn main() {}".into(),
             lang: "rust".into(),
         };
-        let lines = render(&code, None);
+        let lines = render(&code);
         for line in &lines {
             assert!(
                 !line.text.starts_with(' '),
@@ -485,13 +398,10 @@ mod tests {
         }
 
         // Compacted: starts with a horizontal rule glyph (no indent).
-        let lines = render(
-            &Block::Compacted {
-                summary: "ok".into(),
-                kept: Vec::new(),
-            },
-            None,
-        );
+        let lines = render(&Block::Compacted {
+            summary: "ok".into(),
+            kept: Vec::new(),
+        });
         assert!(
             lines[0].text.starts_with('\u{2500}'),
             "compacted row should start with ─: {:?}",

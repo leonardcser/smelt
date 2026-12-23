@@ -74,7 +74,7 @@ fn keymaps_mut<R>(
 
 /// The chain of scopes around focus, or only the global scope outside an app.
 fn focus_chain() -> Option<crate::app::lua_bridge::KeymapChain> {
-    crate::lua::try_with_ui_host(|host| host.keymap_chain())
+    crate::lua::try_with_app(|app| app.keymap_chain())
 }
 
 pub(in crate::lua) fn run_action(
@@ -96,7 +96,7 @@ pub(in crate::lua) fn run_action(
         &mut |frame, name| chain.action(frame, name, shared, |call| native = Some(call)),
     )?;
     if let Some(call) = native {
-        crate::lua::with_ui_host(|host| host.run_native_action(call))?;
+        crate::lua::with_app(|app| app.run_native_action_now(call))?;
     }
     Ok(result == smelt_core::lua::runtime::KeymapResult::Consumed)
 }
@@ -204,7 +204,7 @@ impl ScopeBinding {
 
     pub(super) fn install(self, lua: &Lua, owner: crate::smelt_edit::ScopeOwner) -> LuaResult<()> {
         let shared = super::current_shared(lua)?;
-        crate::lua::with_ui_host(|host| {
+        crate::lua::with_app(|app| {
             let mut ids = HashMap::with_capacity(self.actions.len());
             for (action, func) in self.actions {
                 ids.insert(
@@ -212,7 +212,7 @@ impl ScopeBinding {
                     crate::lua::register_callback_handle(&shared, lua, func)?,
                 );
             }
-            host.set_scope(owner, self.name, ids);
+            crate::lua::ui_ops::set_scope(app, owner, self.name, ids);
             Ok(())
         })?
     }

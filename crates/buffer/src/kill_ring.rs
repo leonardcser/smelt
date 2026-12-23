@@ -463,14 +463,6 @@ mod tests {
     }
 
     #[test]
-    fn record_clipboard_write_round_trips() {
-        let mut kr = KillRing::new();
-        assert_eq!(kr.last_clipboard_write(), None);
-        kr.record_clipboard_write("from-system".into());
-        assert_eq!(kr.last_clipboard_write(), Some("from-system"));
-    }
-
-    #[test]
     fn yanked_kills_bring_their_attachments_back() {
         let image = Attachment::image("a.png".into(), "data:a".into());
         let mut kr = KillRing::new();

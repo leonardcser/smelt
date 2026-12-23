@@ -358,11 +358,7 @@ fn engine_ask_models_and_efforts(
     commands
         .into_iter()
         .filter_map(|command| match command {
-            protocol::UiCommand::EngineAsk {
-                target,
-                reasoning_effort,
-                ..
-            } => Some((target.model, reasoning_effort)),
+            protocol::UiCommand::EngineAsk(ask) => Some((ask.target.model, ask.reasoning_effort)),
             _ => None,
         })
         .collect()
@@ -1069,8 +1065,8 @@ fn model_switch_uses_provider_default_when_current_reasoning_is_unsupported() {
         "#,
     ));
     assert_eq!(
-        app.conversation_probe().applied_reasoning_effort(),
-        &protocol::ReasoningEffort::Low
+        app.conversation_probe().applied_reasoning_effort,
+        protocol::ReasoningEffort::Low
     );
     assert_eq!(
         app.conversation_probe().session().reasoning_effort,
@@ -1686,10 +1682,14 @@ async fn read_file_result(
                 Action::EngineSend(command) => match command.as_ref() {
                     protocol::UiCommand::ToolResult {
                         call_id: completed,
-                        content,
-                        is_error,
-                        metadata,
-                        attachments,
+                        outcome:
+                            protocol::ToolOutcome {
+                                content,
+                                is_error,
+                                metadata,
+                                attachments,
+                                ..
+                            },
                         ..
                     } if completed == call_id => Some((
                         content.clone(),
@@ -2102,7 +2102,7 @@ fn engine_asks_validate_and_reconcile_reasoning_for_selected_model() {
     assert!(app
         .drain_engine_sends()
         .iter()
-        .all(|command| !matches!(command, protocol::UiCommand::EngineAsk { .. })));
+        .all(|command| !matches!(command, protocol::UiCommand::EngineAsk(_))));
 
     assert!(app.run_lua(
         r#"
@@ -2214,7 +2214,7 @@ fn engine_ask_probe_dispatches_complete_target_and_request_config() {
         .rev()
         .find_map(|action| match action {
             Action::EngineSend(command)
-                if matches!(command.as_ref(), protocol::UiCommand::EngineAsk { .. }) =>
+                if matches!(command.as_ref(), protocol::UiCommand::EngineAsk(_)) =>
             {
                 Some(command.as_ref().clone())
             }
@@ -2222,11 +2222,12 @@ fn engine_ask_probe_dispatches_complete_target_and_request_config() {
         })
         .expect("probe should send EngineAsk");
     match command {
-        protocol::UiCommand::EngineAsk {
-            target,
-            request_config,
-            ..
-        } => {
+        protocol::UiCommand::EngineAsk(ask) => {
+            let protocol::AskTask {
+                target,
+                request_config,
+                ..
+            } = *ask;
             assert_eq!(target.model, "ask-model");
             assert_eq!(target.api_base, "https://ask.example/v1");
             assert_eq!(target.provider_type, "openai-compatible");
@@ -2253,7 +2254,7 @@ fn request_settings_changes_only_affect_requests_created_after_reconciliation() 
         .rev()
         .find_map(|action| match action {
             Action::EngineSend(command) => match command.as_ref() {
-                protocol::UiCommand::EngineAsk { request_config, .. } => Some(*request_config),
+                protocol::UiCommand::EngineAsk(ask) => Some(ask.request_config),
                 _ => None,
             },
             _ => None,
@@ -2278,7 +2279,7 @@ fn request_settings_changes_only_affect_requests_created_after_reconciliation() 
         .rev()
         .find_map(|action| match action {
             Action::EngineSend(command) => match command.as_ref() {
-                protocol::UiCommand::EngineAsk { request_config, .. } => Some(*request_config),
+                protocol::UiCommand::EngineAsk(ask) => Some(ask.request_config),
                 _ => None,
             },
             _ => None,

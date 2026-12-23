@@ -25,13 +25,13 @@ mod transcript;
 pub(crate) use ask::ask;
 pub use models::cached as cached_models;
 
-use crate::native::tools::{Finished, SmeltTools};
-use crate::native::Session;
-use crate::native::{
-    emit_complete, emit_error, emit_failure, history_items, imported_history, input_history,
-    is_continuation, until, Failure, CONTINUE_PROMPT,
+use crate::external::tools::SmeltTools;
+use crate::external::{
+    emit_error, emit_failure, history_items, imported_history, input_history, is_continuation,
+    until, Failure, CONTINUE_PROMPT,
 };
-use crate::{agent, EngineEventSender};
+use crate::external::{ExternalSession, Followup};
+use crate::EngineEventSender;
 use calls::{Gate, McpReply};
 use connect::{Connection, Launch, SETUP_TIMEOUT};
 use futures_util::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
@@ -53,13 +53,6 @@ use transcript::Transcript;
 const SETTING_TIMEOUT: Duration = Duration::from_secs(30);
 /// Most permission requests and tool calls a session may leave waiting.
 const MAX_PENDING: usize = 256;
-
-/// Input for the agent that waits for its answer to end, as ACP takes one
-/// prompt at a time: a steer of the host, which it may withdraw, or a note.
-struct Followup {
-    steer: Option<SteerId>,
-    input: StartTurnInput,
-}
 
 /// A smelt turn: one prompt, then the follow-ups sent while it ran.
 struct Turn {
@@ -85,7 +78,7 @@ struct Agent {
 }
 
 struct Runtime<'a> {
-    session: Session<'a>,
+    session: ExternalSession<'a>,
     payload: StartTurnPayload,
     agent: Option<Agent>,
     mode: protocol::AgentMode,
@@ -95,6 +88,8 @@ struct Runtime<'a> {
     /// The conversation the agent's session holds.
     history: protocol::HistoryIdentity,
     transcript: Transcript,
+    /// Input that waits for the agent's answer to end, as ACP takes one prompt
+    /// at a time.
     followups: Vec<Followup>,
     gates: FuturesUnordered<BoxFuture<'static, (Gate, ToolEvaluation)>>,
     /// The agent's permission requests the user decides, by request ID.
@@ -103,7 +98,7 @@ struct Runtime<'a> {
     smelt_tools: SmeltTools<'a, McpReply>,
 }
 
-pub(crate) async fn run_session(session: Session<'_>, payload: StartTurnPayload) {
+pub(crate) async fn run_session(session: ExternalSession<'_>, payload: StartTurnPayload) {
     let mut runtime = Runtime {
         transcript: Transcript::new(
             session.tx.clone(),
@@ -132,10 +127,6 @@ pub(crate) async fn run_session(session: Session<'_>, payload: StartTurnPayload)
 impl Runtime<'_> {
     fn session_tx(&self) -> EngineEventSender {
         self.session.session_tx()
-    }
-
-    fn live_tx(&self) -> EngineEventSender {
-        self.session.live_tx(self.turn.is_some())
     }
 
     fn name(&self) -> &str {
@@ -246,7 +237,7 @@ impl Runtime<'_> {
             let (server, messages) = http::Server::start().await?;
             mcp_servers.push(json!({
                 "type": "http",
-                "name": crate::native::mcp::SERVER_NAME,
+                "name": crate::external::mcp::SERVER_NAME,
                 "url": server.url,
                 "headers": [{"name": "Authorization", "value": format!("Bearer {}", server.token)}],
             }));
@@ -440,16 +431,10 @@ impl Runtime<'_> {
             .drain(..)
             .filter_map(|followup| followup.steer)
             .collect();
-        if let Some(turn) = self.turn.as_ref().filter(|_| !withdrawn.is_empty()) {
-            let _ = self
-                .session
-                .tx
-                .send(EngineEvent::Turn(protocol::TurnEvent::Withdrawn {
-                    turn_id: turn.id,
-                    ids: withdrawn,
-                }));
-        }
-        self.turn.take()
+        let turn = self.turn.take();
+        self.session
+            .withdrawn(turn.as_ref().map(|turn| turn.id), withdrawn);
+        turn
     }
 
     fn complete(&mut self, interrupted: bool) {
@@ -458,12 +443,7 @@ impl Runtime<'_> {
         };
         self.commit();
         self.report();
-        emit_complete(
-            self.session.tx,
-            turn.id,
-            turn.started.elapsed(),
-            interrupted,
-        );
+        self.session.completed(turn.id, turn.started, interrupted);
         self.transcript.route(self.session_tx());
     }
 
@@ -487,7 +467,7 @@ impl Runtime<'_> {
             session::invalidate(&self.payload.artifact_dir);
         }
         if let Some(turn) = self.close_turn() {
-            emit_complete(self.session.tx, turn.id, turn.started.elapsed(), true);
+            self.session.completed(turn.id, turn.started, true);
             self.transcript.route(self.session_tx());
         }
         self.session.forget_report();
@@ -558,9 +538,7 @@ impl Runtime<'_> {
         let released = self
             .release(error.as_ref().map(|failure| failure.message.as_str()))
             .await;
-        let turn = self
-            .close_turn()
-            .map(|turn| (turn.id, turn.started.elapsed()));
+        let turn = self.close_turn().map(|turn| (turn.id, turn.started));
         self.session.end(turn, error, released);
     }
 
@@ -578,7 +556,7 @@ impl Runtime<'_> {
                     UiCommand::StartTurn(payload)
                         if self.turn.is_none()
                             && payload.session_id == self.payload.session_id
-                            && crate::native::agent_of(&payload) == Some(AgentKind::Acp) =>
+                            && crate::external::agent_of(&payload) == Some(AgentKind::Acp) =>
                     {
                         self.payload = *payload;
                         if let Err(failure) = self.open().await {
@@ -595,10 +573,7 @@ impl Runtime<'_> {
                 Some((gate, evaluation)) = self.gates.next(), if !self.gates.is_empty() => {
                     self.gated(gate, evaluation).await?;
                 }
-                finished = self.smelt_tools.finished() => match finished {
-                    Finished::Call(call, outcome) => self.tool_reply(call, outcome),
-                    Finished::Core(event) => { let _ = self.live_tx().send(event); }
-                },
+                (call, outcome) = self.smelt_tools.finished() => self.tool_reply(call, outcome),
                 _ = until(idle) => self.retire(None).await,
                 event = next(&mut self.agent) => match event? {
                     AgentEvent::Mcp(message) => self.mcp_message(message),
@@ -631,25 +606,11 @@ impl Runtime<'_> {
                 steer: Some(id),
                 input,
             }),
-            UiCommand::Withdraw { ids } => {
-                let mut withdrawn = Vec::new();
-                self.followups.retain(|followup| match followup.steer {
-                    Some(id) if ids.contains(&id) => {
-                        withdrawn.push(id);
-                        false
-                    }
-                    _ => true,
-                });
-                if let Some(turn) = self.turn.as_ref().filter(|_| !withdrawn.is_empty()) {
-                    let _ =
-                        self.session
-                            .tx
-                            .send(EngineEvent::Turn(protocol::TurnEvent::Withdrawn {
-                                turn_id: turn.id,
-                                ids: withdrawn,
-                            }));
-                }
-            }
+            UiCommand::Withdraw { ids } => self.session.withdraw(
+                self.turn.as_ref().map(|turn| turn.id),
+                &mut self.followups,
+                &ids,
+            ),
             UiCommand::AppendHistoryItem { append } if self.turn.is_some() => {
                 if let HistoryItem::Note(note) = append.item {
                     self.followups.push(Followup {
@@ -670,20 +631,9 @@ impl Runtime<'_> {
             } => self.evaluated(request_id, evaluation),
             UiCommand::ToolResult {
                 request_id,
-                content,
-                is_error,
-                metadata,
-                display_content,
-                attachments,
+                outcome,
                 ..
             } => {
-                let outcome = protocol::ToolOutcome::from_parts(
-                    content,
-                    is_error,
-                    metadata,
-                    display_content,
-                    attachments,
-                );
                 if let Some(call) = self.smelt_tools.ran(request_id) {
                     self.tool_reply(call, outcome);
                 }
@@ -725,27 +675,6 @@ impl Runtime<'_> {
                 self.payload.reasoning_effort = effort;
             }
             UiCommand::SetFastMode { .. } => {}
-            UiCommand::CallCoreTool {
-                request_id,
-                parent_invocation_id,
-                parent_call_id,
-                tool_name,
-                args,
-            } => self.smelt_tools.run_core(
-                request_id,
-                crate::nested_call(
-                    parent_invocation_id,
-                    parent_call_id,
-                    tool_name,
-                    args,
-                    smelt_kernel::TurnContext::new(
-                        self.payload.session_id.as_str(),
-                        self.payload.turn_id,
-                        self.smelt_tools.call_cancel(),
-                    ),
-                ),
-                self.session.core_tools,
-            ),
             other => self.session.background(other),
         }
         Ok(true)

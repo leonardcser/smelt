@@ -23,10 +23,20 @@ pub enum TaskScope {
     NativeSession,
 }
 
+/// What queued input waits for: the next model request or the next turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CommandQueueTarget {
+pub enum QueueStage {
     Turn,
     Request,
+}
+
+impl QueueStage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Turn => "turn",
+            Self::Request => "request",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +67,7 @@ pub enum TaskCompletion {
     /// surfaces as ``cmd `<name>`: …`` instead of the opaque `task <id>: …`.
     Command {
         name: String,
-        queue_target: CommandQueueTarget,
+        queue_target: QueueStage,
         sent_at_ms: Option<u64>,
     },
     ToolResult {
@@ -83,7 +93,7 @@ impl TaskCompletion {
         }
     }
 
-    fn command_queue_target(&self) -> Option<CommandQueueTarget> {
+    fn command_queue_target(&self) -> Option<QueueStage> {
         match self {
             TaskCompletion::Command { queue_target, .. } => Some(*queue_target),
             _ => None,
@@ -588,7 +598,7 @@ pub(crate) fn step_task_owned(
 thread_local! {
     static CURRENT_INVOCATION_OWNER: RefCell<Option<protocol::InvocationId>> = const { RefCell::new(None) };
     static CURRENT_TASK_CANCEL: RefCell<Option<CancellationToken>> = const { RefCell::new(None) };
-    static CURRENT_COMMAND_QUEUE_TARGET: RefCell<Option<CommandQueueTarget>> = const { RefCell::new(None) };
+    static CURRENT_COMMAND_QUEUE_TARGET: RefCell<Option<QueueStage>> = const { RefCell::new(None) };
     static CURRENT_COMMAND_SENT_AT_MS: RefCell<Option<u64>> = const { RefCell::new(None) };
     static CURRENT_TOOL_INVOCATION: RefCell<Option<ToolInvocationContext>> = const { RefCell::new(None) };
     static CURRENT_TASK_SCOPE: RefCell<Option<TaskScope>> = const { RefCell::new(None) };
@@ -597,7 +607,7 @@ thread_local! {
 /// Install task context for the closure's duration.
 fn with_task_context<R>(
     cancel: CancellationToken,
-    queue_target: Option<CommandQueueTarget>,
+    queue_target: Option<QueueStage>,
     sent_at_ms: Option<u64>,
     tool_invocation: Option<ToolInvocationContext>,
     scope: TaskScope,
@@ -628,7 +638,7 @@ pub fn current_task_cancel() -> Option<CancellationToken> {
 }
 
 /// Current slash-command queue target; `None` outside slash-command tasks.
-pub fn current_command_queue_target() -> Option<CommandQueueTarget> {
+pub fn current_command_queue_target() -> Option<QueueStage> {
     CURRENT_COMMAND_QUEUE_TARGET.with(|c| *c.borrow())
 }
 

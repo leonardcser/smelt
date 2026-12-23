@@ -1,14 +1,16 @@
-//! Proc macros backing `smelt-core`'s `LuaOpts` and `LuaAlias`
-//! traits - see `crates/core/src/lua/lua_type.rs` for the trait
-//! definitions and the doc registry that `gen-lua-docs` reads from.
+//! Proc macros that map Rust types to documented Lua ones - see
+//! `crates/core/src/lua/lua_type.rs` for the traits and the doc registry that
+//! `gen-lua-docs` reads from.
 //!
-//! Both derives emit:
+//! `LuaOpts` (option tables) and `LuaAlias` (string enums) emit:
 //! - `LuaType` (so the type can show up directly in a `LuaMod::fn_`
 //!   sig as e.g. `opts: smelt.buf.ExtmarkOpts?` instead of `opts:
 //!   table?`).
 //! - `LuaTypeTuple` for single-arg use (so `|_, opts: ExtmarkOpts|`
 //!   compiles without wrapping the closure's arg in a 1-tuple).
 //! - `mlua::FromLua` so the closure receives a fully decoded value.
+//!
+//! `LuaRecord` is the return side of `LuaOpts`: a struct Lua receives as a table.
 //!
 //! The `LuaType` impl pushes the decl into the doc registry the first
 //! time `lua_type()` runs - i.e. as soon as a `LuaMod::fn_` site
@@ -24,6 +26,19 @@ use syn::{parse_macro_input, Attribute, Data, DeriveInput, Expr, Lit, Meta, Type
 pub fn derive_lua_opts(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     match expand_lua_opts(&input) {
+        Ok(ts) => ts.into(),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+/// A struct returned to Lua as a table of its fields: `IntoLua` and `LuaType`.
+/// `None` fields are absent. It is a documented class with a
+/// `#[lua(name = "...")]`, else its type is written out where it is used.
+/// `#[lua(ty = "...")]` narrows a field's documented type.
+#[proc_macro_derive(LuaRecord, attributes(lua))]
+pub fn derive_lua_record(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    match expand_lua_record(&input) {
         Ok(ts) => ts.into(),
         Err(e) => e.to_compile_error().into(),
     }
@@ -69,32 +84,6 @@ fn lua_string_attr(attrs: &[Attribute], key: &str) -> syn::Result<Option<String>
         for meta in nested {
             if let Meta::NameValue(nv) = meta {
                 if nv.path.is_ident(key) {
-                    if let syn::Expr::Lit(syn::ExprLit {
-                        lit: Lit::Str(lit_str),
-                        ..
-                    }) = nv.value
-                    {
-                        return Ok(Some(lit_str.value()));
-                    }
-                }
-            }
-        }
-    }
-    Ok(None)
-}
-
-/// Read the `#[lua(rename = "...")]` attribute on enum variants.
-fn lua_rename_attr(attrs: &[Attribute]) -> syn::Result<Option<String>> {
-    for attr in attrs {
-        if !attr.path().is_ident("lua") {
-            continue;
-        }
-        let nested = attr.parse_args_with(
-            syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated,
-        )?;
-        for meta in nested {
-            if let Meta::NameValue(nv) = meta {
-                if nv.path.is_ident("rename") {
                     if let syn::Expr::Lit(syn::ExprLit {
                         lit: Lit::Str(lit_str),
                         ..
@@ -185,30 +174,127 @@ fn unwrap_option(ty: &Type) -> Option<&Type> {
     None
 }
 
+/// The Lua key of a struct field: its `rename`, else its name.
+fn lua_field_name(field: &syn::Field) -> syn::Result<String> {
+    Ok(lua_string_attr(&field.attrs, "rename")?.unwrap_or_else(|| {
+        // `r#` raw identifiers print as `r#override`; strip the prefix
+        // so the Lua-side key matches the user-facing form.
+        let name = field.ident.as_ref().unwrap().to_string();
+        name.strip_prefix("r#").map(str::to_string).unwrap_or(name)
+    }))
+}
+
+fn named_fields(
+    input: &DeriveInput,
+) -> syn::Result<&syn::punctuated::Punctuated<syn::Field, syn::Token![,]>> {
+    match &input.data {
+        Data::Struct(syn::DataStruct {
+            fields: syn::Fields::Named(fields),
+            ..
+        }) => Ok(&fields.named),
+        _ => Err(syn::Error::new_spanned(
+            &input.ident,
+            "only structs with named fields are supported",
+        )),
+    }
+}
+
+/// The `LuaClassField` of a struct field. `lua_ty` replaces the type derived
+/// from the Rust one, without its `Option`.
+fn class_field(
+    name: &str,
+    ty: &Type,
+    optional: bool,
+    doc: &str,
+    lua_ty: Option<String>,
+) -> TokenStream2 {
+    let ty = match lua_ty {
+        Some(ty) => quote! { ::std::string::String::from(#ty) },
+        None => {
+            let ty = unwrap_option(ty).unwrap_or(ty);
+            quote! { <#ty as ::smelt_core::lua::lua_type::LuaType>::lua_type() }
+        }
+    };
+    quote! {
+        ::smelt_core::lua::lua_type::LuaClassField {
+            name: #name,
+            ty: #ty,
+            optional: #optional,
+            doc: #doc,
+        }
+    }
+}
+
+/// `LuaType` for a struct documented as class `lua_name`, which records the
+/// class when it runs.
+fn class_type(input: &DeriveInput, lua_name: &str, fields: &[TokenStream2]) -> TokenStream2 {
+    let ident = &input.ident;
+    let doc = doc_string(&input.attrs);
+    quote! {
+        impl ::smelt_core::lua::lua_type::LuaType for #ident {
+            fn lua_type() -> ::std::string::String {
+                ::smelt_core::lua::doc::record_class(::smelt_core::lua::lua_type::LuaClassDecl {
+                    name: #lua_name,
+                    doc: #doc,
+                    visibility: ::smelt_core::lua::doc::visibility_for_type(#lua_name),
+                    fields: ::std::vec![ #( #fields ),* ],
+                });
+                ::std::string::String::from(#lua_name)
+            }
+        }
+    }
+}
+
+// ── LuaRecord ────────────────────────────────────────────────────────
+
+fn expand_lua_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
+    let ident = &input.ident;
+    let mut fields = Vec::new();
+    let mut writes = Vec::new();
+    for field in named_fields(input)? {
+        let name = lua_field_name(field)?;
+        let member = &field.ident;
+        fields.push(class_field(
+            &name,
+            &field.ty,
+            unwrap_option(&field.ty).is_some(),
+            &doc_string(&field.attrs),
+            lua_string_attr(&field.attrs, "ty")?,
+        ));
+        writes.push(quote! { __row.raw_set(#name, self.#member)?; });
+    }
+    let class = match lua_name_attr(&input.attrs)? {
+        Some(name) => class_type(input, &name, &fields),
+        None => quote! {
+            impl ::smelt_core::lua::lua_type::LuaType for #ident {
+                fn lua_type() -> ::std::string::String {
+                    ::smelt_core::lua::lua_type::inline_class(&[ #( #fields ),* ])
+                }
+            }
+        },
+    };
+    let len = writes.len();
+    Ok(quote! {
+        #class
+
+        impl ::mlua::IntoLua for #ident {
+            fn into_lua(self, __lua: &::mlua::Lua) -> ::mlua::Result<::mlua::Value> {
+                let __row = __lua.create_table_with_capacity(0, #len)?;
+                #( #writes )*
+                ::std::result::Result::Ok(::mlua::Value::Table(__row))
+            }
+        }
+    })
+}
+
 // ── LuaOpts ──────────────────────────────────────────────────────────
 
 fn expand_lua_opts(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let struct_ident = &input.ident;
     let lua_name = lua_name_attr(&input.attrs)?
         .ok_or_else(|| syn::Error::new_spanned(struct_ident, "#[lua(name = \"...\")] required"))?;
-    let class_doc = doc_string(&input.attrs);
 
-    let Data::Struct(data) = &input.data else {
-        return Err(syn::Error::new_spanned(
-            struct_ident,
-            "#[derive(LuaOpts)] only supports plain structs",
-        ));
-    };
-
-    let fields = match &data.fields {
-        syn::Fields::Named(named) => &named.named,
-        _ => {
-            return Err(syn::Error::new_spanned(
-                struct_ident,
-                "#[derive(LuaOpts)] requires named fields",
-            ));
-        }
-    };
+    let fields = named_fields(input)?;
 
     let mut field_descs = Vec::new();
     let mut from_lua_field_reads = Vec::new();
@@ -216,15 +302,7 @@ fn expand_lua_opts(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let mut rest_field: Option<(syn::Ident, Type, String)> = None;
     for f in fields {
         let fname = f.ident.as_ref().unwrap();
-        // `r#` raw identifiers print as `r#override`; strip the prefix
-        // so the Lua-side key matches the user-facing form.
-        let fname_raw = fname.to_string();
-        let fname_str = lua_rename_attr(&f.attrs)?.unwrap_or_else(|| {
-            fname_raw
-                .strip_prefix("r#")
-                .map(str::to_string)
-                .unwrap_or(fname_raw)
-        });
+        let fname_str = lua_field_name(f)?;
         let fdoc = doc_string(&f.attrs);
 
         if has_lua_rest(&f.attrs) {
@@ -269,21 +347,7 @@ fn expand_lua_opts(input: &DeriveInput) -> syn::Result<TokenStream2> {
         let lua_default = has_lua_default(&f.attrs);
         let inner_opt = unwrap_option(&f.ty);
         let optional = inner_opt.is_some() || lua_default;
-        // Inner type for Lua sig - strip the Option wrapper if present.
-        let lua_ty_expr = if let Some(inner) = inner_opt {
-            quote! { <#inner as ::smelt_core::lua::lua_type::LuaType>::lua_type() }
-        } else {
-            let t = &f.ty;
-            quote! { <#t as ::smelt_core::lua::lua_type::LuaType>::lua_type() }
-        };
-        field_descs.push(quote! {
-            ::smelt_core::lua::lua_type::LuaClassField {
-                name: #fname_str,
-                ty: #lua_ty_expr,
-                optional: #optional,
-                doc: #fdoc,
-            }
-        });
+        field_descs.push(class_field(&fname_str, &f.ty, optional, &fdoc, None));
 
         let read = if let Some(inner) = inner_opt {
             quote! {
@@ -337,15 +401,9 @@ fn expand_lua_opts(input: &DeriveInput) -> syn::Result<TokenStream2> {
         quote! {}
     };
 
+    let class = class_type(input, &lua_name, &field_descs);
     Ok(quote! {
-        impl ::smelt_core::lua::lua_type::LuaType for #struct_ident {
-            fn lua_type() -> ::std::string::String {
-                ::smelt_core::lua::doc::record_class(
-                    <Self as ::smelt_core::lua::lua_type::LuaOpts>::lua_class_decl()
-                );
-                ::std::string::String::from(#lua_name)
-            }
-        }
+        #class
 
         impl ::smelt_core::lua::lua_type::LuaTypeTuple for #struct_ident {
             const ARITY: usize = 1;
@@ -356,17 +414,6 @@ fn expand_lua_opts(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     name,
                     <Self as ::smelt_core::lua::lua_type::LuaType>::lua_type()
                 )
-            }
-        }
-
-        impl ::smelt_core::lua::lua_type::LuaOpts for #struct_ident {
-            fn lua_class_decl() -> ::smelt_core::lua::lua_type::LuaClassDecl {
-                ::smelt_core::lua::lua_type::LuaClassDecl {
-                    name: #lua_name,
-                    doc: #class_doc,
-                    visibility: ::smelt_core::lua::doc::visibility_for_type(#lua_name),
-                    fields: ::std::vec![ #( #field_descs ),* ],
-                }
             }
         }
 
@@ -412,7 +459,7 @@ fn expand_lua_alias(input: &DeriveInput) -> syn::Result<TokenStream2> {
             ));
         }
         let vident = &v.ident;
-        let lua_string = lua_rename_attr(&v.attrs)?.unwrap_or_else(|| {
+        let lua_string = lua_string_attr(&v.attrs, "rename")?.unwrap_or_else(|| {
             // Default rename: snake_case the variant name.
             let mut out = String::new();
             for (i, ch) in vident.to_string().chars().enumerate() {
@@ -457,9 +504,13 @@ fn expand_lua_alias(input: &DeriveInput) -> syn::Result<TokenStream2> {
     Ok(quote! {
         impl ::smelt_core::lua::lua_type::LuaType for #enum_ident {
             fn lua_type() -> ::std::string::String {
-                ::smelt_core::lua::doc::record_alias(
-                    <Self as ::smelt_core::lua::lua_type::LuaAlias>::lua_alias_decl()
-                );
+                ::smelt_core::lua::doc::record_alias(::smelt_core::lua::lua_type::LuaAliasDecl {
+                    name: #lua_name,
+                    doc: #alias_doc,
+                    visibility: ::smelt_core::lua::doc::visibility_for_type(#lua_name),
+                    variants: ::std::vec![ #( #variants ),* ],
+                    open: false,
+                });
                 ::std::string::String::from(#lua_name)
             }
         }
@@ -473,18 +524,6 @@ fn expand_lua_alias(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     name,
                     <Self as ::smelt_core::lua::lua_type::LuaType>::lua_type()
                 )
-            }
-        }
-
-        impl ::smelt_core::lua::lua_type::LuaAlias for #enum_ident {
-            fn lua_alias_decl() -> ::smelt_core::lua::lua_type::LuaAliasDecl {
-                ::smelt_core::lua::lua_type::LuaAliasDecl {
-                    name: #lua_name,
-                    doc: #alias_doc,
-                    visibility: ::smelt_core::lua::doc::visibility_for_type(#lua_name),
-                    variants: ::std::vec![ #( #variants ),* ],
-                    open: false,
-                }
             }
         }
 

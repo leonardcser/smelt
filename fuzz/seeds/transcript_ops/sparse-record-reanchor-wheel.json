@@ -12,23 +12,27 @@
       }
     },
     {
-      "Reveal": {
-        "record": 31018
+      "Command": {
+        "kind": 42,
+        "repeat": 11
       }
     },
     {
-      "Reveal": {
-        "record": 31097
+      "Command": {
+        "kind": 121,
+        "repeat": 11
       }
     },
     {
-      "Reveal": {
-        "record": 31033
+      "Command": {
+        "kind": 57,
+        "repeat": 11
       }
     },
     {
-      "Reveal": {
-        "record": 31097
+      "Command": {
+        "kind": 121,
+        "repeat": 11
       }
     },
     {

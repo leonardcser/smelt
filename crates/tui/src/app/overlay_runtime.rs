@@ -2,7 +2,7 @@ use super::search::{SearchBackend, SearchSession, SearchState};
 use super::transcript::TranscriptSearchMatch;
 use super::{DeferredDialog, DeferredDialogs};
 use crate::commands::{ExecEvent, ExecHandle, ShellSink};
-use crate::smelt_edit::{DocRange, TextRange};
+use crate::smelt_edit::DocRange;
 
 /// Owns transient overlay state and process execution associated with overlays.
 ///
@@ -106,42 +106,16 @@ impl OverlayRuntime {
         self.search.session = Some(session);
     }
 
-    pub(crate) fn replace_full_search_match(&mut self, range: DocRange) {
-        let Some(SearchSession {
-            backend: SearchBackend::Full {
-                matches, current, ..
-            },
-            ..
-        }) = self.search.session.as_mut()
-        else {
-            return;
-        };
-        matches.clear();
-        matches.push(TextRange::Rows(range));
-        *current = Some(0);
-    }
-
-    pub(crate) fn refresh_full_search(
-        &mut self,
-        matches: Vec<TextRange>,
-        current: Option<usize>,
-        changedtick: u64,
-    ) {
-        let Some(SearchSession {
-            backend:
-                SearchBackend::Full {
-                    matches: session_matches,
-                    current: session_current,
-                    changedtick: session_changedtick,
-                },
-            ..
-        }) = self.search.session.as_mut()
-        else {
-            return;
-        };
-        *session_matches = matches;
-        *session_current = current;
-        *session_changedtick = changedtick;
+    /// The match of a search outside the transcript and the buffer tick it was
+    /// found at.
+    pub(super) fn document_search_mut(&mut self) -> Option<(&mut Option<DocRange>, &mut u64)> {
+        match &mut self.search.session.as_mut()?.backend {
+            SearchBackend::Document {
+                current,
+                changedtick,
+            } => Some((current, changedtick)),
+            SearchBackend::Transcript(_) => None,
+        }
     }
 
     pub(crate) fn replace_current_transcript_search_match(
@@ -162,19 +136,6 @@ impl OverlayRuntime {
             return;
         };
         *active = matched;
-    }
-
-    pub(super) fn transcript_search_index(
-        &self,
-    ) -> Option<&super::transcript_search::TranscriptSearchIndex> {
-        self.search.transcript_index.as_ref()
-    }
-
-    pub(super) fn install_transcript_search_index(
-        &mut self,
-        index: super::transcript_search::TranscriptSearchIndex,
-    ) {
-        self.search.transcript_index = Some(index);
     }
 
     pub(super) fn transcript_search_store(

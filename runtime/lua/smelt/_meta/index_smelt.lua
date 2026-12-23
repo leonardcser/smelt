@@ -37,6 +37,11 @@ smelt.headerline = nil
 ---@type fun(name: string): integer
 smelt.ns = nil
 
+--- Tier: Host - Available in every runtime, including headless mode.
+--- Return the boot phase: `"early"` while `early.lua` runs, `"init"` while plugins and `init.lua` load, then `"running"`. Use it to branch or to check that a call comes early enough.
+---@type fun(): string
+smelt.phase = nil
+
 --- Request a clean shutdown of the app. The quit fires on the next tick after the current handler returns. `opts.code` sets the process exit status (default 0) and `opts.message` is printed to stderr once the terminal is restored, such as the reason a subcommand could not run.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(opts: table?): nil

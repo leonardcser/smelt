@@ -941,9 +941,11 @@ fn wait_for_sparse_reader_metrics(
 }
 
 fn install_sparse_resume_bench_transcript(app: &mut TestApp) {
-    let loaded = crate::app::history::load_transcript_tail_from_sqlite_id(
-        &app.tui.core.sessions,
-        &app.tui.conversation.session().id,
+    let loaded = crate::app::transcript::LoadedTranscript::stored_tail(
+        app.tui
+            .core
+            .sessions
+            .address(app.tui.conversation.session().id.clone()),
         100,
         32,
     )
@@ -951,7 +953,8 @@ fn install_sparse_resume_bench_transcript(app: &mut TestApp) {
     app.clear_transcript();
     app.tui
         .conversation
-        .replace_loaded_transcript_for_harness(loaded);
+        .transcript_mut()
+        .replace_loaded_transcript(loaded);
     app.tui.handle_resize(100, 32);
     app.tui.app_focus = AppFocus::Content;
     app.tui.ui.set_focus(crate::app::TRANSCRIPT_WIN);
@@ -991,7 +994,7 @@ fn prepare_burst_bench_position(app: &mut TestApp, position: BurstBenchPosition)
 
 fn assert_burst_bench_projection_bounded(
     label: &str,
-    frames: &[crate::app::transcript_scroll_trace::TranscriptScrollTraceFrame],
+    frames: &[crate::app::transcript::scroll_trace::TranscriptScrollTraceFrame],
     before_scroll: crate::smelt_edit::RowIndex,
     max_burst_rows: crate::smelt_edit::RowIndex,
     max_projection_delta: crate::smelt_edit::RowIndex,
@@ -1002,7 +1005,7 @@ fn assert_burst_bench_projection_bounded(
     // render, so the burst as a whole is what each key's step bounds.
     let mut burst_rows: crate::smelt_edit::RowIndex = 0;
     for frame in frames {
-        let crate::app::transcript_scroll_trace::TranscriptScrollIntent::UserDelta { rows } =
+        let crate::app::transcript_scroll::TranscriptScrollIntent::UserDelta { rows } =
             frame.scroll_intent
         else {
             continue;
@@ -1051,10 +1054,12 @@ fn measure_transcript_burst_operation(
     let before_scroll = app.tui.transcript_win().scroll_top();
     app.tui
         .conversation
-        .set_transcript_scroll_trace_timings_for_harness(true);
+        .transcript_mut()
+        .set_scroll_trace_timings_enabled(true);
     app.tui
         .conversation
-        .take_transcript_scroll_trace_frames_for_harness();
+        .transcript_mut()
+        .take_scroll_trace_frames();
     smelt_perf::perf::clear();
     let start = std::time::Instant::now();
     for _ in 0..BURST_EVENTS {
@@ -1070,7 +1075,8 @@ fn measure_transcript_burst_operation(
     let frames = app
         .tui
         .conversation
-        .take_transcript_scroll_trace_frames_for_harness();
+        .transcript_mut()
+        .take_scroll_trace_frames();
     let max_burst_rows = key
         .max_rows_per_event(viewport_rows)
         .saturating_mul(BURST_EVENTS as crate::smelt_edit::RowIndex);
@@ -1105,7 +1111,8 @@ fn measure_transcript_burst_operation_without_trace(
     let before_scroll = app.tui.transcript_win().scroll_top();
     app.tui
         .conversation
-        .set_transcript_scroll_trace_for_harness(false);
+        .transcript_mut()
+        .set_scroll_trace_enabled(false);
     smelt_perf::perf::clear();
     let start = std::time::Instant::now();
     for _ in 0..BURST_EVENTS {
@@ -1186,7 +1193,8 @@ fn measure_transcript_copy_operation(
 fn measure_sparse_search_navigation(app: &mut TestApp, report_perf: bool) -> (f64, f64, f64) {
     app.tui
         .conversation
-        .set_transcript_scroll_trace_for_harness(false);
+        .transcript_mut()
+        .set_scroll_trace_enabled(false);
     smelt_perf::perf::clear();
     let rare_start = std::time::Instant::now();
     app.submit_search(
@@ -1259,10 +1267,12 @@ fn run_resumed_wheel_scroll_bench_sample(
     app.render_unchecked();
     app.tui
         .conversation
-        .set_transcript_scroll_trace_timings_for_harness(true);
+        .transcript_mut()
+        .set_scroll_trace_timings_enabled(true);
     app.tui
         .conversation
-        .take_transcript_scroll_trace_frames_for_harness();
+        .transcript_mut()
+        .take_scroll_trace_frames();
 
     smelt_perf::perf::clear();
     smelt_perf::perf::set_enabled(true);
@@ -1282,7 +1292,8 @@ fn run_resumed_wheel_scroll_bench_sample(
     let trace_frames = app
         .tui
         .conversation
-        .take_transcript_scroll_trace_frames_for_harness();
+        .transcript_mut()
+        .take_scroll_trace_frames();
     let record_loads = perf_duration_count(&snapshot, "store:transcript:read_record_slice");
     let record_load_us = duration_total_us(&snapshot, "store:transcript:read_record_slice");
     let row_rebuilds = perf_duration_count(&snapshot, "transcript:prepare_row_index:rebuild_index");
@@ -1347,11 +1358,11 @@ fn cursor_record(app: &mut TestApp) -> Option<usize> {
     match app
         .tui
         .conversation
-        .transcript_trace_anchor_at_row(&app.tui.lua, width, row)
+        .transcript_mut()
+        .viewport_anchor_at_row(&app.tui.lua, width, row)
     {
-        crate::app::transcript_scroll_trace::TranscriptTraceAnchor::Content {
-            record_index,
-            ..
+        crate::app::transcript_scroll::TranscriptViewportAnchor::Content {
+            record_index, ..
         } => Some(record_index),
         _ => None,
     }
@@ -1951,7 +1962,7 @@ fn seed_resume_bench_sessions(
     let mut latest = app.new_session();
     latest.title = Some("long resume target".into());
     let bytes = fill_resume_session(&mut latest, preview_bytes);
-    save_session_with_transcript(app, &latest);
+    app.store_session(&latest);
     (latest.id, bytes)
 }
 
@@ -2169,9 +2180,9 @@ fn assert_tall_write_scroll_gates(
         "{label} rebuilt the complete transcript height index"
     );
     assert_eq!(
-        perf_value_max(snapshot, "transcript:prepare_row_index:reused_index"),
-        1,
-        "{label} did not reuse the transcript row index"
+        perf_duration_count(snapshot, "transcript:prepare_row_index:rebuild_index"),
+        0,
+        "{label} rebuilt the transcript row index"
     );
     let materialized_rows = perf_value_total(snapshot, "transcript:collect_nodes_range:rows");
     assert!(
@@ -2769,7 +2780,6 @@ fn begin_autonomous_text_turn(app: &mut TestApp, turn_id: u64, warmup_frames: us
     app.tui.dispatch_engine_event_in_render_loop_to(
         protocol::EngineEvent::Turn(TurnEvent::TextDelta { delta: "x".into() }),
         &mut std::io::sink(),
-        |_| {},
     );
     app.tui.request_urgent_render();
     app.render_unchecked();
@@ -2836,7 +2846,6 @@ fn transcript_sparse_autonomous_frame_benchmark_suite() {
             meta: None,
         }),
         &mut std::io::sink(),
-        |_| {},
     );
 
     install_sparse_resume_bench_transcript(&mut app);
@@ -3871,11 +3880,13 @@ fn run_stream_benchmark_sample() -> StreamSample {
         let mut pre_dispatch_frames = 0usize;
         match event {
             StreamBenchmarkEvent::Engine { event, .. } => {
-                app.tui.dispatch_engine_event_in_render_loop_to(
-                    *event,
-                    &mut std::io::sink(),
-                    |_| pre_dispatch_frames += 1,
+                let mut sink = std::io::sink();
+                pre_dispatch_frames += usize::from(
+                    app.tui
+                        .render_transient_frame_before_engine_event_to(&event, &mut sink),
                 );
+                app.tui
+                    .dispatch_engine_event_in_render_loop_to(*event, &mut sink);
             }
             StreamBenchmarkEvent::ExecStarted { command } => app.tui.start_exec(command),
             StreamBenchmarkEvent::ExecOutput { chunk } => app.tui.append_exec_output(chunk),
@@ -3978,10 +3989,7 @@ fn run_stream_benchmark_sample() -> StreamSample {
         );
     }
     let perf_snapshot = smelt_perf::perf::snapshot();
-    let memory_snapshot = app
-        .tui
-        .conversation
-        .transcript_memory_snapshot_for_harness();
+    let memory_snapshot = app.tui.conversation.transcript().memory_snapshot();
     assert_stream_operation_gates(&perf_snapshot, memory_snapshot, workload.label());
     let frame_latency = perf_snapshot
         .values
@@ -4361,40 +4369,10 @@ fn saved_hot_path_app(
     }
 
     let session_id = session.id.clone();
-    save_session_with_transcript(&app, &session);
+    app.store_session(&session);
     drop(session);
     assert!(app.resume_session(&session_id), "resume hot path fixture");
     app
-}
-
-fn save_session_with_transcript(app: &TestApp, session: &smelt_session::Session) {
-    let transcript = crate::app::history::build_transcript_from_session(&app.tui.lua, session);
-    let records = transcript
-        .history
-        .block_records_with_ids()
-        .iter()
-        .enumerate()
-        .map(|(index, record)| {
-            smelt_transcript::transcript_model::transcript_block_row_with_block_idx(
-                index,
-                record.block_id.get(),
-                &record.record,
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .expect("project session fixture records");
-    let mut commit = smelt_session::full_commit(session).expect("prepare session fixture");
-    commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
-        0, records,
-    ));
-    app.tui
-        .core
-        .sessions
-        .store()
-        .writer(&session.id)
-        .expect("open session fixture writer")
-        .commit(&smelt_session::store_identity(session), &commit)
-        .expect("seed session fixture");
 }
 
 /// Resumes `session_id` from a copy of the sessions root at `fixture`, with
@@ -5110,9 +5088,7 @@ fn saved_archive_bench_app(
         .iter()
         .map(|event| event.summary.len())
         .sum();
-    app.tui.load_session(session);
-    app.restore_screen();
-    save_bench_fixture(&mut app, "archive acceptance");
+    app.load_session(session);
     app.tui.handle_resize(100, 32);
     app.render_unchecked();
     let address = app.tui.conversation.transcript().store_address().unwrap();
@@ -5675,10 +5651,7 @@ fn transcript_active_memory_benchmark_suite() {
     }
     assert!(marker_written);
     let seeded_ms = elapsed_ms(started_at.elapsed());
-    let after_saves = app
-        .tui
-        .conversation
-        .transcript_memory_snapshot_for_harness();
+    let after_saves = app.tui.conversation.transcript().memory_snapshot();
     // Durable saves evict every finished block outside the tail window but
     // the record above it, which the window groups with.
     assert!(after_saves.offstage_blocks <= 1, "{after_saves:?}");
@@ -5742,10 +5715,7 @@ fn transcript_active_memory_benchmark_suite() {
     let window_rereads = window_loads(&app).saturating_sub(loads_before_revisit);
     assert_eq!(window_rereads, 0, "a settled window was read again");
 
-    let memory = app
-        .tui
-        .conversation
-        .transcript_memory_snapshot_for_harness();
+    let memory = app.tui.conversation.transcript().memory_snapshot();
     let process_end = smelt_perf::alloc::snapshot();
     let rendered_bytes = memory
         .layout_bytes
@@ -6050,10 +6020,7 @@ fn run_scaling_sample(blocks: usize, saved: bool, reps: usize) -> Vec<ScalingOpS
         bench::record("scaling", &fixture, "save", "ms", &save_ms);
         bench::record("scaling", &fixture, "disk", "bytes", &[disk_bytes as f64]);
     }
-    let memory = app
-        .tui
-        .conversation
-        .transcript_memory_snapshot_for_harness();
+    let memory = app.tui.conversation.transcript().memory_snapshot();
     for (metric, bytes) in [
         ("heap_retained", retained_bytes as f64),
         ("content", content_bytes as f64),
@@ -6108,7 +6075,7 @@ fn run_scaling_sample(blocks: usize, saved: bool, reps: usize) -> Vec<ScalingOpS
     let fold_id = candidates[candidates.len() / 2];
     samples.push(scaling_measure(&mut app, reps, |app, _| {
         let width = app.tui.transcript_width() as u16;
-        app.tui.conversation.fold_transcript_node(
+        app.tui.conversation.transcript_mut().fold_node(
             &app.tui.lua,
             width,
             RenderNodeId::Block(fold_id),
@@ -6177,7 +6144,6 @@ fn run_scaling_sample(blocks: usize, saved: bool, reps: usize) -> Vec<ScalingOpS
                 delta: format!(" streamed token {rep}"),
             }),
             &mut std::io::sink(),
-            |_| {},
         );
         app.tui.request_urgent_render();
         app.render_unchecked();

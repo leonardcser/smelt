@@ -1803,7 +1803,7 @@ Renderer context.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `group` | [smelt.transcript.Block](types.md#smelttranscriptblock) |  | Parent group for a compact `tool_preview`. Its `ctx.width` excludes the list gutter. |
-| `view_state` | `"collapsed"\|"peek"\|"expanded"\|"trimmed_head"\|"trimmed_tail"` | yes | Effective view state for the node currently being rendered. |
+| `view_state` | `"collapsed"\|"peek"\|"expanded"` | yes | Effective view state for the node currently being rendered. |
 | `part` | `"tool_header"` |  | Requested part when a group renders only part of a child. Otherwise nil. |
 | `renderer_generation` | `integer` | yes | Current renderer generation used for cache invalidation. |
 | `surface` | `string` | yes | Rendering surface name, currently `"transcript"`. |
@@ -1893,7 +1893,7 @@ The renderer context with the current header's block and timing. Reading
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `view_state` | `"collapsed"\|"peek"\|"expanded"\|"trimmed_head"\|"trimmed_tail"` | yes | Effective view state. |
+| `view_state` | `"collapsed"\|"peek"\|"expanded"` | yes | Effective view state. |
 | `width` | `integer` | yes | Available display columns. |
 | `now_ms` | `integer` | yes | Render time as Unix epoch milliseconds. |
 | `group` | [smelt.transcript.Block](types.md#smelttranscriptblock) |  | Parent group of a preview child. |

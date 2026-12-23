@@ -4,18 +4,18 @@
   "width": 255,
   "height": 255,
   "ops": [
-    {
-      "FinishScrollbarDrag": {
-        "row": 121
-      }
-    },
-    "FollowTail",
-    "FollowTail",
+    "SearchCommon",
     {
       "Wheel": {
-        "down": false,
-        "row": 0,
-        "ticks": 0
+        "down": true,
+        "row": 165,
+        "ticks": 7
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 121
       }
     }
   ]

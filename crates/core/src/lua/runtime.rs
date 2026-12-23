@@ -950,7 +950,7 @@ impl LuaRuntime {
 
     fn load_autoload_from(&mut self, directories: &[&str], load_commands: bool) {
         let disabled = self.disabled_modules();
-        self.load_modules(autoload_modules_filtered_from(directories, &disabled));
+        self.load_modules(autoload_modules(directories, &disabled));
         if load_commands && self.load_error.is_none() {
             self.load_global_commands();
         }
@@ -1289,14 +1289,14 @@ impl LuaRuntime {
     }
 
     pub fn run_command(&self, name: &str, arg: Option<String>) -> bool {
-        self.run_command_with_queue_target(name, arg, crate::lua::CommandQueueTarget::Turn, None)
+        self.run_command_with_queue_target(name, arg, crate::lua::QueueStage::Turn, None)
     }
 
     pub fn run_command_with_queue_target(
         &self,
         name: &str,
         arg: Option<String>,
-        queue_target: crate::lua::CommandQueueTarget,
+        queue_target: crate::lua::QueueStage,
         sent_at_ms: Option<u64>,
     ) -> bool {
         let (func, spec) = {
@@ -1627,39 +1627,6 @@ impl LuaRuntime {
             return false;
         };
         rt.resolve_external(external_id, value)
-    }
-
-    pub fn resolve_core_tool_call(
-        &self,
-        request_id: u64,
-        content: String,
-        is_error: bool,
-        metadata: Option<serde_json::Value>,
-    ) {
-        let table = match self.lua.create_table() {
-            Ok(t) => t,
-            Err(e) => {
-                self.record_error(format!("tools.call result table: {e}"));
-                return;
-            }
-        };
-        if let Err(e) = table.set("content", content) {
-            self.record_error(format!("tools.call result.content: {e}"));
-            return;
-        }
-        if let Err(e) = table.set("is_error", is_error) {
-            self.record_error(format!("tools.call result.is_error: {e}"));
-            return;
-        }
-        if let Some(meta) = metadata {
-            match value::from_json(&self.lua, &meta) {
-                Ok(v) => {
-                    let _ = table.set("metadata", v);
-                }
-                Err(e) => self.record_error(format!("tools.call result.metadata: {e}")),
-            }
-        }
-        self.resolve_external(request_id, mlua::Value::Table(table));
     }
 
     pub fn pump_task_events(&self) {
@@ -4017,13 +3984,8 @@ fn path_to_module(rel: &str) -> String {
 /// Modules to `require` at startup; sorted per directory, bootstrap files excluded.
 ///
 /// `disabled` lets callers (typically the TUI runtime after `early.lua`
-/// has run) skip a user-opted-out module. Pass an empty set for
-/// no-filter behavior.
-pub fn autoload_modules_filtered(disabled: &std::collections::HashSet<String>) -> Vec<String> {
-    autoload_modules_filtered_from(AUTOLOAD_DIRS, disabled)
-}
-
-fn autoload_modules_filtered_from(
+/// has run) skip a user-opted-out module.
+fn autoload_modules(
     directories: &[&str],
     disabled: &std::collections::HashSet<String>,
 ) -> Vec<String> {
@@ -4049,13 +4011,6 @@ fn autoload_modules_filtered_from(
         out.extend(names);
     }
     out
-}
-
-/// Backwards-compatible wrapper that applies no user filter. Prefer
-/// `autoload_modules_filtered` when a `LuaShared::disabled_modules` set
-/// is available.
-pub fn autoload_modules() -> Vec<String> {
-    autoload_modules_filtered(&std::collections::HashSet::new())
 }
 
 /// Bundled `runtime/lua/smelt/early/*.lua` modules to `require` during the
@@ -4428,7 +4383,7 @@ mod tests {
 
     #[test]
     fn autoload_covers_tools_commands_plugins() {
-        let modules = autoload_modules();
+        let modules = autoload_modules(AUTOLOAD_DIRS, &std::collections::HashSet::new());
         assert!(modules.contains(&"smelt.tools.bash".to_string()));
         assert!(modules.contains(&"smelt.commands.btw".to_string()));
         assert!(modules.contains(&"smelt.commands.mcp".to_string()));
@@ -4438,7 +4393,7 @@ mod tests {
 
     #[test]
     fn autoload_defers_custom_markdown_commands() {
-        let modules = autoload_modules();
+        let modules = autoload_modules(AUTOLOAD_DIRS, &std::collections::HashSet::new());
         assert!(!modules.contains(&CUSTOM_COMMANDS_MODULE.to_string()));
     }
 
@@ -4600,7 +4555,7 @@ mod tests {
 
     #[test]
     fn autoload_excludes_optional_plugins() {
-        let modules = autoload_modules();
+        let modules = autoload_modules(AUTOLOAD_DIRS, &std::collections::HashSet::new());
         for optional in OPTIONAL_PLUGINS {
             assert!(
                 !modules.contains(&optional.to_string()),

@@ -41,13 +41,13 @@ impl LuaType for LuaSearch {
 impl mlua::UserData for LuaSearch {
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("preview", |_, this, query: String| {
-            crate::lua::with_ui_host(|host| host.preview_search(this.0, query))
+            crate::lua::with_app(|app| app.preview_search(this.0, query))
         });
         methods.add_method("confirm", |_, this, query: String| {
-            crate::lua::with_ui_host(|host| host.finish_search_preview(this.0, Some(query)))
+            crate::lua::with_app(|app| app.finish_search_preview(this.0, Some(query)))
         });
         methods.add_method("cancel", |_, this, ()| {
-            crate::lua::with_ui_host(|host| host.finish_search_preview(this.0, None))
+            crate::lua::with_app(|app| app.finish_search_preview(this.0, None))
         });
     }
 }
@@ -65,10 +65,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Return the vim mode of the focused surface, or `nil` if it isn't vim-enabled.",
         &[],
         |_, ()| -> LuaResult<Option<LuaVimMode>> {
-            Ok(crate::lua::try_with_agent_host(|host| {
-                host.focused_vim_mode().map(LuaVimMode::from)
-            })
-            .flatten())
+            Ok(
+                crate::lua::try_with_app(|app| app.focused_vim_mode().map(LuaVimMode::from))
+                    .flatten(),
+            )
         },
     )?;
     m.live_only_fn(
@@ -77,7 +77,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         &["mode"],
         |_, mode: LuaVimMode| -> LuaResult<()> {
             let target = mode.into();
-            crate::lua::with_agent_host(|host| host.set_focused_vim_mode(target))?;
+            crate::lua::with_app(|app| app.set_focused_vim_mode(target))?;
             Ok(())
         },
     )?;
@@ -85,25 +85,31 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "command_mode",
         "True when the focused window treats printable keys as commands and Vim isn't waiting for a follow-up key.",
         &[],
-        |_, ()| crate::lua::with_ui_host(|host| host.command_mode()),
+        |_, ()| crate::lua::with_app(|app| {
+            app.ui
+                .focused_window()
+                .is_some_and(|win| win.plain_keys_are_commands() && !win.vim_has_pending_input())
+        }),
     )?;
     m.fn_(
         "search_active",
         "True if a search is installed or navigation is pending in the focused window.",
         &[],
-        |_, ()| crate::lua::with_ui_host(|host| host.search_active()),
+        |_, ()| {
+            crate::lua::with_app(|app| app.ui.focus().is_some_and(|win| app.search_active(win)))
+        },
     )?;
     m.live_only_fn(
         "repeat_search",
         "Move to the next match in the focused window, reversing the search direction when requested. Returns whether the request was handled.",
         &["reverse"],
-        |_, reverse: Option<bool>| crate::lua::with_ui_host(|host| host.repeat_search(reverse.unwrap_or(false))),
+        |_, reverse: Option<bool>| crate::lua::with_app(|app| app.ui.focus().is_some_and(|win| app.repeat_search(win, reverse.unwrap_or(false)))),
     )?;
     m.live_only_fn(
         "search_word",
         "Search for the whole word at or after the cursor. Returns whether a search started. Pass true for backward search.",
         &["backward"],
-        |_, backward: Option<bool>| crate::lua::with_ui_host(|host| host.search_word(backward.unwrap_or(false))),
+        |_, backward: Option<bool>| crate::lua::with_app(|app| app.search_word(backward.unwrap_or(false))),
     )?;
     record_class(LuaClassDecl {
         name: "smelt.vim.Search",
@@ -119,13 +125,13 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "begin_search",
         "Begin an incremental search before moving focus into a search input. Returns nil if no searchable view is active. Pass true to search backward.",
         &["backward"],
-        |_, backward: Option<bool>| Ok(crate::lua::with_ui_host(|host| host.start_search_preview(backward.unwrap_or(false)))?.map(LuaSearch)),
+        |_, backward: Option<bool>| Ok(crate::lua::with_app(|app| app.start_search_preview(backward.unwrap_or(false)))?.map(LuaSearch)),
     )?;
     m.live_only_fn(
         "clear_search",
         "End the active `/` or `?` search and remove its highlights from the searched window, like `:nohlsearch`.",
         &[],
-        |_, ()| -> LuaResult<()> { crate::lua::with_ui_host(|host| host.clear_search()) },
+        |_, ()| -> LuaResult<()> { crate::lua::with_app(|app| app.clear_search()) },
     )?;
     Ok(())
 }

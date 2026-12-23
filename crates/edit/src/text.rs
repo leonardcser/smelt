@@ -79,24 +79,6 @@ fn grapheme_class(grapheme: &str, mode: CharClass) -> u8 {
         .unwrap_or(0)
 }
 
-pub fn word_forward_pos(buf: &str, cpos: usize, mode: CharClass) -> usize {
-    let cpos = snap_grapheme(buf, cpos);
-    let mut graphemes = grapheme_indices(&buf[cpos..]).peekable();
-    let Some(&(_, first)) = graphemes.peek() else {
-        return cpos;
-    };
-    let start_class = grapheme_class(first, mode);
-    while graphemes
-        .next_if(|(_, g)| grapheme_class(g, mode) == start_class)
-        .is_some()
-    {}
-    while graphemes
-        .next_if(|(_, g)| grapheme_class(g, mode) == 0)
-        .is_some()
-    {}
-    graphemes.next().map_or(buf.len(), |(i, _)| cpos + i)
-}
-
 /// Just past the end of the word at or after `cpos`, like Alt+F in a shell:
 /// skips whitespace, then one run of the same class.
 pub fn word_end_after(buf: &str, cpos: usize, mode: CharClass) -> usize {
@@ -129,49 +111,6 @@ pub fn word_backward_pos(buf: &str, cpos: usize, mode: CharClass) -> usize {
         start = i;
     }
     start
-}
-
-pub fn word_end_pos(buf: &str, cpos: usize, mode: CharClass) -> usize {
-    let cpos = snap_grapheme(buf, cpos);
-    let next = next_grapheme_boundary(buf, cpos);
-    if next >= buf.len() {
-        return cpos;
-    }
-    let mut graphemes =
-        grapheme_indices(&buf[next..]).skip_while(|(_, g)| grapheme_class(g, mode) == 0);
-    let Some((mut end, first)) = graphemes.next() else {
-        return prev_grapheme_boundary(buf, buf.len());
-    };
-    let target_class = grapheme_class(first, mode);
-    for (i, g) in graphemes {
-        if grapheme_class(g, mode) != target_class {
-            break;
-        }
-        end = i;
-    }
-    next + end
-}
-
-/// End of the previous word (vim `ge`): the last character of the closest word
-/// that ends before `cpos`.
-pub fn word_end_backward_pos(buf: &str, cpos: usize, mode: CharClass) -> usize {
-    let cpos = snap_grapheme(buf, cpos);
-    let under = buf[cpos..]
-        .chars()
-        .next()
-        .map_or(0, |ch| char_class(ch, mode));
-    let mut graphemes = grapheme_indices(&buf[..cpos]).rev().peekable();
-    if under != 0 {
-        while graphemes
-            .next_if(|(_, g)| grapheme_class(g, mode) == under)
-            .is_some()
-        {}
-    }
-    while graphemes
-        .next_if(|(_, g)| grapheme_class(g, mode) == 0)
-        .is_some()
-    {}
-    graphemes.next().map_or(0, |(i, _)| i)
 }
 
 pub fn line_start(buf: &str, cpos: usize) -> usize {
@@ -400,7 +339,6 @@ mod tests {
         let next = text.find("next").unwrap();
         let accent = text.find('\u{301}').unwrap();
 
-        assert_eq!(word_forward_pos(text, 0, CharClass::Word), next);
         assert_eq!(word_backward_pos(text, next, CharClass::Word), 0);
         assert_eq!(word_end_after(text, 0, CharClass::Word), next - 1);
         assert_eq!(

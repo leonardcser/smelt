@@ -1,3 +1,4 @@
+use super::transcript_selection::resumed_sparse_selection_app;
 use super::*;
 use protocol::TurnEvent;
 use smelt_transcript::transcript_model::ViewState;
@@ -77,7 +78,8 @@ async fn collapsing_group_while_compacting_keeps_cursor_on_group() {
     assert!(app.run_lua(r#"smelt.cmd.run("compact")"#));
     assert!(app
         .conversation_probe()
-        .transcript_compaction_preview_id()
+        .transcript()
+        .compaction_preview_id()
         .is_some());
     let ask_id = app
         .pending_ask_id()
@@ -509,4 +511,46 @@ fn o_opens_the_full_output_of_the_block_under_the_cursor() {
     }
     assert!(!frame.contains("\x1b["), "{frame}");
     assert!(frame.contains("bash"), "{frame}");
+}
+
+#[test]
+fn folds_survive_the_window_moving_away_and_back() {
+    use smelt_view::transcript_buf::{FoldAction, FoldActivation};
+
+    let (mut app, _dir) = resumed_sparse_selection_app();
+    app.configure_transcript_vim(true, crate::smelt_edit::VimMode::Normal);
+    let row = transcript_row_cursor_row(&app);
+    let before = app.tui.transcript_node_at_row(row).expect("node at cursor");
+    assert!(app.tui.fold_transcript_node_at_row(
+        row,
+        FoldAction::Toggle,
+        FoldActivation::AnyNodeRow
+    ));
+    app.render_silent();
+    let folded = app.tui.transcript_node_at_row(row).expect("folded node");
+    assert_eq!(folded.id, before.id);
+    assert_ne!(folded.view_state, before.view_state);
+    let block = before.id.as_block_id().expect("record block node");
+
+    for key in ['g', 'g'] {
+        app.type_char(key);
+    }
+    app.render_silent();
+    assert!(
+        !app.conversation_probe()
+            .transcript()
+            .history()
+            .contains(block),
+        "the window must leave the folded block"
+    );
+
+    app.type_char('G');
+    app.render_silent();
+    let last = transcript_row_cursor_row(&app);
+    let back = (0..=last)
+        .rev()
+        .filter_map(|row| app.tui.transcript_node_at_row(row))
+        .find(|node| node.id == before.id)
+        .expect("folded node back near the tail");
+    assert_eq!(back.view_state, folded.view_state);
 }

@@ -1,7 +1,7 @@
 //! `LineBuilder` is the single layout primitive for all block renderers.
 //! Renderers call `print` / `newline` / `push_style` etc.; the builder resolves styles
 //! against the supplied [`Theme`] and writes lines + highlights + decorations into a [`Buffer`].
-//! On [`LineBuilder::finish`] the trailing incomplete line is flushed and an [`Outcome`] returned.
+//! On [`LineBuilder::finish`] the trailing incomplete line is flushed and the line count returned.
 
 use crate::buffer::{Buffer, LineDecoration, RenderedBufferRebuild, SourceLine, SpanMeta};
 use crate::style::{Color, Style};
@@ -83,37 +83,11 @@ impl<'a, T> Iterator for WrappedSegments<'a, T> {
     }
 }
 
-/// Mark a logical line as wrapped and iterate its visual segments with explicit
-/// hard/soft row semantics.
-pub fn wrapped_segments<'a, T>(
-    out: &mut LineBuilder<'_>,
-    segments: &'a [T],
-) -> WrappedSegments<'a, T> {
-    if segments.len() > 1 {
-        out.mark_wrapped();
-    }
+/// Iterate the visual segments of one logical line with explicit hard/soft row
+/// semantics.
+pub fn wrapped_segments<T>(segments: &[T]) -> WrappedSegments<'_, T> {
     WrappedSegments {
         iter: segments.iter().enumerate(),
-    }
-}
-
-/// Outcome returned by [`LineBuilder::finish`].
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Outcome {
-    pub line_count: usize,
-    pub layout_width: u16,
-    /// True when the layout wrapped at least one line; false means replayable at any width >= `max_line_width`.
-    pub was_wrapped: bool,
-    pub max_line_width: u16,
-}
-
-impl Outcome {
-    pub fn is_valid_at(&self, new_width: u16) -> bool {
-        if self.was_wrapped {
-            new_width == self.layout_width
-        } else {
-            new_width >= self.max_line_width
-        }
     }
 }
 
@@ -139,14 +113,7 @@ pub struct LineBuilder<'a> {
     cur_style: Style,
     style_stack: Vec<(Option<HlGroup>, Style)>,
 
-    // Source-text plumbing
-    pending_source_text: Option<String>,
-    auto_soft_wrap_continuation: bool,
     pre_formatted: bool,
-
-    // Outcome flags
-    was_wrapped: bool,
-    max_line_width: u16,
 }
 
 impl<'a> LineBuilder<'a> {
@@ -178,11 +145,7 @@ impl<'a> LineBuilder<'a> {
             cur_group: None,
             cur_style: Style::default(),
             style_stack: Vec::new(),
-            pending_source_text: None,
-            auto_soft_wrap_continuation: false,
             pre_formatted: true,
-            was_wrapped: false,
-            max_line_width: 0,
         }
     }
 
@@ -198,42 +161,35 @@ impl<'a> LineBuilder<'a> {
     }
 
     /// Render into a fresh buffer `width` columns wide, starting from the
-    /// current style. Returns the buffer with what `render` returned.
-    pub fn nested<R>(
-        &mut self,
-        width: u16,
-        render: impl FnOnce(&mut LineBuilder<'_>) -> R,
-    ) -> (Buffer, Outcome, R) {
+    /// current style. Returns the buffer and its line count.
+    pub fn nested(&self, width: u16, render: impl FnOnce(&mut LineBuilder<'_>)) -> (Buffer, usize) {
         use crate::buffer::{BufCreateOpts, BufId};
         let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
         let nested = LineBuilder::new(&mut buf, self.theme, width.max(1));
-        let (outcome, result) = Self::run_nested(self.current_style(), nested, render);
-        self.was_wrapped |= outcome.was_wrapped;
-        (buf, outcome, result)
+        let line_count = Self::run_nested(self.current_style(), nested, render);
+        (buf, line_count)
     }
 
     /// Like [`LineBuilder::nested`], replacing the rows of `buf` to reuse
     /// their allocations.
     pub fn nested_replacing(
-        &mut self,
+        &self,
         buf: &mut Buffer,
         width: u16,
         render: impl FnOnce(&mut LineBuilder<'_>),
-    ) -> Outcome {
+    ) -> usize {
         let nested = LineBuilder::replacing(buf, self.theme, width);
-        let (outcome, ()) = Self::run_nested(self.current_style(), nested, render);
-        self.was_wrapped |= outcome.was_wrapped;
-        outcome
+        Self::run_nested(self.current_style(), nested, render)
     }
 
-    fn run_nested<R>(
+    fn run_nested(
         style: Style,
         mut nested: LineBuilder<'_>,
-        render: impl FnOnce(&mut LineBuilder<'_>) -> R,
-    ) -> (Outcome, R) {
+        render: impl FnOnce(&mut LineBuilder<'_>),
+    ) -> usize {
         nested.push(None, style);
-        let result = render(&mut nested);
-        (nested.finish(), result)
+        render(&mut nested);
+        nested.finish()
     }
 
     /// Commit logical rows that the host window soft-wraps by its own
@@ -327,18 +283,13 @@ impl<'a> LineBuilder<'a> {
         fit.min(text.len())
     }
 
-    /// Commit any pending line and return rendering metadata.
-    pub fn finish(mut self) -> Outcome {
+    /// Commit any pending line and return the number of committed lines.
+    pub fn finish(mut self) -> usize {
         if self.has_pending_content || self.cur_decoration_present() || self.cur_visible_cols > 0 {
             self.commit_line();
         }
         self.install_replacement();
-        Outcome {
-            line_count: self.lines_committed,
-            layout_width: self.layout_width,
-            was_wrapped: self.was_wrapped,
-            max_line_width: self.max_line_width,
-        }
+        self.lines_committed
     }
 
     /// Lines accumulated so far, including the current incomplete line if it has content.
@@ -363,10 +314,6 @@ impl<'a> LineBuilder<'a> {
         self.append_span_styled(text, SpanMeta::default());
     }
 
-    pub fn print_string(&mut self, s: String) {
-        self.print(&s);
-    }
-
     pub fn print_with_meta(&mut self, text: &str, meta: SpanMeta) {
         if text.is_empty() {
             return;
@@ -379,24 +326,10 @@ impl<'a> LineBuilder<'a> {
     }
 
     pub fn newline(&mut self) {
-        if let Some(src) = self.pending_source_text.take() {
-            self.cur_decoration.source_text = Some(src);
-        } else if self.auto_soft_wrap_continuation {
-            self.cur_decoration.soft_wrapped = true;
-            self.cur_decoration.copy_continuation = true;
-        }
-        if self.cur_visible_cols > self.max_line_width {
-            self.max_line_width = self.cur_visible_cols;
-        }
         self.commit_line();
     }
 
     // ── Per-line decorations ────────────────────────────────────────
-
-    /// Mark the layout as width-pinned (not replayable at a different viewport width).
-    pub fn mark_wrapped(&mut self) {
-        self.was_wrapped = true;
-    }
 
     /// Emit trailing spaces with `meta` and the currently active style until
     /// the row reaches `layout_width()`. The primitive for "fill row to the
@@ -552,18 +485,6 @@ impl<'a> LineBuilder<'a> {
         });
     }
 
-    /// Attach `source` to the next committed line; subsequent `newline()` calls become soft-wrap
-    /// continuations until `disarm_source_text` is called.
-    pub fn arm_source_text(&mut self, source: String) {
-        self.pending_source_text = Some(source);
-        self.auto_soft_wrap_continuation = true;
-    }
-
-    pub fn disarm_source_text(&mut self) {
-        self.pending_source_text = None;
-        self.auto_soft_wrap_continuation = false;
-    }
-
     // ── Style state ─────────────────────────────────────────────────
 
     /// Push the current (group, style) onto the stack and merge the supplied pair into it.
@@ -582,10 +503,6 @@ impl<'a> LineBuilder<'a> {
     /// (e.g. per-region syntax colors) without clobbering what the caller had set.
     pub fn save_style(&mut self) {
         self.style_stack.push((self.cur_group, self.cur_style));
-    }
-
-    fn push_clone(&mut self) {
-        self.save_style();
     }
 
     pub fn pop_style(&mut self) {
@@ -661,49 +578,19 @@ impl<'a> LineBuilder<'a> {
         self.cur_style.reverse |= style.reverse;
     }
 
-    pub fn set_dim_italic(&mut self) {
-        self.cur_style.dim = true;
-        self.cur_style.italic = true;
-    }
-
     pub fn push_fg(&mut self, c: Color) {
-        self.push_clone();
+        self.save_style();
         self.cur_style.fg = Some(c);
     }
 
     pub fn push_hl(&mut self, group: HlGroup) {
-        self.push_clone();
+        self.save_style();
         self.cur_group = Some(group);
     }
 
-    pub fn push_bold(&mut self) {
-        self.push_clone();
-        self.cur_style.bold = true;
-    }
-
     pub fn push_dim(&mut self) {
-        self.push_clone();
+        self.save_style();
         self.cur_style.dim = true;
-    }
-
-    pub fn push_italic(&mut self) {
-        self.push_clone();
-        self.cur_style.italic = true;
-    }
-
-    pub fn push_crossedout(&mut self) {
-        self.push_clone();
-        self.cur_style.crossedout = true;
-    }
-
-    pub fn push_reverse(&mut self) {
-        self.push_clone();
-        self.cur_style.reverse = true;
-    }
-
-    pub fn push_underline(&mut self) {
-        self.push_clone();
-        self.cur_style.underline = true;
     }
 
     // ── Internals ───────────────────────────────────────────────────
@@ -943,68 +830,28 @@ fn style_is_default(s: &Style) -> bool {
         && !s.reverse
 }
 
-/// Build a fresh `Buffer`, render into it, and return the outcome.
+/// Render into a fresh `Buffer` and return it with its line count.
 pub fn render_into_fresh(
     width: u16,
     theme: &Theme,
     fill: impl FnOnce(&mut LineBuilder),
-) -> (Buffer, Outcome) {
+) -> (Buffer, usize) {
     use crate::buffer::{BufCreateOpts, BufId};
     let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
-    let outcome = render_into(&mut buf, width, theme, fill);
-    (buf, outcome)
+    let line_count = render_into(&mut buf, width, theme, fill);
+    (buf, line_count)
 }
 
+/// Render into `buf` and return the number of lines added.
 pub fn render_into(
     buf: &mut Buffer,
     width: u16,
     theme: &Theme,
     fill: impl FnOnce(&mut LineBuilder),
-) -> Outcome {
+) -> usize {
     let mut col = LineBuilder::new(buf, theme, width);
     fill(&mut col);
     col.finish()
-}
-
-/// Replay a previously-rendered `Buffer` into `out` as styled spans.
-pub fn replay_buffer_into(buf: &Buffer, out: &mut LineBuilder) {
-    let n = buf.line_count();
-    for i in 0..n {
-        replay_buffer_row_into(buf, i as u16, out);
-        out.newline();
-    }
-    let _ = buf;
-}
-
-/// Replay one row of `buf` into `out` as styled spans without a trailing newline.
-pub fn replay_buffer_row_into(buf: &Buffer, row: u16, out: &mut LineBuilder) {
-    let text = buf.get_line(row as usize).unwrap_or("");
-    let mut highlights = buf.highlights_at(row as usize);
-    highlights.sort_by_key(|h| h.col_start);
-
-    let mut col_idx: u16 = 0;
-    for h in &highlights {
-        if h.col_end <= col_idx {
-            continue;
-        }
-        if h.col_start > col_idx {
-            let plain = text::slice_cells(text, col_idx as usize, h.col_start as usize).to_string();
-            out.print(&plain);
-            col_idx = h.col_start;
-        }
-        let end = h.col_end.min(display_width(text) as u16);
-        if end <= col_idx {
-            continue;
-        }
-        let segment = text::slice_cells(text, col_idx as usize, end as usize).to_string();
-        let style = out.theme.resolve(h.hl);
-        out.append_resolved_span(&segment, style, h.meta.clone());
-        col_idx = end;
-    }
-    if (col_idx as usize) < display_width(text) {
-        let tail = text::slice_cells(text, col_idx as usize, display_width(text)).to_string();
-        out.print(&tail);
-    }
 }
 
 impl<'a> LineBuilder<'a> {
@@ -1041,15 +888,15 @@ pub mod test_util {
 
     pub struct TestBlock {
         pub lines: Vec<TestLine>,
-        pub outcome: Outcome,
+        pub line_count: usize,
     }
 
     pub fn render_test(width: u16, fill: impl FnOnce(&mut LineBuilder)) -> TestBlock {
         let theme = Theme::default();
         let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
-        let outcome = render_into(&mut buf, width, &theme, fill);
-        let lines = read_buffer(&buf, &theme, outcome.line_count);
-        TestBlock { lines, outcome }
+        let line_count = render_into(&mut buf, width, &theme, fill);
+        let lines = read_buffer(&buf, &theme, line_count);
+        TestBlock { lines, line_count }
     }
 
     pub fn read_buffer(buf: &Buffer, theme: &Theme, line_count: usize) -> Vec<TestLine> {
@@ -1141,6 +988,7 @@ mod tests {
             out.print("\u{fe0f}");
             out.pop_style();
             out.print("X");
+            assert_eq!(out.current_line_width(), 3);
             out.newline();
         });
 
@@ -1148,7 +996,6 @@ mod tests {
         assert_eq!(block.lines[0].spans[0].text, "9\u{fe0f}");
         assert_eq!(block.lines[0].spans[0].style.fg, Some(Color::Red));
         assert_eq!(block.lines[0].spans[1].text, "X");
-        assert_eq!(block.outcome.max_line_width, 3);
     }
 
     #[test]
@@ -1192,6 +1039,7 @@ mod tests {
             out.pop_style();
             out.print("\u{fe0e}");
             out.print("X");
+            assert_eq!(out.current_line_width(), 2);
             out.newline();
         });
 
@@ -1199,7 +1047,6 @@ mod tests {
         assert_eq!(block.lines[0].spans[0].style.fg, Some(Color::Red));
         assert_eq!(block.lines[0].spans[1].text, "X");
         assert_eq!(block.lines[0].spans[1].style, Style::default());
-        assert_eq!(block.outcome.max_line_width, 2);
     }
 
     #[test]
@@ -1247,32 +1094,6 @@ mod tests {
     }
 
     #[test]
-    fn outcome_is_valid_at_pinned_when_wrapped() {
-        let o = Outcome {
-            line_count: 1,
-            layout_width: 40,
-            was_wrapped: true,
-            max_line_width: 20,
-        };
-        assert!(o.is_valid_at(40));
-        assert!(!o.is_valid_at(39));
-        assert!(!o.is_valid_at(41));
-    }
-
-    #[test]
-    fn outcome_is_valid_at_replayable_when_not_wrapped() {
-        let o = Outcome {
-            line_count: 1,
-            layout_width: 40,
-            was_wrapped: false,
-            max_line_width: 20,
-        };
-        assert!(o.is_valid_at(20));
-        assert!(o.is_valid_at(80));
-        assert!(!o.is_valid_at(19));
-    }
-
-    #[test]
     fn line_count_zero_when_no_content() {
         let mut buf = fresh_buf();
         let theme = Theme::default();
@@ -1310,9 +1131,9 @@ mod tests {
 
         let mut out = LineBuilder::replacing(&mut buf, &theme, 80);
         out.print("new row");
-        let outcome = out.finish();
+        let line_count = out.finish();
 
-        assert_eq!(outcome.line_count, 1);
+        assert_eq!(line_count, 1);
         assert_eq!(buf.lines(), &["new row"]);
         assert_eq!(buf.lines()[0].as_ptr(), old_ptr);
         assert_eq!(buf.lines()[0].capacity(), old_capacity);
@@ -1326,9 +1147,9 @@ mod tests {
 
         let mut out = LineBuilder::replacing(&mut buf, &theme, 80);
         out.print("only");
-        let outcome = out.finish();
+        let line_count = out.finish();
 
-        assert_eq!(outcome.line_count, 1);
+        assert_eq!(line_count, 1);
         assert_eq!(buf.lines(), &["only"]);
     }
 
@@ -1399,9 +1220,9 @@ mod tests {
         let mut buf = fresh_buf();
         buf.set_all_lines(vec!["old".into(), "rows".into()]);
 
-        let outcome = LineBuilder::replacing(&mut buf, &theme, 80).finish();
+        let line_count = LineBuilder::replacing(&mut buf, &theme, 80).finish();
 
-        assert_eq!(outcome.line_count, 0);
+        assert_eq!(line_count, 0);
         assert_eq!(buf.line_count(), 1);
         assert_eq!(buf.get_line(0), Some(""));
         assert!(buf.highlights_at(0).is_empty());
@@ -1412,7 +1233,7 @@ mod tests {
         let block = test_util::render_test(80, |out| {
             out.print("");
         });
-        assert_eq!(block.outcome.line_count, 0);
+        assert_eq!(block.line_count, 0);
     }
 
     #[test]
@@ -1441,13 +1262,12 @@ mod tests {
     fn wrapped_segments_stamp_continuations_during_emission() {
         let block = test_util::render_test(80, |out| {
             let segments = ["first", "second"];
-            for segment in wrapped_segments(out, &segments) {
+            for segment in wrapped_segments(&segments) {
                 segment.emit(out, |out, text, _| out.print(text));
                 out.newline();
             }
         });
 
-        assert!(block.outcome.was_wrapped);
         assert!(!block.lines[0].soft_wrapped);
         assert!(block.lines[1].soft_wrapped);
         assert!(block.lines[1].copy_continuation);
@@ -1464,38 +1284,6 @@ mod tests {
     }
 
     #[test]
-    fn arm_source_text_attaches_then_marks_subsequent_wraps_as_continuations() {
-        let block = test_util::render_test(80, |out| {
-            out.arm_source_text("source line".into());
-            out.print("first");
-            out.newline();
-            out.print("second");
-            out.newline();
-            out.disarm_source_text();
-            out.print("third");
-            out.newline();
-        });
-        assert_eq!(block.lines.len(), 3);
-        assert_eq!(block.lines[0].source_text.as_deref(), Some("source line"));
-        // Second line: no fresh source, but armed continuation flag set.
-        assert_eq!(block.lines[1].source_text, None);
-        assert!(block.lines[1].soft_wrapped);
-        // Third line: disarmed, so no continuation flag.
-        assert!(!block.lines[2].soft_wrapped);
-    }
-
-    #[test]
-    fn disarm_source_text_clears_pending_and_continuation() {
-        let mut buf = fresh_buf();
-        let theme = Theme::default();
-        let mut lb = LineBuilder::new(&mut buf, &theme, 80);
-        lb.arm_source_text("x".into());
-        lb.disarm_source_text();
-        assert!(lb.pending_source_text.is_none());
-        assert!(!lb.auto_soft_wrap_continuation);
-    }
-
-    #[test]
     fn set_style_helpers_set_corresponding_flags() {
         let mut buf = fresh_buf();
         let theme = Theme::default();
@@ -1509,10 +1297,7 @@ mod tests {
         lb.set_crossedout();
         assert!(lb.cur_style.crossedout);
         lb.unstyled(|lb| {
-            lb.set_dim_italic();
-            assert!(lb.cur_style.dim);
-            assert!(lb.cur_style.italic);
-            assert!(!lb.cur_style.bold);
+            assert_eq!(lb.cur_style, Style::default());
         });
         assert!(lb.cur_style.bold);
     }
@@ -1532,17 +1317,9 @@ mod tests {
         lb.pop_style();
         assert!(lb.cur_group.is_none());
 
-        lb.push_bold();
-        lb.push_italic();
         lb.push_dim();
-        lb.push_crossedout();
-        assert!(lb.cur_style.bold);
-        assert!(lb.cur_style.italic);
         assert!(lb.cur_style.dim);
-        assert!(lb.cur_style.crossedout);
-        for _ in 0..4 {
-            lb.pop_style();
-        }
+        lb.pop_style();
         assert_eq!(lb.cur_style, Style::default());
     }
 
@@ -1572,60 +1349,24 @@ mod tests {
     }
 
     #[test]
-    fn render_into_fresh_returns_buffer_and_outcome() {
+    fn render_into_fresh_returns_buffer_and_line_count() {
         let theme = Theme::default();
-        let (buf, outcome) = render_into_fresh(80, &theme, |out| {
+        let (buf, line_count) = render_into_fresh(80, &theme, |out| {
             out.print("hello");
             out.newline();
         });
-        assert_eq!(outcome.line_count, 1);
-        assert!(!outcome.was_wrapped);
+        assert_eq!(line_count, 1);
         assert_eq!(buf.line_count(), 1);
         assert_eq!(buf.get_line(0), Some("hello"));
     }
 
     #[test]
-    fn replay_buffer_into_reproduces_text_lines() {
-        let theme = Theme::default();
-        let (src_buf, _) = render_into_fresh(80, &theme, |out| {
-            out.print("line one");
-            out.newline();
-            out.push_hl(intern("MyGroup"));
-            out.print("line two");
-            out.pop_style();
-            out.newline();
-        });
-        let block = test_util::render_test(80, |out| {
-            replay_buffer_into(&src_buf, out);
-        });
-        let texts: Vec<&str> = block.lines.iter().map(|l| l.text.as_str()).collect();
-        assert!(texts.contains(&"line one"));
-        assert!(texts.contains(&"line two"));
-    }
-
-    #[test]
-    fn replay_buffer_row_into_emits_one_row_without_trailing_newline() {
-        let theme = Theme::default();
-        let (src_buf, _) = render_into_fresh(80, &theme, |out| {
-            out.print("only one");
-            out.newline();
-        });
-        let block = test_util::render_test(80, |out| {
-            replay_buffer_row_into(&src_buf, 0, out);
-        });
-        assert!(!block.lines.is_empty());
-        assert_eq!(block.lines[0].text, "only one");
-    }
-
-    #[test]
-    fn finish_no_content_returns_empty_outcome() {
+    fn finish_no_content_returns_zero_lines() {
         let mut buf = fresh_buf();
         let theme = Theme::default();
         let lb = LineBuilder::new(&mut buf, &theme, 80);
-        let outcome = lb.finish();
-        assert_eq!(outcome.line_count, 0);
-        assert_eq!(outcome.layout_width, 80);
-        assert!(!outcome.was_wrapped);
+        let line_count = lb.finish();
+        assert_eq!(line_count, 0);
     }
 
     #[test]
@@ -1633,19 +1374,8 @@ mod tests {
         let block = test_util::render_test(80, |out| {
             out.print("no trailing newline");
         });
-        assert_eq!(block.outcome.line_count, 1);
+        assert_eq!(block.line_count, 1);
         assert_eq!(block.lines[0].text, "no trailing newline");
-    }
-
-    #[test]
-    fn newline_after_styled_text_records_max_line_width() {
-        let block = test_util::render_test(80, |out| {
-            out.print("hello");
-            out.newline();
-            out.print("hi");
-            out.newline();
-        });
-        assert!(block.outcome.max_line_width >= 5);
     }
 
     #[test]
@@ -1665,7 +1395,7 @@ mod tests {
         lb.set_hl(group);
         lb.print("x");
         lb.newline();
-        let outcome = lb.finish();
-        assert_eq!(outcome.line_count, 1);
+        let line_count = lb.finish();
+        assert_eq!(line_count, 1);
     }
 }

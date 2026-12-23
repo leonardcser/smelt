@@ -2,7 +2,7 @@
 
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
-use crate::lua::LuaShared;
+use crate::lua::{LuaJson, LuaShared};
 use mlua::prelude::*;
 use std::sync::Arc;
 
@@ -42,47 +42,31 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         |_, p: String| Ok(protocol::image::image_label_from_path(&p)),
     )?;
 
-    {
-        let s = shared.clone();
-        m.private_fn(
-            "__start_read_as_data_url",
-            &["task_id", "path", "mime?"],
-            move |_, (task_id, path, mime): (u64, String, Option<String>)| -> LuaResult<()> {
-                s.resume_sink().spawn_blocking_resolve(task_id, move || {
-                    let result = match mime {
-                        Some(mime) => protocol::image::read_file_as_data_url(&path, &mime),
-                        None => protocol::image::read_image_as_data_url(&path),
-                    };
-                    match result {
-                        Ok(url) => serde_json::json!({ "url": url }),
-                        Err(err) => serde_json::json!({ "err": err }),
-                    }
-                });
-                Ok(())
-            },
-        )?;
-    }
+    let read = Arc::clone(shared);
+    m.private_fn(
+        "__read_as_data_url",
+        &["path", "mime?"],
+        move |_, (path, mime): (String, Option<String>)| -> LuaResult<u64> {
+            Ok(read.start_blocking(move || match mime {
+                Some(mime) => protocol::image::read_file_as_data_url(&path, &mime),
+                None => protocol::image::read_image_as_data_url(&path),
+            }))
+        },
+    )?;
 
-    {
-        let s = shared.clone();
-        m.private_fn(
-            "__start_display_snapshot",
-            &["task_id", "path"],
-            move |_, (task_id, path): (u64, String)| -> LuaResult<()> {
-                s.resume_sink().spawn_blocking_resolve(task_id, move || {
-                    match smelt_transcript::image::display_snapshot(&path) {
-                        Ok(snapshot) => serde_json::json!({
-                            "data": snapshot.data,
-                            "width": snapshot.width,
-                            "height": snapshot.height,
-                        }),
-                        Err(err) => serde_json::json!({ "err": err }),
-                    }
-                });
-                Ok(())
-            },
-        )?;
-    }
-
-    Ok(())
+    let display = Arc::clone(shared);
+    m.private_fn(
+        "__display_snapshot",
+        &["path"],
+        move |_, path: String| -> LuaResult<u64> {
+            Ok(display.start_blocking(move || {
+                let snapshot = smelt_transcript::image::display_snapshot(&path)?;
+                LuaJson::new(serde_json::json!({
+                    "data": snapshot.data,
+                    "width": snapshot.width,
+                    "height": snapshot.height,
+                }))
+            }))
+        },
+    )
 }

@@ -3,8 +3,6 @@
 //! `runtime/lua/smelt/keymaps.lua` declares their actions and
 //! default keys, so users rebind them like any other scope.
 
-use crate::line_input::EditCommand;
-
 /// Text motion and editing actions of the prompt and of text viewers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TextAction {
@@ -35,6 +33,7 @@ pub(crate) enum TextAction {
     DeleteWordBackward,
     DeleteWordForward,
     DeleteToStartOfLine,
+    DeleteToEndOfLine,
     KillToEndOfLine,
     KillToStartOfLine,
     Yank,
@@ -67,6 +66,7 @@ pub(crate) enum TextAction {
     SelectWordBackward,
     SelectStartOfLine,
     SelectEndOfLine,
+    SelectAll,
 }
 
 /// Actions of text viewers (scope `viewer`): motion, selection and copy.
@@ -129,34 +129,31 @@ const PROMPT_ACTIONS: &[(&str, TextAction)] = &[
     ("paste_image", TextAction::Paste),
 ];
 
-/// Line editing actions of text inputs (scope `input`).
-fn input_edit(action: &str) -> Option<EditCommand> {
-    use EditCommand as E;
-    Some(match action {
-        "backspace" => E::Backspace,
-        "delete_char" => E::Delete,
-        "delete_word_backward" => E::DeleteWordBack,
-        "delete_word_forward" => E::DeleteWordForward,
-        "kill_line_start" => E::DeleteToStart,
-        "kill_line_end" => E::DeleteToEnd,
-        "move_left" => E::MoveLeft { select: false },
-        "move_right" => E::MoveRight { select: false },
-        "word_backward" => E::MoveWordLeft { select: false },
-        "word_forward" => E::MoveWordRight { select: false },
-        "line_start" => E::MoveHome { select: false },
-        "line_end" => E::MoveEnd { select: false },
-        "select_left" => E::MoveLeft { select: true },
-        "select_right" => E::MoveRight { select: true },
-        "select_word_backward" => E::MoveWordLeft { select: true },
-        "select_word_forward" => E::MoveWordRight { select: true },
-        "select_line_start" => E::MoveHome { select: true },
-        "select_line_end" => E::MoveEnd { select: true },
-        "select_all" => E::SelectAll,
-        "undo" => E::Undo,
-        "redo" => E::Redo,
-        _ => return None,
-    })
-}
+/// Editing of single-line text inputs (scope `input`). Deleting to an end of
+/// the line leaves the clipboard alone, unlike in the prompt.
+const INPUT_ACTIONS: &[(&str, TextAction)] = &[
+    ("backspace", TextAction::Backspace),
+    ("delete_char", TextAction::DeleteCharForward),
+    ("delete_word_backward", TextAction::DeleteWordBackward),
+    ("delete_word_forward", TextAction::DeleteWordForward),
+    ("kill_line_start", TextAction::DeleteToStartOfLine),
+    ("kill_line_end", TextAction::DeleteToEndOfLine),
+    ("move_left", TextAction::MoveLeft),
+    ("move_right", TextAction::MoveRight),
+    ("word_backward", TextAction::MoveWordBackward),
+    ("word_forward", TextAction::MoveWordForward),
+    ("line_start", TextAction::MoveStartOfLine),
+    ("line_end", TextAction::MoveEndOfLine),
+    ("select_left", TextAction::SelectLeft),
+    ("select_right", TextAction::SelectRight),
+    ("select_word_backward", TextAction::SelectWordBackward),
+    ("select_word_forward", TextAction::SelectWordForward),
+    ("select_line_start", TextAction::SelectStartOfLine),
+    ("select_line_end", TextAction::SelectEndOfLine),
+    ("select_all", TextAction::SelectAll),
+    ("undo", TextAction::Undo),
+    ("redo", TextAction::Redo),
+];
 
 /// Transcript fold changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,8 +182,8 @@ pub(crate) enum NativeAction {
     LeaveTranscript,
     /// Transcript: fold or unfold blocks.
     Fold(Fold),
-    /// Input: edit the line.
-    Edit(EditCommand),
+    /// A text action of a single-line input.
+    Input(TextAction),
     InputSubmit,
 }
 
@@ -223,7 +220,7 @@ pub(crate) fn native_action(scope: &str, action: &str) -> Option<NativeAction> {
         },
         "input" => match action {
             "submit" => Some(NativeAction::InputSubmit),
-            _ => input_edit(action).map(NativeAction::Edit),
+            _ => text(INPUT_ACTIONS, action).map(NativeAction::Input),
         },
         _ => None,
     }

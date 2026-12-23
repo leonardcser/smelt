@@ -188,7 +188,7 @@ impl TuiApp {
                 .send(smelt_kernel::RequestDecision::Stop.into());
         }
         let target_cwd = self.current_project_cwd();
-        let cancel_generation = self.conversation.cancel_generation();
+        let cancel_generation = self.conversation.runtime.turns.cancel_generation();
         // A renamed process cwd moves the session there before the request
         // continues; it loads every input again.
         if target_cwd != self.core.env.cwd() {
@@ -262,7 +262,7 @@ impl TuiApp {
             return false;
         };
         if self.active_agent_turn_id() != Some(project.request.turn_id)
-            || self.conversation.cancel_generation() != project.cancel_generation
+            || self.conversation.runtime.turns.cancel_generation() != project.cancel_generation
         {
             let project = self.host_work.project_request.take().unwrap();
             self.discard_request_cwd_change(&project);
@@ -332,7 +332,7 @@ impl TuiApp {
         match context_changed {
             Ok(context_changed) => {
                 if self.active_agent_turn_id() != Some(request.turn_id)
-                    || self.conversation.cancel_generation() != cancel_generation
+                    || self.conversation.runtime.turns.cancel_generation() != cancel_generation
                 {
                     let _ = request
                         .reply
@@ -682,7 +682,8 @@ mod tests {
                 assert!(!app.working_probe().is_compacting());
                 assert!(
                     app.conversation_probe()
-                        .transcript_compaction_preview_id()
+                        .transcript()
+                        .compaction_preview_id()
                         .is_none(),
                     "{finish}, handoff={handoff}"
                 );
@@ -768,7 +769,8 @@ mod tests {
             assert!(!app.tui.busy_stack.context_recalculating());
             assert!(app
                 .conversation_probe()
-                .transcript_compaction_preview_id()
+                .transcript()
+                .compaction_preview_id()
                 .is_none());
             assert!(app.run_lua("pending_reply(nil)"));
             assert!(matches!(

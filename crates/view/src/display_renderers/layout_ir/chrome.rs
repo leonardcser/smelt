@@ -9,22 +9,20 @@ pub(super) fn render_ir_style(
     row_start: usize,
     row_count: usize,
     gutter: Option<&GutterSpec>,
-    history: Option<&BlockHistory>,
     inline_options: &InlineOptions,
-    child_measurement: RenderMeasurement<'_>,
+    measured_child: &MeasuredLayout,
 ) -> u16 {
     out.save_style();
     out.apply_span_style(spec);
-    let rows = render_layout_ir_range_measured(
+    let rows = render_layout_ir_range(
         out,
         child,
+        measured_child,
         width,
         row_start,
         row_count,
         gutter,
-        history,
         inline_options,
-        child_measurement,
     );
     out.pop_style();
     rows
@@ -39,15 +37,11 @@ pub(super) fn render_ir_panel(
     row_start: usize,
     row_count: usize,
     gutter: Option<&GutterSpec>,
-    history: Option<&BlockHistory>,
     inline_options: &InlineOptions,
-    child_measurement: RenderMeasurement<'_>,
+    measured_child: &MeasuredLayout,
 ) -> u16 {
     let child_width = panel_child_width(width, spec.padding);
-    let child_rows = match child_measurement {
-        RenderMeasurement::Complete => measure_layout_ir_full(child, child_width, inline_options),
-        RenderMeasurement::Measured(measured) => measured.rows(),
-    };
+    let child_rows = measured_child.rows();
     let total = child_rows.saturating_add(usize::from(spec.padding.saturating_mul(2)));
     let end = row_start.saturating_add(row_count).min(total);
     let panel_bg = panel_background(out, &spec.style);
@@ -60,20 +54,19 @@ pub(super) fn render_ir_panel(
     let child_render = (requested_child_start < requested_child_end).then(|| {
         let child_row_start = requested_child_start.saturating_sub(child_panel_start);
         let child_row_count = requested_child_end.saturating_sub(requested_child_start);
-        let (buf, outcome, _) = out.nested(child_width, |col| {
-            render_layout_ir_range_measured(
+        let (buf, line_count) = out.nested(child_width, |col| {
+            render_layout_ir_range(
                 col,
                 child,
+                measured_child,
                 child_width,
                 child_row_start,
                 child_row_count,
                 None,
-                history,
                 inline_options,
-                child_measurement,
-            )
+            );
         });
-        (buf, outcome, child_row_start)
+        (buf, line_count, child_row_start)
     });
     let mut rows = 0u16;
 
@@ -90,14 +83,12 @@ pub(super) fn render_ir_panel(
             .checked_sub(child_panel_start)
             .filter(|row| *row < child_rows)
         {
-            let (buf, outcome, child_row_start) = child_render
+            let (buf, line_count, child_row_start) = child_render
                 .as_ref()
                 .expect("requested panel child row was rendered");
             let rendered_row = child_row.saturating_sub(*child_row_start);
-            if rendered_row < outcome.line_count {
+            if rendered_row < *line_count {
                 apply_temp_decoration(out, buf, rendered_row, false);
-                let rendered_row = u16::try_from(rendered_row)
-                    .expect("requested panel range exceeds the temporary buffer");
                 emit_buffer_row_clipped(buf, rendered_row, child_width, out, None);
             }
         }
@@ -107,17 +98,6 @@ pub(super) fn render_ir_panel(
         rows = rows.saturating_add(1);
     }
     rows
-}
-
-pub(super) fn measure_ir_panel(
-    child: &LayoutIr,
-    spec: &PanelSpec,
-    width: u16,
-    inline_options: &InlineOptions,
-) -> usize {
-    let child_width = panel_child_width(width, spec.padding);
-    let child_rows = measure_layout_ir_full(child, child_width, inline_options);
-    child_rows.saturating_add(usize::from(spec.padding.saturating_mul(2)))
 }
 
 pub(super) fn panel_child_width(width: u16, padding: u16) -> u16 {

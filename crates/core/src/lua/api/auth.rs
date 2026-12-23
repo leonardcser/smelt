@@ -2,7 +2,7 @@
 
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
-use crate::lua::LuaShared;
+use crate::lua::{LuaJson, LuaShared};
 use mlua::prelude::*;
 use std::sync::Arc;
 
@@ -19,61 +19,62 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "usage_scope",
         "Return an opaque login scope for account-usage caches, or nil when managed credentials are unavailable (including externally authenticated providers). Never contains credentials.",
         &["provider"],
-        |_, provider: String| Ok(engine::usage::scope(parse_usage_provider(&provider)?)),
+        |_, provider: String| Ok(engine::quota::scope(parse_usage_provider(&provider)?)),
     )?;
 
-    {
-        let shared = Arc::clone(shared);
-        auth.private_live_only_fn(
-            "__start_request",
-            &["task_id", "provider", "opts"],
-            move |_, (task_id, provider, opts): (u64, String, mlua::Table)| -> LuaResult<()> {
-                let req = parse_request(provider, opts)?;
-                spawn_authenticated_request(&shared, task_id, req);
-                Ok(())
-            },
-        )?;
-    }
+    let request = Arc::clone(shared);
+    auth.private_live_only_fn(
+        "__request",
+        &["provider", "opts"],
+        move |_, (provider, opts): (String, mlua::Table)| -> LuaResult<u64> {
+            let req = parse_request(provider, opts)?;
+            Ok(request.start_cancellable(async move {
+                let client = smelt_llm::http_client();
+                let response = smelt_llm::auth::authenticated_request(
+                    req.provider,
+                    &req.method,
+                    &req.path,
+                    req.body,
+                    &client,
+                )
+                .await?;
+                LuaJson::new(
+                    serde_json::json!({ "status": response.status, "body": response.body }),
+                )
+            }))
+        },
+    )?;
 
-    {
-        let shared = Arc::clone(shared);
-        auth.private_live_only_fn(
-            "__start_managed_usage",
-            &["task_id", "provider"],
-            move |_, (task_id, provider): (u64, String)| -> LuaResult<()> {
-                let provider = parse_usage_provider(&provider)?;
-                spawn_auth_result(&shared, task_id, engine::usage::report(provider));
-                Ok(())
-            },
-        )?;
-    }
+    let usage = Arc::clone(shared);
+    auth.private_live_only_fn(
+        "__managed_usage",
+        &["provider"],
+        move |_, provider: String| -> LuaResult<u64> {
+            let provider = parse_usage_provider(&provider)?;
+            Ok(usage.start_cancellable(async move {
+                LuaJson::new(engine::quota::report(provider).await?)
+            }))
+        },
+    )?;
 
-    {
-        let shared = Arc::clone(shared);
-        auth.private_live_only_fn(
-            "__start_redeem_usage_reset",
-            &["task_id", "provider", "scope", "request_id", "credit_id"],
-            move |_,
-                  (task_id, provider, scope, request_id, credit_id): (
-                u64,
-                String,
-                String,
-                String,
-                Option<String>,
-            )|
-                  -> LuaResult<()> {
-                let provider = parse_usage_provider(&provider)?;
-                spawn_auth_result(&shared, task_id, async move {
-                    let message =
-                        engine::usage::redeem(provider, &scope, credit_id.as_deref(), &request_id)
-                            .await?;
-                    Ok(serde_json::json!({ "message": message }))
-                });
-                Ok(())
-            },
-        )?;
-    }
-    Ok(())
+    let redeem = Arc::clone(shared);
+    auth.private_live_only_fn(
+        "__redeem_usage_reset",
+        &["provider", "scope", "request_id", "credit_id"],
+        move |_,
+              (provider, scope, request_id, credit_id): (
+            String,
+            String,
+            String,
+            Option<String>,
+        )|
+              -> LuaResult<u64> {
+            let provider = parse_usage_provider(&provider)?;
+            Ok(redeem.start_cancellable(async move {
+                engine::quota::redeem(provider, &scope, credit_id.as_deref(), &request_id).await
+            }))
+        },
+    )
 }
 
 struct AuthRequest {
@@ -83,8 +84,8 @@ struct AuthRequest {
     body: Option<Vec<u8>>,
 }
 
-fn parse_usage_provider(provider: &str) -> LuaResult<engine::usage::UsageProvider> {
-    engine::usage::UsageProvider::parse(provider).map_err(mlua::Error::external)
+fn parse_usage_provider(provider: &str) -> LuaResult<engine::quota::UsageProvider> {
+    engine::quota::UsageProvider::parse(provider).map_err(mlua::Error::external)
 }
 
 fn parse_provider(provider: &str) -> LuaResult<smelt_llm::auth::AuthProvider> {
@@ -113,41 +114,4 @@ fn parse_request(provider: String, opts: mlua::Table) -> LuaResult<AuthRequest> 
         path,
         body,
     })
-}
-
-fn spawn_authenticated_request(shared: &Arc<LuaShared>, task_id: u64, req: AuthRequest) {
-    let cancel = crate::lua::current_task_cancel().unwrap_or_default();
-    let sink = shared.resume_sink();
-    tokio::spawn(async move {
-        let client = smelt_llm::http_client();
-        let payload = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => serde_json::json!({ "__cancelled": true }),
-            result = smelt_llm::auth::authenticated_request(req.provider, &req.method, &req.path, req.body, &client) => match result {
-                Ok(resp) => serde_json::json!({ "status": resp.status, "body": resp.body }),
-                Err(err) => serde_json::json!({ "err": err }),
-            },
-        };
-        sink.resolve_json(task_id, payload);
-    });
-}
-
-fn spawn_auth_result<T: serde::Serialize + Send + 'static>(
-    shared: &Arc<LuaShared>,
-    task_id: u64,
-    operation: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
-) {
-    let cancel = crate::lua::current_task_cancel().unwrap_or_default();
-    let sink = shared.resume_sink();
-    tokio::spawn(async move {
-        let payload = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => serde_json::json!({ "__cancelled": true }),
-            result = operation => match result {
-                Ok(value) => serde_json::to_value(value).unwrap_or_else(|err| serde_json::json!({ "err": err.to_string() })),
-                Err(err) => serde_json::json!({ "err": err }),
-            },
-        };
-        sink.resolve_json(task_id, payload);
-    });
 }

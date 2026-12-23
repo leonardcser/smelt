@@ -128,10 +128,7 @@ impl McpStatus {
 }
 
 fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    protocol::clock::unix_ms(std::time::SystemTime::now())
 }
 
 /// Per-server state. Splits sync-readable status and tool metadata from
@@ -667,18 +664,16 @@ impl McpManager {
         }
     }
 
+    /// The tool `qualified_name`, when a connected server offers it.
+    pub fn tool(&self, qualified_name: &str) -> Option<McpToolDef> {
+        self.tool_defs()
+            .into_iter()
+            .find(|def| def.qualified_name() == qualified_name)
+    }
+
     /// Snapshot of every discovered tool across every connected server.
     /// Sorted by `(server_name, tool_name)` so callers see a stable order
     /// despite the underlying `HashMap`.
-    /// The access level of the MCP tool `qualified_name`, when one exists.
-    pub fn tool_access(&self, qualified_name: &str) -> Option<protocol::Access> {
-        self.servers_snapshot()
-            .iter()
-            .flat_map(|server| server.tools())
-            .find(|def| def.qualified_name() == qualified_name)
-            .map(|def| def.access())
-    }
-
     pub fn tool_defs(&self) -> Vec<McpToolDef> {
         let mut defs: Vec<McpToolDef> = self
             .servers_snapshot()
@@ -692,18 +687,20 @@ impl McpManager {
         defs
     }
 
-    /// Dispatch a tool call to the appropriate server.
-    pub async fn call_tool(
+    /// Runs the tool `qualified_name` on its server. Dropping the call cancels
+    /// it there.
+    pub async fn call(
         &self,
-        server_name: &str,
-        tool_name: &str,
+        qualified_name: &str,
         args: serde_json::Value,
-        timeout: Duration,
     ) -> Result<McpToolOutput, String> {
+        let def = self
+            .tool(qualified_name)
+            .ok_or_else(|| format!("tool not found: {qualified_name}"))?;
         let server = self
-            .server(server_name)
-            .ok_or_else(|| format!("MCP server '{}' not connected", server_name))?;
-        server.call_tool(tool_name, args, timeout).await
+            .server(&def.server_name)
+            .ok_or_else(|| format!("MCP server '{}' not connected", def.server_name))?;
+        server.call_tool(&def.tool_name, args, def.timeout).await
     }
 }
 
@@ -925,18 +922,6 @@ mod tests {
     fn qualified_name_sanitizes_invalid_characters() {
         let def = tool_def("my-server", "tool.name");
         assert_eq!(def.qualified_name(), "my_server_tool_name");
-    }
-
-    // ── default helpers ───────────────────────────────────────────────
-
-    #[test]
-    fn default_timeout_is_thirty_seconds() {
-        assert_eq!(default_timeout(), 30000);
-    }
-
-    #[test]
-    fn default_true_returns_true() {
-        assert!(default_true());
     }
 
     // ── McpServerConfig deserialization ──────────────────────────────
@@ -1262,10 +1247,7 @@ mod tests {
         assert_eq!(tools[0].qualified_name(), "sh_echo");
         assert_eq!(tools[0].access(), protocol::Access::Read);
 
-        let output = manager
-            .call_tool("sh", "echo", json!({}), Duration::from_secs(30))
-            .await
-            .unwrap();
+        let output = manager.call("sh_echo", json!({})).await.unwrap();
         assert_eq!(output.text, "cut \u{fffd}");
 
         let cleanup = server.process_cleanup.lock().await.clone().unwrap();
@@ -1286,10 +1268,7 @@ mod tests {
             .await
             .expect("the exited server is reaped without a disconnect")
             .unwrap();
-        let error = manager
-            .call_tool("sh", "echo", json!({}), Duration::from_secs(30))
-            .await
-            .unwrap_err();
+        let error = manager.call("sh_echo", json!({})).await.unwrap_err();
         assert!(error.starts_with("MCP tool call failed"), "{error}");
     }
 

@@ -37,7 +37,7 @@ smelt.transcript = smelt.transcript or {}
 --- Renderer context.
 ---@class smelt.transcript.Context
 ---@field group? smelt.transcript.Block Parent group for a compact `tool_preview`. Its `ctx.width` excludes the list gutter.
----@field view_state "collapsed"|"peek"|"expanded"|"trimmed_head"|"trimmed_tail" Effective view state for the node currently being rendered.
+---@field view_state "collapsed"|"peek"|"expanded" Effective view state for the node currently being rendered.
 ---@field part? "tool_header" Requested part when a group renders only part of a child. Otherwise nil.
 ---@field renderer_generation integer Current renderer generation used for cache invalidation.
 ---@field surface string Rendering surface name, currently `"transcript"`.
@@ -406,7 +406,7 @@ end
 --- The renderer context with the current header's block and timing. Reading
 --- `width` opts into re-rendering on resize, as in other transcript renderers.
 ---@class smelt.transcript.HeaderContext
----@field view_state "collapsed"|"peek"|"expanded"|"trimmed_head"|"trimmed_tail" Effective view state.
+---@field view_state "collapsed"|"peek"|"expanded" Effective view state.
 ---@field width integer Available display columns.
 ---@field now_ms integer Render time as Unix epoch milliseconds.
 ---@field group? smelt.transcript.Block Parent group of a preview child.

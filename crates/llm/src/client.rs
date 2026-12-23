@@ -133,49 +133,15 @@ impl ProviderClient {
             let _perf = smelt_perf::perf::begin("provider:request:build_body");
             request.prepare(opts.on_delta.is_some())?
         };
-        let provider_kind = request.provider.kind();
-        let mut transport = HttpChatRequest::new(
-            prepared.url,
-            provider_kind,
-            prepared.wire_api,
-            request.model,
-            prepared.body,
-        );
-        transport.use_stream = prepared.stream;
-
-        match request.provider.kind {
-            ChatProviderKind::ApiKey { kind, api_key } => {
-                transport.api_key = Some(api_key);
-                transport.api_key_auth = api_key_auth(kind, api_key);
-            }
-            ChatProviderKind::KimiCode {
-                access_token,
-                headers,
-            } => {
-                transport.api_key = Some(access_token);
-                transport.api_key_auth = api_key_auth(ProviderKind::KimiCode, access_token);
-                transport.kimi_headers = Some(headers);
-            }
-            ChatProviderKind::Codex { tokens, turn_state } => {
-                transport.headers = codex_request_headers(
-                    Some(tokens),
-                    turn_state,
-                    prepared.prompt_cache_key.as_deref(),
-                    request.model,
-                    prepared.service_tier,
-                );
-            }
-            ChatProviderKind::Copilot {
-                tokens,
-                initiator,
-                has_images,
-                ..
-            } => {
-                transport.headers = copilot_request_headers(tokens, initiator, has_images);
-            }
-            ChatProviderKind::None { .. } => {}
-        }
-
+        let transport = HttpChatRequest {
+            headers: request.provider.headers(&prepared, request.model),
+            url: prepared.url,
+            provider_kind: request.provider.kind(),
+            wire_api: prepared.wire_api,
+            model: request.model,
+            body: prepared.body,
+            use_stream: prepared.stream,
+        };
         let mut response = self.chat_http(transport, opts).await?;
         if let Some(origin) = prepared.reasoning_origin {
             for block in response.reasoning_details.iter_mut().flatten() {
@@ -226,6 +192,10 @@ pub fn models_entry_matches(entry: &Value, model: &str) -> bool {
     eq("id") || eq("display_name")
 }
 
+/// Retries of requests that got no successful status.
+const MAX_REQUEST_RETRIES: usize = 9;
+/// Retries of requests whose response failed.
+const MAX_RESPONSE_RETRIES: usize = 5;
 const MAX_CYBER_POLICY_RETRIES: usize = 3;
 
 #[derive(Default)]
@@ -278,285 +248,223 @@ impl ProviderClient {
         request: HttpChatRequest<'_>,
         opts: &ChatOptions<'_>,
     ) -> Result<ChatResponse, ProviderError> {
-        let max_retries = 9;
-        let max_stream_retries = 5;
-
-        struct AttemptEvent<'a> {
-            attempt: u32,
-            elapsed_ms: u64,
-            result: Result<&'a ChatResponse, &'a ProviderError>,
-            raw_response: Option<&'a serde_json::Value>,
-            http_status: Option<u16>,
-            error_body: Option<&'a str>,
-        }
-
         let body = {
             let _perf = smelt_perf::perf::begin("provider:request:serialize_json");
             bytes::Bytes::from(
                 serde_json::to_vec(&request.body).expect("JSON values always serialize"),
             )
         };
-        let emit_attempt = |event: AttemptEvent<'_>| {
-            if let Some(cb) = opts.on_attempt {
-                cb(RequestAttemptInfo {
+
+        let mut retry_state = RetryState::default();
+        loop {
+            let number = retry_state.request_attempt;
+            let attempt = self.attempt(&request, body.clone(), opts).await;
+            if let Some(on_attempt) = opts.on_attempt {
+                on_attempt(RequestAttemptInfo {
                     url: &request.url,
                     provider_kind: request.provider_kind,
                     model: request.model,
                     body: &request.body,
                     body_bytes: body.len(),
-                    attempt: event.attempt.saturating_add(1),
-                    elapsed_ms: event.elapsed_ms,
-                    result: event.result,
-                    http_status: event.http_status,
-                    error_body: event.error_body,
-                    raw_response: event.raw_response,
+                    attempt: (number as u32).saturating_add(1),
+                    elapsed_ms: attempt.elapsed.as_millis() as u64,
+                    result: attempt.result.as_ref(),
+                    http_status: attempt.http_status,
+                    error_body: attempt.error_body.as_deref(),
+                    raw_response: attempt.raw_response.as_ref(),
                 });
             }
-        };
-
-        let mut retry_state = RetryState::default();
-        loop {
-            let attempt = retry_state.request_attempt;
-            let request_start = self.clock.instant_now();
-            let mut req = self
-                .client
-                .post(&request.url)
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(body.clone());
-            if let Some(headers) = request.kimi_headers {
-                req = kimi_code::apply_default_headers(req, headers);
-            }
-            for (name, value) in &request.headers {
-                req = req.header(name, value);
-            }
-            if let (Some(api_key), Some(auth)) = (request.api_key, request.api_key_auth) {
-                match auth {
-                    ApiKeyAuth::Bearer => req = req.bearer_auth(api_key),
-                    ApiKeyAuth::XApiKey => req = req.header("x-api-key", api_key),
+            let error = match attempt.result {
+                Ok(response) => return Ok(response),
+                Err(error) => error,
+            };
+            // Streamed output is only a draft. Replaying the unchanged request
+            // after a retryable failure is safe once the whole draft is rejected.
+            let malformed = matches!(error, ProviderError::MalformedResponse { .. });
+            if malformed || (attempt.streamed && !matches!(error, ProviderError::Cancelled)) {
+                if let Some(on_delta) = opts.on_delta {
+                    on_delta(ProviderStreamEvent::DraftRejected);
                 }
             }
-            if request.anthropic_wire {
-                req = req.header("anthropic-version", "2023-06-01");
-            }
-
-            let resp = tokio::select! {
-                biased;
-                _ = opts.cancel.cancelled() => {
-                    let err = ProviderError::Cancelled;
-                    emit_attempt(AttemptEvent {
-                        attempt: attempt as u32,
-                        elapsed_ms: self.elapsed_since(request_start).as_millis() as u64,
-                        result: Err(&err),
-                        raw_response: None,
-                        http_status: None,
-                        error_body: None,
-                    });
-                    return Err(err);
-                }
-                result = self.send_chat(req) => match result {
-                    Ok(r) => r,
-                    Err(message) => {
-                        let err = ProviderError::Network(message);
-                        emit_attempt(AttemptEvent {
-                            attempt: attempt as u32,
-                            elapsed_ms: self.elapsed_since(request_start).as_millis() as u64,
-                            result: Err(&err),
-                            raw_response: None,
-                            http_status: None,
-                            error_body: None,
-                        });
-                        if let Some(delay) = retry_state.schedule_provider_retry(
-                            &err,
-                            max_retries,
-                            None,
-                            self.now_secs(),
-                        ) {
-                            emit_retry(opts, delay, attempt);
-                            wait_retry(opts, delay).await?;
-                            continue;
-                        }
-                        return Err(err);
-                    }
-                }
+            let Some(delay) = retry_state.schedule_provider_retry(
+                &error,
+                attempt.retry_limit,
+                attempt.retry_after,
+                self.now_secs(),
+            ) else {
+                return Err(error);
             };
-
-            if !resp.status().is_success() {
-                let code = resp.status().as_u16();
-                let retry_after = crate::parse_retry_after(&resp);
-                let text = resp.text().await.unwrap_or_default();
-                let err =
-                    ProviderError::from_http_at(code, text.clone(), retry_after, self.now_secs());
-                emit_attempt(AttemptEvent {
-                    attempt: attempt as u32,
-                    elapsed_ms: self.elapsed_since(request_start).as_millis() as u64,
-                    result: Err(&err),
-                    raw_response: None,
-                    http_status: Some(code),
-                    error_body: Some(&text),
-                });
-
-                if let Some(delay) = retry_state.schedule_provider_retry(
-                    &err,
-                    max_retries,
-                    retry_after,
-                    self.now_secs(),
-                ) {
-                    emit_retry(opts, delay, attempt);
-                    wait_retry(opts, delay).await?;
-                    continue;
-                }
-                return Err(err);
-            }
-
-            let http_status = Some(resp.status().as_u16());
-            let codex_turn_state = resp
-                .headers()
-                .get("x-codex-turn-state")
-                .and_then(|val| val.to_str().ok())
-                .map(str::to_string);
-            let noop_delta: &(dyn Fn(ProviderStreamEvent<'_>) + Send + Sync) = &|_| {};
-            let on_delta = opts.on_delta.unwrap_or(noop_delta);
-            let streamed = std::sync::atomic::AtomicBool::new(false);
-            let tracked_delta = |delta: ProviderStreamEvent<'_>| {
-                streamed.store(true, std::sync::atomic::Ordering::Relaxed);
-                on_delta(delta);
-            };
-
-            let parsed_result = if request.use_stream {
-                (
-                    StreamParser::new(request.wire_api, self.now_secs())
-                        .read(resp, opts.cancel, &tracked_delta)
-                        .await,
-                    None,
-                    http_status,
-                    None,
-                )
-            } else {
-                match resp.text().await {
-                    Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
-                        Ok(data) => (
-                            request.wire_api.parse_response(&data),
-                            Some(data),
-                            http_status,
-                            None,
-                        ),
-                        Err(e) => (
-                            Err(ProviderError::InvalidResponse(e.to_string())),
-                            None,
-                            http_status,
-                            Some(text),
-                        ),
-                    },
-                    Err(e) => (
-                        Err(ProviderError::InvalidResponse(e.to_string())),
-                        None,
-                        http_status,
-                        None,
-                    ),
-                }
-            };
-
-            let parsed_result = match parsed_result {
-                (Ok(parsed), raw, status, error_body) => {
-                    (parsed.validate().map(|()| parsed), raw, status, error_body)
-                }
-                result => result,
-            };
-            let (parsed, raw, status) = match parsed_result {
-                (Ok(parsed), raw, status, _) => (parsed, raw, status),
-                (Err(err), _, status, error_body) => {
-                    emit_attempt(AttemptEvent {
-                        attempt: attempt as u32,
-                        elapsed_ms: self.elapsed_since(request_start).as_millis() as u64,
-                        result: Err(&err),
-                        raw_response: None,
-                        http_status: status,
-                        error_body: error_body.as_deref(),
-                    });
-                    let malformed = matches!(err, ProviderError::MalformedResponse { .. });
-                    if malformed
-                        || (streamed.load(std::sync::atomic::Ordering::Relaxed)
-                            && !matches!(err, ProviderError::Cancelled))
-                    {
-                        on_delta(ProviderStreamEvent::DraftRejected);
-                    }
-                    // Streamed output is only a draft. Replaying the unchanged request
-                    // after a retryable failure is safe once the whole draft is rejected.
-                    if let Some(delay) = retry_state.schedule_provider_retry(
-                        &err,
-                        max_stream_retries,
-                        None,
-                        self.now_secs(),
-                    ) {
-                        emit_retry(opts, delay, attempt);
-                        wait_retry(opts, delay).await?;
-                        continue;
-                    }
-                    return Err(err);
-                }
-            };
-
-            let elapsed = self.elapsed_since(request_start);
-            let tokens_per_sec = parsed.usage.completion_tokens.and_then(|c| {
-                if c > 0 && elapsed.as_secs_f64() >= 0.001 {
-                    Some(c as f64 / elapsed.as_secs_f64())
-                } else {
-                    None
-                }
-            });
-            let response = ChatResponse::from_parsed_with_metadata(
-                parsed,
-                tokens_per_sec,
-                ChatResponseMetadata {
-                    codex_turn_state,
-                    ..Default::default()
-                },
-            );
-            emit_attempt(AttemptEvent {
-                attempt: attempt as u32,
-                elapsed_ms: elapsed.as_millis() as u64,
-                result: Ok(&response),
-                raw_response: raw.as_ref(),
-                http_status: status,
-                error_body: None,
-            });
-            return Ok(response);
+            emit_retry(opts, delay, number);
+            wait_retry(opts, delay).await?;
         }
     }
+
+    /// Send the request once and read the whole response.
+    async fn attempt(
+        &self,
+        request: &HttpChatRequest<'_>,
+        body: bytes::Bytes,
+        opts: &ChatOptions<'_>,
+    ) -> Attempt {
+        let start = self.clock.instant_now();
+        let failed = |error| Attempt {
+            result: Err(error),
+            elapsed: self.elapsed_since(start),
+            http_status: None,
+            error_body: None,
+            raw_response: None,
+            retry_limit: MAX_REQUEST_RETRIES,
+            retry_after: None,
+            streamed: false,
+        };
+
+        let mut req = self
+            .client
+            .post(&request.url)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body);
+        for (name, value) in &request.headers {
+            req = req.header(*name, value);
+        }
+        let sent = tokio::select! {
+            biased;
+            _ = opts.cancel.cancelled() => return failed(ProviderError::Cancelled),
+            sent = self.send_chat(req) => sent,
+        };
+        let resp = match sent {
+            Ok(resp) => resp,
+            Err(message) => return failed(ProviderError::Network(message)),
+        };
+
+        let http_status = Some(resp.status().as_u16());
+        if !resp.status().is_success() {
+            let code = resp.status().as_u16();
+            let retry_after = crate::parse_retry_after(&resp);
+            let text = resp.text().await.unwrap_or_default();
+            let error =
+                ProviderError::from_http_at(code, text.clone(), retry_after, self.now_secs());
+            return Attempt {
+                http_status,
+                error_body: Some(text),
+                retry_after,
+                ..failed(error)
+            };
+        }
+
+        let codex_turn_state = resp
+            .headers()
+            .get("x-codex-turn-state")
+            .and_then(|val| val.to_str().ok())
+            .map(str::to_string);
+        let streamed = std::sync::atomic::AtomicBool::new(false);
+        let mut error_body = None;
+        let mut raw_response = None;
+        let parsed = if request.use_stream {
+            let on_delta = |delta: ProviderStreamEvent<'_>| {
+                streamed.store(true, std::sync::atomic::Ordering::Relaxed);
+                if let Some(on_delta) = opts.on_delta {
+                    on_delta(delta);
+                }
+            };
+            StreamParser::new(request.wire_api, self.now_secs())
+                .read(resp, opts.cancel, &on_delta)
+                .await
+        } else {
+            match resp.text().await {
+                Ok(text) => match serde_json::from_str::<Value>(&text) {
+                    Ok(data) => {
+                        let parsed = request.wire_api.parse_response(&data);
+                        raw_response = Some(data);
+                        parsed
+                    }
+                    Err(error) => {
+                        error_body = Some(text);
+                        Err(ProviderError::InvalidResponse(error.to_string()))
+                    }
+                },
+                Err(error) => Err(ProviderError::InvalidResponse(error.to_string())),
+            }
+        };
+        let elapsed = self.elapsed_since(start);
+        let result = parsed
+            .and_then(|parsed| parsed.validate().map(|()| parsed))
+            .map(|parsed| {
+                let tokens_per_sec = parsed
+                    .usage
+                    .completion_tokens
+                    .filter(|tokens| *tokens > 0 && elapsed.as_secs_f64() >= 0.001)
+                    .map(|tokens| tokens as f64 / elapsed.as_secs_f64());
+                ChatResponse::from_parsed_with_metadata(
+                    parsed,
+                    tokens_per_sec,
+                    ChatResponseMetadata {
+                        codex_turn_state,
+                        ..Default::default()
+                    },
+                )
+            });
+        Attempt {
+            raw_response: raw_response.filter(|_| result.is_ok()),
+            result,
+            elapsed,
+            http_status,
+            error_body,
+            retry_limit: MAX_RESPONSE_RETRIES,
+            retry_after: None,
+            streamed: streamed.into_inner(),
+        }
+    }
+}
+
+/// One request and what came back.
+struct Attempt {
+    result: Result<ChatResponse, ProviderError>,
+    elapsed: Duration,
+    http_status: Option<u16>,
+    error_body: Option<String>,
+    raw_response: Option<Value>,
+    retry_limit: usize,
+    /// The wait the provider asked for.
+    retry_after: Option<Duration>,
+    /// Whether part of the response reached `on_delta`.
+    streamed: bool,
+}
+
+type RequestHeaders = Vec<(&'static str, String)>;
+
+fn bearer(token: &str) -> (&'static str, String) {
+    ("Authorization", format!("Bearer {token}"))
 }
 
 /// Headers of a Codex request. ChatGPT derives prompt cache affinity from the
 /// `session-id` header, so it carries the body's `prompt_cache_key`.
 fn codex_request_headers(
-    tokens: Option<&codex::CodexTokens>,
+    tokens: &codex::CodexTokens,
     turn_state: Option<&str>,
     session_id: Option<&str>,
     model: &str,
     service_tier: Option<&str>,
-) -> Vec<(String, String)> {
-    let mut headers = vec![("Accept".to_string(), "text/event-stream".to_string())];
-    if let Some(tokens) = tokens {
-        headers.push((
-            "Authorization".to_string(),
-            format!("Bearer {}", tokens.access_token),
-        ));
-        headers.push(("originator".to_string(), codex::ORIGINATOR.to_string()));
-        if let Some(account_id) = tokens.account_id.as_deref() {
-            headers.push(("ChatGPT-Account-ID".to_string(), account_id.to_string()));
-        }
-        if let Some(ts) = turn_state {
-            headers.push(("x-codex-turn-state".to_string(), ts.to_string()));
-        }
-        if let Some(session_id) = session_id {
-            headers.push(("session-id".to_string(), session_id.to_string()));
-        }
-        let routing_hint = match service_tier {
-            Some(service_tier) => format!("model={model};tier={service_tier}"),
-            None => format!("model={model}"),
-        };
-        if reqwest::header::HeaderValue::from_str(&routing_hint).is_ok() {
-            headers.push(("x-codex-routing-hint".to_string(), routing_hint));
-        }
+) -> RequestHeaders {
+    let mut headers = vec![
+        ("Accept", "text/event-stream".to_string()),
+        bearer(&tokens.access_token),
+        ("originator", codex::ORIGINATOR.to_string()),
+    ];
+    if let Some(account_id) = tokens.account_id.as_deref() {
+        headers.push(("ChatGPT-Account-ID", account_id.to_string()));
+    }
+    if let Some(ts) = turn_state {
+        headers.push(("x-codex-turn-state", ts.to_string()));
+    }
+    if let Some(session_id) = session_id {
+        headers.push(("session-id", session_id.to_string()));
+    }
+    let routing_hint = match service_tier {
+        Some(service_tier) => format!("model={model};tier={service_tier}"),
+        None => format!("model={model}"),
+    };
+    if reqwest::header::HeaderValue::from_str(&routing_hint).is_ok() {
+        headers.push(("x-codex-routing-hint", routing_hint));
     }
     headers
 }
@@ -565,23 +473,13 @@ fn copilot_request_headers(
     tokens: &copilot::CopilotTokens,
     initiator: CopilotInitiator,
     has_images: bool,
-) -> Vec<(String, String)> {
-    let mut headers = vec![(
-        "Authorization".to_string(),
-        format!("Bearer {}", tokens.access_token),
-    )];
-    headers.extend(
-        copilot::base_headers()
-            .into_iter()
-            .map(|(name, value)| (name.to_string(), value.to_string())),
-    );
-    headers.push(("X-Initiator".to_string(), initiator.as_header().to_string()));
-    headers.push((
-        "Openai-Intent".to_string(),
-        "conversation-edits".to_string(),
-    ));
+) -> RequestHeaders {
+    let mut headers = vec![bearer(&tokens.access_token)];
+    headers.extend(copilot::base_headers().map(|(name, value)| (name, value.to_string())));
+    headers.push(("X-Initiator", initiator.as_header().to_string()));
+    headers.push(("Openai-Intent", "conversation-edits".to_string()));
     if has_images {
-        headers.push(("Copilot-Vision-Request".to_string(), "true".to_string()));
+        headers.push(("Copilot-Vision-Request", "true".to_string()));
     }
     headers
 }
@@ -861,6 +759,42 @@ impl<'a> ChatProvider<'a> {
         }
     }
 
+    fn headers(&self, prepared: &PreparedRequest, model: &str) -> RequestHeaders {
+        let mut headers = match self.kind {
+            ChatProviderKind::ApiKey { kind, api_key } => match api_key_auth(kind, api_key) {
+                Some(ApiKeyAuth::Bearer) => vec![bearer(api_key)],
+                Some(ApiKeyAuth::XApiKey) => vec![("x-api-key", api_key.to_string())],
+                None => Vec::new(),
+            },
+            ChatProviderKind::KimiCode {
+                access_token,
+                headers,
+            } => headers
+                .iter()
+                .map(|(name, value)| (name, value.to_string()))
+                .chain([bearer(access_token)])
+                .collect(),
+            ChatProviderKind::Codex { tokens, turn_state } => codex_request_headers(
+                tokens,
+                turn_state,
+                prepared.prompt_cache_key.as_deref(),
+                model,
+                prepared.service_tier,
+            ),
+            ChatProviderKind::Copilot {
+                tokens,
+                initiator,
+                has_images,
+                ..
+            } => copilot_request_headers(tokens, initiator, has_images),
+            ChatProviderKind::None { .. } => Vec::new(),
+        };
+        if prepared.wire_api.is_anthropic() {
+            headers.push(("anthropic-version", "2023-06-01".to_string()));
+        }
+        headers
+    }
+
     fn copilot_transport(&self) -> Option<(&'a copilot::CopilotTokens, WireApi)> {
         match self.kind {
             ChatProviderKind::Copilot { tokens, wire, .. } => Some((tokens, wire)),
@@ -900,41 +834,13 @@ pub struct ChatOptions<'a> {
 }
 
 struct HttpChatRequest<'a> {
-    pub url: String,
-    pub provider_kind: ProviderKind,
-    pub wire_api: WireApi,
-    pub model: &'a str,
-    pub body: serde_json::Value,
-    pub use_stream: bool,
-    pub headers: Vec<(String, String)>,
-    pub kimi_headers: Option<&'a kimi_code::KimiHeaders>,
-    pub api_key: Option<&'a str>,
-    pub api_key_auth: Option<ApiKeyAuth>,
-    pub anthropic_wire: bool,
-}
-
-impl<'a> HttpChatRequest<'a> {
-    fn new(
-        url: String,
-        provider_kind: ProviderKind,
-        wire_api: WireApi,
-        model: &'a str,
-        body: serde_json::Value,
-    ) -> Self {
-        Self {
-            url,
-            provider_kind,
-            wire_api,
-            model,
-            body,
-            use_stream: false,
-            headers: Vec::new(),
-            kimi_headers: None,
-            api_key: None,
-            api_key_auth: None,
-            anthropic_wire: wire_api.is_anthropic(),
-        }
-    }
+    url: String,
+    provider_kind: ProviderKind,
+    wire_api: WireApi,
+    model: &'a str,
+    body: Value,
+    use_stream: bool,
+    headers: RequestHeaders,
 }
 
 impl<'a> ChatOptions<'a> {
@@ -1005,7 +911,7 @@ mod tests {
         }
     }
 
-    fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    fn header_value<'a>(headers: &'a [(&'static str, String)], name: &str) -> Option<&'a str> {
         headers
             .iter()
             .find(|(header_name, _)| header_name.eq_ignore_ascii_case(name))
@@ -1636,13 +1542,8 @@ mod tests {
     #[test]
     fn codex_request_headers_include_auth_originator_turn_state_and_session() {
         let tokens = test_codex_tokens();
-        let headers = codex_request_headers(
-            Some(&tokens),
-            Some("turn"),
-            Some("session"),
-            "gpt-test",
-            None,
-        );
+        let headers =
+            codex_request_headers(&tokens, Some("turn"), Some("session"), "gpt-test", None);
 
         assert_eq!(header_value(&headers, "Accept"), Some("text/event-stream"));
         assert_eq!(
@@ -1659,7 +1560,7 @@ mod tests {
     fn codex_request_headers_include_fast_routing_hint() {
         let tokens = test_codex_tokens();
         let headers = codex_request_headers(
-            Some(&tokens),
+            &tokens,
             None,
             None,
             "gpt-test",

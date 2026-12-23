@@ -4,11 +4,11 @@ use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use smelt_transcript::transcript_model::{Block, TranscriptBlockRecord};
 
 use crate::app::search::SearchDirection;
-use crate::app::transcript::TranscriptDocument;
-use crate::app::transcript_scroll_trace::{
-    TranscriptProjectionTargetTrace, TranscriptRecordTraceRange, TranscriptScrollIntent,
-    TranscriptScrollTraceFrame, TranscriptTraceAnchor,
+use crate::app::transcript::scroll_trace::{
+    TranscriptProjectionTargetTrace, TranscriptRecordTraceRange, TranscriptScrollTraceFrame,
 };
+use crate::app::transcript::TranscriptDocument;
+use crate::app::transcript_scroll::{TranscriptScrollIntent, TranscriptViewportAnchor};
 use crate::smelt_edit::VimMode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,7 +217,7 @@ impl TestApp {
             {
                 return true;
             }
-            if !self.tui.conversation.transcript_window_load_is_pending() {
+            if !self.tui.conversation.transcript().window_load_is_pending() {
                 return false;
             }
             self.render_silent();
@@ -282,40 +282,35 @@ impl TestApp {
     pub(crate) fn set_transcript_scroll_trace_for_harness(&mut self, enabled: bool) {
         self.tui
             .conversation
-            .set_transcript_scroll_trace_for_harness(enabled);
+            .transcript_mut()
+            .set_scroll_trace_enabled(enabled);
     }
 
     pub(crate) fn set_next_transcript_scroll_trace_input(
         &mut self,
-        input: crate::app::transcript_scroll_trace::TranscriptScrollTraceRenderInput,
+        input: crate::app::transcript::scroll_trace::TranscriptScrollTraceRenderInput,
     ) {
         self.tui
             .conversation
-            .set_next_transcript_scroll_trace_input(input);
+            .transcript_mut()
+            .set_next_scroll_trace_input(input);
     }
 
     #[cfg(test)]
     pub(crate) fn set_transcript_scroll_trace_timings_for_harness(&mut self, enabled: bool) {
         self.tui
             .conversation
-            .set_transcript_scroll_trace_timings_for_harness(enabled);
+            .transcript_mut()
+            .set_scroll_trace_timings_enabled(enabled);
     }
 
     pub(crate) fn take_transcript_scroll_trace_frames_for_harness(
         &mut self,
-    ) -> Vec<crate::app::transcript_scroll_trace::TranscriptScrollTraceFrame> {
+    ) -> Vec<crate::app::transcript::scroll_trace::TranscriptScrollTraceFrame> {
         self.tui
             .conversation
-            .take_transcript_scroll_trace_frames_for_harness()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn take_transcript_interaction_trace_events_for_harness(
-        &mut self,
-    ) -> Vec<crate::app::transcript_scroll_trace::TranscriptInteractionTraceEvent> {
-        self.tui
-            .conversation
-            .take_transcript_interaction_trace_events_for_harness()
+            .transcript_mut()
+            .take_scroll_trace_frames()
     }
 
     #[cfg(test)]
@@ -325,21 +320,25 @@ impl TestApp {
     ) {
         self.tui
             .conversation
-            .set_transcript_memory_budget_for_harness(budget);
+            .transcript_mut()
+            .set_memory_budget(budget);
     }
 
     #[cfg(test)]
     pub(crate) fn transcript_tail_state_for_harness(
         &self,
     ) -> Option<(usize, smelt_transcript::transcript_model::BlockId)> {
-        self.tui.conversation.transcript_tail_state_for_harness()
+        let history = self.tui.conversation.transcript().history();
+        Some((history.window().len(), history.last_transcript_block_id()?))
     }
 
     #[cfg(test)]
     pub(crate) fn require_full_transcript_record_rewrite_for_harness(&mut self) {
         self.tui
             .conversation
-            .require_full_transcript_record_rewrite_for_harness();
+            .transcript_mut()
+            .history_mut()
+            .require_full_record_rewrite();
     }
 
     #[cfg(test)]
@@ -362,16 +361,15 @@ impl TestApp {
     ) {
         self.tui
             .conversation
-            .replace_loaded_transcript_for_harness(transcript);
+            .transcript_mut()
+            .replace_loaded_transcript(transcript);
     }
 
     pub(crate) fn replace_transcript_document_for_harness(
         &mut self,
         transcript: crate::app::transcript::TranscriptDocument,
     ) {
-        self.tui
-            .conversation
-            .replace_transcript_document_for_harness(transcript);
+        *self.tui.conversation.transcript_mut() = transcript;
     }
 
     /// Runs `f` on the transcript history when every block of `ids` is resident.
@@ -403,7 +401,7 @@ impl TestApp {
     pub(crate) fn record_transcript_scroll_intent(
         &mut self,
         label: impl Into<String>,
-        intent: crate::app::transcript_scroll_trace::TranscriptScrollIntent,
+        intent: crate::app::transcript_scroll::TranscriptScrollIntent,
         window_scroll_before: crate::smelt_edit::RowIndex,
     ) {
         self.tui
@@ -445,7 +443,7 @@ impl TestApp {
             managed_harness_dir("transcript-scroll").join(format!("fixture-{fixture_id}")),
             &records,
         );
-        let loaded = crate::app::transcript::LoadedTranscript::tail_from_sqlite(
+        let loaded = crate::app::transcript::LoadedTranscript::stored_tail(
             fixture.store().clone(),
             width,
             height,
@@ -453,11 +451,9 @@ impl TestApp {
         .expect("tail transcript");
 
         self.set_terminal_size(width, height);
-        self.tui
-            .conversation
-            .replace_transcript_document_for_harness(TranscriptDocument::from_loaded_transcript(
-                loaded,
-            ));
+        self.replace_transcript_document_for_harness(TranscriptDocument::from_loaded_transcript(
+            loaded,
+        ));
         self.tui.app_focus = AppFocus::Content;
         self.tui.ui.set_focus(crate::app::TRANSCRIPT_WIN);
         self.tui
@@ -469,7 +465,8 @@ impl TestApp {
         self.tui.transcript_win_mut().follow_tail();
         self.tui
             .conversation
-            .set_transcript_scroll_trace_for_harness(true);
+            .transcript_mut()
+            .set_scroll_trace_enabled(true);
         self.transcript_scroll_probe = TranscriptScrollProbeState {
             fixture: Some(fixture),
             ..TranscriptScrollProbeState::default()
@@ -477,7 +474,8 @@ impl TestApp {
         self.render_silent();
         self.tui
             .conversation
-            .take_transcript_scroll_trace_frames_for_harness();
+            .transcript_mut()
+            .take_scroll_trace_frames();
     }
 
     pub fn transcript_scroll_probe_render(&mut self) {
@@ -493,7 +491,8 @@ impl TestApp {
         let frames = self
             .tui
             .conversation
-            .take_transcript_scroll_trace_frames_for_harness();
+            .transcript_mut()
+            .take_scroll_trace_frames();
         assert_transcript_scroll_probe_frames(&mut self.transcript_scroll_probe, &frames);
         if let Some(pending) = pending_wheel_movement {
             let viewport_after = self.transcript_viewport_lines();
@@ -794,7 +793,6 @@ impl TestApp {
             .overlays
             .search_session()
             .and_then(|session| session.current_range())
-            .and_then(|range| range.rows())
         else {
             return false;
         };
@@ -812,7 +810,6 @@ impl TestApp {
             .and_then(|session| {
                 session
                     .current_range()
-                    .and_then(|range| range.rows())
                     .map(|range| (session.query.clone(), range))
             })
             .expect("pending transcript search check has a current match");
@@ -868,7 +865,7 @@ impl TestApp {
             .viewport
             .map(|viewport| usize::from(viewport.rect.height))
             .unwrap_or(0);
-        let start = window.local_visual_row(window.scroll_top) as usize;
+        let start = window.local_row(window.scroll_top) as usize;
         (start..start.saturating_add(viewport_rows))
             .map(|row| buffer.get_line(row).unwrap_or_default().to_string())
             .collect()
@@ -1001,7 +998,7 @@ fn sparse_user_delta_moved_within_visible_record_span(
         if rows == 0 {
             return false;
         }
-        let Some(TranscriptTraceAnchor::Content {
+        let Some(TranscriptViewportAnchor::Content {
             record_index: before_record,
             row_offset: before_row,
             ..
@@ -1009,7 +1006,7 @@ fn sparse_user_delta_moved_within_visible_record_span(
         else {
             return false;
         };
-        let Some(TranscriptTraceAnchor::Content {
+        let Some(TranscriptViewportAnchor::Content {
             record_index: after_record,
             row_offset: after_row,
             ..
@@ -1040,7 +1037,7 @@ fn max_leading_rows_before_content(frames: &[TranscriptScrollTraceFrame]) -> usi
             )
         })
         .filter_map(|frame| match frame.viewport_anchor_before {
-            Some(TranscriptTraceAnchor::Content { virtual_row, .. }) => virtual_row
+            Some(TranscriptViewportAnchor::Content { virtual_row, .. }) => virtual_row
                 .checked_sub(frame.window_scroll_before)
                 .and_then(|rows| usize::try_from(rows).ok()),
             _ => None,
@@ -1102,7 +1099,7 @@ fn assert_transcript_scroll_probe_frames(
             }
             TranscriptScrollIntent::ExactContentAnchor(anchor) => {
                 assert!(
-                    !matches!(anchor, TranscriptTraceAnchor::EstimatedRow(_)),
+                    !matches!(anchor, TranscriptViewportAnchor::EstimatedRow(_)),
                     "exact transcript operation fell back to an estimated row anchor: {frame:?}"
                 );
                 state.last_user_delta_anchor = None;
@@ -1114,8 +1111,7 @@ fn assert_transcript_scroll_probe_frames(
             }
             TranscriptScrollIntent::ScrollbarFraction { .. }
             | TranscriptScrollIntent::ApproximateRowSeek(_)
-            | TranscriptScrollIntent::Tail
-            | TranscriptScrollIntent::PageDelta { .. } => {
+            | TranscriptScrollIntent::Tail => {
                 assert!(
                     frame.first_visible_content_anchor.is_some(),
                     "resolved transcript frame has no visible content anchor: {frame:?}"
@@ -1155,14 +1151,14 @@ fn sparse_user_delta_settled_stale_active_range(frame: &TranscriptScrollTraceFra
     let Some(after) = frame.active_record_range_after else {
         return false;
     };
-    let Some(TranscriptTraceAnchor::Content {
+    let Some(TranscriptViewportAnchor::Content {
         record_index: before_record,
         ..
     }) = frame.viewport_anchor_before
     else {
         return false;
     };
-    let Some(TranscriptTraceAnchor::Content {
+    let Some(TranscriptViewportAnchor::Content {
         record_index: after_record,
         ..
     }) = frame.viewport_anchor_after
@@ -1178,13 +1174,13 @@ fn viewport_anchor_preserved(frame: &TranscriptScrollTraceFrame) -> bool {
     matches!(
         (frame.viewport_anchor_before, frame.viewport_anchor_after),
         (
-            Some(TranscriptTraceAnchor::Content {
+            Some(TranscriptViewportAnchor::Content {
                 record_index: before_record,
                 block_id: before_block,
                 row_offset: before_row,
                 ..
             }),
-            Some(TranscriptTraceAnchor::Content {
+            Some(TranscriptViewportAnchor::Content {
                 record_index: after_record,
                 block_id: after_block,
                 row_offset: after_row,
@@ -1215,7 +1211,7 @@ fn ranges_overlap(a: TranscriptRecordTraceRange, b: TranscriptRecordTraceRange) 
 }
 
 fn assert_user_delta_from_frame_start(rows: isize, frame: &TranscriptScrollTraceFrame) {
-    let Some(TranscriptTraceAnchor::Content {
+    let Some(TranscriptViewportAnchor::Content {
         virtual_row: before_virtual_row,
         record_index: before_record,
         block_id: before_block,
@@ -1225,7 +1221,7 @@ fn assert_user_delta_from_frame_start(rows: isize, frame: &TranscriptScrollTrace
     else {
         return;
     };
-    let Some(TranscriptTraceAnchor::Content {
+    let Some(TranscriptViewportAnchor::Content {
         virtual_row: after_virtual_row,
         record_index: after_record,
         block_id: after_block,
@@ -1266,14 +1262,14 @@ fn assert_user_delta_from_frame_start(rows: isize, frame: &TranscriptScrollTrace
 }
 
 fn sparse_user_delta_settled_stale_frame_start(frame: &TranscriptScrollTraceFrame) -> bool {
-    let Some(TranscriptTraceAnchor::Content {
+    let Some(TranscriptViewportAnchor::Content {
         virtual_row: before_row,
         ..
     }) = frame.viewport_anchor_before
     else {
         return false;
     };
-    let Some(TranscriptTraceAnchor::Content {
+    let Some(TranscriptViewportAnchor::Content {
         virtual_row: after_row,
         ..
     }) = frame.viewport_anchor_after
@@ -1312,7 +1308,7 @@ fn assert_user_delta_direction(
 ) {
     let sign = rows.signum() as i8;
     let frame_start = match frame.viewport_anchor_before {
-        Some(TranscriptTraceAnchor::Content {
+        Some(TranscriptViewportAnchor::Content {
             virtual_row,
             record_index,
             block_id,
@@ -1328,7 +1324,7 @@ fn assert_user_delta_direction(
         }),
         _ => None,
     };
-    let Some(TranscriptTraceAnchor::Content {
+    let Some(TranscriptViewportAnchor::Content {
         virtual_row,
         record_index,
         block_id,
@@ -1393,14 +1389,14 @@ fn assert_user_delta_direction(
 }
 
 fn assert_preserve_frame_keeps_anchor(frame: &TranscriptScrollTraceFrame) {
-    let Some(TranscriptTraceAnchor::Content {
+    let Some(TranscriptViewportAnchor::Content {
         record_index: before_record,
         ..
     }) = frame.viewport_anchor_before
     else {
         return;
     };
-    let Some(TranscriptTraceAnchor::Content {
+    let Some(TranscriptViewportAnchor::Content {
         record_index: after_record,
         ..
     }) = frame.viewport_anchor_after
@@ -1449,7 +1445,7 @@ fn sparse_preserve_frame_settled_stale_resolved_anchor(frame: &TranscriptScrollT
     let Some(after) = frame.active_record_range_after else {
         return false;
     };
-    let Some(TranscriptTraceAnchor::Content {
+    let Some(TranscriptViewportAnchor::Content {
         virtual_row: before_row,
         record_index: before_record,
         ..
@@ -1457,7 +1453,7 @@ fn sparse_preserve_frame_settled_stale_resolved_anchor(frame: &TranscriptScrollT
     else {
         return false;
     };
-    let Some(TranscriptTraceAnchor::Content {
+    let Some(TranscriptViewportAnchor::Content {
         virtual_row: after_row,
         record_index: after_record,
         ..
@@ -1563,957 +1559,4 @@ fn heterogeneous_resume_records(count: usize) -> Vec<TranscriptBlockRecord> {
         };
     }
     source.history.block_records()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sparse_search_resize_reflow_preserves_viewport_anchor() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(128, 129, 27);
-        app.transcript_scroll_probe_search_record(37779);
-        app.transcript_scroll_probe_render();
-        app.set_terminal_size(32, 8);
-        app.transcript_scroll_probe_render();
-    }
-
-    #[test]
-    fn sparse_search_candidate_resize_keeps_viewport_on_exact_rows_during_window_loads() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(150, 40, 10);
-        for _ in 0..8 {
-            app.transcript_scroll_probe_wheel(false, 0);
-            app.transcript_scroll_probe_render();
-        }
-        for record in [31097, 31097, 43385, 31097] {
-            app.transcript_scroll_probe_reveal_record(record);
-            app.transcript_scroll_probe_render();
-        }
-
-        let settled_height = app
-            .transcript_window()
-            .viewport
-            .expect("settled transcript viewport")
-            .rect
-            .height;
-        app.transcript_scroll_probe_resize(57, 23);
-        app.render_unsettled_silent();
-        let win = app.tui.transcript_win();
-        let height = win.viewport.expect("transcript viewport").rect.height;
-        let materialized = win
-            .materialized_rows()
-            .expect("exact rows behind the transcript viewport");
-        assert!(materialized.covers_viewport(win.scroll_top(), height));
-
-        app.render_silent();
-        assert!(
-            app.transcript_window()
-                .viewport
-                .expect("expanded transcript viewport")
-                .rect
-                .height
-                > settled_height
-        );
-    }
-
-    #[test]
-    fn sparse_search_follow_tail_after_deferred_match_settles() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(380, 40, 10);
-        app.transcript_scroll_probe_search_record(65476);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_follow_tail();
-        app.transcript_scroll_probe_render();
-        assert!(app.transcript_window().following_tail);
-    }
-
-    #[test]
-    fn scrollbar_press_at_tail_keeps_tail_viewport_with_offscreen_cursor() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(153, 83, 32);
-        let before = app.transcript_window();
-        let tail = before.scroll_top();
-        let cursor_row = before.document_view_state().cursor.row;
-        assert!(before.is_following_tail());
-        assert!(
-            cursor_row < tail,
-            "cursor {cursor_row} is above tail {tail}"
-        );
-        let lines_before = app.transcript_viewport_lines();
-
-        let last_row = before.viewport.expect("transcript viewport").rect.height - 1;
-        app.transcript_scroll_probe_start_scrollbar_drag(last_row);
-        app.render_unsettled_silent();
-
-        let after = app.transcript_window();
-        assert_eq!(after.scroll_top(), tail);
-        assert!(after.is_following_tail());
-        assert_eq!(app.transcript_viewport_lines(), lines_before);
-    }
-
-    #[test]
-    fn sparse_search_repeats_land_on_the_matching_row() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(128, 80, 16);
-        app.transcript_scroll_probe_search_common_text();
-        app.transcript_scroll_probe_render();
-
-        for step in 0..32 {
-            if step % 7 == 0 {
-                let width = if step % 14 == 0 { 40 } else { 129 };
-                app.transcript_scroll_probe_resize(width, 16);
-                app.transcript_scroll_probe_render();
-            }
-            app.transcript_scroll_probe_repeat_search(step % 5 == 0);
-            app.transcript_scroll_probe_render();
-        }
-    }
-
-    #[test]
-    fn sparse_search_repeat_after_reflow_keeps_cursor_on_match() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(173, 55, 21);
-        for _ in 0..5 {
-            app.transcript_scroll_probe_resize(103, 15);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_resize(96, 15);
-        app.transcript_scroll_probe_render();
-        for _ in 0..4 {
-            app.transcript_scroll_probe_resize(103, 15);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..18 {
-            app.transcript_scroll_probe_search_common_text();
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_resize(71, 15);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_resize(103, 15);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_resize(103, 23);
-        app.transcript_scroll_probe_render();
-        for _ in 0..2 {
-            app.transcript_scroll_probe_no_input_render();
-        }
-        for _ in 0..5 {
-            app.transcript_scroll_probe_search_common_text();
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_repeat_search(true);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_drag_select(0, 0, 0);
-        app.transcript_scroll_probe_render();
-    }
-
-    #[test]
-    fn sparse_coalesced_wheel_trace_sets_visible_movement_bound() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(256, 77, 15);
-        app.transcript_scroll_probe_reveal_record(65535);
-        app.transcript_scroll_probe_render();
-        for _ in 0..2 {
-            app.transcript_scroll_probe_search_common_text();
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..2 {
-            app.transcript_scroll_probe_repeat_search(true);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..5 {
-            app.transcript_scroll_probe_search_common_text();
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..3 {
-            app.transcript_scroll_probe_repeat_search(true);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_search_common_text();
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_follow_tail();
-        app.transcript_scroll_probe_render();
-        for _ in 0..2 {
-            app.transcript_scroll_probe_repeat_search(true);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..2 {
-            app.transcript_scroll_probe_search_common_text();
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..12 {
-            for _ in 0..8 {
-                app.transcript_scroll_probe_wheel(true, 11);
-            }
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..4 {
-            app.transcript_scroll_probe_search_common_text();
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_no_input_render();
-        app.transcript_scroll_probe_repeat_search(true);
-        app.transcript_scroll_probe_render();
-    }
-
-    #[test]
-    fn sparse_page_down_allows_stale_frame_start_settling() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(133, 45, 15);
-        for _ in 0..10 {
-            app.transcript_scroll_probe_wheel(true, 5);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..2 {
-            app.transcript_scroll_probe_start_edge_drag(TranscriptScrollProbeEdge::Bottom);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..8 {
-            app.transcript_scroll_probe_search_common_text();
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..5 {
-            app.transcript_scroll_probe_resize(101, 13);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_resize(57, 33);
-        app.transcript_scroll_probe_render();
-        for _ in 0..12 {
-            app.transcript_scroll_probe_command(TranscriptScrollProbeCommand::PageDown);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..2 {
-            app.transcript_scroll_probe_no_input_render();
-        }
-        for _ in 0..3 {
-            app.transcript_scroll_probe_repeat_search(true);
-            app.transcript_scroll_probe_render();
-        }
-    }
-
-    #[test]
-    fn sparse_preserve_allows_stale_resolved_anchor_settling() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(502, 48, 10);
-        for _ in 0..8 {
-            app.transcript_scroll_probe_wheel(true, 121);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..2 {
-            app.transcript_scroll_probe_search_record(31097);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..12 {
-            app.transcript_scroll_probe_command(TranscriptScrollProbeCommand::MoveUp);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..3 {
-            app.transcript_scroll_probe_no_input_render();
-        }
-        app.transcript_scroll_probe_drag_select(65, 65, 65);
-        app.transcript_scroll_probe_render();
-        for _ in 0..12 {
-            for _ in 0..12 {
-                app.transcript_scroll_probe_command(TranscriptScrollProbeCommand::HalfPageUp);
-                app.transcript_scroll_probe_render();
-            }
-        }
-        for _ in 0..3 {
-            for _ in 0..12 {
-                app.transcript_scroll_probe_command(TranscriptScrollProbeCommand::MoveUp);
-                app.transcript_scroll_probe_render();
-            }
-        }
-        for _ in 0..12 {
-            app.transcript_scroll_probe_command(TranscriptScrollProbeCommand::HalfPageUp);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_drag_select(65, 65, 145);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_reveal_record(37265);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_reveal_record(53199);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_no_input_render();
-        app.transcript_scroll_probe_reveal_record(31121);
-        app.transcript_scroll_probe_render();
-        for _ in 0..8 {
-            app.transcript_scroll_probe_wheel(false, 0);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..12 {
-            app.transcript_scroll_probe_command(TranscriptScrollProbeCommand::MoveUp);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_search_record(31097);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_search_record(29049);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_search_record(31097);
-        app.transcript_scroll_probe_render();
-    }
-
-    #[test]
-    fn sparse_bottom_drag_wheel_allows_stale_active_range_reanchor() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(486, 40, 10);
-        for _ in 0..4 {
-            app.transcript_scroll_probe_repeat_search(true);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..12 {
-            app.transcript_scroll_probe_command(TranscriptScrollProbeCommand::MoveUp);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_search_record(31097);
-        app.transcript_scroll_probe_render();
-        for _ in 0..11 {
-            app.transcript_scroll_probe_start_edge_drag(TranscriptScrollProbeEdge::Bottom);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..2 {
-            app.transcript_scroll_probe_wheel(true, 77);
-        }
-        app.transcript_scroll_probe_render();
-    }
-
-    #[test]
-    fn sparse_search_no_input_render_preserves_visible_content() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(149, 103, 10);
-        for _ in 0..8 {
-            app.transcript_scroll_probe_wheel(true, 121);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..2 {
-            app.transcript_scroll_probe_search_record(31097);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_finish_drag();
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_finish_drag();
-        app.transcript_scroll_probe_render();
-        for _ in 0..2 {
-            app.transcript_scroll_probe_no_input_render();
-        }
-        app.transcript_scroll_probe_drag_select(65, 65, 65);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_drag_select(65, 117, 117);
-        app.transcript_scroll_probe_render();
-        for _ in 0..11 {
-            for _ in 0..12 {
-                app.transcript_scroll_probe_command(TranscriptScrollProbeCommand::HalfPageUp);
-                app.transcript_scroll_probe_render();
-            }
-        }
-        for _ in 0..12 {
-            app.transcript_scroll_probe_command(TranscriptScrollProbeCommand::HalfPageUp);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..2 {
-            for _ in 0..12 {
-                app.transcript_scroll_probe_command(TranscriptScrollProbeCommand::MoveUp);
-                app.transcript_scroll_probe_render();
-            }
-        }
-        for _ in 0..12 {
-            app.transcript_scroll_probe_command(TranscriptScrollProbeCommand::HalfPageUp);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_drag_select(65, 65, 65);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_reveal_record(37265);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_reveal_record(57233);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_no_input_render();
-    }
-
-    #[test]
-    fn sparse_search_preserve_allows_stale_projection_reanchor() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(150, 40, 10);
-        for _ in 0..8 {
-            app.transcript_scroll_probe_wheel(true, 121);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..2 {
-            app.transcript_scroll_probe_search_record(31097);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..16 {
-            let _ = app.transcript_scroll_probe_drag_autoscroll_tick();
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..6 {
-            app.transcript_scroll_probe_search_record(31097);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_content_click(121, 121);
-        app.transcript_scroll_probe_render();
-        for _ in 0..5 {
-            app.transcript_scroll_probe_search_record(31097);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_search_record(31071);
-        app.transcript_scroll_probe_render();
-        for _ in 0..3 {
-            app.transcript_scroll_probe_search_record(31097);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..3 {
-            app.transcript_scroll_probe_search_common_text();
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_repeat_search(true);
-        app.transcript_scroll_probe_render();
-        for _ in 0..7 {
-            app.transcript_scroll_probe_search_record(31097);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_search_record(30976);
-        app.transcript_scroll_probe_render();
-    }
-
-    #[test]
-    fn sparse_search_preserve_ignores_stale_estimated_anchor() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(150, 40, 10);
-        for _ in 0..8 {
-            app.transcript_scroll_probe_wheel(true, 121);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..3 {
-            app.transcript_scroll_probe_search_record(31097);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_search_common_text();
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_no_input_render();
-        app.transcript_scroll_probe_repeat_search(true);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_search_record(31097);
-        app.transcript_scroll_probe_render();
-        for _ in 0..3 {
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_repeat_search(true);
-        app.transcript_scroll_probe_render();
-        for _ in 0..4 {
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..6 {
-            app.transcript_scroll_probe_search_record(31097);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_search_record(65401);
-        app.transcript_scroll_probe_render();
-        for _ in 0..6 {
-            app.transcript_scroll_probe_repeat_search(true);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..5 {
-            app.transcript_scroll_probe_search_record(31097);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_search_record(56697);
-        app.transcript_scroll_probe_render();
-        for _ in 0..2 {
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_search_record(31097);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_search_record(0);
-        app.transcript_scroll_probe_render();
-    }
-
-    #[test]
-    fn sparse_search_resize_clamps_stale_cursor_screen_row() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(96, 61, 31);
-        for _ in 0..2 {
-            app.transcript_scroll_probe_wheel(true, 21);
-        }
-        app.transcript_scroll_probe_render();
-        for _ in 0..2 {
-            app.transcript_scroll_probe_wheel(true, 121);
-        }
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_search_record(31097);
-        app.transcript_scroll_probe_render();
-        for _ in 0..15 {
-            app.transcript_scroll_probe_repeat_search(true);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..3 {
-            app.transcript_scroll_probe_search_record(31097);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_resize(32, 8);
-        app.transcript_scroll_probe_render();
-    }
-
-    #[test]
-    fn sparse_bottom_edge_drag_resize_wheel_moves_downward() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(96, 129, 15);
-        app.transcript_scroll_probe_start_edge_drag(TranscriptScrollProbeEdge::Bottom);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_render();
-        app.set_terminal_size(95, 39);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_wheel(true, 255);
-        app.transcript_scroll_probe_render();
-    }
-
-    #[test]
-    fn sparse_top_edge_drag_half_page_up_then_wheel_settles() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(150, 65, 19);
-        app.transcript_scroll_probe_start_edge_drag(TranscriptScrollProbeEdge::Top);
-        app.transcript_scroll_probe_render();
-        for _ in 0..12 {
-            app.transcript_scroll_probe_command(TranscriptScrollProbeCommand::HalfPageUp);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_wheel(false, 0);
-        app.transcript_scroll_probe_render();
-    }
-
-    #[test]
-    fn sparse_search_click_then_wheel_settles() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(96, 103, 13);
-        app.transcript_scroll_probe_search_record(31097);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_content_click(45, 45);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_wheel(false, 0);
-        app.transcript_scroll_probe_render();
-    }
-
-    #[test]
-    fn sparse_search_resize_twice_settles_sparse_match() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(502, 40, 10);
-        app.transcript_scroll_probe_search_record(31097);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_resize(101, 13);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_resize(101, 8);
-        app.transcript_scroll_probe_render();
-    }
-
-    #[test]
-    fn sparse_search_wheel_resize_allows_unresolved_match() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(502, 135, 13);
-        app.transcript_scroll_probe_search_common_text();
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_wheel(true, 165);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_resize(101, 33);
-        app.transcript_scroll_probe_render();
-    }
-
-    #[test]
-    fn sparse_bottom_drag_autoscroll_allows_preserved_anchor_reload() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(141, 85, 23);
-        for _ in 0..3 {
-            app.transcript_scroll_probe_search_common_text();
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_start_edge_drag(TranscriptScrollProbeEdge::Bottom);
-        app.transcript_scroll_probe_render();
-        for _ in 0..64 {
-            app.transcript_scroll_probe_drag_autoscroll_tick();
-            app.transcript_scroll_probe_render();
-        }
-    }
-
-    #[test]
-    fn sparse_resize_wheel_reverse_search_window_loads_settle() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(256, 51, 21);
-        for _ in 0..8 {
-            app.transcript_scroll_probe_wheel(true, 11);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..4 {
-            app.transcript_scroll_probe_resize(101, 13);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_resize(101, 33);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_search_common_text();
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_scrollbar_click(21);
-        app.transcript_scroll_probe_render();
-        for _ in 0..2 {
-            app.transcript_scroll_probe_wheel(true, 21);
-        }
-        app.transcript_scroll_probe_render();
-        for _ in 0..88 {
-            app.transcript_scroll_probe_wheel(true, 11);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..4 {
-            app.transcript_scroll_probe_resize(101, 13);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_resize(57, 33);
-        app.transcript_scroll_probe_render();
-        for _ in 0..4 {
-            app.transcript_scroll_probe_repeat_search(true);
-            app.transcript_scroll_probe_render();
-        }
-    }
-
-    #[test]
-    fn sparse_search_reveal_common_window_loads_settle() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(150, 40, 10);
-        for _ in 0..8 {
-            app.transcript_scroll_probe_wheel(false, 0);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_search_record(31097);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_search_record(31097);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_search_record(43385);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_search_record(31097);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_reveal_record(36729);
-        app.transcript_scroll_probe_render();
-        for _ in 0..8 {
-            app.transcript_scroll_probe_wheel(true, 9);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..8 {
-            app.transcript_scroll_probe_wheel(true, 143);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_reveal_record(36751);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_reveal_record(36751);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_search_common_text();
-        app.transcript_scroll_probe_render();
-    }
-
-    #[test]
-    fn sparse_zero_net_mixed_wheel_allows_sparse_reanchor() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(502, 40, 10);
-        for _ in 0..8 {
-            app.transcript_scroll_probe_wheel(true, 121);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_search_record(31097);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_search_record(31097);
-        app.transcript_scroll_probe_render();
-        for _ in 0..12 {
-            app.transcript_scroll_probe_command(TranscriptScrollProbeCommand::MoveUp);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..3 {
-            app.transcript_scroll_probe_no_input_render();
-        }
-        app.transcript_scroll_probe_drag_select(65, 65, 65);
-        app.transcript_scroll_probe_render();
-        for _ in 0..6 {
-            for _ in 0..12 {
-                app.transcript_scroll_probe_command(TranscriptScrollProbeCommand::HalfPageUp);
-                app.transcript_scroll_probe_render();
-            }
-        }
-        for _ in 0..12 {
-            app.transcript_scroll_probe_command(TranscriptScrollProbeCommand::JumpBottom);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..3 {
-            for _ in 0..12 {
-                app.transcript_scroll_probe_command(TranscriptScrollProbeCommand::HalfPageUp);
-                app.transcript_scroll_probe_render();
-            }
-        }
-        for _ in 0..4 {
-            app.transcript_scroll_probe_wheel(true, 117);
-            app.transcript_scroll_probe_wheel(false, 117);
-        }
-        app.transcript_scroll_probe_render();
-    }
-
-    #[test]
-    fn sparse_no_input_render_settles_after_search_projection() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(128, 55, 21);
-        for _ in 0..3 {
-            app.transcript_scroll_probe_no_input_render();
-        }
-        app.transcript_scroll_probe_search_record(34181);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_search_record(11141);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_search_record(53125);
-        app.transcript_scroll_probe_render();
-        for _ in 0..4 {
-            app.transcript_scroll_probe_no_input_render();
-        }
-        app.transcript_scroll_probe_scrollbar_click(207);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_repeat_search(true);
-        app.transcript_scroll_probe_render();
-        for _ in 0..2 {
-            app.transcript_scroll_probe_wheel(false, 207);
-        }
-        app.transcript_scroll_probe_render();
-        for _ in 0..2 {
-            app.transcript_scroll_probe_no_input_render();
-        }
-        app.transcript_scroll_probe_reveal_record(53199);
-        app.transcript_scroll_probe_render();
-        for _ in 0..3 {
-            app.transcript_scroll_probe_no_input_render();
-        }
-        for _ in 0..3 {
-            app.transcript_scroll_probe_search_record(34181);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_search_record(31354);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_search_record(34181);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_no_input_render();
-    }
-
-    #[test]
-    fn sparse_command_scroll_keeps_upward_anchor_direction() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(502, 40, 13);
-        for _ in 0..12 {
-            app.transcript_scroll_probe_command(TranscriptScrollProbeCommand::MoveUp);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..8 {
-            app.transcript_scroll_probe_wheel(false, 0);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_wheel(true, 45);
-        app.transcript_scroll_probe_wheel(true, 45);
-        app.transcript_scroll_probe_render();
-        let mut down = true;
-        for _ in 0..4 {
-            app.transcript_scroll_probe_wheel(down, 121);
-            down = !down;
-        }
-        app.transcript_scroll_probe_render();
-        for _ in 0..12 {
-            app.transcript_scroll_probe_command(TranscriptScrollProbeCommand::MoveUp);
-            app.transcript_scroll_probe_render();
-        }
-    }
-
-    #[test]
-    fn sparse_preserve_reanchors_after_record_window_rotation() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(113, 89, 15);
-        app.transcript_scroll_probe_start_edge_drag(TranscriptScrollProbeEdge::Bottom);
-        app.transcript_scroll_probe_render();
-        for _ in 0..12 {
-            app.transcript_scroll_probe_command(TranscriptScrollProbeCommand::MoveUp);
-            app.transcript_scroll_probe_render();
-        }
-        let viewport_rows = app
-            .tui
-            .transcript_win()
-            .viewport
-            .map(|viewport| viewport.rect.height)
-            .unwrap_or(1);
-        assert!(!app
-            .tui
-            .conversation
-            .activate_transcript_search_record_window(
-                app.tui.transcript_width() as u16,
-                32,
-                viewport_rows,
-            ));
-        app.transcript_scroll_probe_render();
-    }
-
-    #[test]
-    fn sparse_tail_repin_keeps_wheel_direction_stable() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(502, 40, 10);
-        for _ in 0..8 {
-            app.transcript_scroll_probe_wheel(false, 11);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..8 {
-            app.transcript_scroll_probe_wheel(true, 11);
-            app.transcript_scroll_probe_render();
-        }
-    }
-
-    #[test]
-    fn sparse_reveal_search_tail_wheel_window_loads_settle() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(502, 40, 10);
-        app.transcript_scroll_probe_repeat_search(true);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_follow_tail();
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_reveal_record(52685);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_search_record(65476);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_follow_tail();
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_wheel(false, 0);
-        app.transcript_scroll_probe_render();
-    }
-
-    #[test]
-    fn sparse_search_resize_after_reveal_preserves_viewport_anchor() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(502, 40, 10);
-        for _ in 0..8 {
-            app.transcript_scroll_probe_wheel(true, 121);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..3 {
-            app.transcript_scroll_probe_search_record(31097);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..8 {
-            app.transcript_scroll_probe_wheel(false, 0);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..8 {
-            app.transcript_scroll_probe_wheel(false, 36);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..2 {
-            app.transcript_scroll_probe_search_record(31097);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..5 {
-            app.transcript_scroll_probe_resize(101, 13);
-            app.transcript_scroll_probe_render();
-        }
-        for record in [37779, 37779, 42387] {
-            app.transcript_scroll_probe_reveal_record(record);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..6 {
-            app.transcript_scroll_probe_resize(101, 13);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_drag_select(121, 121, 121);
-        app.transcript_scroll_probe_render();
-        for _ in 0..4 {
-            app.transcript_scroll_probe_search_record(31097);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_search_record(34438);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_wheel(false, 0);
-        app.transcript_scroll_probe_render();
-    }
-
-    #[test]
-    fn sparse_zero_net_wheel_preserves_search_cursor_after_edge_window_load() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(502, 40, 10);
-        for _ in 0..8 {
-            app.transcript_scroll_probe_wheel(true, 121);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..3 {
-            app.transcript_scroll_probe_search_record(31097);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..8 {
-            app.transcript_scroll_probe_wheel(false, 0);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..2 {
-            app.transcript_scroll_probe_wheel(false, 0);
-        }
-        app.transcript_scroll_probe_render();
-        for _ in 0..2 {
-            app.transcript_scroll_probe_search_record(31097);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_search_record(42405);
-        app.transcript_scroll_probe_render();
-        for _ in 0..4 {
-            app.transcript_scroll_probe_resize(101, 13);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_resize(101, 27);
-        app.transcript_scroll_probe_render();
-        for record in [37779, 37779] {
-            app.transcript_scroll_probe_reveal_record(record);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..3 {
-            app.transcript_scroll_probe_resize(101, 13);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_resize(101, 39);
-        app.transcript_scroll_probe_render();
-        for down in [true, false, true, false] {
-            app.transcript_scroll_probe_wheel(down, 31);
-        }
-        app.transcript_scroll_probe_render();
-        for _ in 0..5 {
-            app.transcript_scroll_probe_resize(101, 13);
-            app.transcript_scroll_probe_render();
-        }
-        for _ in 0..5 {
-            app.transcript_scroll_probe_search_record(31097);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_search_record(31110);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_wheel(false, 0);
-        app.transcript_scroll_probe_render();
-    }
-
-    #[test]
-    fn sparse_zero_net_mixed_wheel_uses_coalesced_intent() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(96, 55, 21);
-        for _ in 0..8 {
-            app.transcript_scroll_probe_wheel(false, 0);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_wheel(false, 0);
-        app.transcript_scroll_probe_wheel(true, 0);
-        app.transcript_scroll_probe_render();
-    }
-
-    #[test]
-    fn sparse_append_away_from_tail_preserves_persisted_anchor() {
-        let mut app = TestApp::builder().with_vim(true).build();
-        app.install_sparse_transcript_scroll_fixture(502, 40, 10);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_append(196);
-        app.transcript_scroll_probe_render();
-        app.transcript_scroll_probe_search_record(52685);
-        app.transcript_scroll_probe_render();
-        for _ in 0..12 {
-            app.transcript_scroll_probe_command(TranscriptScrollProbeCommand::HalfPageDown);
-            app.transcript_scroll_probe_render();
-        }
-        app.transcript_scroll_probe_append(121);
-        app.transcript_scroll_probe_render();
-    }
 }

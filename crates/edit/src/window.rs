@@ -108,8 +108,6 @@ pub struct DrawContext {
     pub cursor_shape: CursorShape,
     /// `Arc` so per-leaf construction is a pointer bump, not a clone.
     pub theme: std::sync::Arc<Theme>,
-    /// Used by `Window::render` to auto-derive visual selection ranges.
-    pub vim_mode: VimMode,
     /// Host time the frame is painted at; decides which yank flashes show.
     pub now: std::time::Instant,
 }
@@ -122,7 +120,6 @@ impl Default for DrawContext {
             focused: false,
             cursor_shape: CursorShape::default(),
             theme: std::sync::Arc::default(),
-            vim_mode: VimMode::default(),
             now: std::time::Instant::now(),
         }
     }
@@ -845,6 +842,24 @@ struct BufferView {
     search_ranges: Vec<SelectionRange>,
 }
 
+impl BufferView {
+    /// `buf` shown from its start.
+    fn new(buf: BufId) -> Self {
+        Self {
+            buf,
+            host: None,
+            text: WindowTextState::default(),
+            scroll_top: 0,
+            scroll_left: 0,
+            scroll_state: VerticalScroll::Pinned,
+            scroll_anchor: None,
+            pending_recenter: false,
+            pending_scroll_to_cursor: false,
+            search_ranges: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct NativeDocument {
     view: smelt_buffer::document::RowView,
@@ -1068,14 +1083,6 @@ impl Window {
         }
     }
 
-    /// The buffer this window shows once no native document is attached.
-    pub(crate) fn backing_buf(&self) -> BufId {
-        match &self.document {
-            DocumentBinding::Native(native) => native.backing.buf,
-            _ => self.buf,
-        }
-    }
-
     /// Show `buf` from its start, returning the buffer it replaces. The caller
     /// detaches any document first.
     pub(crate) fn replace_buf(&mut self, buf: BufId) -> BufId {
@@ -1105,20 +1112,12 @@ impl Window {
         source: Arc<dyn smelt_buffer::document::RowSource>,
         scratch: BufId,
     ) {
-        let backing = match &self.document {
-            DocumentBinding::Native(native) => native.backing.clone(),
-            _ => BufferView {
-                buf: self.buf,
-                host: self.document_handle(),
-                text: self.text,
-                scroll_top: self.scroll_top,
-                scroll_left: self.scroll_left,
-                scroll_state: self.scroll_state,
-                scroll_anchor: self.scroll_anchor,
-                pending_recenter: self.pending_recenter,
-                pending_scroll_to_cursor: self.pending_scroll_to_cursor,
-                search_ranges: self.search_ranges.clone(),
-            },
+        let mut view = BufferView::new(scratch);
+        view.host = self.document_handle();
+        self.swap_view(&mut view);
+        let backing = match std::mem::take(&mut self.document) {
+            DocumentBinding::Native(native) => native.backing,
+            _ => view,
         };
         let total_rows = source.snapshot().total_rows;
         self.document = DocumentBinding::Native(Box::new(NativeDocument {
@@ -1127,15 +1126,8 @@ impl Window {
             backing,
             projection: None,
         }));
-        self.buf = scratch;
-        self.text = WindowTextState::default();
-        self.search_ranges.clear();
-        self.scroll_anchor = None;
-        self.pending_recenter = false;
-        self.pending_scroll_to_cursor = false;
         self.layout_key = None;
         self.pin_scroll(0);
-        self.scroll_left = 0;
         self.set_document_view_state(DocumentViewState {
             active: true,
             materialized: MaterializedRows {
@@ -1146,21 +1138,31 @@ impl Window {
         });
     }
 
+    /// Exchange what this window shows with `view`. The document binding is the
+    /// caller's to change.
+    fn swap_view(&mut self, view: &mut BufferView) {
+        use std::mem::swap;
+        swap(&mut self.buf, &mut view.buf);
+        swap(&mut self.text, &mut view.text);
+        swap(&mut self.scroll_top, &mut view.scroll_top);
+        swap(&mut self.scroll_left, &mut view.scroll_left);
+        swap(&mut self.scroll_state, &mut view.scroll_state);
+        swap(&mut self.scroll_anchor, &mut view.scroll_anchor);
+        swap(&mut self.pending_recenter, &mut view.pending_recenter);
+        swap(
+            &mut self.pending_scroll_to_cursor,
+            &mut view.pending_scroll_to_cursor,
+        );
+        swap(&mut self.search_ranges, &mut view.search_ranges);
+    }
+
     pub(crate) fn detach_row_source(&mut self) -> Option<BufId> {
         self.native_scratch()?;
         let DocumentBinding::Native(native) = std::mem::take(&mut self.document) else {
             unreachable!()
         };
-        let backing = native.backing;
-        self.buf = backing.buf;
-        self.text = backing.text;
-        self.scroll_top = backing.scroll_top;
-        self.scroll_left = backing.scroll_left;
-        self.scroll_state = backing.scroll_state;
-        self.scroll_anchor = backing.scroll_anchor;
-        self.pending_recenter = backing.pending_recenter;
-        self.pending_scroll_to_cursor = backing.pending_scroll_to_cursor;
-        self.search_ranges = backing.search_ranges;
+        let mut backing = native.backing;
+        self.swap_view(&mut backing);
         self.document = backing
             .host
             .map_or(DocumentBinding::Buffer, DocumentBinding::Host);
@@ -1326,9 +1328,7 @@ impl Window {
         match layer {
             crate::RangeLayer::Search => Cow::Borrowed(&self.search_ranges),
             _ if !buf.range_layer(layer).is_empty() => Cow::Borrowed(buf.range_layer(layer)),
-            crate::RangeLayer::Selection => {
-                Cow::Owned(self.selection_ranges(buf, ctx.vim_mode, viewport_rows))
-            }
+            crate::RangeLayer::Selection => Cow::Owned(self.selection_ranges(buf, viewport_rows)),
             crate::RangeLayer::YankFlash => {
                 Cow::Owned(self.yank_flash_ranges(buf, ctx.now, viewport_rows))
             }
@@ -1453,11 +1453,6 @@ impl Window {
 
     pub fn clear_vim_visual_anchor(&mut self) {
         self.text.vim_state.clear_visual_anchor();
-    }
-
-    pub fn has_drag_anchor(&self) -> bool {
-        let text = &self.text;
-        text.drag_anchor_word.is_some() || text.drag_anchor_line.is_some()
     }
 
     pub fn set_last_render_cpos(&mut self, cpos: Option<usize>) {
@@ -1705,8 +1700,7 @@ impl Window {
         // Only meaningful when the layout matches the buffer - otherwise
         // `cursor_row` was computed against a stale layout. Buffers replaced
         // under us mid-frame (transcript projection) reach this point with a
-        // mismatched tick and skip the snapshot here; the render loop takes
-        // it earlier via `cursor_screen_row_in_viewport`.
+        // mismatched tick and skip the snapshot.
         let cursor_screen_row = if self.layout_matches(buf) {
             self.absolute_cursor_row()
                 .checked_sub(self.scroll_top)
@@ -1735,15 +1729,6 @@ impl Window {
                 }
             }
         }
-    }
-
-    /// Cursor's row offset from `scroll_top`, returned when the cursor sits
-    /// inside the viewport. Callers that mutate the buffer mid-frame
-    /// (transcript projection) capture this before the mutation so the
-    /// cursor's screen row can be restored after the new layout lands.
-    pub fn cursor_screen_row_in_viewport(&self) -> Option<u16> {
-        let rel = self.absolute_cursor_row().checked_sub(self.scroll_top)?;
-        (rel <= u16::MAX as RowIndex).then_some(rel as u16)
     }
 
     /// Single mutation entry for `scroll_top`. Stamps `scroll_anchor` at the
@@ -1954,11 +1939,7 @@ impl Window {
         }
     }
 
-    pub fn local_visual_row(&self, absolute_row: RowIndex) -> RowIndex {
-        self.local_row(absolute_row)
-    }
-
-    fn local_row(&self, absolute_row: RowIndex) -> RowIndex {
+    pub fn local_row(&self, absolute_row: RowIndex) -> RowIndex {
         if self.document_view_state_ref().active {
             self.document_view_state_ref()
                 .materialized
@@ -2426,11 +2407,6 @@ impl Window {
         text.vim_state.set_mode(&mut text.vim_mode, mode);
     }
 
-    /// Restore a previously observed vim mode without touching pending vim sub-state.
-    pub fn restore_vim_mode(&mut self, mode: VimMode) {
-        self.text.vim_mode = mode;
-    }
-
     /// Anchor a visual selection at `cpos` and enter the given visual mode.
     /// Clears any shift-selection anchor.
     pub fn begin_visual(&mut self, mode: VimMode, cpos: usize) {
@@ -2489,7 +2465,8 @@ impl Window {
         style
     }
 
-    fn screen_row_or_edge(row: RowIndex, scroll_top: RowIndex, viewport_rows: u16) -> u16 {
+    /// The screen row showing `row`, or the nearest edge when it is scrolled out.
+    pub fn screen_row_or_edge(row: RowIndex, scroll_top: RowIndex, viewport_rows: u16) -> u16 {
         Self::screen_row_at(row, scroll_top, viewport_rows).unwrap_or_else(|| {
             if row < scroll_top {
                 0
@@ -2505,14 +2482,6 @@ impl Window {
 
     pub fn cursor_col(&self) -> u16 {
         self.text_state().cursor_col
-    }
-
-    /// Set cursor column on a single-line buffer (row is always 0).
-    pub fn set_cursor_col_single_line(&mut self, col: u16) {
-        let text = self.text_state_mut();
-        text.cursor_col = col;
-        text.cursor_row = 0;
-        text.cpos = col as usize;
     }
 
     /// Set cursor from a byte offset in a single-line buffer. The byte offset is
@@ -2540,13 +2509,14 @@ impl Window {
     /// clear that a staged Down/Drag will not receive its matching Up event.
     pub fn clear_mouse_state(&mut self) {
         let text = self.text_state_mut();
-        text.drag_endpoint = None;
+        if text.drag_endpoint.take().is_some() {
+            text.selection_anchor_includes_cell = false;
+        }
         text.drag_endpoint_includes_cell = false;
         text.drag_anchor_word = None;
         text.drag_anchor_line = None;
         text.pending_press = None;
         text.pending_press_includes_cell = false;
-        text.selection_anchor_includes_cell = false;
         text.document_view.cancel_pointer_drag();
     }
 
@@ -2624,6 +2594,14 @@ impl Window {
         self.known_scroll = Some((self.scroll_top(), self.is_following_tail()));
     }
 
+    /// Start a selection at the cursor of a read-only window, which covers the
+    /// character under the cursor as Vim Visual does.
+    pub(crate) fn begin_cell_selection(&mut self) {
+        let text = self.text_state_mut();
+        text.selection_anchor = Some(text.cpos);
+        text.selection_anchor_includes_cell = true;
+    }
+
     /// Set `selection_anchor` to `cpos` if unset. Call before a shift-move.
     pub fn extend_selection(&mut self, cpos: usize) {
         self.pin_current_scroll();
@@ -2674,62 +2652,45 @@ impl Window {
         (lo != hi).then_some((lo, hi))
     }
 
-    fn mouse_selection_range_at(
-        &self,
-        cpos: usize,
-        src: &str,
-        buf: &Buffer,
-        cursor_includes_cell: bool,
-    ) -> Option<(usize, usize)> {
-        let anchor_includes_cell = self.text_state().selection_anchor_includes_cell;
-        let a = text::snap_grapheme(src, self.selection_anchor()?);
-        let c = text::snap_grapheme(src, cpos);
-        let (lo, hi, include_hi) = if a <= c {
-            (a, c, cursor_includes_cell)
+    /// The bytes of `text`, the text of `buf` that `cpos` points into, that the
+    /// selection covers: Vim Visual, a mouse drag or a shift+key one.
+    /// Painting and copying both read it.
+    pub fn selection_range_in(&self, buf: &Buffer, text: &str) -> Option<(usize, usize)> {
+        let endpoint = self.effective_endpoint();
+        if self.vim_enabled() {
+            let visual = vim::visual_range(self.vim_state(), text, endpoint, self.vim_mode());
+            if visual.is_some() {
+                return visual;
+            }
+        }
+        let state = self.text_state();
+        let endpoint_includes_cell = if self.is_plain_mouse_drag() {
+            state.drag_endpoint_includes_cell
         } else {
-            (c, a, anchor_includes_cell)
+            state.selection_anchor_includes_cell
         };
-        let end = if include_hi {
-            include_cursor_cell(buf, src, hi)
+        let anchor = text::snap_grapheme(text, self.selection_anchor()?);
+        let cursor = text::snap_grapheme(text, endpoint);
+        let (start, end, includes_end) = if anchor <= cursor {
+            (anchor, cursor, endpoint_includes_cell)
         } else {
-            hi
+            (cursor, anchor, state.selection_anchor_includes_cell)
         };
-        (lo < end).then_some((lo, end))
+        let end = if includes_end {
+            include_cursor_cell(buf, text, end)
+        } else {
+            end
+        };
+        (start < end).then_some((start, end))
     }
 
     pub fn selection_range(&self, buf: &Buffer) -> Option<(usize, usize)> {
-        let endpoint = self
-            .text_state()
-            .drag_endpoint
-            .unwrap_or_else(|| self.compute_cpos(buf));
-        let text = buf.text();
-        if self.vim_enabled() {
-            if let Some(range) =
-                vim::visual_range(self.vim_state(), &text, endpoint, self.vim_mode())
-            {
-                return Some(range);
-            }
-        }
-        if self.is_plain_mouse_drag() {
-            self.mouse_selection_range_at(
-                endpoint,
-                &text,
-                buf,
-                self.text_state().drag_endpoint_includes_cell,
-            )
-        } else {
-            self.selection_range_at(endpoint, &text)
-        }
+        self.selection_range_in(buf, &buf.text())
     }
 
     /// Derive selection ranges from this window's own anchors. Empty result
     /// means no paint.
-    fn selection_ranges(
-        &self,
-        buf: &Buffer,
-        vim_mode: VimMode,
-        viewport_rows: u16,
-    ) -> Vec<SelectionRange> {
+    fn selection_ranges(&self, buf: &Buffer, viewport_rows: u16) -> Vec<SelectionRange> {
         // Row documents keep their selection in document coordinates; the
         // byte-backed anchors below are never set for them.
         if self.has_materialized_rows() {
@@ -2738,29 +2699,12 @@ impl Window {
                 .map(|range| self.doc_range_to_row_ranges(buf, viewport_rows, range))
                 .unwrap_or_default();
         }
-        let in_vim_visual =
-            self.vim_enabled() && matches!(vim_mode, VimMode::Visual | VimMode::VisualLine);
-        if !in_vim_visual && self.selection_anchor().is_none() {
+        if !self.selection_active() {
             return Vec::new();
         }
-        let buf_text = buf.text();
-        let endpoint = self.effective_endpoint();
-        let range = if in_vim_visual {
-            vim::visual_range(self.vim_state(), &buf_text, endpoint, vim_mode)
-        } else if self.is_plain_mouse_drag() {
-            self.mouse_selection_range_at(
-                endpoint,
-                &buf_text,
-                buf,
-                self.text_state().drag_endpoint_includes_cell,
-            )
-        } else {
-            self.selection_range_at(endpoint, &buf_text)
-        };
-        let Some((s, e)) = range else {
-            return Vec::new();
-        };
-        smelt_buffer::coords::byte_range_to_row_ranges(buf, s, e)
+        self.selection_range(buf)
+            .map(|(start, end)| smelt_buffer::coords::byte_range_to_row_ranges(buf, start, end))
+            .unwrap_or_default()
     }
 
     /// Select the word a double-click picks at `cpos`, see
@@ -2771,11 +2715,10 @@ impl Window {
         cpos: usize,
         transparent: &[usize],
         buf: &Buffer,
-        viewport_rows: u16,
     ) -> Option<(usize, usize)> {
         let text = buf.text();
         let (start, end) = super::text::pointer_word_range_at(&text, cpos, transparent)?;
-        self.finish_range_select(start, end, buf, viewport_rows);
+        self.finish_range_select(start, end, buf);
         Some((start, end))
     }
 
@@ -2784,12 +2727,7 @@ impl Window {
     /// range spans from the right edge of the left border/padding to the left
     /// edge of the right border/padding, so the mask in `Window::render` drops
     /// chrome and only the cell text is visually highlighted.
-    fn select_cell_at(
-        &mut self,
-        cpos: usize,
-        buf: &Buffer,
-        viewport_rows: u16,
-    ) -> Option<(usize, usize)> {
+    fn select_cell_at(&mut self, cpos: usize, buf: &Buffer) -> Option<(usize, usize)> {
         let (row, col) = buf.display_cursor_pos(cpos);
         if !buf.decoration_at(row).cell_selectable {
             return None;
@@ -2838,19 +2776,14 @@ impl Window {
 
         let start_byte = buf.byte_at_display_pos(row, start);
         let end_byte = buf.byte_at_display_pos(row, end);
-        self.finish_range_select(start_byte, end_byte, buf, viewport_rows);
+        self.finish_range_select(start_byte, end_byte, buf);
         Some((start_byte, end_byte))
     }
 
     /// Expand the selection to the full contiguous selectable block containing
     /// `cpos`. Structured renderers opt rows into this behavior through
     /// `LineDecoration::block_selectable`.
-    fn select_block_at(
-        &mut self,
-        cpos: usize,
-        buf: &Buffer,
-        viewport_rows: u16,
-    ) -> Option<(usize, usize)> {
+    fn select_block_at(&mut self, cpos: usize, buf: &Buffer) -> Option<(usize, usize)> {
         let (row, _col) = buf.display_cursor_pos(cpos);
         if !buf.decoration_at(row).block_selectable {
             return None;
@@ -2872,7 +2805,7 @@ impl Window {
         // start of the row and `+ line.len()` lands on the newline byte (or EOF),
         // which `copy_byte_range` maps to the end of the current display row.
         let end_byte = buf.byte_at_display_pos(last, 0) + last_line.len();
-        self.finish_range_select(start_byte, end_byte, buf, viewport_rows);
+        self.finish_range_select(start_byte, end_byte, buf);
         Some((start_byte, end_byte))
     }
 
@@ -2883,18 +2816,17 @@ impl Window {
         cpos: usize,
         hard_breaks: &[usize],
         buf: &Buffer,
-        viewport_rows: u16,
     ) -> Option<(usize, usize)> {
         let text = buf.text();
         let (start, end) = super::text::line_range_at(&text, cpos, hard_breaks)?;
-        self.finish_range_select(start, end, buf, viewport_rows);
+        self.finish_range_select(start, end, buf);
         Some((start, end))
     }
 
     /// Stage `[start, end)` as a mouse-selected range with the drag endpoint at `end`
     /// (or the last grapheme's start byte for vim, since `visual_range` is inclusive).
     /// `mouse_up` decides whether to commit the endpoint into `cpos`.
-    fn finish_range_select(&mut self, start: usize, end: usize, buf: &Buffer, _viewport_rows: u16) {
+    fn finish_range_select(&mut self, start: usize, end: usize, buf: &Buffer) {
         let endpoint = if self.vim_enabled() {
             smelt_buffer::text::prev_grapheme_boundary(&buf.text(), end).max(start)
         } else {
@@ -3017,17 +2949,6 @@ impl Window {
         match self.text_state().drag_endpoint {
             Some(end) => self.cursor_visual(buf, end).0,
             None => self.cursor_row(),
-        }
-    }
-
-    /// Absolute visual row of the drag endpoint (or cursor if no drag).
-    /// For row-backed documents this is the document row; for byte-backed text it is
-    /// the local row from `effective_cursor_row`, which is already absolute.
-    pub fn drag_endpoint_absolute_row(&self, buf: &Buffer) -> RowIndex {
-        if self.document_view_state_ref().active {
-            self.document_view_state_ref().cursor.row
-        } else {
-            self.effective_cursor_row(buf)
         }
     }
 
@@ -3177,7 +3098,9 @@ impl Window {
             }
             MouseEventKind::Up(MouseButton::Left) => {
                 let text = Self::coordinate_text(buf);
-                let range = self.mouse_yank_range(&ctx, buf, text.as_ref());
+                let range = self
+                    .selection_range_in(buf, text.as_ref())
+                    .filter(|(start, end)| start < end);
                 let status = self.mouse_up(buf, ctx.viewport.rect.height);
                 (status, range)
             }
@@ -3207,7 +3130,6 @@ impl Window {
             return Status::Ignored;
         }
 
-        let viewport_rows = ctx.viewport.rect.height;
         let click_byte = endpoint.cpos;
         // All leaves stage the click into `drag_endpoint`; `cpos` is committed on Up
         // only for caret-bearing leaves (see `is_caret_leaf`). Readers route through
@@ -3222,11 +3144,11 @@ impl Window {
         match ctx.click_count {
             2 => {
                 self.pin_current_scroll();
-                if let Some((s, e)) = self.select_cell_at(click_byte, buf, viewport_rows) {
+                if let Some((s, e)) = self.select_cell_at(click_byte, buf) {
                     self.text_state_mut().drag_anchor_word = Some((s, e));
                     self.text_state_mut().drag_anchor_line = None;
                 } else if let Some((s, e)) =
-                    self.select_pointer_word_at(click_byte, ctx.soft_breaks, buf, viewport_rows)
+                    self.select_pointer_word_at(click_byte, ctx.soft_breaks, buf)
                 {
                     self.text_state_mut().drag_anchor_word = Some((s, e));
                     self.text_state_mut().drag_anchor_line = None;
@@ -3235,12 +3157,10 @@ impl Window {
             }
             3 => {
                 self.pin_current_scroll();
-                if let Some((s, e)) = self.select_block_at(click_byte, buf, viewport_rows) {
+                if let Some((s, e)) = self.select_block_at(click_byte, buf) {
                     self.text_state_mut().drag_anchor_line = Some((s, e));
                     self.text_state_mut().drag_anchor_word = None;
-                } else if let Some((s, e)) =
-                    self.select_line_at(click_byte, ctx.hard_breaks, buf, viewport_rows)
-                {
+                } else if let Some((s, e)) = self.select_line_at(click_byte, ctx.hard_breaks, buf) {
                     self.text_state_mut().drag_anchor_line = Some((s, e));
                     self.text_state_mut().drag_anchor_word = None;
                 }
@@ -3284,9 +3204,9 @@ impl Window {
         self.text_state_mut().drag_endpoint_includes_cell = drag_includes_cell;
 
         if self.text_state_mut().drag_anchor_word.is_some() {
-            self.extend_word_anchored_drag(buf, ctx, text);
+            self.extend_word_anchored_drag(ctx, text);
         } else if self.text_state_mut().drag_anchor_line.is_some() {
-            self.extend_line_anchored_drag(buf, ctx, text);
+            self.extend_line_anchored_drag(ctx, text);
         } else {
             if let Some(press) = self.text_state_mut().pending_press.take() {
                 self.pin_current_scroll();
@@ -3303,32 +3223,6 @@ impl Window {
             }
         }
         Status::Consumed
-    }
-
-    /// Selection byte range before `mouse_up` clears anchors; `None` if empty or absent.
-    fn mouse_yank_range(
-        &self,
-        _ctx: &MouseCtx,
-        buf: &Buffer,
-        text: &str,
-    ) -> Option<(usize, usize)> {
-        let endpoint = self.effective_endpoint();
-        let (start, end) = if self.vim_enabled() {
-            vim::visual_range(self.vim_state(), text, endpoint, self.vim_mode())?
-        } else if self.is_plain_mouse_drag() {
-            self.mouse_selection_range_at(
-                endpoint,
-                text,
-                buf,
-                self.text_state().drag_endpoint_includes_cell,
-            )?
-        } else {
-            self.selection_range_at(endpoint, text)?
-        };
-        if start >= end {
-            return None;
-        }
-        Some((start, end))
     }
 
     fn mouse_up(&mut self, buf: &Buffer, viewport_rows: u16) -> Status {
@@ -3392,7 +3286,7 @@ impl Window {
     }
 
     /// Extend drag by WORD units, keeping the original double-clicked word inside the selection.
-    fn extend_word_anchored_drag(&mut self, _buf: &Buffer, ctx: &MouseCtx, text: &str) {
+    fn extend_word_anchored_drag(&mut self, ctx: &MouseCtx, text: &str) {
         let Some((ws, we)) = self.text_state_mut().drag_anchor_word else {
             return;
         };
@@ -3420,7 +3314,7 @@ impl Window {
         }
     }
 
-    fn extend_line_anchored_drag(&mut self, _buf: &Buffer, ctx: &MouseCtx, text: &str) {
+    fn extend_line_anchored_drag(&mut self, ctx: &MouseCtx, text: &str) {
         let Some((ls, le)) = self.text_state_mut().drag_anchor_line else {
             return;
         };
@@ -3760,10 +3654,6 @@ impl Window {
         let landed_col = buf.display_cursor_pos(cpos).1;
         self.set_curswant(Some(landed_col));
         self.sync_from_cpos(buf, viewport_rows);
-    }
-
-    pub fn visible_range(&self, viewport_rows: u16) -> std::ops::Range<RowIndex> {
-        self.scroll_top..self.scroll_top.saturating_add(viewport_rows as RowIndex)
     }
 
     pub fn render(&self, buf: &Buffer, slice: &mut GridSlice<'_>, ctx: &DrawContext) {
@@ -4799,7 +4689,6 @@ mod tests {
             focused: false,
             cursor_shape: CursorShape::Hidden,
             theme: std::sync::Arc::new(Theme::default()),
-            vim_mode: VimMode::default(),
             now: std::time::Instant::now(),
         }
     }
@@ -5104,8 +4993,7 @@ mod tests {
         assert_eq!(w.scroll_top, 2);
         assert_eq!(w.cursor_screen_row(viewport), screen_row);
         assert_eq!(w.cursor_row(), 7);
-        let offsets = smelt_buffer::text::line_start_offsets(&rows);
-        assert_eq!(w.cpos(), offsets[7] + 3);
+        assert_eq!(w.cpos(), buf.byte_at_display_byte_pos(7, 3));
     }
 
     #[test]
@@ -5438,7 +5326,7 @@ mod tests {
             total_rows: 200,
             materialized_rows: 20,
         });
-        w.sync_row_cursor_to_local(&buf, 10);
+        w.reveal_row_cursor(&buf, 10);
         assert_eq!(w.cursor_abs_row(), 150);
         assert_eq!(w.cursor_row(), 10);
     }
@@ -5519,6 +5407,84 @@ mod tests {
                 byte_col: 0,
             }
         );
+    }
+
+    #[test]
+    fn document_view_highlight_covers_what_a_copy_takes() {
+        // Rows 1 and 2 hold a two-cell image.
+        let mut buf = make_buf(vec!["text".into(), "ab".into(), "cd".into(), "".into()]);
+        let image = smelt_buffer::buffer::AtomicObject::new(Arc::new(smelt_term::RasterImage {
+            id: 1,
+            png_base64: "".into(),
+            cols: 2,
+            rows: 2,
+        }));
+        for row in 0..2 {
+            buf.add_highlight_with_meta(
+                1 + usize::from(row),
+                0,
+                2,
+                crate::SpanStyle::new(),
+                smelt_buffer::buffer::SpanMeta {
+                    atomic: Some(smelt_buffer::buffer::AtomicSpan {
+                        object: image.clone(),
+                        row,
+                    }),
+                    ..Default::default()
+                },
+            );
+        }
+        let now = Instant::now();
+        let at = |row, byte_col| DocPosition { row, byte_col };
+        let cases = [
+            // Visual selection from the text into the image takes all of it.
+            (
+                VimMode::Visual,
+                DocumentCommand::StartVisual,
+                DocumentCommand::YankSelection,
+                at(0, 1)..at(2, 2),
+            ),
+            (
+                VimMode::VisualLine,
+                DocumentCommand::StartVisualLine,
+                DocumentCommand::YankSelectionLinewise,
+                at(0, 0)..at(2, 0),
+            ),
+            // The copy action takes the highlighted lines too.
+            (
+                VimMode::VisualLine,
+                DocumentCommand::StartVisualLine,
+                DocumentCommand::YankSelection,
+                at(0, 0)..at(2, 0),
+            ),
+        ];
+        for (mode, start, yank, expected) in cases {
+            let mut w = make_win();
+            w.configure(|c| c.vim_enabled = true);
+            w.set_document_view_state(DocumentViewState {
+                active: true,
+                materialized: MaterializedRows::whole(4),
+                ..Default::default()
+            });
+            for command in [DocumentCommand::moving(Motion::Right), start] {
+                w.execute_document_view_command(&buf, command, 10, now);
+            }
+            w.set_vim_mode(mode);
+            w.execute_document_view_command(&buf, DocumentCommand::MoveRows(1), 10, now);
+
+            let highlighted = w.row_selection_anchor_range(&buf).unwrap();
+            let painted = w.selection_ranges(&buf, 10);
+            let copied = w
+                .execute_document_view_command(&buf, yank, 10, now)
+                .unwrap()
+                .range;
+            let label = format!("{start:?} {yank:?}");
+            assert_eq!(copied, highlighted, "{label}");
+            assert_eq!(copied.start..copied.end, expected, "{label}");
+            assert_eq!(painted, w.yank_flash_ranges(&buf, now, 10), "{label}");
+            assert_eq!(w.vim_mode(), VimMode::Normal, "{label}");
+            assert_eq!(w.row_selection_anchor_range(&buf), None, "{label}");
+        }
     }
 
     #[test]
@@ -5805,7 +5771,7 @@ mod tests {
         assert_eq!(w.document_view_state_ref().preferred_cell_col, Some(4));
 
         w.execute_document_view_command(&buf, DocumentCommand::MoveRows(1), 2, now);
-        w.sync_row_cursor_to_local(&buf, 2);
+        w.reveal_row_cursor(&buf, 2);
         assert_eq!(w.row_cursor().unwrap().row, 11);
         assert_eq!(w.cursor_col(), 4);
     }
@@ -5891,7 +5857,7 @@ mod tests {
             ctx,
         );
 
-        let ranges = w.selection_ranges(&buf, VimMode::Normal, 10);
+        let ranges = w.selection_ranges(&buf, 10);
         assert_eq!(ranges.len(), 1);
         assert_eq!((ranges[0].col_start, ranges[0].col_end), (0, 3));
 
@@ -6029,6 +5995,39 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_visual_selection_ends_its_highlight() {
+        let mut buf = make_buf(vec!["abcdef ghij".into()]);
+        let mut w = make_win();
+        w.configure(|c| c.vim_enabled = true);
+        w.set_vim_mode(VimMode::Normal);
+        let mut clipboard = Clipboard::null();
+        for (key, text, highlighted) in [
+            ('v', "abcdef ghij", Some(0..1)),
+            ('l', "abcdef ghij", Some(0..2)),
+            ('d', "cdef ghij", None),
+            ('u', "abcdef ghij", None),
+        ] {
+            let ctx = EventCtx {
+                soft_breaks: &[],
+                hard_breaks: &[],
+                viewport: viewport(20, 1),
+                click_count: 0,
+                clipboard: &mut clipboard,
+                now: Instant::now(),
+            };
+            let press = KeyEvent::from(KeyCode::Char(key));
+            w.handle(&mut buf, crate::event::Event::Key(press), ctx);
+            assert_eq!(buf.text(), text, "after {key}");
+            let painted: Vec<_> = w
+                .selection_ranges(&buf, 1)
+                .into_iter()
+                .map(|range| range.col_start..range.col_end)
+                .collect();
+            assert_eq!(painted, Vec::from_iter(highlighted), "after {key}");
+        }
+    }
+
+    #[test]
     fn selection_pins_tail_mode_on_update() {
         let mut w = make_win();
         let rows = sample_rows(30);
@@ -6128,8 +6127,7 @@ mod tests {
         assert_eq!(w.cursor_abs_row(), 97);
         assert_eq!(w.cursor_row(), 17);
         assert_eq!(w.cursor_screen_row(viewport), Some(4));
-        let offsets = smelt_buffer::text::line_start_offsets(&rows);
-        assert_eq!(w.cpos(), offsets[17]);
+        assert_eq!(w.cpos(), buf.byte_at_display_byte_pos(17, 0));
     }
 
     #[test]
@@ -6323,11 +6321,11 @@ mod tests {
             now,
         );
 
-        w.sync_row_cursor_to_local(&buf, 5);
+        w.reveal_row_cursor(&buf, 5);
         assert_eq!(w.row_cursor().unwrap().byte_col, "│ he".len());
         assert_eq!(w.cursor_col(), 4);
 
-        w.sync_row_cursor_to_local(&buf, 5);
+        w.reveal_row_cursor(&buf, 5);
         assert_eq!(w.row_cursor().unwrap().byte_col, "│ he".len());
         assert_eq!(w.cursor_col(), 4);
     }
@@ -6351,7 +6349,7 @@ mod tests {
             w.document_view_state_mut().preferred_cell_col = Some(4);
         }
 
-        w.sync_row_cursor_to_local(&buf, 3);
+        w.reveal_row_cursor(&buf, 3);
 
         assert_eq!(w.cursor_col(), 0);
         let state = w.document_view_state_ref();
@@ -6382,18 +6380,18 @@ mod tests {
             viewport,
             now,
         );
-        w.sync_row_cursor_to_local(&buf, viewport);
+        w.reveal_row_cursor(&buf, viewport);
         assert_eq!(w.cursor_col(), 4);
         w.text_state_mut().curswant = Some(0);
 
         w.execute_document_view_command(&buf, DocumentCommand::MoveRows(1), viewport, now);
-        w.sync_row_cursor_to_local(&buf, viewport);
+        w.reveal_row_cursor(&buf, viewport);
         assert_eq!(w.row_cursor().unwrap().row, 11);
         assert_eq!(w.cursor_col(), 0);
         assert_eq!(w.document_view_state_ref().preferred_cell_col, Some(4));
 
         w.execute_document_view_command(&buf, DocumentCommand::MoveRows(1), viewport, now);
-        w.sync_row_cursor_to_local(&buf, viewport);
+        w.reveal_row_cursor(&buf, viewport);
         assert_eq!(w.row_cursor().unwrap().row, 12);
         assert_eq!(w.cursor_col(), 4);
         assert_eq!(w.row_cursor().unwrap().byte_col, 4);
@@ -6421,7 +6419,7 @@ mod tests {
             viewport,
             now,
         );
-        w.sync_row_cursor_to_local(&buf, viewport);
+        w.reveal_row_cursor(&buf, viewport);
         assert_eq!(w.cursor_col(), 4);
 
         w.pan_by_lines(&buf, 1, viewport);
@@ -6454,8 +6452,7 @@ mod tests {
                 MouseEndpointMode::RequireContentHit,
             )
             .expect("content mouse endpoint");
-        let offsets = smelt_buffer::text::line_start_offsets(&rows);
-        assert_eq!(endpoint.cpos, offsets[13] + 2);
+        assert_eq!(endpoint.cpos, buf.byte_at_display_byte_pos(13, 2));
     }
 
     #[test]
@@ -6465,13 +6462,6 @@ mod tests {
         assert_eq!(w.scroll_row_total(&buf), 20);
         w.set_materialized_rows(80, 20, 100);
         assert_eq!(w.scroll_row_total(&buf), 100);
-    }
-
-    #[test]
-    fn visible_range_uses_large_row_indices() {
-        let mut w = make_win();
-        w.scroll_top = 100_000;
-        assert_eq!(w.visible_range(3), 100_000..100_003);
     }
 
     #[test]
@@ -7174,7 +7164,6 @@ mod tests {
             focused: true,
             cursor_shape: CursorShape::Hidden,
             theme: std::sync::Arc::new(theme),
-            vim_mode: VimMode::default(),
             now: std::time::Instant::now(),
         };
         let mut grid = Grid::new(10, 3);
@@ -7214,7 +7203,6 @@ mod tests {
             focused: true,
             cursor_shape: CursorShape::Hidden,
             theme: std::sync::Arc::new(theme),
-            vim_mode: VimMode::default(),
             now: std::time::Instant::now(),
         };
         let mut grid = Grid::new(10, 3);
@@ -7266,7 +7254,6 @@ mod tests {
             focused: false,
             cursor_shape: CursorShape::Hidden,
             theme: std::sync::Arc::new(theme),
-            vim_mode: VimMode::default(),
             now: std::time::Instant::now(),
         };
         let mut grid = Grid::new(10, 3);
@@ -7312,7 +7299,6 @@ mod tests {
             focused: true,
             cursor_shape: CursorShape::Hidden,
             theme: std::sync::Arc::new(theme),
-            vim_mode: VimMode::default(),
             now: std::time::Instant::now(),
         };
         let mut grid = Grid::new(10, 2);
@@ -7338,7 +7324,6 @@ mod tests {
             focused: false,
             cursor_shape: CursorShape::Hidden,
             theme: std::sync::Arc::new(theme),
-            vim_mode: VimMode::default(),
             now: std::time::Instant::now(),
         };
         let mut grid = Grid::new(10, 1);
@@ -7405,7 +7390,6 @@ mod tests {
             focused: false,
             cursor_shape: CursorShape::Hidden,
             theme: std::sync::Arc::new(theme),
-            vim_mode: VimMode::default(),
             now: std::time::Instant::now(),
         };
         let mut grid = Grid::new(10, 1);
@@ -7442,7 +7426,6 @@ mod tests {
             focused: true,
             cursor_shape: CursorShape::Hidden,
             theme: std::sync::Arc::new(theme),
-            vim_mode: VimMode::default(),
             now: std::time::Instant::now(),
         };
         let mut grid = Grid::new(10, 1);
@@ -7474,7 +7457,6 @@ mod tests {
             focused: false,
             cursor_shape: CursorShape::Hidden,
             theme: std::sync::Arc::new(theme),
-            vim_mode: VimMode::default(),
             now: std::time::Instant::now(),
         };
         let mut grid = Grid::new(10, 2);
@@ -7510,7 +7492,6 @@ mod tests {
             focused: false,
             cursor_shape: CursorShape::Hidden,
             theme: std::sync::Arc::new(theme),
-            vim_mode: VimMode::default(),
             now: std::time::Instant::now(),
         };
         let mut grid = Grid::new(10, 4);
@@ -7529,11 +7510,7 @@ mod tests {
         // cells starting at col 2 with the virt_text characters.
         let mut buf = Buffer::new(BufId(1), BufCreateOpts::default());
         buf.set_all_lines(vec!["abc".into()]);
-        buf.set_virtual_text(0, "ghost".into(), None);
-        // `set_virtual_text` anchors at col=0; rewrite that extmark to
-        // anchor at col=3 (past line end) so it paints in the trailing
-        // space cells.
-        buf.clear_virtual_text(0);
+        // Anchored past the line end, so it paints in the trailing cells.
         let ns = buf.create_namespace("test");
         buf.set_extmark(ns, 0, 3, crate::ExtmarkOpts::virt_text("xy".into(), None));
         let w = make_win();
@@ -7544,7 +7521,6 @@ mod tests {
             focused: false,
             cursor_shape: CursorShape::Hidden,
             theme: std::sync::Arc::new(theme),
-            vim_mode: VimMode::default(),
             now: std::time::Instant::now(),
         };
         let mut grid = Grid::new(10, 1);
@@ -7564,7 +7540,13 @@ mod tests {
         // `Ghost` style (dim) when painting.
         let mut buf = Buffer::new(BufId(1), BufCreateOpts::default());
         buf.set_all_lines(vec!["".into()]);
-        buf.set_virtual_text(0, "ghost".into(), Some("Ghost".into()));
+        let ns = buf.create_namespace("test");
+        buf.set_extmark(
+            ns,
+            0,
+            0,
+            crate::ExtmarkOpts::virt_text("ghost".into(), Some("Ghost".into())),
+        );
         let w = make_win();
         let mut theme = Theme::default();
         theme.set("Ghost", crate::grid::Style::new().dim());
@@ -7574,7 +7556,6 @@ mod tests {
             focused: false,
             cursor_shape: CursorShape::Hidden,
             theme: std::sync::Arc::new(theme),
-            vim_mode: VimMode::default(),
             now: std::time::Instant::now(),
         };
         let mut grid = Grid::new(10, 1);
@@ -7591,7 +7572,13 @@ mod tests {
     fn render_clips_virt_text_at_slice_width() {
         let mut buf = Buffer::new(BufId(1), BufCreateOpts::default());
         buf.set_all_lines(vec!["".into()]);
-        buf.set_virtual_text(0, "abcdefghij".into(), None);
+        let ns = buf.create_namespace("test");
+        buf.set_extmark(
+            ns,
+            0,
+            0,
+            crate::ExtmarkOpts::virt_text("abcdefghij".into(), None),
+        );
         let w = make_win();
         let theme = Theme::default();
         let ctx = DrawContext {
@@ -7600,7 +7587,6 @@ mod tests {
             focused: false,
             cursor_shape: CursorShape::Hidden,
             theme: std::sync::Arc::new(theme),
-            vim_mode: VimMode::default(),
             now: std::time::Instant::now(),
         };
         let mut grid = Grid::new(5, 1);
@@ -7619,7 +7605,13 @@ mod tests {
         // merge.
         let mut buf = Buffer::new(BufId(1), BufCreateOpts::default());
         buf.set_all_lines(vec!["".into()]);
-        buf.set_virtual_text(0, "g".into(), Some("Ghost".into()));
+        let ns = buf.create_namespace("test");
+        buf.set_extmark(
+            ns,
+            0,
+            0,
+            crate::ExtmarkOpts::virt_text("g".into(), Some("Ghost".into())),
+        );
         let mut w = make_win();
         w.configure(|c| c.set_cursor_line_highlight(true));
         w.text_state_mut().cursor_row = 0;
@@ -7634,7 +7626,6 @@ mod tests {
             focused: true,
             cursor_shape: CursorShape::Hidden,
             theme: std::sync::Arc::new(theme),
-            vim_mode: VimMode::default(),
             now: std::time::Instant::now(),
         };
         let mut grid = Grid::new(10, 1);
@@ -7898,7 +7889,6 @@ mod tests {
             focused: false,
             cursor_shape: CursorShape::Hidden,
             theme: std::sync::Arc::new(theme),
-            vim_mode: VimMode::default(),
             now: std::time::Instant::now(),
         };
         let mut grid = Grid::new(20, 10);
@@ -7966,7 +7956,6 @@ mod tests {
             focused: false,
             cursor_shape: CursorShape::Hidden,
             theme: std::sync::Arc::new(theme),
-            vim_mode: VimMode::default(),
             now: std::time::Instant::now(),
         };
         let mut grid = Grid::new(rect.width, rect.height);
@@ -8004,7 +7993,6 @@ mod tests {
             focused: false,
             cursor_shape: CursorShape::Hidden,
             theme: std::sync::Arc::new(theme),
-            vim_mode: VimMode::default(),
             now: std::time::Instant::now(),
         };
         let mut grid = Grid::new(20, 10);
@@ -8411,7 +8399,6 @@ mod tests {
             focused: false,
             cursor_shape: CursorShape::Hidden,
             theme: std::sync::Arc::new(Theme::default()),
-            vim_mode: VimMode::default(),
             now: std::time::Instant::now(),
         };
         let mut grid = Grid::new(60, 1);
@@ -8536,7 +8523,6 @@ mod tests {
             focused: true,
             cursor_shape: CursorShape::Hidden,
             theme: std::sync::Arc::new(theme),
-            vim_mode: VimMode::default(),
             now: std::time::Instant::now(),
         };
         let mut grid = Grid::new(10, 3);
@@ -8565,7 +8551,6 @@ mod tests {
             focused: false,
             cursor_shape: CursorShape::Hidden,
             theme: std::sync::Arc::new(Theme::default()),
-            vim_mode: VimMode::default(),
             now: std::time::Instant::now(),
         };
         let mut grid = Grid::new(10, 1);
@@ -8624,7 +8609,6 @@ mod tests {
             focused: true,
             cursor_shape: CursorShape::Hidden,
             theme: std::sync::Arc::new(theme),
-            vim_mode: VimMode::default(),
             now: std::time::Instant::now(),
         };
         let mut grid = Grid::new(10, 1);
@@ -8665,7 +8649,6 @@ mod tests {
             focused: true,
             cursor_shape: CursorShape::Hidden,
             theme: std::sync::Arc::new(theme),
-            vim_mode: VimMode::default(),
             now: std::time::Instant::now(),
         };
         let mut grid = Grid::new(20, 1);
@@ -8798,7 +8781,7 @@ mod tests {
         buf.add_highlight_group_with_meta(0, 8, 9, hl, unsel); // ┃
                                                                // Click on the first cell content 'a' (display col 2).
         let cpos = buf.byte_at_display_pos(0, 2);
-        let (s, e) = w.select_cell_at(cpos, &buf, 10).expect("cell selected");
+        let (s, e) = w.select_cell_at(cpos, &buf).expect("cell selected");
         let selected = &buf.text()[s..e];
         assert_eq!(selected, "a");
     }
@@ -8808,7 +8791,7 @@ mod tests {
         let mut w = make_win();
         let buf = make_buf(vec!["hello world".into()]);
         let cpos = buf.byte_at_display_pos(0, 6);
-        assert!(w.select_cell_at(cpos, &buf, 10).is_none());
+        assert!(w.select_cell_at(cpos, &buf).is_none());
     }
 
     #[test]
@@ -8832,7 +8815,7 @@ mod tests {
         }
         // Click on the middle table row (row 2, the data row).
         let cpos = buf.byte_at_display_pos(2, 1);
-        let (s, e) = w.select_block_at(cpos, &buf, 10).expect("table selected");
+        let (s, e) = w.select_block_at(cpos, &buf).expect("table selected");
         let selected = &buf.text()[s..e];
         assert_eq!(selected, "┏━┓\n┃a┃\n┗━┛");
     }
@@ -8842,7 +8825,7 @@ mod tests {
         let mut w = make_win();
         let buf = make_buf(vec!["hello world".into()]);
         let cpos = buf.byte_at_display_pos(0, 6);
-        assert!(w.select_block_at(cpos, &buf, 10).is_none());
+        assert!(w.select_block_at(cpos, &buf).is_none());
     }
 
     #[test]

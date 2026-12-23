@@ -170,13 +170,11 @@ const TOOLS: Profile = Profile {
         "engine_tool_finish",
         "approve_first_confirm",
         "deny_first_confirm",
-        "engine_core_tool_result",
         "engine_tool_evaluation_request",
         "engine_tool_draft_delta",
         "engine_tool_dispatch",
         "engine_request_permission",
         "engine_request_permission_bash",
-        "call_core_tool",
         "macro_tool_round_trip",
     ],
     boosted: &[
@@ -347,13 +345,6 @@ pub(crate) const FUZZOP_BUILDERS: &[(&str, FuzzOpBuilder)] = &[
             message: u.arbitrary()?,
         })
     }),
-    ("engine_core_tool_result", |u| {
-        Ok(FuzzOp::EngineCoreToolResult {
-            req_id: u.arbitrary()?,
-            content: u.arbitrary()?,
-            is_error: u.arbitrary()?,
-        })
-    }),
     ("engine_tool_evaluation_request", |u| {
         Ok(FuzzOp::EngineToolEvaluationRequest {
             req_id: u.arbitrary()?,
@@ -446,12 +437,6 @@ pub(crate) const FUZZOP_BUILDERS: &[(&str, FuzzOpBuilder)] = &[
     ("unsteer", |u| {
         Ok(FuzzOp::Unsteer {
             count: u.arbitrary()?,
-        })
-    }),
-    ("call_core_tool", |u| {
-        Ok(FuzzOp::CallCoreTool {
-            tool_name: u.arbitrary()?,
-            args: u.arbitrary()?,
         })
     }),
     ("set_agent_mode", |u| {

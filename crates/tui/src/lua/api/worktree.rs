@@ -4,6 +4,8 @@
 use mlua::prelude::*;
 use smelt_core::lua::doc::Tier;
 use smelt_core::lua::module::LuaMod;
+use smelt_core::lua::LuaJson;
+use std::sync::Arc;
 
 pub(super) fn register(
     lua: &Lua,
@@ -23,7 +25,7 @@ pub(super) fn register(
         &[],
         |_, ()| -> LuaResult<Option<String>> {
             Ok(
-                crate::lua::try_with_session_host(|host| host.worktree_paths()).and_then(
+                crate::lua::try_with_app(|app| app.worktree_paths()).and_then(
                     |(cwd, root)| {
                         smelt_worktree::managed_dir(&cwd, Some(&root))
                             .map(|dir| dir.to_string_lossy().into_owned())
@@ -32,59 +34,48 @@ pub(super) fn register(
             )
         },
     )?;
-    let enter_sink = shared.core.resume_sink();
+    let enter = Arc::clone(&shared.core);
     m.private_live_only_fn(
-        "__start_enter",
-        &["task_id", "name", "base"],
-        move |_, (task_id, name, base): (u64, String, Option<String>)| -> LuaResult<()> {
-            let (cwd, root) = crate::lua::with_session_host(|host| host.worktree_paths())?;
-            enter_sink.clone().spawn_blocking_resolve(task_id, move || {
-                match smelt_worktree::enter_or_create(
+        "__enter",
+        &["name", "base"],
+        move |_, (name, base): (String, Option<String>)| -> LuaResult<u64> {
+            let (cwd, root) = crate::lua::with_app(|app| app.worktree_paths())?;
+            Ok(enter.start_blocking(move || {
+                let info = smelt_worktree::enter_or_create(
                     &cwd,
                     smelt_worktree::WorktreeSpec {
                         name: Some(&name),
                         base: base.as_deref(),
                         root: Some(&root),
                     },
-                ) {
-                    Ok(info) => serde_json::json!({
+                )?;
+                LuaJson::new(serde_json::json!({
+                    "name": info.name,
+                    "branch": info.branch,
+                    "path": info.path.display().to_string(),
+                    "base": info.base,
+                    "created": info.created,
+                }))
+            }))
+        },
+    )?;
+    let list = Arc::clone(&shared.core);
+    m.private_live_only_fn("__list", &[], move |_, ()| -> LuaResult<u64> {
+        let (cwd, root) = crate::lua::with_app(|app| app.worktree_paths())?;
+        Ok(list.start_blocking(move || {
+            let rows: Vec<_> = smelt_worktree::list_managed(&cwd, Some(&root))?
+                .into_iter()
+                .map(|info| {
+                    serde_json::json!({
                         "name": info.name,
                         "branch": info.branch,
                         "path": info.path.display().to_string(),
                         "base": info.base,
-                        "created": info.created,
-                    }),
-                    Err(error) => serde_json::json!({ "err": error }),
-                }
-            });
-            Ok(())
-        },
-    )?;
-    let list_sink = shared.core.resume_sink();
-    m.private_live_only_fn(
-        "__start_list",
-        &["task_id"],
-        move |_, task_id: u64| -> LuaResult<()> {
-            let (cwd, root) = crate::lua::with_session_host(|host| host.worktree_paths())?;
-            list_sink.clone().spawn_blocking_resolve(task_id, move || {
-                match smelt_worktree::list_managed(&cwd, Some(&root)) {
-                    Ok(worktrees) => serde_json::json!({
-                        "worktrees": worktrees
-                            .into_iter()
-                            .map(|info| serde_json::json!({
-                                "name": info.name,
-                                "branch": info.branch,
-                                "path": info.path.display().to_string(),
-                                "base": info.base,
-                                "current": info.current,
-                            }))
-                            .collect::<Vec<_>>(),
-                    }),
-                    Err(error) => serde_json::json!({ "err": error }),
-                }
-            });
-            Ok(())
-        },
-    )?;
-    Ok(())
+                        "current": info.current,
+                    })
+                })
+                .collect();
+            LuaJson::new(rows)
+        }))
+    })
 }

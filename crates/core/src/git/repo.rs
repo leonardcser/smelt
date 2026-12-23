@@ -1,42 +1,53 @@
 //! Repository facts: root, branch, upstream, remotes and the default branch.
 
 use super::*;
+use lua_doc_derive::LuaRecord;
 
-#[derive(Debug, PartialEq, Eq)]
+/// Facts about the repository that contains a directory, from `git.repo`.
+#[derive(Debug, PartialEq, Eq, LuaRecord)]
+#[lua(name = "smelt.git.Repo")]
 pub struct Repo {
+    /// Absolute path of the worktree root.
     pub root: PathBuf,
-    /// Checked-out branch; `None` when `HEAD` is detached.
+    /// Checked-out branch; nil when `HEAD` is detached.
     pub branch: Option<String>,
+    /// The branch's upstream; nil when it has none.
     pub upstream: Option<Upstream>,
     /// The branch's remote: its upstream's remote, else `remote.pushDefault`,
-    /// else `origin`, else the only remote. `None` when several remotes leave
-    /// it ambiguous.
+    /// else `origin`, else the only remote. Nil when several remotes leave it
+    /// ambiguous.
     pub remote: Option<String>,
-    /// The primary remote's `HEAD` branch, else a local `main` or `master`.
+    /// The `HEAD` branch of `remote`, else a local `main` or `master`.
     pub default_branch: Option<String>,
+    /// Every remote, in `git remote` order.
     pub remotes: Vec<Remote>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+/// The upstream branch a local branch tracks.
+#[derive(Debug, PartialEq, Eq, LuaRecord)]
+#[lua(name = "smelt.git.Upstream")]
 pub struct Upstream {
     /// Short name such as `origin/main`.
     pub name: String,
-    /// Remote name; `None` for an upstream that is a local branch.
+    /// Remote name; nil when the upstream is a local branch.
     pub remote: Option<String>,
     /// Branch name on the remote, such as `main`.
     pub branch: String,
-    /// The upstream ref no longer exists, e.g. the remote branch was deleted
-    /// or never pushed.
+    /// The upstream ref does not exist, e.g. the branch was never pushed or
+    /// was deleted on the remote.
     pub gone: bool,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+/// A configured Git remote.
+#[derive(Debug, PartialEq, Eq, LuaRecord)]
+#[lua(name = "smelt.git.Remote")]
 pub struct Remote {
+    /// Remote name, such as `origin`.
     pub name: String,
     /// Fetch URL.
     pub url: String,
-    /// Browser URL derived from `url`, for hosts that follow the common
-    /// `https://host/owner/repo` layout.
+    /// Browser URL `https://host/owner/repo` derived from `url`; nil for
+    /// local paths.
     pub web_url: Option<String>,
 }
 

@@ -222,8 +222,8 @@ fn restore_canonical_session_cwd_for_launch(
     id_or_prefix: &str,
 ) -> Option<PathBuf> {
     let sessions = smelt_session::SessionStorage::new(env.state_dir().clone());
-    let meta = sessions.load_meta(id_or_prefix).ok()?;
-    let requested = meta.cwd.as_deref()?.trim();
+    let session = sessions.load_state(id_or_prefix).ok()?;
+    let requested = session.cwd.as_deref()?.trim();
     if requested.is_empty() {
         return None;
     }

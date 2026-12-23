@@ -1,5 +1,36 @@
 use super::*;
 
+/// One unit of input to the app: what the main loop would take from the
+/// terminal, the engine, Lua, a shell command or the clock.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum SourceEvent {
+    /// Raw terminal event (key, mouse, paste, focus, resize).
+    Term(Event),
+    /// Event emitted by the engine task (turn lifecycle, tool calls, etc).
+    Engine { event: Box<EngineEvent> },
+    /// A Lua-side task pushed work onto the inbox; the loop should
+    /// drain pending callbacks and resume parked coroutines.
+    LuaWakeup,
+    /// Output from a foregrounded shell-exec child process.
+    ExecOutput(String),
+    /// A foregrounded shell-exec child process exited with this code.
+    ExecDone(Option<i32>),
+    /// Advance the virtual clock by `ms` milliseconds.
+    Tick(u64),
+    /// Terminal window resize (SIGWINCH on Unix). Carries the new
+    /// dimensions in cells.
+    Resize { width: u16, height: u16 },
+}
+
+impl SourceEvent {
+    pub fn engine(event: EngineEvent) -> Self {
+        Self::Engine {
+            event: Box::new(event),
+        }
+    }
+}
+
 /// A key press, to feed alone or in a batch.
 pub fn key_press(code: KeyCode, modifiers: KeyModifiers) -> Event {
     Event::Key(KeyEvent {
@@ -15,13 +46,6 @@ impl TestApp {
     /// produced into the action log. Captures the per-thread allocation
     /// delta for this event into [`Self::last_alloc_delta`].
     pub fn feed_one(&mut self, ev: SourceEvent) {
-        self.feed_one_with_transient_observer(ev, |_| {});
-    }
-
-    fn feed_one_with_transient_observer<F>(&mut self, ev: SourceEvent, on_transient_frame: F)
-    where
-        F: FnOnce(&mut TuiApp),
-    {
         let (a0, b0) = smelt_perf::alloc::thread_snapshot();
         {
             match ev {
@@ -35,12 +59,8 @@ impl TestApp {
                     }
                 }
                 SourceEvent::Engine { event } => {
-                    let mut sink = std::io::sink();
-                    self.tui.dispatch_engine_event_in_render_loop_to(
-                        *event,
-                        &mut sink,
-                        on_transient_frame,
-                    );
+                    self.tui
+                        .dispatch_engine_event_in_render_loop_to(*event, &mut std::io::sink());
                 }
                 SourceEvent::Tick(ms) => {
                     self.clock.advance(Duration::from_millis(ms));
@@ -304,7 +324,7 @@ impl TestApp {
     }
 
     fn background_load_is_pending(&self) -> bool {
-        self.tui.conversation.transcript_window_load_is_pending()
+        self.tui.conversation.transcript().window_load_is_pending()
             || self.tui.session_preview_is_pending()
     }
 
@@ -328,28 +348,30 @@ impl TestApp {
         self.tui.ui.flushed_snapshot()
     }
 
-    /// Consume a scripted source through the event and compositor paths used
-    /// by the main loop, recording both pre-response transient frames and the
-    /// normal frame produced after every event-loop turn.
-    pub async fn run_scripted_render_loop(
+    /// Feed `events` through the event and compositor paths used by the main
+    /// loop, recording both pre-response transient frames and the normal
+    /// frame produced after every event-loop turn.
+    pub fn run_scripted_render_loop(
         &mut self,
-        source: &mut impl crate::event_source::EventSource,
+        events: impl IntoIterator<Item = SourceEvent>,
     ) -> Vec<RenderLoopFrame> {
         let mut frames = vec![RenderLoopFrame {
             kind: RenderLoopFrameKind::Normal,
             snapshot: self.render_to_frame(),
         }];
-        while let Some(event) = source.next().await {
-            let mut transient_frame = None;
-            self.feed_one_with_transient_observer(event, |app| {
-                transient_frame = Some(app.ui.flushed_snapshot());
-            });
-            if let Some(snapshot) = transient_frame {
-                frames.push(RenderLoopFrame {
-                    kind: RenderLoopFrameKind::Transient,
-                    snapshot,
-                });
+        for event in events {
+            if let SourceEvent::Engine { event } = &event {
+                if self
+                    .tui
+                    .render_transient_frame_before_engine_event_to(event, &mut std::io::sink())
+                {
+                    frames.push(RenderLoopFrame {
+                        kind: RenderLoopFrameKind::Transient,
+                        snapshot: self.presented_frame(),
+                    });
+                }
             }
+            self.feed_one(event);
             frames.push(RenderLoopFrame {
                 kind: RenderLoopFrameKind::Normal,
                 snapshot: self.render_to_frame(),
@@ -371,50 +393,6 @@ impl TestApp {
 
     pub(crate) fn dispatch_engine_event(&mut self, event: EngineEvent) -> bool {
         self.tui.dispatch_engine_event(event)
-    }
-
-    pub(crate) fn dispatch_engine_event_in_render_loop_to<
-        W: std::io::Write,
-        F: FnOnce(crate::smelt_edit::SnapshotFrame),
-    >(
-        &mut self,
-        event: EngineEvent,
-        out: &mut W,
-        on_transient_frame: F,
-    ) -> bool {
-        self.tui
-            .dispatch_engine_event_in_render_loop_to(event, out, |app| {
-                on_transient_frame(app.ui.flushed_snapshot());
-            })
-    }
-
-    pub(crate) fn dispatch_engine_output_in_render_loop_to<
-        W: std::io::Write,
-        F: FnOnce(crate::smelt_edit::SnapshotFrame),
-    >(
-        &mut self,
-        output: engine::EngineOutput,
-        out: &mut W,
-        on_transient_frame: F,
-    ) -> bool {
-        self.tui
-            .dispatch_engine_output_in_render_loop_to(output, out, |app| {
-                on_transient_frame(app.ui.flushed_snapshot());
-            })
-    }
-
-    pub(crate) fn drain_ready_engine_outputs_for_frame_to<
-        W: std::io::Write,
-        F: FnMut(crate::smelt_edit::SnapshotFrame),
-    >(
-        &mut self,
-        out: &mut W,
-        mut on_transient_frame: F,
-    ) -> crate::app::render_loop::EngineOutputDrainOutcome {
-        self.tui
-            .drain_ready_engine_outputs_for_frame_to(out, |app| {
-                on_transient_frame(app.ui.flushed_snapshot());
-            })
     }
 
     fn dispatch_term(&mut self, ev: Event) {
@@ -526,11 +504,6 @@ impl TestApp {
         out
     }
 
-    pub fn disconnect_engine_commands(&mut self) {
-        let (_, replacement) = tokio::sync::mpsc::unbounded_channel();
-        self.cmd_rx = Some(replacement);
-    }
-
     pub fn actions(&self) -> &[Action] {
         &self.actions
     }
@@ -560,7 +533,7 @@ impl TestApp {
         let vim_mode = self
             .tui
             .ui
-            .win(self.tui.well_known.prompt)
+            .win(crate::app::PROMPT_WIN)
             .map(|w| w.vim_mode())
             .unwrap_or(VimMode::Insert);
         AppSnapshot {
@@ -577,7 +550,7 @@ impl TestApp {
             term_focused: self.tui.platform.terminal_is_focused(),
             quit_requested: self.quit,
             notification: self.notification_win(),
-            pending_quit: self.tui.pending_quit,
+            pending_quit: self.tui.quit_is_pending(),
         }
     }
 }

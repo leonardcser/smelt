@@ -1,0 +1,22 @@
+{
+  "records": 246,
+  "fixture": 0,
+  "width": 95,
+  "height": 3,
+  "ops": [
+    "SearchCommon",
+    {
+      "Wheel": {
+        "down": true,
+        "row": 165,
+        "ticks": 0
+      }
+    },
+    {
+      "Resize": {
+        "width": 69,
+        "height": 25
+      }
+    }
+  ]
+}

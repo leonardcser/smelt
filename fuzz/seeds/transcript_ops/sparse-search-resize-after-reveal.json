@@ -12,17 +12,17 @@
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
@@ -41,46 +41,96 @@
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
     {
-      "Append": {
-        "variant": 147
+      "Resize": {
+        "width": 165,
+        "height": 165
       }
     },
     {
-      "Append": {
-        "variant": 147
+      "Resize": {
+        "width": 165,
+        "height": 165
       }
     },
     {
-      "Append": {
-        "variant": 147
+      "Resize": {
+        "width": 165,
+        "height": 165
       }
     },
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Reveal": {
+        "record": 37779
+      }
+    },
+    {
+      "Reveal": {
+        "record": 37779
+      }
+    },
+    {
+      "Reveal": {
+        "record": 42387
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
     {
       "DragSelect": {
         "from_row": 121,
@@ -89,29 +139,28 @@
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Resize": {
-        "width": 134,
-        "height": 134
+      "Search": {
+        "record": 34438
       }
     },
     {

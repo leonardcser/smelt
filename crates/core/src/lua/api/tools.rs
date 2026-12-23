@@ -398,25 +398,35 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         },
     )?;
     register_builtins(&m, shared)?;
+    let sink = shared.resume_sink();
     m.private_live_only_fn(
         "__send_call",
-        &["request_id", "parent_call_id", "tool_name", "args"],
-        |lua,
-         (request_id, parent_call_id, tool_name, args): (u64, String, String, mlua::Table)|
-         -> LuaResult<()> {
-            let parent_invocation_id = crate::lua::current_tool_invocation()
-                .map(|invocation| invocation.invocation_id)
-                .ok_or_else(|| mlua::Error::external("tools.call: no active tool invocation"))?;
-            let arg_map = value::table_to_object(lua, &args)?;
-            crate::host::with_core(|core| {
-                core.engine.send(protocol::UiCommand::CallCoreTool {
-                    request_id,
-                    parent_invocation_id,
-                    parent_call_id,
-                    tool_name,
-                    args: arg_map,
-                })
-            })
+        &["request_id", "tool_name", "args"],
+        move |lua, (request_id, tool_name, args): (u64, String, mlua::Table)| -> LuaResult<()> {
+            if crate::lua::current_tool_invocation().is_none() {
+                return Err(mlua::Error::external(
+                    "tools.call: no active tool invocation",
+                ));
+            }
+            let args = serde_json::to_value(value::table_to_object(lua, &args)?)
+                .map_err(mlua::Error::external)?;
+            let mcp = crate::host::with_core(|core| core.mcp.clone())?;
+            let cancel = crate::lua::current_task_cancel().unwrap_or_default();
+            sink.clone().spawn_resolve(request_id, async move {
+                let result = match mcp {
+                    Some(mcp) => cancel
+                        .run_until_cancelled(mcp.call(&tool_name, args))
+                        .await
+                        .unwrap_or_else(|| Err("cancelled".into())),
+                    None => Err(format!("tool not found: {tool_name}")),
+                };
+                let (content, is_error) = match result {
+                    Ok(output) => (output.text, false),
+                    Err(error) => (error, true),
+                };
+                serde_json::json!({ "content": content, "is_error": is_error })
+            });
+            Ok(())
         },
     )?;
     Ok(())

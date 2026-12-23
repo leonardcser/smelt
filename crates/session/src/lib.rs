@@ -5,14 +5,12 @@
 //! The store is SQLite (`smelt-store`). A session in a temporary directory
 //! ([`EphemeralDir`]) serves runs that should leave nothing behind.
 
-use protocol::{
-    history_item_message_count, HistoryItem, Message, ReasoningEffort, TokenUsage, TurnMeta,
-};
+use protocol::{HistoryItem, Message, ReasoningEffort, TokenUsage, TurnMeta};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 static SESSION_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -25,13 +23,10 @@ pub struct ContextCheckpoint {
     pub created_at_ms: u64,
     pub tokens_before: Option<u32>,
     pub tokens_after_estimate: Option<u32>,
-    #[serde(default)]
     pub tokens_after_estimate_history_len: Option<usize>,
     /// Token baseline that was active just before this checkpoint was
     /// installed. Restored when the session is rewound past the checkpoint.
-    #[serde(default)]
     pub pre_checkpoint_context_tokens: Option<u32>,
-    #[serde(default)]
     pub pre_checkpoint_context_history_len: Option<usize>,
 }
 
@@ -90,19 +85,6 @@ pub struct ContextTokenIdentity {
     pub provider_type: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuthoritativeContextTokens {
-    pub tokens: u32,
-    pub history_len: usize,
-    pub identity: ContextTokenIdentity,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DisplayContextTokens {
-    pub tokens: u32,
-    pub identity: Option<ContextTokenIdentity>,
-}
-
 #[derive(Debug, Clone)]
 struct ContextTokenReading {
     tokens: u32,
@@ -120,13 +102,10 @@ impl ContextTokenReading {
 pub struct ContextSnapshot {
     pub context_tokens: Option<u32>,
     pub context_tokens_history_len: Option<usize>,
-    #[serde(default)]
     pub context_token_identity: Option<ContextTokenIdentity>,
     /// Sticky display reading at this history point. This can differ from the
     /// authoritative baseline after checkpointing clears the next-request estimate.
-    #[serde(default)]
     pub display_context_tokens: Option<u32>,
-    #[serde(default)]
     pub display_context_token_identity: Option<ContextTokenIdentity>,
     pub checkpoint: Option<ContextSnapshotKey>,
 }
@@ -146,11 +125,8 @@ impl ContextSnapshot {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionMetadataSnapshot {
-    #[serde(default)]
     pub title: Option<String>,
-    #[serde(default)]
     pub slug: Option<String>,
-    #[serde(default)]
     pub first_user_message: Option<Arc<str>>,
 }
 
@@ -239,15 +215,14 @@ pub mod context_estimate;
 pub mod document;
 mod ephemeral_dir;
 mod error;
+pub mod history;
 pub mod id;
-pub mod live;
 mod open;
 mod snapshots;
 mod storage;
 pub mod writer;
 pub use document::{
-    ForkAddition, HistoryView, NoRecords, RecordChanges, RecordLog, RuntimeSessionMetadata,
-    SessionDocument,
+    ForkAddition, NoRecords, RecordChanges, RecordLog, RuntimeSessionMetadata, SessionDocument,
 };
 pub use ephemeral_dir::EphemeralDir;
 pub use open::{OpenSession, PersistenceReport, SaveStatus, SessionAccess};
@@ -301,77 +276,26 @@ impl SessionPersistence {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SessionMeta {
-    pub id: String,
-    #[serde(default)]
-    pub title: Option<String>,
-    #[serde(default)]
-    pub slug: Option<String>,
-    #[serde(default)]
-    pub first_user_message: Option<Arc<str>>,
-    #[serde(default)]
-    pub created_at_ms: u64,
-    #[serde(default)]
-    pub updated_at_ms: u64,
-    #[serde(default)]
-    pub mode: Option<String>,
-    #[serde(default)]
-    pub reasoning_effort: Option<ReasoningEffort>,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub fast_mode: Option<bool>,
-    #[serde(default)]
-    pub cwd: Option<String>,
-    #[serde(default)]
-    pub parent_id: Option<String>,
-    #[serde(default)]
-    pub authoritative_context_tokens: Option<AuthoritativeContextTokens>,
-    #[serde(default)]
-    pub display_context_tokens: Option<DisplayContextTokens>,
-    #[serde(default)]
-    pub history_len: Option<usize>,
-    #[serde(default)]
-    pub checkpoint: Option<ContextCheckpoint>,
-    #[serde(default)]
-    pub checkpoint_events: CheckpointEvents,
-    /// Approximate text byte size (message bodies, reasoning, tool-call args).
-    /// Projected into the catalog so list consumers avoid opening session databases.
-    #[serde(default)]
-    pub text_bytes: Option<u64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionListMeta {
     pub id: String,
-    #[serde(default)]
     pub title: Option<String>,
-    #[serde(default)]
     pub slug: Option<String>,
-    #[serde(default)]
     pub first_user_message: Option<Arc<str>>,
     #[serde(default)]
     pub created_at_ms: u64,
     #[serde(default)]
     pub updated_at_ms: u64,
-    #[serde(default)]
     pub mode: Option<String>,
-    #[serde(default)]
     pub reasoning_effort: Option<ReasoningEffort>,
-    #[serde(default)]
     pub model: Option<String>,
-    #[serde(default)]
     pub fast_mode: Option<bool>,
-    #[serde(default)]
     pub cwd: Option<String>,
-    #[serde(default)]
     pub parent_id: Option<String>,
-    #[serde(default, rename = "context_tokens")]
+    #[serde(rename = "context_tokens")]
     pub display_context_tokens: Option<u32>,
-    #[serde(default)]
     pub history_len: Option<usize>,
     /// Approximate text byte size (message bodies, reasoning, tool-call args).
-    #[serde(default)]
+    /// Projected into the catalog so listing avoids opening session databases.
     pub text_bytes: Option<u64>,
 }
 
@@ -408,9 +332,7 @@ pub struct SessionListPage {
 struct SessionContextSnapshotState {
     #[serde(default)]
     session_usage: TokenUsage,
-    #[serde(default)]
     context_token_identity: Option<ContextTokenIdentity>,
-    #[serde(default)]
     display_context_token_identity: Option<ContextTokenIdentity>,
 }
 
@@ -574,10 +496,6 @@ impl Session {
         true
     }
 
-    pub fn snapshot_context(&mut self) {
-        self.snapshot_context_at(self.history.len());
-    }
-
     pub fn snapshot_context_at(&mut self, hist_idx: usize) -> bool {
         let snapshot = ContextSnapshot::from_session(self);
         self.context_snapshots
@@ -618,11 +536,6 @@ impl Session {
         if let Some(snapshot) = self.metadata_snapshots.last_value_cloned() {
             self.apply_metadata_snapshot(snapshot);
         }
-    }
-
-    pub fn clear_metadata_snapshots(&mut self) {
-        self.metadata_snapshots.clear();
-        self.clear_metadata();
     }
 
     pub fn restore_rewindable_snapshots_after_rewind(
@@ -694,10 +607,6 @@ impl Session {
     fn remove_checkpoint_event(&mut self, checkpoint: &ContextCheckpoint) {
         self.checkpoint_events
             .retain(|event| !event.matches(checkpoint));
-    }
-
-    pub fn clear_context_snapshots(&mut self) {
-        self.context_snapshots.clear();
     }
 
     pub fn restore_context_after_rewind(
@@ -796,65 +705,18 @@ impl Session {
         ))
     }
 
-    pub fn model_history_range(&self) -> (Vec<HistoryItem>, usize, usize) {
-        let end_index = self.history.len();
-        let Some(cp) = &self.checkpoint else {
-            return (Vec::new(), 0, end_index);
-        };
-        (
-            vec![HistoryItem::user(protocol::compaction_summary_content(
-                &cp.summary,
-            ))],
-            cp.first_live_index,
-            end_index,
-        )
-    }
-
-    pub fn model_history(&self) -> Vec<HistoryItem> {
-        let (mut out, first_live_index, _) = self.model_history_range();
-        out.extend(self.history.iter().skip(first_live_index).cloned());
-        out
-    }
-
+    /// Replaces the model context before history item `first_live_index` with
+    /// `summary`. Returns whether it did: `false` without a summary, or for an
+    /// index past `history_len`.
     pub fn install_context_checkpoint(
-        &mut self,
-        kind: String,
-        summary: String,
-        first_live_message_index: usize,
-        tokens_before: Option<u32>,
-    ) -> bool {
-        if summary.trim().is_empty() || self.history.is_empty() {
-            return false;
-        }
-        let Some(first_live_index) =
-            self.first_live_history_index_for_model_message(first_live_message_index)
-        else {
-            return false;
-        };
-        self.install_context_checkpoint_at_history_index(
-            kind,
-            summary,
-            first_live_index,
-            tokens_before,
-            self.history.len(),
-        )
-    }
-
-    pub fn install_context_checkpoint_at_history_index(
         &mut self,
         kind: String,
         summary: String,
         first_live_index: usize,
         tokens_before: Option<u32>,
-        context_snapshot_index: usize,
+        history_len: usize,
     ) -> bool {
-        // Store-backed sessions keep history in SQLite, so an empty in-memory
-        // history can still have a nonzero checkpoint boundary. For materialized
-        // sessions, keep checkpoint coordinates within loaded history.
-        if summary.trim().is_empty()
-            || first_live_index > context_snapshot_index
-            || (!self.history.is_empty() && context_snapshot_index > self.history.len())
-        {
+        if summary.trim().is_empty() || first_live_index > history_len {
             return false;
         }
         let created_at_ms = now_ms();
@@ -863,7 +725,7 @@ impl Session {
             kind: kind.clone(),
             summary: summary.clone(),
             first_live_index,
-            completed_at_history_len: context_snapshot_index,
+            completed_at_history_len: history_len,
             created_at_ms,
         });
         self.checkpoint = Some(ContextCheckpoint {
@@ -881,76 +743,8 @@ impl Session {
         // token reading for checkpointed model history. Show zero until then
         // so the prompt bar reflects that the full old context was compacted.
         self.reset_context_tokens_for_checkpoint();
-        self.snapshot_context_at(context_snapshot_index);
+        self.snapshot_context_at(history_len);
         true
-    }
-
-    fn first_live_history_index_for_model_message(
-        &self,
-        first_live_message_index: usize,
-    ) -> Option<usize> {
-        if first_live_message_index == 0 {
-            return None;
-        }
-
-        let mut message_index = 0usize;
-        let first_history_index = if let Some(cp) = &self.checkpoint {
-            // The checkpoint summary is one synthetic model-visible user message.
-            message_index = 1;
-            cp.first_live_index
-        } else {
-            0
-        };
-
-        for (history_index, item) in self.history.iter().enumerate().skip(first_history_index) {
-            if first_live_message_index == message_index {
-                return Some(history_index);
-            }
-            let next_message_index = message_index.saturating_add(history_item_message_count(item));
-            if first_live_message_index < next_message_index {
-                return None;
-            }
-            message_index = next_message_index;
-        }
-
-        (first_live_message_index == message_index).then_some(self.history.len())
-    }
-
-    fn restore_checkpoint_fallback(
-        &mut self,
-        hist_idx: usize,
-        fallback: Option<(Option<u32>, Option<usize>)>,
-    ) {
-        match fallback {
-            Some((tokens, Some(history_len))) if history_len <= hist_idx => {
-                self.context_tokens = tokens;
-                self.context_tokens_history_len = Some(history_len);
-                self.context_token_identity = None;
-                self.display_context_tokens = tokens;
-                self.display_context_token_identity = None;
-            }
-            _ => self.clear_context_tokens(),
-        }
-    }
-
-    pub fn clear_checkpoint_if_rewound_to(&mut self, hist_idx: usize) {
-        let event_fallback = self.truncate_checkpoint_events(hist_idx, false);
-        if self
-            .checkpoint
-            .as_ref()
-            .is_some_and(|cp| cp.first_live_index >= hist_idx)
-        {
-            if let Some(cp) = self.checkpoint.take() {
-                self.remove_checkpoint_event(&cp);
-                let fallback = (
-                    cp.pre_checkpoint_context_tokens,
-                    cp.pre_checkpoint_context_history_len,
-                );
-                self.restore_checkpoint_fallback(hist_idx, Some(fallback).or(event_fallback));
-            }
-        } else if event_fallback.is_some() {
-            self.restore_checkpoint_fallback(hist_idx, event_fallback);
-        }
     }
 
     pub fn fork(&self, pid: u32) -> Self {
@@ -1015,22 +809,8 @@ pub fn estimate_message_tokens(messages: &[Message]) -> u32 {
     chars.div_ceil(4).min(u32::MAX as usize) as u32
 }
 
-pub fn is_context_checkpoint_summary(item: &HistoryItem) -> bool {
-    matches!(
-        item,
-        HistoryItem::User { content, .. }
-            if matches!(
-                protocol::classify_user_history_content(content),
-                protocol::UserHistoryContent::CompactionSummary { .. }
-            )
-    )
-}
-
 pub fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
+    protocol::clock::unix_ms(SystemTime::now())
 }
 
 fn new_session_id(now_ms: u64, pid: u32) -> String {
@@ -1080,7 +860,7 @@ mod tests {
         assert_eq!(prefix, "abcd");
     }
 
-    use protocol::{AssistantStep, Content, HistoryItem, ToolInvocation, ToolOutcome};
+    use protocol::{AssistantStep, Content, HistoryItem};
 
     fn user_item(text: &str) -> HistoryItem {
         HistoryItem::User {
@@ -1143,128 +923,12 @@ mod tests {
     // ── Context checkpoints ──────────────────────────────────────────
 
     #[test]
-    fn install_checkpoint_uses_explicit_message_boundary_without_checkpoint() {
-        let history = vec![
-            user_item("first"),
-            assistant_text_item("reply 1"),
-            user_item("second"),
-            assistant_text_item("reply 2"),
-            user_item("third"),
-        ];
-        let mut s = fixture_session();
-        s.history = history;
-
-        let installed =
-            s.install_context_checkpoint("compaction".into(), "summary".into(), 2, Some(100));
-
-        assert!(installed);
-        assert_eq!(s.checkpoint.as_ref().unwrap().first_live_index, 2);
-    }
-
-    #[test]
-    fn install_checkpoint_uses_explicit_message_boundary_with_tool_group() {
-        let tool_heavy_turn = HistoryItem::Assistant(AssistantStep::with_invocations(
-            Some(Content::Text("done".into())),
-            None,
-            Vec::new(),
-            vec![ToolInvocation {
-                call_id: "c1".into(),
-                name: "read".into(),
-                arguments: "{}".into(),
-                result: ToolOutcome::new("x".repeat(100), false, None),
-                elapsed_ms: None,
-                called_at_ms: None,
-                provider: None,
-            }],
-        ));
-        let history = vec![
-            user_item("old"),
-            assistant_text_item("old reply"),
-            user_item("recent"),
-            tool_heavy_turn,
-        ];
-        let mut s = fixture_session();
-        s.history = history;
-
-        let installed =
-            s.install_context_checkpoint("compaction".into(), "summary".into(), 2, Some(100));
-
-        assert!(installed);
-        assert_eq!(s.checkpoint.as_ref().unwrap().first_live_index, 2);
-    }
-
-    #[test]
-    fn install_checkpoint_rejects_boundary_inside_assistant_tool_group() {
-        let tool_heavy_turn = HistoryItem::Assistant(AssistantStep::with_invocations(
-            Some(Content::Text("done".into())),
-            None,
-            Vec::new(),
-            vec![ToolInvocation {
-                call_id: "c1".into(),
-                name: "read".into(),
-                arguments: "{}".into(),
-                result: ToolOutcome::new("x".repeat(100), false, None),
-                elapsed_ms: None,
-                called_at_ms: None,
-                provider: None,
-            }],
-        ));
-        let mut s = fixture_session();
-        s.history = vec![user_item("recent"), tool_heavy_turn];
-
-        // Message index 2 is the tool output inside the collapsed assistant item.
-        let installed =
-            s.install_context_checkpoint("compaction".into(), "summary".into(), 2, Some(100));
-
-        assert!(!installed);
-        assert!(s.checkpoint.is_none());
-    }
-
-    #[test]
-    fn install_checkpoint_maps_model_message_boundary_through_existing_checkpoint() {
-        let mut s = fixture_session();
-        s.history = vec![
-            user_item("old"),
-            assistant_text_item("old reply"),
-            user_item("kept user"),
-            assistant_text_item("kept reply"),
-            user_item("newest user"),
-        ];
-        s.checkpoint = Some(checkpoint("older summary", 2));
-
-        let installed =
-            s.install_context_checkpoint("compaction".into(), "new summary".into(), 2, Some(100));
-
-        assert!(installed);
-        assert_eq!(s.checkpoint.as_ref().unwrap().first_live_index, 3);
-    }
-
-    #[test]
-    fn install_context_checkpoint_refuses_noop_checkpoint() {
-        let mut s = fixture_session();
-        s.history = vec![user_item("only recent"), assistant_text_item("reply")];
-        s.context_tokens = Some(100);
-
-        let installed =
-            s.install_context_checkpoint("compaction".into(), "summary".into(), 0, Some(100));
-
-        assert!(!installed);
-        assert!(s.checkpoint.is_none());
-        assert_eq!(s.context_tokens, Some(100));
-    }
-
-    #[test]
-    fn install_context_checkpoint_at_history_index_rejects_past_history() {
+    fn install_context_checkpoint_rejects_index_past_history() {
         let mut s = fixture_session();
         s.history = vec![user_item("only recent"), assistant_text_item("reply")];
 
-        let installed = s.install_context_checkpoint_at_history_index(
-            "compaction".into(),
-            "summary".into(),
-            3,
-            Some(100),
-            2,
-        );
+        let installed =
+            s.install_context_checkpoint("compaction".into(), "summary".into(), 3, Some(100), 2);
 
         assert!(!installed);
         assert!(s.checkpoint.is_none());
@@ -1282,7 +946,7 @@ mod tests {
         s.record_context_tokens(500, s.history.len(), test_context_identity());
 
         let installed =
-            s.install_context_checkpoint("compaction".into(), "summary".into(), 2, Some(500));
+            s.install_context_checkpoint("compaction".into(), "summary".into(), 2, Some(500), 4);
 
         assert!(installed);
         assert!(s.context_tokens.is_none());
@@ -1308,12 +972,12 @@ mod tests {
         s.history = vec![user_item("a"), assistant_text_item("b")];
         s.context_tokens = Some(710);
         s.context_tokens_history_len = Some(2);
-        s.snapshot_context();
+        s.snapshot_context_at(s.history.len());
 
         s.history.extend([user_item("c"), assistant_text_item("d")]);
         s.context_tokens = Some(700);
         s.context_tokens_history_len = Some(4);
-        s.snapshot_context();
+        s.snapshot_context_at(s.history.len());
 
         s.history.truncate(2);
         s.restore_context_after_rewind(2, false);
@@ -1329,11 +993,11 @@ mod tests {
         s.history = vec![user_item("a"), assistant_text_item("b")];
         s.record_context_tokens(710, 2, test_context_identity());
         s.clear_context_tokens_baseline();
-        s.snapshot_context();
+        s.snapshot_context_at(s.history.len());
 
         s.history.extend([user_item("c"), assistant_text_item("d")]);
         s.record_context_tokens(700, 4, test_context_identity());
-        s.snapshot_context();
+        s.snapshot_context_at(s.history.len());
 
         s.history.truncate(2);
         s.restore_context_after_rewind(2, false);
@@ -1371,14 +1035,14 @@ mod tests {
             user_item("three"),
             assistant_text_item("three reply"),
         ];
-        assert!(s.install_context_checkpoint_at_history_index(
+        assert!(s.install_context_checkpoint(
             "compaction".into(),
             "first summary".into(),
             2,
             Some(100),
             4,
         ));
-        assert!(s.install_context_checkpoint_at_history_index(
+        assert!(s.install_context_checkpoint(
             "compaction".into(),
             "second summary".into(),
             4,
@@ -1415,27 +1079,7 @@ mod tests {
     }
 
     #[test]
-    fn model_history_with_checkpoint_prepends_summary_and_tail() {
-        let mut s = fixture_session();
-        s.history = vec![
-            user_item("old"),
-            assistant_text_item("old reply"),
-            user_item("recent"),
-            assistant_text_item("recent reply"),
-        ];
-        s.checkpoint = Some(checkpoint("summary text", 2));
-
-        let model = s.model_history();
-
-        assert_eq!(model.len(), 3);
-        assert!(
-            matches!(&model[0], HistoryItem::User { content, .. } if content.text_content().contains("summary text"))
-        );
-        assert_eq!(model[1..], s.history[2..]);
-    }
-
-    #[test]
-    fn clear_checkpoint_if_rewound_to_drops_checkpoint_at_or_before_boundary() {
+    fn rewinding_to_or_before_a_checkpoint_drops_it() {
         let mut s = fixture_session();
         s.history = vec![
             user_item("old"),
@@ -1443,16 +1087,16 @@ mod tests {
             user_item("recent"),
         ];
         s.checkpoint = Some(checkpoint("summary", 2));
-        s.clear_checkpoint_if_rewound_to(2);
+        s.restore_context_after_rewind(2, false);
         assert!(s.checkpoint.is_none());
 
         s.checkpoint = Some(checkpoint("summary", 2));
-        s.clear_checkpoint_if_rewound_to(3);
+        s.restore_context_after_rewind(3, false);
         assert!(s.checkpoint.is_some());
     }
 
     #[test]
-    fn clear_checkpoint_if_rewound_to_clears_pre_checkpoint_baseline_from_later_history() {
+    fn rewinding_past_a_checkpoint_clears_a_baseline_from_later_history() {
         let mut s = fixture_session();
         s.history = vec![
             user_item("old"),
@@ -1475,7 +1119,7 @@ mod tests {
         });
 
         s.history.truncate(2);
-        s.clear_checkpoint_if_rewound_to(2);
+        s.restore_context_after_rewind(2, false);
 
         assert!(s.checkpoint.is_none());
         assert!(s.context_tokens.is_none());
@@ -1483,7 +1127,7 @@ mod tests {
     }
 
     #[test]
-    fn clear_checkpoint_if_rewound_to_without_pre_checkpoint_baseline_clears_tokens() {
+    fn rewinding_past_a_checkpoint_without_a_baseline_clears_tokens() {
         let mut s = fixture_session();
         s.history = vec![
             user_item("old"),
@@ -1503,7 +1147,7 @@ mod tests {
         });
 
         s.history.truncate(1);
-        s.clear_checkpoint_if_rewound_to(1);
+        s.restore_context_after_rewind(1, false);
 
         assert!(s.checkpoint.is_none());
         assert!(s.context_tokens.is_none());

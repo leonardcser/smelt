@@ -3,14 +3,12 @@
 
 local internal = __smelt_internal
 
--- Call another tool from within `execute`. Pass `opts.parent_call_id` so
--- streamed output groups under the parent invocation. Returns
--- `{ content, is_error, metadata? }`.
----@type fun(name: string, args: table?, opts?: { parent_call_id: string? }): { content: string, is_error: boolean?, metadata: table? }
-function smelt.tools.call(name, args, opts)
-  local parent_call_id = opts and opts.parent_call_id or ""
+-- Call MCP tool `name` from within `execute` and wait for its result.
+-- Cancelling the calling tool cancels the call.
+---@type fun(name: string, args: table?): { content: string, is_error: boolean }
+function smelt.tools.call(name, args)
   return smelt.task.external(function(id)
-    internal.tools.__send_call(id, parent_call_id, name, args or {})
+    internal.tools.__send_call(id, name, args or {})
   end)
 end
 

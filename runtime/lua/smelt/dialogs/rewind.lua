@@ -1,7 +1,7 @@
 -- Built-in /rewind command. Reads bounded pages from the transcript index.
 
 local glyphs = require("smelt.chrome.glyphs")
-local kit = require("smelt.widgets.choices")
+local choice_kit = require("smelt.widgets.choices")
 
 local TARGET = smelt.ui.declare("rewind")
 local MUTED = { fg = "Comment" }
@@ -37,7 +37,7 @@ smelt.cmd.register("rewind", function(args)
       if #cursors > 0 then add({ label = { { text = glyphs.down .. " newer turns", style = MUTED } } }, "newer") end
       add({ label = { { text = "now " .. glyphs.sep .. " keep every turn", style = MUTED } } }, "current")
 
-      local choices = kit.choices(items, {
+      local choices = choice_kit.choices(items, {
         selected = #items,
         wrap = false,
         -- Digits only move the cursor. Enter confirms a destructive rewind.

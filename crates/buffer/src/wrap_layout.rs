@@ -34,14 +34,6 @@ impl WrappedLayout {
         Self::from_lines_with(lines, width, |_| wrap, false)
     }
 
-    /// Build a layout that reserves an extra empty visual row when a wrapped row
-    /// ends exactly at the right edge. Caret-style inputs use this so an
-    /// end-of-line cursor has a visible cell; display-only panes should use
-    /// [`Self::from_lines`] to avoid inserting blank rows into content.
-    pub fn from_lines_with_cursor_padding(lines: &[String], width: u16, wrap: bool) -> Self {
-        Self::from_lines_with(lines, width, |_| wrap, true)
-    }
-
     /// Build a layout against `buf`'s lines, consulting each row's
     /// `decoration_at(row).pre_formatted` flag. Pre-formatted rows always
     /// contribute an identity chunk so the producer's layout (parser output,
@@ -190,16 +182,6 @@ impl WrappedLayout {
         self.max_row_width
     }
 
-    /// Visual-row slices of `lines`. One iteration step per visual row, in order.
-    pub fn visual_lines<'a>(&'a self, lines: &'a [String]) -> impl Iterator<Item = &'a str> + 'a {
-        (0..self.logical_count()).flat_map(move |row| {
-            let line = lines.get(row).map(String::as_str).unwrap_or("");
-            self.chunks_of(row)
-                .iter()
-                .map(move |&(s, e)| crate::text::slice(line, s..e))
-        })
-    }
-
     /// Random-access visual-row lookup. `None` when `vrow >= visual_count`.
     pub fn visual_line<'a>(&self, lines: &'a [String], vrow: usize) -> Option<&'a str> {
         let (crow, _) = self.logical_at_visual(vrow)?;
@@ -254,22 +236,18 @@ impl WrappedLayout {
         let (ls, le) = chunks[last];
         (self.row_starts[crow] + last, le - ls)
     }
-
-    /// Project a visual `(row, byte_col_in_visual)` back to a logical
-    /// `(row, byte_col)`. Out-of-range visual row falls back to the buffer's
-    /// last logical row.
-    pub fn logical_for_visual(&self, vrow: usize, byte_col: usize) -> (usize, usize) {
-        let Some((crow, _)) = self.logical_at_visual(vrow) else {
-            return (self.logical_count().saturating_sub(1), 0);
-        };
-        let (s, _) = self.chunks[vrow];
-        (crow, s + byte_col)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::buffer::{BufCreateOpts, BufId, LineDecoration};
+
+    fn visual_lines<'a>(layout: &WrappedLayout, lines: &'a [String]) -> Vec<&'a str> {
+        (0..layout.visual_count())
+            .map(|row| layout.visual_line(lines, row).unwrap())
+            .collect()
+    }
 
     fn lines(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
@@ -280,7 +258,7 @@ mod tests {
         let ls = lines(&["hello world", "abc"]);
         let layout = WrappedLayout::from_lines(&ls, 5, false);
         assert_eq!(layout.visual_count(), 2);
-        let visuals: Vec<&str> = layout.visual_lines(&ls).collect();
+        let visuals: Vec<&str> = visual_lines(&layout, &ls);
         assert_eq!(visuals, vec!["hello world", "abc"]);
     }
 
@@ -289,7 +267,7 @@ mod tests {
         let ls = lines(&["hello world"]);
         let layout = WrappedLayout::from_lines(&ls, 5, true);
         assert_eq!(layout.visual_count(), 2);
-        let visuals: Vec<&str> = layout.visual_lines(&ls).collect();
+        let visuals: Vec<&str> = visual_lines(&layout, &ls);
         assert_eq!(visuals, vec!["hello", "world"]);
     }
 
@@ -306,8 +284,9 @@ mod tests {
 
     #[test]
     fn wrap_reserves_empty_row_when_final_chunk_is_full() {
-        let ls = lines(&["abcdefghij"]);
-        let layout = WrappedLayout::from_lines_with_cursor_padding(&ls, 5, true);
+        let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
+        buf.set_all_lines(lines(&["abcdefghij"]));
+        let layout = WrappedLayout::from_buffer_with_cursor_padding(&buf, 5, true);
         assert_eq!(layout.chunks_of(0), &[(0, 5), (5, 10), (10, 10)]);
         assert_eq!(layout.visual_for_logical(0, 10), (2, 0));
     }
@@ -353,7 +332,6 @@ mod tests {
 
     #[test]
     fn pre_formatted_row_skips_wrap_even_when_window_wraps() {
-        use crate::buffer::{BufCreateOpts, BufId, Buffer, LineDecoration};
         let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
         buf.set_all_lines(vec![
             "this row is far too long for the narrow width".to_string(),
@@ -378,7 +356,6 @@ mod tests {
 
     #[test]
     fn unwrapped_width_tracks_growth_and_removal_of_the_widest_line() {
-        use crate::buffer::{BufId, Buffer};
         let mut buf = Buffer::new(BufId(0), Default::default());
         buf.set_all_lines(lines(&["hello", "x", "猫猫猫"]));
         let mut layout = WrappedLayout::from_buffer(&buf, 4, false);
@@ -386,13 +363,12 @@ mod tests {
             buf.set_lines(row, row + 1, lines(&[replacement]));
             layout.replace_rows_from_buffer(&buf, row..row + 1, row + 1, 4, false, false);
             assert_eq!(layout.max_row_width(), width);
-            assert!(layout.visual_lines(buf.lines()).eq(buf.lines().iter()));
+            assert_eq!(visual_lines(&layout, buf.lines()), buf.lines());
         }
     }
 
     #[test]
     fn replacing_rows_matches_full_rebuild() {
-        use crate::buffer::{BufCreateOpts, BufId, Buffer};
         let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
         buf.set_all_lines(vec![
             "stable prefix row".to_string(),

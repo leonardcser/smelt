@@ -2,7 +2,7 @@
 
 local glyphs = require("smelt.chrome.glyphs")
 local spans = require("smelt.widgets.spans")
-local kit = require("smelt.widgets.rows")
+local rows = require("smelt.widgets.rows")
 
 local TARGET = smelt.ui.declare("session", { host = "viewer", panels = { "info" } })
 
@@ -19,7 +19,7 @@ smelt.keymap.scope("session.info", {
   },
 })
 
-local MUTED = kit.MUTED
+local MUTED = rows.MUTED
 local fmt_tokens = smelt.text.format_tokens
 
 local function present(v) return v ~= nil and v ~= "" end
@@ -103,14 +103,14 @@ end
 
 local function context_row(ctx, width)
   if ctx.window <= 0 then
-    return kit.kv(width, "context", fmt_tokens(ctx.used) .. (ctx.stale and "?" or ""))[1]
+    return rows.kv(width, "context", fmt_tokens(ctx.used) .. (ctx.stale and "?" or ""))[1]
   end
   local ratio = ctx.used / ctx.window
   local value = fmt_tokens(ctx.used) .. (ctx.stale and "?" or "") .. " / " .. fmt_tokens(ctx.window)
   local pct = string.format("%d%%", math.floor(ratio * 100 + 0.5))
-  local bar_w = math.max(4, math.min(24, width - kit.LABEL - 2 - smelt.text.width(value) - 2 - #pct - 2))
-  local line = { { text = kit.fit("context", kit.LABEL) .. "  ", style = MUTED } }
-  kit.add(line, kit.meter(ratio, bar_w))
+  local bar_w = math.max(4, math.min(24, width - rows.LABEL - 2 - smelt.text.width(value) - 2 - #pct - 2))
+  local line = { { text = rows.fit("context", rows.LABEL) .. "  ", style = MUTED } }
+  rows.add(line, rows.meter(ratio, bar_w))
   line[#line + 1] = { text = "  " .. value }
   line[#line + 1] = { text = "  " .. pct, style = MUTED }
   return line
@@ -121,12 +121,12 @@ local function session_lines(data, width)
   for _, sec in ipairs(data) do
     if #sec.rows > 0 or sec.context then
       if sec.label then
-        if #lines > 0 then lines[#lines + 1] = kit.blank() end
-        lines[#lines + 1] = kit.section(sec.label, width)
+        if #lines > 0 then lines[#lines + 1] = rows.blank() end
+        lines[#lines + 1] = rows.section(sec.label, width)
       end
       if sec.context then lines[#lines + 1] = context_row(sec.context, width) end
       for _, r in ipairs(sec.rows) do
-        kit.add(lines, kit.kv(width, r[1], r[2], r[3]))
+        rows.add(lines, rows.kv(width, r[1], r[2], r[3]))
       end
     end
   end
@@ -155,7 +155,7 @@ smelt.cmd.register("session", function()
     context = info.id and info.id:sub(1, 8) or nil,
     hints = { { action = "copy_id", label = "copy id" }, { action = "copy", label = "copy all" }, { "f1", "keys" } },
     panels = { { function()
-      return (kit.body(function(width) return session_lines(data, width) end))
+      return (rows.body(function(width) return session_lines(data, width) end))
     end, name = "info" } },
     scope = "session.info",
     actions = {

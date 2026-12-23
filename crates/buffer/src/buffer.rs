@@ -147,14 +147,6 @@ pub fn create_namespace(name: &str) -> NsId {
     id
 }
 
-/// Reset the process-global namespace interner. Intended for
-/// deterministic-simulation tests and fuzz harnesses that reuse one
-/// process across scenarios; in production this map grows monotonically
-/// and is never reset.
-pub fn reset_namespaces_for_test() {
-    namespace_registry().write().unwrap().name_to_id.clear();
-}
-
 /// Current number of interned namespace ids. Used by leak invariants to
 /// confirm that scenario teardown returns the registry to its baseline.
 pub fn namespace_count() -> usize {
@@ -433,20 +425,6 @@ impl RenderedRowMetadata {
         &self.highlights[self.row_range(row)]
     }
 
-    /// Drop the highlights of `rows`, keeping every other row's.
-    fn clear_highlight_rows(&mut self, rows: std::ops::Range<usize>) {
-        let end_row = rows.end.min(self.row_starts.len());
-        if rows.start >= end_row {
-            return;
-        }
-        let start = self.row_starts[rows.start];
-        let end = self.row_range(end_row - 1).end;
-        self.highlights.drain(start..end);
-        for row_start in &mut self.row_starts[rows.start + 1..] {
-            *row_start = (*row_start).max(end) - (end - start);
-        }
-    }
-
     pub fn push_decoration(&mut self, row: usize, decoration: LineDecoration) {
         debug_assert_eq!(row, self.decorations.len());
         if row == self.decorations.len() {
@@ -650,18 +628,6 @@ impl ExtmarkOpts {
             end_right_gravity: false,
             id: None,
         }
-    }
-
-    /// Set paint priority. Higher paints on top.
-    pub fn with_priority(mut self, priority: u32) -> Self {
-        self.priority = priority;
-        self
-    }
-
-    /// Re-target an existing extmark id instead of minting a new one.
-    pub fn with_id(mut self, id: ExtmarkId) -> Self {
-        self.id = Some(id);
-        self
     }
 
     /// Limit this highlight to the cursor row of whatever window is rendering the buffer.
@@ -914,7 +880,6 @@ pub struct Buffer {
     /// Interned at construction so convenience methods skip a hashmap lookup.
     ns_highlights: NsId,
     ns_decorations: NsId,
-    ns_virt_text: NsId,
     parser: Option<Arc<dyn BufferParser>>,
     copier: Option<Arc<dyn BufferCopy>>,
     /// The theme of the UI showing this buffer, for parsers that resolve colors.
@@ -947,9 +912,6 @@ fn unthemed() -> &'static Arc<Theme> {
 impl Buffer {
     pub const NS_HIGHLIGHTS: &'static str = "buffer.highlights";
     pub const NS_DECORATIONS: &'static str = "buffer.decorations";
-    /// Convenience namespace for `set_virtual_text`. Production virt-text
-    /// uses per-feature namespaces via `set_extmark` + `ExtmarkOpts::virt_text`.
-    pub const NS_VIRT_TEXT: &'static str = "buffer.virt_text";
 
     /// Estimated heap bytes this buffer owns, for cache budgets. Undo
     /// history and parser state are not counted.
@@ -969,7 +931,6 @@ impl Buffer {
         let mut extmarks = ExtmarkStore::default();
         let ns_highlights = extmarks.create_namespace(Self::NS_HIGHLIGHTS);
         let ns_decorations = extmarks.create_namespace(Self::NS_DECORATIONS);
-        let ns_virt_text = extmarks.create_namespace(Self::NS_VIRT_TEXT);
         Self {
             id,
             lines: Arc::new(vec![String::new()]),
@@ -981,7 +942,6 @@ impl Buffer {
             last_line_edit: None,
             ns_highlights,
             ns_decorations,
-            ns_virt_text,
             parser: None,
             copier: None,
             theme: unthemed().clone(),
@@ -1052,10 +1012,6 @@ impl Buffer {
     /// returns the raw source slice for both outputs.
     pub fn set_copier(&mut self, copier: Arc<dyn BufferCopy>) {
         self.copier = Some(copier);
-    }
-
-    pub fn has_copier(&self) -> bool {
-        self.copier.is_some()
     }
 
     /// Let pastes into this buffer keep their attachments.
@@ -1214,7 +1170,7 @@ impl Buffer {
 
     /// Without a parser, lines written directly are the text: the source,
     /// dropped when they were written, is joined back from them.
-    fn adopt_lines_as_source(&mut self) {
+    pub fn adopt_lines_as_source(&mut self) {
         if self.parser.is_none() && self.source.is_empty() && !self.lines_is_blank() {
             self.source = self.lines.join("\n");
             self.source_changes.touch();
@@ -1368,7 +1324,7 @@ impl Buffer {
         };
         // Clear extmarks in the replaced range (wholesale line replacement
         // drops all marks in the slice, mirroring nvim's behavior).
-        for ns in [self.ns_highlights, self.ns_decorations, self.ns_virt_text] {
+        for ns in [self.ns_highlights, self.ns_decorations] {
             self.extmarks.clear_namespace(ns, start, end);
         }
         let shift = inserted_len as isize - (end - start) as isize;
@@ -1438,7 +1394,7 @@ impl Buffer {
 
     fn clear_extmark_row_metadata(&mut self) {
         // Drop well-known namespaces; custom namespaces persist.
-        for ns in [self.ns_highlights, self.ns_decorations, self.ns_virt_text] {
+        for ns in [self.ns_highlights, self.ns_decorations] {
             self.extmarks.clear_namespace(ns, 0, usize::MAX);
         }
         for layer in &mut self.range_layers {
@@ -1650,11 +1606,6 @@ impl Buffer {
         self.projection_maps.take()
     }
 
-    /// Clear coord maps so subsequent cursor queries fall back to identity.
-    pub fn clear_projection_maps(&mut self) {
-        self.projection_maps = None;
-    }
-
     /// Read the source↔display coord maps, if any.
     pub fn projection_maps(&self) -> Option<&crate::coords::ProjectionMaps> {
         self.projection_maps.as_ref()
@@ -1764,12 +1715,6 @@ impl Buffer {
         );
     }
 
-    pub fn clear_highlights(&mut self, start_line: usize, end_line: usize) {
-        Arc::make_mut(&mut self.rendered_rows).clear_highlight_rows(start_line..end_line);
-        let ns = self.ns_highlights;
-        self.clear_namespace(ns, start_line, end_line);
-    }
-
     pub fn highlights_at(&self, line: usize) -> Vec<Span> {
         let mut out = Vec::new();
         self.highlights_at_into(line, &mut out);
@@ -1803,18 +1748,6 @@ impl Buffer {
             }
         }
         target.push_decoration(target_row, self.decoration_at(source_row).clone());
-    }
-
-    pub fn action_at_cell(&self, line: usize, cell_col: usize) -> Option<SpanAction> {
-        self.highlights_at(line)
-            .into_iter()
-            .rev()
-            .find(|span| {
-                span.meta.action.is_some()
-                    && cell_col >= span.col_start as usize
-                    && cell_col < span.col_end as usize
-            })
-            .and_then(|span| span.meta.action)
     }
 
     /// Extend `out` with all Highlight extmarks for `line`, sorted by
@@ -1986,37 +1919,9 @@ impl Buffer {
         &DEFAULT
     }
 
-    /// Set a single virt_text on `line` in `NS_VIRT_TEXT`, replacing any prior.
-    pub fn set_virtual_text(&mut self, line: usize, text: String, hl_group: Option<String>) {
-        let ns = self.ns_virt_text;
-        let to_remove: Vec<ExtmarkId> = self
-            .extmarks
-            .ns(ns)
-            .into_iter()
-            .flat_map(|s| s.marks_at(line).map(|(id, _)| id))
-            .collect();
-        for id in to_remove {
-            self.extmarks.del_extmark(ns, id);
-        }
-        self.set_extmark(ns, line, 0, ExtmarkOpts::virt_text(text, hl_group));
-    }
-
-    /// Clear virt_text on `line` in `NS_VIRT_TEXT`.
-    pub fn clear_virtual_text(&mut self, line: usize) {
-        let ns = self.ns_virt_text;
-        let to_remove: Vec<ExtmarkId> = self
-            .extmarks
-            .ns(ns)
-            .into_iter()
-            .flat_map(|s| s.marks_at(line).map(|(id, _)| id))
-            .collect();
-        for id in to_remove {
-            self.extmarks.del_extmark(ns, id);
-        }
-    }
-
     /// All virt-text entries for `line`, sorted by (priority, ns-id, insertion order).
-    pub fn virtual_text_at(&self, line: usize) -> Vec<VirtualText> {
+    #[cfg(test)]
+    fn virtual_text_at(&self, line: usize) -> Vec<VirtualText> {
         let mut out = Vec::new();
         self.virtual_text_at_into(line, &mut out);
         out
@@ -2068,7 +1973,7 @@ mod tests {
     }
 
     #[test]
-    fn rendered_highlights_index_rows_and_clear_ranges() {
+    fn rendered_highlights_index_rows() {
         let mut metadata = RenderedRowMetadata::default();
         for (row, col) in [(0, 0), (0, 1), (2, 2), (3, 3), (5, 5)] {
             metadata.push_highlight(row, col, col + 1, HlGroup::default(), SpanMeta::default());
@@ -2083,14 +1988,7 @@ mod tests {
         assert_eq!(cols(&metadata, 0), [0, 1]);
         assert_eq!(cols(&metadata, 1), [] as [u16; 0]);
         assert_eq!(cols(&metadata, 6), [] as [u16; 0]);
-        metadata.clear_highlight_rows(1..4);
-        assert_eq!(cols(&metadata, 0), [0, 1]);
-        assert_eq!(cols(&metadata, 2), [] as [u16; 0]);
-        assert_eq!(cols(&metadata, 3), [] as [u16; 0]);
         assert_eq!(cols(&metadata, 5), [5]);
-        metadata.clear_highlight_rows(4..99);
-        assert_eq!(cols(&metadata, 5), [] as [u16; 0]);
-        assert_eq!(cols(&metadata, 0), [0, 1]);
     }
 
     #[test]
@@ -2158,12 +2056,11 @@ mod tests {
             buf.text_mut().replace_range(start..start + 1, replacement);
             buf.sync_after_edit(80);
             assert_eq!(buf.text(), buf.source());
-            for (i, offset) in crate::text::line_start_offsets(buf.lines())
-                .into_iter()
-                .enumerate()
-            {
+            let mut offset = 0;
+            for (i, line) in buf.lines().iter().enumerate() {
                 assert_eq!(buf.display_byte_pos(offset), (i, 0));
                 assert_eq!(buf.byte_at_display_pos(i, 0), offset);
+                offset += line.len() + 1;
             }
             assert_eq!(buf.text_len(), buf.source().len());
         }
@@ -2289,16 +2186,6 @@ mod tests {
     }
 
     #[test]
-    fn virtual_text_lifecycle() {
-        let mut buf = make_buf();
-        buf.set_virtual_text(0, "ghost".into(), None);
-        assert_eq!(buf.virtual_text_at(0).len(), 1);
-        assert_eq!(buf.virtual_text_at(0)[0].text, "ghost");
-        buf.clear_virtual_text(0);
-        assert!(buf.virtual_text_at(0).is_empty());
-    }
-
-    #[test]
     fn virtual_text_at_walks_every_namespace_in_nsid_order() {
         let mut buf = make_buf();
         buf.set_all_lines(vec!["hi".into()]);
@@ -2317,24 +2204,6 @@ mod tests {
         let mut buf = make_buf();
         buf.set_all_lines(vec!["hello".into(), "world".into()]);
         assert_eq!(buf.text(), "hello\nworld");
-    }
-
-    #[test]
-    fn action_at_cell_returns_action_span() {
-        let mut buf = make_buf();
-        buf.set_all_lines(vec!["open me".into()]);
-        let action = SpanAction::OpenUrl("https://example.test".into());
-        buf.add_highlight_group_with_meta(
-            0,
-            5,
-            7,
-            crate::theme::intern("SmeltLink"),
-            SpanMeta::action(action.clone()),
-        );
-
-        assert_eq!(buf.action_at_cell(0, 5), Some(action));
-        assert_eq!(buf.action_at_cell(0, 4), None);
-        assert_eq!(buf.action_at_cell(0, 7), None);
     }
 
     #[test]
@@ -2383,19 +2252,6 @@ mod tests {
             },
         );
         assert_eq!(buf.decoration_at(0).fill_bg, Some(Color::Blue));
-    }
-
-    #[test]
-    fn clear_highlights_only_clears_range() {
-        let mut buf = make_buf();
-        buf.set_all_lines(vec!["a".into(), "b".into(), "c".into()]);
-        buf.add_highlight(0, 0, 1, SpanStyle::new().bold());
-        buf.add_highlight(1, 0, 1, SpanStyle::new().bold());
-        buf.add_highlight(2, 0, 1, SpanStyle::new().bold());
-        buf.clear_highlights(1, 2);
-        assert_eq!(buf.highlights_at(0).len(), 1);
-        assert_eq!(buf.highlights_at(1).len(), 0);
-        assert_eq!(buf.highlights_at(2).len(), 1);
     }
 
     #[test]

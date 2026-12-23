@@ -5,7 +5,7 @@ local frame = require("smelt.chrome.frame")
 local files = require("smelt.widgets.file_row")
 local search = require("smelt.widgets.search")
 local finders = { ["smelt.files"] = finder("files"), ["smelt.search"] = finder("search") }
-local kit = require("smelt.widgets.panes")
+local panes = require("smelt.widgets.panes")
 local glyphs = require("smelt.chrome.glyphs")
 local spans = require("smelt.widgets.spans")
 local nearby = require("smelt.nearby")
@@ -178,7 +178,7 @@ local function shell(spec)
   local shown = {}
   local surface = Surface.new((spec.name:gsub("^smelt%.", "")), spec.standalone, {
     title = spec.title,
-    hints = function() return shown[1] and { { action = "open" }, kit.KEYS } or { kit.KEYS } end,
+    hints = function() return shown[1] and { { action = "open" }, panes.KEYS } or { panes.KEYS } end,
   })
 
   ui.list_win = spec.list_win

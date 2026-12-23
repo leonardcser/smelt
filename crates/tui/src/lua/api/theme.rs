@@ -157,7 +157,7 @@ fn update(lua: &Lua, change: impl FnOnce(&mut Appearance) -> Option<Arc<Theme>>)
     let shared = super::current_shared(lua)?;
     let changed = change(&mut shared.appearance());
     if let Some(theme) = changed {
-        crate::lua::try_with_runtime_host(|host| host.show_theme(theme));
+        crate::lua::try_with_app(|app| app.show_theme(theme));
     }
     Ok(())
 }

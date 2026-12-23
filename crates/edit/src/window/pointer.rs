@@ -10,7 +10,6 @@
 
 use super::document_view::{
     atomic_object_bounds, document_byte_col_at_cell, document_position_cell, document_row_string,
-    order_document_range_including_cursor_cell,
 };
 use super::*;
 use crate::row::{DisplayDocument, RowBreak};
@@ -224,19 +223,9 @@ impl DocumentViewState {
         if self.selection_anchor.is_some() {
             self.drag_pointer(document, view, event);
         }
-        let range = self
-            .selection_anchor
-            .map(|anchor| {
-                order_document_range_including_cursor_cell(
-                    document,
-                    anchor,
-                    self.cursor,
-                    self.selection_includes_cursor_cell,
-                )
-            })
-            .filter(|range| {
-                (range.start.row, range.start.byte_col) < (range.end.row, range.end.byte_col)
-            });
+        let range = self.selected_range(document, false).filter(|range| {
+            (range.start.row, range.start.byte_col) < (range.end.row, range.end.byte_col)
+        });
         self.pointer_drag = None;
         self.selection_anchor = None;
         self.selection_includes_cursor_cell = false;

@@ -15,11 +15,7 @@ pub(crate) mod parse;
 mod tasks;
 pub(crate) mod ui_ops;
 
-pub(crate) use app_ref::{
-    scope_app, try_with_agent_host, try_with_conversation_host, try_with_platform_host,
-    try_with_runtime_host, try_with_session_host, try_with_ui_host, with_agent_host,
-    with_conversation_host, with_platform_host, with_runtime_host, with_session_host, with_ui_host,
-};
+pub(crate) use app_ref::{scope_app, try_with_app, with_app};
 
 pub(crate) use smelt_core::lua::LuaHandle;
 
@@ -1912,11 +1908,14 @@ mod tests {
 
         let (content, is_error) = completion.expect("headless notebook tool completion");
         assert!(!is_error, "headless notebook edit failed: {content}");
-        let edited = smelt_tools::notebook::parse(
+        let edited: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(&notebook_path).expect("edited notebook"),
         )
         .expect("valid edited notebook JSON");
-        assert_eq!(edited.cells[0].source, "print('after')\n");
+        assert_eq!(
+            edited["cells"][0]["source"],
+            serde_json::json!(["print('after')\n", ""])
+        );
     }
 
     #[test]
@@ -3602,6 +3601,29 @@ mod tests {
             rt.tool_summary("echo_summary", &args).as_plain_text(),
             "lua:ok"
         );
+    }
+
+    #[test]
+    fn bash_summary_shows_background_or_timeout() {
+        let mut rt = LuaRuntime::new();
+        rt.load_autoload();
+        for (args, label) in [
+            (serde_json::json!({}), "(timeout: 2m 0s)"),
+            (serde_json::json!({"timeout_ms": 2000}), "(timeout: 2s)"),
+            (serde_json::json!({"run_mode": "background"}), "background"),
+            (
+                serde_json::json!({"run_mode": "background_no_followup"}),
+                "background",
+            ),
+        ] {
+            let mut args: std::collections::HashMap<_, _> = serde_json::from_value(args).unwrap();
+            args.insert("command".into(), serde_json::json!("echo ok"));
+            let summary = rt.tool_summary("bash", &args).as_plain_text();
+            assert!(
+                summary.starts_with("echo ok") && summary.ends_with(label),
+                "{summary}"
+            );
+        }
     }
 
     #[test]

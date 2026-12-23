@@ -12,9 +12,10 @@
       }
     },
     {
-      "Click": {
-        "row": 20,
-        "col": 0
+      "MixedWheelBurst": {
+        "down": false,
+        "row": 0,
+        "ticks": 0
       }
     }
   ]

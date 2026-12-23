@@ -8,8 +8,13 @@ dim: 120 18
   0 115   3 fg=AnsiValue(244)
   0 118   2 fg=AnsiValue(237)
   1  65   1 fg=AnsiValue(237)
+  1  67  52 bg=AnsiValue(236)
   2  65   1 fg=AnsiValue(237)
+  2  67   1 bg=AnsiValue(236)
+  2  68  22 bg=AnsiValue(236) attrs=bold
+  2  90  29 bg=AnsiValue(236)
   3  65   1 fg=AnsiValue(237)
+  3  67  52 bg=AnsiValue(236)
   4  65   1 fg=AnsiValue(237)
   5  65   1 fg=AnsiValue(237)
   6  65   1 fg=AnsiValue(237)

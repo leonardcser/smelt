@@ -37,7 +37,7 @@ pub(super) fn mount_layout(
     owner: crate::smelt_edit::ScopeOwner,
     cleanup: Option<mlua::Function>,
 ) -> LuaResult<()> {
-    let previous = crate::lua::with_ui_host(|host| -> LuaResult<_> {
+    let previous = crate::lua::with_app(|app| -> LuaResult<_> {
         let handle = if let Some(cleanup) = cleanup {
             let shared = super::current_shared(lua)?;
             Some(crate::smelt_edit::LuaHandle(
@@ -46,7 +46,7 @@ pub(super) fn mount_layout(
         } else {
             None
         };
-        Ok(host.with_ui(|ui| ui.replace_layout_cleanup(owner, handle)))
+        Ok(app.ui.replace_layout_cleanup(owner, handle))
     })??;
     if let Some(old) = previous {
         release_layout(lua, old)?;
@@ -370,20 +370,18 @@ impl mlua::UserData for LuaSplit {
         });
         methods.add_method("reset", |lua, this, ()| split_changed(lua, this.0.reset()));
         methods.add_method("resize", |lua, this, delta: i32| {
-            let changed = crate::lua::with_ui_host(|host| {
-                host.with_ui(|ui| {
-                    ui.resolved_split(this.0.id())
-                        .is_some_and(|split| split.resize(this.0.options().pane, delta))
-                })
+            let changed = crate::lua::with_app(|app| {
+                app.ui
+                    .resolved_split(this.0.id())
+                    .is_some_and(|split| split.resize(this.0.options().pane, delta))
             })?;
             split_changed(lua, changed)
         });
         methods.add_method("equalize", |lua, this, ()| {
-            let changed = crate::lua::with_ui_host(|host| {
-                host.with_ui(|ui| {
-                    ui.resolved_split(this.0.id())
-                        .is_some_and(|split| split.equalize())
-                })
+            let changed = crate::lua::with_app(|app| {
+                app.ui
+                    .resolved_split(this.0.id())
+                    .is_some_and(|split| split.equalize())
             })?;
             split_changed(lua, changed)
         });
@@ -795,8 +793,9 @@ pub(crate) fn register_layout_constructors(m: &LuaMod) -> LuaResult<()> {
             let Some(node) = factory.into_inner().call::<Option<LuaUiLayout>>(ctx)? else {
                 return Ok((None, None));
             };
-            let leaves = crate::lua::with_ui_host(|host| host.layout_leaves(&node.0))?
-                .map_err(LuaError::external)?;
+            let leaves =
+                crate::lua::with_app(|app| crate::lua::ui_ops::layout_leaves(app, &node.0))?
+                    .map_err(LuaError::external)?;
             for leaf in leaves {
                 let (kind, id) = match leaf {
                     crate::lua::paint::LeafKind::Window(id) => ("window", id.0),
@@ -811,8 +810,12 @@ pub(crate) fn register_layout_constructors(m: &LuaMod) -> LuaResult<()> {
             // Slot expansion can collapse a split. Validate those trees at
             // mount, when their children and actual split handles are known.
             if !node.0.nodes().any(|n| matches!(n, LayoutNode::Slot(..))) {
-                crate::lua::with_ui_host(|host| {
-                    host.validate_view_layout(&node.0, previous.as_ref().map(|node| &node.0))
+                crate::lua::with_app(|app| {
+                    crate::lua::ui_ops::validate_view_layout(
+                        app,
+                        &node.0,
+                        previous.as_ref().map(|node| &node.0),
+                    )
                 })?
                 .map_err(LuaError::external)?;
             }
@@ -821,11 +824,11 @@ pub(crate) fn register_layout_constructors(m: &LuaMod) -> LuaResult<()> {
     )?;
 
     m.fn_("measure", "Measure a node against a width and height budget and return its natural width and height, using the same natural sizes, window wrapping and frames as the compositor. Does not paint or run retained renderers. Give Paint leaves a `size`; a Paint without one has no natural size.", &["node", "width", "height"], |_, (node, width, height): (LuaUiLayout, u16, u16)| -> LuaResult<(u16, u16)> {
-        crate::lua::with_ui_host(|host| host.measure_layout(&node.0, (width, height)))?.map_err(LuaError::external)
+        crate::lua::with_app(|app| crate::lua::ui_ops::measure_layout(app, &node.0, (width, height)))?.map_err(LuaError::external)
     })?;
 
     m.fn_("leaves", "Return a node's live Win and Paint handles in declaration order, without duplicates. Frames are not leaves. Useful for wiring interaction and invalidation across a composed view.", &["node"], |_, (node,): (LuaUiLayout,)| -> LuaResult<Vec<LuaLeaf>> {
-        crate::lua::with_ui_host(|host| host.layout_leaves(&node.0))?
+        crate::lua::with_app(|app| crate::lua::ui_ops::layout_leaves(app, &node.0))?
             .map(|leaves| leaves.into_iter().map(LuaLeaf).collect())
             .map_err(LuaError::external)
     })?;

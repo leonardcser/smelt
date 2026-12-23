@@ -60,8 +60,6 @@ pub struct FileIcon {
 pub(super) struct IconEntry {
     key: &'static str,
     icon: &'static str,
-    #[allow(dead_code)]
-    name: &'static str,
     dark: (u8, u8, u8),
     light: (u8, u8, u8),
 }

@@ -197,7 +197,6 @@ pub struct SessionState {
     pub first_user_message: Option<String>,
     pub checkpoint: Option<Value>,
     pub head: StoreHead,
-    pub history_text_bytes: u64,
     pub turn_metas: Vec<(u64, Value)>,
     pub metadata_snapshots: Vec<(u64, Value)>,
     pub context_snapshots: Vec<(u64, Value)>,

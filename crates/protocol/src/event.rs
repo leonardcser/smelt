@@ -81,8 +81,7 @@ impl Compaction {
 }
 
 /// What an auxiliary request accepts as its answer.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum AskReply {
     /// Whatever the model replies, tool calls included.
     #[default]
@@ -98,7 +97,7 @@ pub enum AskReply {
 /// The live session history an auxiliary request continues. Agent backends
 /// that keep their own copy of the conversation continue that copy instead of
 /// receiving the history again.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct InheritedHistory {
     pub identity: crate::HistoryIdentity,
     pub items: Vec<crate::history::HistoryItem>,
@@ -506,7 +505,7 @@ impl HistoryDelta {
 ///   RequestPermission → approved: ToolStarted → ToolOutput* → ToolFinished
 ///   RequestPermission → denied: no further engine event
 ///   ToolStarted → ToolOutput* → ToolFinished
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub enum EngineEvent {
     /// A native agent process serving the session across turns. It is
     /// `working` while a turn is open or native work outlives one; controls
@@ -596,9 +595,9 @@ pub enum EngineEvent {
     /// typed classification and `message` is absent.
     EngineAskResponse {
         id: u64,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
+        #[serde(skip_serializing_if = "Option::is_none")]
         message: Option<Message>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
+        #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<ModelError>,
     },
 
@@ -642,17 +641,6 @@ pub enum EngineEvent {
         tool_name: String,
         args: HashMap<String, serde_json::Value>,
         mode: AgentMode,
-    },
-
-    /// Result of a core-tool side call requested by Lua via
-    /// `smelt.tools.call`. Streamed back so the suspended Lua coroutine
-    /// can resume with the tool's output.
-    CoreToolResult {
-        request_id: u64,
-        content: String,
-        is_error: bool,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        metadata: Option<serde_json::Value>,
     },
 
     /// What the running turn reports.
@@ -943,7 +931,7 @@ impl StartTurnInput {
 
 /// Provider-visible history for a turn: the live context since the last
 /// compaction.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct ModelHistorySource {
     pub items: Vec<crate::history::HistoryItem>,
     pub coordinates: ModelHistoryCoordinates,
@@ -988,14 +976,12 @@ impl From<&str> for Instructions {
 }
 
 /// Native agent preset (or explicit replacement) and host-owned additions.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct NativeSystemPrompt {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub override_prompt: Option<String>,
     pub append: String,
     /// Instruction files already in `append`. The native agent must not
     /// load them again through its own memory discovery.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub loaded_files: Vec<PathBuf>,
 }
 
@@ -1010,7 +996,7 @@ pub const CONTROL_ENV_KEYS: [&str; 3] = [CONTROL_SOCKET_ENV, CONTROL_SESSION_ENV
 /// enum stays small - the other variants are channel-frequent
 /// (`Steer`, `Cancel`, `PermissionDecision`, …) while StartTurn carries
 /// once-per-turn request metadata and a provider-history source.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct StartTurnPayload {
     pub turn_id: u64,
     pub input: StartTurnInput,
@@ -1021,11 +1007,9 @@ pub struct StartTurnPayload {
     pub request_config: RequestRuntimeConfig,
     pub reasoning_effort: ReasoningEffort,
     /// Accelerated-inference preference; the provider filters it against the target capability.
-    #[serde(default)]
     pub fast_mode: bool,
     /// Session-control identity for the agent process, so shells it runs can
     /// call `smelt session complete`. Captured at dispatch like a smelt shell's.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub control_env: HashMap<String, String>,
     pub history: crate::TurnHistory,
     /// Stable identity for storage and provider cache routing.
@@ -1033,21 +1017,17 @@ pub struct StartTurnPayload {
     /// Directory for this session's files, such as native plans.
     pub artifact_dir: std::path::PathBuf,
     /// Do not persist agent-backend conversations or session links for this turn.
-    #[serde(default)]
     pub ephemeral: bool,
     /// The system prompt of a model smelt runs itself.
     pub system_prompt: String,
     /// What an agent backend appends to, or puts in place of, its own prompt.
-    #[serde(default)]
     pub native_prompt: NativeSystemPrompt,
     /// Which of `tools` the frontend can run.
-    #[serde(default)]
     pub tool_visibility: ToolVisibility,
     /// Every tool registered in Lua, before `tool_visibility` filters them:
     /// an agent backend resolves which native tools they replace first. The
     /// engine offers the visible ones to the model and sends their calls back
     /// to the frontend as `ToolDispatch`.
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub tools: Vec<ToolDef>,
 }
 
@@ -1055,7 +1035,7 @@ pub struct StartTurnPayload {
 ///
 /// Cwd transitions publish this as one ordered command so an active turn cannot
 /// observe a new cwd with stale prompt inputs or plugin tool definitions.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct AgentProjectContext {
     pub cwd: PathBuf,
     pub system_prompt: String,
@@ -1080,8 +1060,43 @@ pub struct NativeProcess {
     pub output: String,
 }
 
+/// An auxiliary model request. The frontend resolves the complete target and
+/// runtime policy. Overflow handling is the caller's responsibility:
+/// context-window failures surface through `ModelError { kind =
+/// "context_window" }` and plugins compose retry strategy in Lua.
+#[derive(Debug, Clone)]
+pub struct AskTask {
+    pub id: u64,
+    pub system: String,
+    pub messages: Vec<Message>,
+    pub target: ModelTarget,
+    pub request_config: RequestRuntimeConfig,
+    /// Enforces a JSON schema when present.
+    pub response_format: Option<AskResponseFormat>,
+    pub reasoning_effort: ReasoningEffort,
+    /// Accelerated-inference preference; the provider filters it against the target capability.
+    pub fast_mode: bool,
+    /// Host tools of the session. When present, the request carries the
+    /// tool section a main turn in `mode` sends, so it shares the main
+    /// turn's prefix cache.
+    pub tools: Vec<ToolDef>,
+    /// Agent mode that selects which of `tools` the request carries.
+    pub mode: AgentMode,
+    /// Stable per-session identifier. Used as OpenAI's `prompt_cache_key` so
+    /// the request routes to the same cache shard as the main turn.
+    pub session_id: String,
+    /// Emit incremental text deltas as `EngineAskDelta` events.
+    pub stream: bool,
+    /// Surface provider retry events on the main work indicator.
+    /// Intended for foreground auxiliary work such as compaction.
+    pub visible_retries: bool,
+    /// The live session history `messages` continue.
+    pub inherited: Option<Box<InheritedHistory>>,
+    pub reply: AskReply,
+}
+
 /// Commands sent from the UI to the engine.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub enum UiCommand {
     StopAgent {
         session_id: String,
@@ -1154,67 +1169,16 @@ pub enum UiCommand {
     /// Active turns apply this before consuming the following tool result.
     UpdateAgentProjectContext(Box<AgentProjectContext>),
 
-    /// One-shot LLM call initiated by Lua. The engine spawns a
-    /// fire-and-forget request and returns the response as
-    /// `EngineAskResponse`. The complete target and runtime policy are
-    /// resolved by the frontend; `response_format` enforces a JSON schema
-    /// when present; `reasoning_effort` controls effort (defaults to `Off`).
-    /// Overflow handling is the caller's responsibility - context-window failures
-    /// surface through `ModelError { kind = "context_window" }` and
-    /// plugins compose retry strategy in Lua.
-    EngineAsk {
-        id: u64,
-        system: String,
-        messages: Vec<Message>,
-        target: Box<ModelTarget>,
-        request_config: RequestRuntimeConfig,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        response_format: Option<AskResponseFormat>,
-        #[serde(default)]
-        reasoning_effort: ReasoningEffort,
-        /// Accelerated-inference preference; the provider filters it against the target capability.
-        #[serde(default)]
-        fast_mode: bool,
-        /// Host tools of the session. When present, the request carries the
-        /// tool section a main turn in `mode` sends, so it shares the main
-        /// turn's prefix cache.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        tools: Vec<ToolDef>,
-        /// Agent mode that selects which of `tools` the request carries.
-        #[serde(default)]
-        mode: AgentMode,
-        /// Stable per-session identifier. Used as OpenAI's
-        /// `prompt_cache_key` so EngineAsk requests route to the same
-        /// cache shard as the main turn.
-        #[serde(default, skip_serializing_if = "String::is_empty")]
-        session_id: String,
-        /// Emit incremental text deltas as `EngineAskDelta` events.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        stream: bool,
-        /// Surface provider retry events on the main work indicator.
-        /// Intended for foreground auxiliary work such as compaction.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        visible_retries: bool,
-        /// The live session history `messages` continue.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        inherited: Option<Box<InheritedHistory>>,
-        #[serde(default)]
-        reply: AskReply,
-    },
+    /// One-shot LLM call initiated by Lua. The engine answers it in the
+    /// background with `EngineAskResponse`.
+    EngineAsk(Box<AskTask>),
 
     /// Result of a tool execution (response to `ToolDispatch`).
     ToolResult {
         request_id: u64,
         invocation_id: InvocationId,
         call_id: String,
-        content: String,
-        is_error: bool,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        metadata: Option<serde_json::Value>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        display_content: Vec<crate::message::ToolDisplayContent>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        attachments: Vec<crate::message::ToolAttachment>,
+        outcome: ToolOutcome,
     },
 
     /// Result of evaluating tool metadata and central permission policy
@@ -1222,17 +1186,6 @@ pub enum UiCommand {
     ToolEvaluationResponse {
         request_id: u64,
         evaluation: ToolEvaluation,
-    },
-
-    /// Side-call from Lua to a core tool.
-    /// The engine runs the named tool and replies with
-    /// `EngineEvent::CoreToolResult`.
-    CallCoreTool {
-        request_id: u64,
-        parent_invocation_id: InvocationId,
-        parent_call_id: String,
-        tool_name: String,
-        args: HashMap<String, serde_json::Value>,
     },
 
     /// Cancel the current turn.
@@ -1333,139 +1286,21 @@ mod tests {
         assert!(v.get("modes").is_none());
     }
 
-    // ---- ToolMetadata ----
-
-    // ---- EngineEvent roundtrip sanity ----
+    // ---- TurnEvent ----
 
     #[test]
-    fn engine_event_token_usage_background_defaults_to_false_on_deserialize() {
-        let v = json!({
+    fn token_usage_background_defaults_to_false_on_deserialize() {
+        let event: TurnEvent = serde_json::from_value(json!({
             "TokenUsage": {
                 "usage": {},
                 "tokens_per_sec": null,
                 "cost_usd": null,
             }
-        });
-        let e: EngineEvent = serde_json::from_value(v).unwrap();
-        match e {
-            EngineEvent::Turn(TurnEvent::TokenUsage(call)) => assert!(!call.background),
+        }))
+        .unwrap();
+        match event {
+            TurnEvent::TokenUsage(call) => assert!(!call.background),
             _ => panic!("expected TokenUsage"),
-        }
-    }
-
-    // ---- StartTurnPayload optional fields ----
-
-    #[test]
-    fn start_turn_payload_round_trips_canonical_request_values() {
-        let target = ModelTarget {
-            model: "m".into(),
-            api_base: "https://example.test".into(),
-            api_key: "secret".into(),
-            provider_type: "openai".into(),
-            provider: "openai".into(),
-            config: crate::ModelConfig {
-                tool_calling: Some(false),
-                input_cost: Some(1.25),
-                ..Default::default()
-            },
-            agent: None,
-        };
-        let request_config = RequestRuntimeConfig {
-            cache_ttl_long: true,
-            request_audit: crate::RequestAuditMode::Full,
-        };
-        let p = StartTurnPayload {
-            turn_id: 1,
-            input: StartTurnInput::user(Content::text("hi")),
-            mode: AgentMode::read(),
-            model_target: target.clone(),
-            request_config,
-            reasoning_effort: ReasoningEffort::Off,
-            fast_mode: false,
-            control_env: Default::default(),
-            history: crate::TurnHistory::default(),
-            session_id: "s".into(),
-            artifact_dir: std::path::PathBuf::from("/tmp"),
-            ephemeral: false,
-            system_prompt: String::new(),
-            native_prompt: NativeSystemPrompt::default(),
-            tool_visibility: ToolVisibility::Interactive,
-            tools: vec![],
-        };
-        let v = serde_json::to_value(&p).unwrap();
-        assert!(v["input"].get("display").is_none());
-        assert!(v.get("tools").is_none());
-        let decoded: StartTurnPayload = serde_json::from_value(v).unwrap();
-        assert_eq!(decoded.model_target, target);
-        assert_eq!(decoded.request_config, request_config);
-    }
-
-    #[test]
-    fn engine_ask_and_turn_model_change_round_trip_canonical_values() {
-        let target = ModelTarget {
-            model: "ask-model".into(),
-            api_base: "https://ask.example".into(),
-            api_key: "ask-secret".into(),
-            provider_type: "anthropic".into(),
-            provider: "anthropic".into(),
-            config: crate::ModelConfig {
-                max_tokens: Some(2048),
-                supports_reasoning: Some(true),
-                ..Default::default()
-            },
-            agent: None,
-        };
-        let request_config = RequestRuntimeConfig {
-            cache_ttl_long: false,
-            request_audit: crate::RequestAuditMode::Summary,
-        };
-        let ask = UiCommand::EngineAsk {
-            id: 7,
-            system: "system".into(),
-            messages: vec![Message::user(Content::text("question"))],
-            target: Box::new(target.clone()),
-            request_config,
-            response_format: None,
-            reasoning_effort: ReasoningEffort::High,
-            fast_mode: false,
-            tools: Vec::new(),
-            mode: AgentMode::default(),
-            session_id: "session".into(),
-            stream: true,
-            visible_retries: false,
-            inherited: None,
-            reply: AskReply::Any,
-        };
-
-        let decoded: UiCommand =
-            serde_json::from_value(serde_json::to_value(ask).unwrap()).unwrap();
-        match decoded {
-            UiCommand::EngineAsk {
-                target: decoded_target,
-                request_config: decoded_config,
-                ..
-            } => {
-                assert_eq!(*decoded_target, target);
-                assert_eq!(decoded_config, request_config);
-            }
-            other => panic!("expected EngineAsk, got {other:?}"),
-        }
-
-        let switch = UiCommand::SetTurnModel {
-            target: Box::new(target.clone()),
-            system_prompt: "assembled system prompt".into(),
-        };
-        let decoded: UiCommand =
-            serde_json::from_value(serde_json::to_value(switch).unwrap()).unwrap();
-        match decoded {
-            UiCommand::SetTurnModel {
-                target: decoded_target,
-                system_prompt,
-            } => {
-                assert_eq!(*decoded_target, target);
-                assert_eq!(system_prompt, "assembled system prompt");
-            }
-            other => panic!("expected SetTurnModel, got {other:?}"),
         }
     }
 }

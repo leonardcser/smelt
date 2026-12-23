@@ -88,7 +88,6 @@ struct LspControllerState {
     desired: LspConfig,
     desired_runtime: LspRuntimePaths,
     desired_revision: u64,
-    observed_revision: u64,
 }
 
 impl Default for LspManager {
@@ -97,23 +96,11 @@ impl Default for LspManager {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LspControllerStatus {
-    pub desired_revision: u64,
-    pub observed_revision: u64,
-}
-
 pub struct LspConfigure {
     manager: Arc<LspManager>,
     revision: u64,
     desired: LspConfig,
     runtime: LspRuntimePaths,
-}
-
-struct LspConfigureCompletion {
-    manager: Arc<LspManager>,
-    revision: u64,
-    removed_clients: Vec<Arc<LspClientSlot>>,
 }
 
 type PendingRequests = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
@@ -470,7 +457,6 @@ impl LspManager {
                 desired: LspConfig::default(),
                 desired_runtime: runtime,
                 desired_revision: 0,
-                observed_revision: 0,
             }),
         }
     }
@@ -559,23 +545,23 @@ impl LspManager {
         let Some(revision) = self.reserve_configure(&desired, &runtime) else {
             return;
         };
-        self.apply_configure(revision, desired, runtime).await;
-    }
-
-    pub fn configure_detached(self: &Arc<Self>, desired: LspConfig, cwd: &Path, home: &Path) {
-        let Some(completion) = self
-            .prepare_configure(desired, cwd, home)
-            .and_then(LspConfigure::install)
-        else {
-            return;
-        };
-        if completion.removed_clients.is_empty() {
-            completion.observe();
-        } else {
-            tokio::spawn(completion.finish());
+        if let Some(removed_clients) = self.install_configure(revision, desired, runtime) {
+            shutdown_clients(removed_clients).await;
         }
     }
 
+    pub fn configure_detached(self: &Arc<Self>, desired: LspConfig, cwd: &Path, home: &Path) {
+        let removed_clients = self
+            .prepare_configure(desired, cwd, home)
+            .and_then(LspConfigure::install)
+            .unwrap_or_default();
+        if !removed_clients.is_empty() {
+            tokio::spawn(shutdown_clients(removed_clients));
+        }
+    }
+
+    /// Installs `desired` unless a newer one was asked for since. Returns the
+    /// clients it removed, for [`shutdown_clients`].
     fn install_configure(
         &self,
         revision: u64,
@@ -592,36 +578,6 @@ impl LspManager {
         let removed_clients = self.reconcile_config(desired, runtime);
         drop(controller);
         Some(removed_clients)
-    }
-
-    async fn finish_configure(&self, revision: u64, removed_clients: Vec<Arc<LspClientSlot>>) {
-        for slot in removed_clients {
-            slot.shutdown().await;
-        }
-        let mut controller = self
-            .controller
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if controller.desired_revision == revision {
-            controller.observed_revision = revision;
-        }
-    }
-
-    async fn apply_configure(&self, revision: u64, desired: LspConfig, runtime: LspRuntimePaths) {
-        if let Some(removed_clients) = self.install_configure(revision, desired, runtime) {
-            self.finish_configure(revision, removed_clients).await;
-        }
-    }
-
-    pub fn controller_status(&self) -> LspControllerStatus {
-        let controller = self
-            .controller
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        LspControllerStatus {
-            desired_revision: controller.desired_revision,
-            observed_revision: controller.observed_revision,
-        }
     }
 
     pub fn config_snapshot(&self) -> LspConfig {
@@ -1191,40 +1147,21 @@ impl LspManager {
 }
 
 impl LspConfigure {
-    fn install(self) -> Option<LspConfigureCompletion> {
-        let removed_clients =
-            self.manager
-                .install_configure(self.revision, self.desired, self.runtime)?;
-        Some(LspConfigureCompletion {
-            manager: self.manager,
-            revision: self.revision,
-            removed_clients,
-        })
+    fn install(self) -> Option<Vec<Arc<LspClientSlot>>> {
+        self.manager
+            .install_configure(self.revision, self.desired, self.runtime)
     }
 
     pub async fn apply(self) {
-        if let Some(completion) = self.install() {
-            completion.finish().await;
+        if let Some(removed_clients) = self.install() {
+            shutdown_clients(removed_clients).await;
         }
     }
 }
 
-impl LspConfigureCompletion {
-    fn observe(self) {
-        let mut controller = self
-            .manager
-            .controller
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if controller.desired_revision == self.revision {
-            controller.observed_revision = self.revision;
-        }
-    }
-
-    async fn finish(self) {
-        self.manager
-            .finish_configure(self.revision, self.removed_clients)
-            .await;
+async fn shutdown_clients(clients: Vec<Arc<LspClientSlot>>) {
+    for client in clients {
+        client.shutdown().await;
     }
 }
 
@@ -2885,11 +2822,9 @@ mod tests {
             manager.config_snapshot().servers.is_empty(),
             "an older configure completion must not reinstall a removed server"
         );
-        let status = manager.controller_status();
         assert!(manager
             .prepare_configure(LspConfig::default(), &cwd, &home)
             .is_none());
-        assert_eq!(manager.controller_status(), status);
     }
 
     #[tokio::test]
@@ -2925,14 +2860,14 @@ mod tests {
             .clients
             .insert(PathBuf::from("/tmp"), Arc::clone(&slot));
 
-        let completion = manager
+        let removed_clients = manager
             .prepare_configure(LspConfig::default(), &cwd, &home)
             .unwrap()
             .install()
             .unwrap();
         assert!(slot.cancel.is_cancelled());
 
-        completion.finish().await;
+        shutdown_clients(removed_clients).await;
         assert!(matches!(
             &*slot.state.lock().await,
             LspClientState::Failed { error, .. }
@@ -2987,37 +2922,5 @@ mod tests {
             .clients
             .is_empty());
         assert_eq!(manager.runtime_paths().cwd, second.path());
-    }
-
-    #[tokio::test]
-    async fn stale_configure_completion_cannot_publish_after_server_removal() {
-        let (cwd, home) = test_runtime_paths();
-        let manager = Arc::new(LspManager::new(cwd.clone(), home.clone()));
-        let old_config = LspConfig {
-            servers: HashMap::from([(
-                "old".into(),
-                test_server("unused", "text", &["txt"]).config,
-            )]),
-        };
-        let old_completion = manager
-            .prepare_configure(old_config, &cwd, &home)
-            .unwrap()
-            .install()
-            .unwrap();
-        assert!(manager.config_snapshot().servers.contains_key("old"));
-        let (control, completion) = smelt_test_support::controlled_completion(());
-        let old_task = tokio::spawn(async move {
-            completion.complete().await;
-            old_completion.finish().await;
-        });
-
-        let release = control.wait_started().await;
-        manager.configure(LspConfig::default(), &cwd, &home).await;
-        let current_status = manager.controller_status();
-        release.send(()).unwrap();
-        old_task.await.unwrap();
-
-        assert!(manager.config_snapshot().servers.is_empty());
-        assert_eq!(manager.controller_status(), current_status);
     }
 }

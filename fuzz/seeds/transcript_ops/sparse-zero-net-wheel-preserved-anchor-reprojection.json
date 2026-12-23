@@ -12,13 +12,144 @@
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
+      }
+    },
+    {
+      "Command": {
+        "kind": 145,
+        "repeat": 11
+      }
+    },
+    "NoInputRender",
+    "NoInputRender",
+    "NoInputRender",
+    {
+      "DragSelect": {
+        "from_row": 65,
+        "to_row": 65,
+        "col": 65
+      }
+    },
+    {
+      "Command": {
+        "kind": 117,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 117,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 117,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 117,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 117,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 117,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 7,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 117,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 117,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 117,
+        "repeat": 11
+      }
+    },
+    {
+      "MixedWheelBurst": {
+        "down": true,
+        "row": 117,
+        "ticks": 2
+      }
+    },
+    {
+      "Command": {
+        "kind": 117,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 113,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 113,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 113,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 117,
+        "repeat": 11
+      }
+    },
+    {
+      "DragSelect": {
+        "from_row": 65,
+        "to_row": 65,
+        "col": 145
+      }
+    },
+    {
+      "Command": {
+        "kind": 117,
+        "repeat": 11
+      }
+    },
+    {
+      "Reveal": {
+        "record": 53215
       }
     },
     {
@@ -27,161 +158,35 @@
       }
     },
     {
-      "RepeatSearch": {
-        "reverse": true
-      }
-    },
-    {
-      "RepeatSearch": {
-        "reverse": true
-      }
-    },
-    {
-      "StartEdgeDrag": {
-        "bottom": true
-      }
-    },
-    {
-      "StartEdgeDrag": {
-        "bottom": true
-      }
-    },
-    {
       "Reveal": {
-        "record": 30069
-      }
-    },
-    {
-      "Reveal": {
-        "record": 30069
-      }
-    },
-    {
-      "Reveal": {
-        "record": 30069
-      }
-    },
-    {
-      "Reveal": {
-        "record": 30069
-      }
-    },
-    {
-      "Reveal": {
-        "record": 30069
-      }
-    },
-    {
-      "Reveal": {
-        "record": 30069
+        "record": 31097
       }
     },
     {
       "Wheel": {
-        "down": true,
-        "row": 117,
+        "down": false,
+        "row": 121,
         "ticks": 7
       }
     },
     {
-      "Reveal": {
-        "record": 30069
+      "Search": {
+        "record": 31067
       }
     },
     {
-      "Reveal": {
-        "record": 30069
-      }
-    },
-    {
-      "Reveal": {
-        "record": 30069
-      }
-    },
-    {
-      "Reveal": {
-        "record": 30581
-      }
-    },
-    {
-      "Reveal": {
-        "record": 30069
-      }
-    },
-    {
-      "Reveal": {
-        "record": 29041
-      }
-    },
-    {
-      "Reveal": {
-        "record": 29041
-      }
-    },
-    {
-      "Reveal": {
-        "record": 29041
-      }
-    },
-    {
-      "Reveal": {
-        "record": 16705
-      }
-    },
-    {
-      "StartEdgeDrag": {
-        "bottom": true
-      }
-    },
-    {
-      "Append": {
-        "variant": 117
-      }
-    },
-    {
-      "Append": {
-        "variant": 145
-      }
-    },
-    {
-      "RepeatSearch": {
-        "reverse": true
-      }
-    },
-    {
-      "Append": {
-        "variant": 145
-      }
-    },
-    {
-      "Reveal": {
-        "record": 38009
-      }
-    },
-    {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Command": {
-        "kind": 121,
-        "repeat": 11
+      "Search": {
+        "record": 31089
       }
     },
     {
-      "Reveal": {
-        "record": 31097
-      }
-    },
-    {
-      "Reveal": {
-        "record": 31097
-      }
-    },
-    {
-      "Reveal": {
-        "record": 0
+      "Search": {
+        "record": 121
       }
     }
   ]

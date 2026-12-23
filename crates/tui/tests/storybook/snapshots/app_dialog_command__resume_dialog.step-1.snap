@@ -3,8 +3,8 @@ source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
 ─ sessions ─────────────────────────────────────────────────────────────────────────────────────────────────────── cwd ─
-                                                                 │   (session missing)
                                                                  │
+                                                                 │  the saved conversation
                                                                  │
                                                                  │
                                                                  │

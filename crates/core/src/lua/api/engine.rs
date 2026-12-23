@@ -357,7 +357,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "Register a recovery hook the engine calls when a provider returns a context-window error mid-turn. `hook` receives the conversation so far (excluding the system prompt) and a `reply` callback the hook MUST call exactly once - with `{ action = \"replace\", messages = messages }` (engine swaps it in and retries the turn), `{ action = \"abort\", message = message }` (engine aborts with that terminal error), or `nil` / `{ action = \"continue\" }` (engine continues without recovery). The first registered hook to call `reply` wins; later hooks are ignored. Returns a `Reg` whose `:remove()` drops the hook. Bundled `compact.lua` registers a hook that runs the standard summarization flow.",
             &["hook"],
             move |lua, hook: HookCb| -> LuaResult<crate::lua::reg::LuaReg> {
-                let id = s.hooks.context_limit.register(lua, hook.into_inner(), "")?;
+                let id = s.hooks.context_limit.register(lua, hook.into_inner())?;
                 Ok(s.hooks.context_limit.reg_for(id))
             },
         )?;
@@ -371,7 +371,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "Register a hook the engine calls immediately before each provider request. `hook` receives `{ messages, estimated_tokens, estimated_context_tokens }` and a `reply` callback the hook MUST call exactly once - with `{ action = \"replace\", messages = messages }` (engine swaps it in before sampling), `{ action = \"replace\", source = \"model_history\" }` (engine uses the current checkpointed session model history), `{ action = \"abort\", message = message }` (engine aborts with that terminal error), or `nil` / `{ action = \"continue\" }` (engine sends the original request). `messages` is built lazily when the hook reads it. Returns a `Reg` whose `:remove()` drops the hook.",
             &["hook"],
             move |lua, hook: HookCb| -> LuaResult<crate::lua::reg::LuaReg> {
-                let id = s.hooks.prepare_request.register(lua, hook.into_inner(), "")?;
+                let id = s.hooks.prepare_request.register(lua, hook.into_inner())?;
                 Ok(s.hooks.prepare_request.reg_for(id))
             },
         )?;
@@ -383,7 +383,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "Register a hook the engine calls with each assistant message once it is fully assembled, before it joins the history. `message` has the usual `{ role = \"assistant\", content?, tool_calls? }` shape; return a replacement table to change it, anything else keeps it. Hooks run in registration order, each seeing the previous replacement. Returns a `Reg` whose `:remove()` drops the hook. To observe streaming, use `smelt.events.on(\"stream_delta\", ...)`.",
             &["hook"],
             move |lua, hook: LuaCallback<(mlua::Value,), mlua::Value>| -> LuaResult<crate::lua::reg::LuaReg> {
-                let id = s.hooks.response.register(lua, hook.into_inner(), "")?;
+                let id = s.hooks.response.register(lua, hook.into_inner())?;
                 Ok(s.hooks.response.reg_for(id))
             },
         )?;

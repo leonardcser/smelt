@@ -12,135 +12,127 @@
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Command": {
-        "kind": 121,
-        "repeat": 11
+      "DragAutoscroll": {
+        "ticks": 15
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Click": {
+        "row": 121,
+        "col": 121
+      }
+    },
+    {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
-        "record": 23417
+      "Search": {
+        "record": 31071
       }
     },
     {
-      "Command": {
-        "kind": 121,
-        "repeat": 11
-      }
-    },
-    {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Search": {
+        "record": 31097
+      }
+    },
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    {
+      "RepeatSearch": {
+        "reverse": true
+      }
+    },
+    {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "DragScrollbar": {
-        "row": 229
-      }
-    },
-    {
-      "DragScrollbar": {
-        "row": 229
-      }
-    },
-    {
-      "FinishScrollbarDrag": {
-        "row": 75
-      }
-    },
-    {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
-        "record": 31097
-      }
-    },
-    {
-      "Reveal": {
-        "record": 31097
+      "Search": {
+        "record": 30976
       }
     }
   ]

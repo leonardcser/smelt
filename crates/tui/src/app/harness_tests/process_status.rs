@@ -915,7 +915,7 @@ fn job_completion_after_final_request_starts_follow_up_turn() {
                 output: "queued output".into(),
             },
         ));
-    assert_eq!(app.conversation_probe().pending_history_append_count(), 1);
+    assert_eq!(app.conversation_probe().runtime.pending.appends().len(), 1);
 
     assert!(app.finish_turn());
     app.wait_for_turn_dispatch();
@@ -955,9 +955,11 @@ fn platform_completion_before_ready_turn_complete_starts_follow_up_turn() {
                 output: "queued output".into(),
             },
         ));
-    assert_eq!(app.conversation_probe().pending_history_append_count(), 1);
+    assert_eq!(app.conversation_probe().runtime.pending.appends().len(), 1);
 
-    let outcome = app.drain_ready_engine_outputs_for_frame_to(&mut std::io::sink(), |_| {});
+    let outcome = app
+        .tui
+        .drain_ready_engine_outputs_for_frame_to(&mut std::io::sink());
     app.wait_for_turn_dispatch();
 
     assert_eq!(
@@ -1001,7 +1003,7 @@ fn job_completion_consumed_mid_turn_does_not_start_follow_up_turn() {
             ),
         },
     )));
-    assert_eq!(app.conversation_probe().pending_history_append_count(), 0);
+    assert_eq!(app.conversation_probe().runtime.pending.appends().len(), 0);
 
     assert!(app.finish_turn());
 

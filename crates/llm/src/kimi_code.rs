@@ -1,20 +1,21 @@
-//! Kimi Code provider protocol helpers.
-//!
-//! This module owns Kimi OAuth/device-code HTTP protocol, authenticated API
-//! request helpers, and provider response parsing. Credential and model-cache
-//! persistence stay outside this crate.
+//! Kimi Code: device-code sign-in, authenticated API requests, the account's
+//! models and its usage.
 
+use crate::auth::{
+    Account, AccountError, AuthProvider, AuthenticatedResponse, LoginProgress, OAuthProvider,
+};
 use crate::usage::{parse_iso_time_ms, ManagedUsageReport, ManagedUsageRow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 pub const API_BASE: &str = "https://api.kimi.com/coding/v1";
-pub const OAUTH_HOST: &str = "https://auth.kimi.com";
+pub(crate) const OAUTH_HOST: &str = "https://auth.kimi.com";
 const CLIENT_ID: &str = "17e5f671-d194-4dfb-9706-5516cb48c098";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct KimiCodeModelInfo {
+pub(crate) struct KimiCodeModelInfo {
     pub id: String,
     pub context_length: Option<u32>,
     pub supports_reasoning: Option<bool>,
@@ -73,7 +74,7 @@ impl From<KimiCodeModelInfo> for protocol::ModelMetadata {
     }
 }
 
-pub fn json_u32(value: &serde_json::Value) -> Option<u32> {
+pub(crate) fn json_u32(value: &serde_json::Value) -> Option<u32> {
     value
         .as_u64()
         .or_else(|| value.as_str()?.parse::<u64>().ok())
@@ -82,11 +83,11 @@ pub fn json_u32(value: &serde_json::Value) -> Option<u32> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct KimiCodeTokens {
+pub(crate) struct KimiCodeTokens {
     pub access_token: String,
     pub refresh_token: String,
     /// Local login identity, preserved when the provider rotates refresh tokens.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub account_scope: Option<String>,
     pub expires_at: u64,
     #[serde(default)]
@@ -95,11 +96,11 @@ pub struct KimiCodeTokens {
     pub token_type: String,
 }
 
-pub fn default_bearer() -> String {
+pub(crate) fn default_bearer() -> String {
     "Bearer".to_string()
 }
 
-pub fn parse_managed_usage_payload(payload: &Value, now: u64) -> ManagedUsageReport {
+pub(crate) fn parse_managed_usage_payload(payload: &Value, now: u64) -> ManagedUsageReport {
     let Some(rec) = payload.as_object() else {
         return ManagedUsageReport {
             summary: None,
@@ -235,7 +236,7 @@ fn string_field(map: &serde_json::Map<String, Value>, key: &str) -> Option<Strin
         .map(str::to_string)
 }
 
-pub fn api_error_message(body: &str) -> Option<String> {
+pub(crate) fn api_error_message(body: &str) -> Option<String> {
     let payload: Value = serde_json::from_str(body).ok()?;
     payload
         .get("message")
@@ -245,112 +246,186 @@ pub fn api_error_message(body: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-#[derive(Clone)]
-pub struct KimiHeaders {
-    pub user_agent: String,
-    pub version: String,
-    pub device_name: String,
-    pub device_model: String,
-    pub os_version: String,
-    pub device_id: String,
+/// Kimi Code accounts, with the servers and headers of their requests.
+pub(crate) struct KimiCode {
+    oauth_host: String,
+    api_base: String,
+    headers: LazyLock<KimiHeaders>,
 }
 
-pub fn apply_default_headers(
-    mut req: reqwest::RequestBuilder,
-    headers: &KimiHeaders,
-) -> reqwest::RequestBuilder {
-    req = req
-        .header("User-Agent", &headers.user_agent)
-        .header("X-Msh-Platform", "kimi_code_cli")
-        .header("X-Msh-Version", &headers.version)
-        .header("X-Msh-Device-Name", &headers.device_name)
-        .header("X-Msh-Device-Model", &headers.device_model)
-        .header("X-Msh-Os-Version", &headers.os_version)
-        .header("X-Msh-Device-Id", &headers.device_id);
-    req
+impl KimiCode {
+    pub(crate) fn account() -> Account<Self> {
+        let oauth_host = std::env::var("KIMI_CODE_OAUTH_HOST")
+            .or_else(|_| std::env::var("KIMI_OAUTH_HOST"))
+            .unwrap_or_else(|_| OAUTH_HOST.to_string());
+        let api_base = std::env::var("KIMI_CODE_BASE_URL").unwrap_or_else(|_| API_BASE.to_string());
+        Account::new(Self {
+            oauth_host: crate::normalize_api_base(&oauth_host),
+            api_base: crate::normalize_api_base(&api_base),
+            headers: LazyLock::new(request_headers),
+        })
+    }
 }
 
-#[derive(Clone)]
-pub struct KimiAuthEnv {
-    pub oauth_host: String,
-    pub api_base: String,
-    pub headers: KimiHeaders,
-    pub now: fn() -> u64,
+impl OAuthProvider for KimiCode {
+    const KIND: AuthProvider = AuthProvider::KimiCode;
+    const TOKENS_ENV: &'static str = "SMELT_KIMI_CODE_TOKENS";
+    const SIGNED_OUT: &'static str = "not logged in to Kimi Code";
+
+    type Tokens = KimiCodeTokens;
+    type Model = KimiCodeModelInfo;
+
+    fn expires_at(tokens: &KimiCodeTokens) -> u64 {
+        tokens.expires_at
+    }
+
+    fn identity(tokens: &KimiCodeTokens) -> (&'static str, &str) {
+        ("refresh_token", &tokens.refresh_token)
+    }
+
+    fn usage_scope(tokens: &KimiCodeTokens) -> String {
+        tokens
+            .account_scope
+            .clone()
+            .unwrap_or_else(|| Account::<Self>::fingerprint_of(tokens))
+    }
+
+    async fn refresh(
+        &self,
+        client: &reqwest::Client,
+        stale: &KimiCodeTokens,
+        _stored: &KimiCodeTokens,
+        now: fn() -> u64,
+    ) -> Result<KimiCodeTokens, AccountError> {
+        let mut fresh = refresh_access_token(client, self, &stale.refresh_token, now).await?;
+        fresh.account_scope = Some(Self::usage_scope(stale));
+        Ok(fresh)
+    }
+
+    fn save_error(error: String) -> AccountError {
+        AccountError::Terminal(error)
+    }
+
+    async fn fetch_models(
+        &self,
+        client: &reqwest::Client,
+        tokens: &KimiCodeTokens,
+    ) -> Result<Vec<KimiCodeModelInfo>, AccountError> {
+        fetch_models(client, self, &tokens.access_token).await
+    }
 }
 
-pub struct KimiLoginProgress<'a> {
-    pub on_prompt: &'a (dyn Fn(&str, &str) + Send + Sync),
+/// The models of the signed-in account, fetched and cached.
+pub(crate) async fn discover_models(
+    client: &reqwest::Client,
+) -> Result<Vec<KimiCodeModelInfo>, AccountError> {
+    let account = KimiCode::account();
+    let tokens = account.tokens(client).await?;
+    let models = account.provider.fetch_models(client, &tokens).await?;
+    account.cache_models(&tokens, &models);
+    Ok(models)
 }
 
-pub struct OAuthResponse {
+pub(crate) fn cached_model(model: &str) -> Option<KimiCodeModelInfo> {
+    KimiCode::account()
+        .cached_models()
+        .into_iter()
+        .find(|info| info.matches_name(model))
+}
+
+/// The headers that identify this client and device to Kimi.
+pub struct KimiHeaders([(&'static str, String); 7]);
+
+impl KimiHeaders {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        self.0.iter().map(|(name, value)| (*name, value.as_str()))
+    }
+
+    fn apply(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        self.iter().fold(request, |request, (name, value)| {
+            request.header(name, value)
+        })
+    }
+}
+
+pub(crate) fn request_headers() -> KimiHeaders {
+    let version = env!("CARGO_PKG_VERSION");
+    let os = std::env::consts::OS;
+    KimiHeaders([
+        ("User-Agent", format!("smelt/{version}")),
+        ("X-Msh-Platform", "kimi_code_cli".into()),
+        ("X-Msh-Version", version.into()),
+        (
+            "X-Msh-Device-Name",
+            ascii_header(&std::env::var("HOSTNAME").unwrap_or_default()),
+        ),
+        (
+            "X-Msh-Device-Model",
+            ascii_header(&format!("{os} {}", std::env::consts::ARCH)),
+        ),
+        ("X-Msh-Os-Version", ascii_header(os)),
+        ("X-Msh-Device-Id", device_id()),
+    ])
+}
+
+fn device_id() -> String {
+    let path = smelt_paths::auth_path("kimi-code-device-id");
+    if let Ok(id) = std::fs::read_to_string(&path) {
+        let id = id.trim();
+        if !id.is_empty() {
+            return id.to_string();
+        }
+    }
+    let id = crate::random_uuid();
+    let _ = smelt_paths::write_private(&path, id.as_bytes());
+    id
+}
+
+fn ascii_header(value: &str) -> String {
+    let cleaned: String = value
+        .chars()
+        .filter(|ch| ch.is_ascii_graphic() || *ch == ' ')
+        .collect();
+    match cleaned.trim() {
+        "" => "unknown".into(),
+        cleaned => cleaned.into(),
+    }
+}
+
+pub(crate) struct OAuthResponse {
     pub status: u16,
     pub body: String,
     pub json: serde_json::Value,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum KimiRequestError {
-    Retryable(String),
-    Terminal(String),
-    Unauthenticated(String),
-}
-
-impl KimiRequestError {
-    fn retryable(message: String) -> Self {
-        Self::Retryable(message)
-    }
-
-    fn terminal(message: String) -> Self {
-        Self::Terminal(message)
-    }
-
-    fn unauthenticated(message: String) -> Self {
-        Self::Unauthenticated(message)
-    }
-
-    fn message(&self) -> &str {
-        match self {
-            Self::Retryable(message) | Self::Terminal(message) | Self::Unauthenticated(message) => {
-                message
-            }
-        }
-    }
-}
-
-impl std::fmt::Display for KimiRequestError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.message())
-    }
-}
-
-impl std::error::Error for KimiRequestError {}
-
-pub struct OAuthFormRequest {
+pub(crate) struct OAuthFormRequest {
     pub url: String,
     pub body: String,
 }
 
-pub fn build_oauth_form_request(
-    env: &KimiAuthEnv,
+pub(crate) fn build_oauth_form_request(
+    kimi: &KimiCode,
     path: &str,
     params: &[(&str, &str)],
 ) -> OAuthFormRequest {
     OAuthFormRequest {
-        url: format!("{}{}", env.oauth_host, path),
+        url: format!("{}{}", kimi.oauth_host, path),
         body: url::form_urlencoded::Serializer::new(String::new())
             .extend_pairs(params.iter().copied())
             .finish(),
     }
 }
 
-pub async fn post_form(
+pub(crate) async fn post_form(
     client: &reqwest::Client,
-    env: &KimiAuthEnv,
+    kimi: &KimiCode,
     path: &str,
     params: &[(&str, &str)],
 ) -> Result<OAuthResponse, String> {
-    let spec = build_oauth_form_request(env, path, params);
-    let resp = apply_default_headers(client.post(&spec.url), &env.headers)
+    let spec = build_oauth_form_request(kimi, path, params);
+    let resp = kimi
+        .headers
+        .apply(client.post(&spec.url))
         .header("Accept", "application/json")
         .header("Content-Type", "application/x-www-form-urlencoded")
         .body(spec.body)
@@ -363,7 +438,7 @@ pub async fn post_form(
     Ok(OAuthResponse { status, body, json })
 }
 
-pub fn oauth_error(resp: &OAuthResponse, context: &str) -> String {
+pub(crate) fn oauth_error(resp: &OAuthResponse, context: &str) -> String {
     let detail = resp.json["error_description"]
         .as_str()
         .or_else(|| resp.json["detail"].as_str())
@@ -374,14 +449,14 @@ pub fn oauth_error(resp: &OAuthResponse, context: &str) -> String {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum DevicePollDecision {
+pub(crate) enum DevicePollDecision {
     Authorized,
     Continue { interval: u64 },
     Expired,
     Denied,
 }
 
-pub fn device_poll_decision(
+pub(crate) fn device_poll_decision(
     resp: &OAuthResponse,
     interval: u64,
 ) -> Result<DevicePollDecision, String> {
@@ -400,19 +475,33 @@ pub fn device_poll_decision(
     }
 }
 
-pub struct KimiLoginOutcome {
-    pub tokens: KimiCodeTokens,
-    pub models: Vec<KimiCodeModelInfo>,
+pub(crate) async fn login(
+    client: &reqwest::Client,
+    progress: &LoginProgress<'_>,
+) -> Result<(), String> {
+    let account = KimiCode::account();
+    let tokens = device_code_login(client, progress, &account.provider, account.now).await?;
+    let models = account
+        .provider
+        .fetch_models(client, &tokens)
+        .await
+        .unwrap_or_default();
+    account.save(&tokens).map_err(|error| error.to_string())?;
+    if !models.is_empty() {
+        account.cache_models(&tokens, &models);
+    }
+    Ok(())
 }
 
-pub async fn login(
+async fn device_code_login(
     client: &reqwest::Client,
-    progress: &KimiLoginProgress<'_>,
-    env: &KimiAuthEnv,
-) -> Result<KimiLoginOutcome, String> {
+    progress: &LoginProgress<'_>,
+    kimi: &KimiCode,
+    now: fn() -> u64,
+) -> Result<KimiCodeTokens, String> {
     let auth = post_form(
         client,
-        env,
+        kimi,
         "/api/oauth/device_authorization",
         &[("client_id", CLIENT_ID)],
     )
@@ -431,15 +520,14 @@ pub async fn login(
         .filter(|s| !s.is_empty())
         .ok_or("device authorization response missing verification_uri_complete")?;
     let mut interval = auth.json["interval"].as_u64().unwrap_or(5);
-    let expires_at =
-        (env.now)().saturating_add(auth.json["expires_in"].as_u64().unwrap_or(15 * 60));
+    let expires_at = now().saturating_add(auth.json["expires_in"].as_u64().unwrap_or(15 * 60));
     (progress.on_prompt)(callback_url, user_code);
 
-    while (env.now)() < expires_at {
+    while now() < expires_at {
         tokio::time::sleep(Duration::from_secs(interval)).await;
         let resp = post_form(
             client,
-            env,
+            kimi,
             "/api/oauth/token",
             &[
                 ("client_id", CLIENT_ID),
@@ -451,11 +539,7 @@ pub async fn login(
 
         match device_poll_decision(&resp, interval)? {
             DevicePollDecision::Authorized => {
-                let tokens = token_from_response_at(&resp.json, (env.now)())?;
-                let models = fetch_models_with_token(client, env, &tokens.access_token)
-                    .await
-                    .unwrap_or_default();
-                return Ok(KimiLoginOutcome { tokens, models });
+                return token_from_response_at(&resp.json, now());
             }
             DevicePollDecision::Continue {
                 interval: next_interval,
@@ -472,7 +556,7 @@ pub async fn login(
     Err("Kimi Code authorization expired; run login again".to_string())
 }
 
-pub fn token_from_response_at(
+pub(crate) fn token_from_response_at(
     value: &serde_json::Value,
     now: u64,
 ) -> Result<KimiCodeTokens, String> {
@@ -499,14 +583,15 @@ pub fn token_from_response_at(
     })
 }
 
-pub async fn refresh_access_token(
+pub(crate) async fn refresh_access_token(
     client: &reqwest::Client,
-    env: &KimiAuthEnv,
+    kimi: &KimiCode,
     refresh_token: &str,
-) -> Result<KimiCodeTokens, KimiRequestError> {
+    now: fn() -> u64,
+) -> Result<KimiCodeTokens, AccountError> {
     let resp = post_form(
         client,
-        env,
+        kimi,
         "/api/oauth/token",
         &[
             ("client_id", CLIENT_ID),
@@ -515,14 +600,14 @@ pub async fn refresh_access_token(
         ],
     )
     .await
-    .map_err(KimiRequestError::retryable)?;
+    .map_err(AccountError::Retryable)?;
     if resp.status != 200 {
         return Err(refresh_error(&resp));
     }
-    token_from_response_at(&resp.json, (env.now)()).map_err(KimiRequestError::terminal)
+    token_from_response_at(&resp.json, now()).map_err(AccountError::Terminal)
 }
 
-fn refresh_error(resp: &OAuthResponse) -> KimiRequestError {
+fn refresh_error(resp: &OAuthResponse) -> AccountError {
     let message = oauth_error(resp, "Token refresh failed");
     let error_code = resp.json["error"].as_str().unwrap_or_default();
     let detail = message.to_ascii_lowercase();
@@ -538,11 +623,11 @@ fn refresh_error(resp: &OAuthResponse) -> KimiRequestError {
         )
         || invalid_refresh_token
     {
-        KimiRequestError::unauthenticated(message)
+        AccountError::Unauthenticated(message)
     } else if retryable_status(resp.status) {
-        KimiRequestError::retryable(message)
+        AccountError::Retryable(message)
     } else {
-        KimiRequestError::terminal(message)
+        AccountError::Terminal(message)
     }
 }
 
@@ -550,25 +635,23 @@ fn retryable_status(status: u16) -> bool {
     matches!(status, 408 | 425 | 429) || status >= 500
 }
 
-pub struct AuthenticatedResponse {
-    pub status: u16,
-    pub body: String,
-}
-
-pub async fn authenticated_request(
-    client: &reqwest::Client,
-    env: &KimiAuthEnv,
+pub(crate) async fn authenticated_request(
     method: &str,
     path: &str,
     body: Option<Vec<u8>>,
-    access_token: &str,
+    client: &reqwest::Client,
 ) -> Result<AuthenticatedResponse, String> {
+    let account = KimiCode::account();
+    let tokens = account.fresh_tokens(client).await?;
+    let kimi = &account.provider;
     let path = authenticated_path(path)?;
-    let url = format!("{}{path}", env.api_base);
+    let url = format!("{}{path}", kimi.api_base);
     let method = reqwest::Method::from_bytes(method.as_bytes())
         .map_err(|e| format!("invalid HTTP method: {e}"))?;
-    let mut req = apply_default_headers(client.request(method, url), &env.headers)
-        .bearer_auth(access_token)
+    let mut req = kimi
+        .headers
+        .apply(client.request(method, url))
+        .bearer_auth(&tokens.access_token)
         .header("Accept", "application/json");
     if let Some(body) = body {
         req = req.header("Content-Type", "application/json").body(body);
@@ -582,19 +665,15 @@ pub async fn authenticated_request(
     Ok(AuthenticatedResponse { status, body })
 }
 
-pub fn authenticated_path(path: &str) -> Result<&str, String> {
+pub(crate) fn authenticated_path(path: &str) -> Result<&str, String> {
     if !path.starts_with('/') || path.contains("..") || path.contains("//") {
         return Err("invalid authenticated request path".to_string());
     }
     Ok(path)
 }
 
-pub async fn managed_usage(
-    client: &reqwest::Client,
-    env: &KimiAuthEnv,
-    access_token: &str,
-) -> Result<ManagedUsageReport, String> {
-    let resp = authenticated_request(client, env, "GET", "/usages", None, access_token).await?;
+pub(crate) async fn managed_usage(client: &reqwest::Client) -> Result<ManagedUsageReport, String> {
+    let resp = authenticated_request("GET", "/usages", None, client).await?;
     if resp.status != 200 {
         let message = api_error_message(&resp.body).unwrap_or_else(|| match resp.status {
             401 => "Authorization failed. Please run `smelt auth`.".to_string(),
@@ -606,10 +685,10 @@ pub async fn managed_usage(
     }
     let payload: Value = serde_json::from_str(&resp.body)
         .map_err(|_| "Usage response was invalid. Try again later.".to_string())?;
-    Ok(parse_managed_usage_payload(&payload, (env.now)()))
+    Ok(parse_managed_usage_payload(&payload, crate::unix_now()))
 }
 
-pub fn parse_models_response(json: &serde_json::Value) -> Vec<KimiCodeModelInfo> {
+pub(crate) fn parse_models_response(json: &serde_json::Value) -> Vec<KimiCodeModelInfo> {
     json["data"]
         .as_array()
         .into_iter()
@@ -618,33 +697,33 @@ pub fn parse_models_response(json: &serde_json::Value) -> Vec<KimiCodeModelInfo>
         .collect()
 }
 
-pub async fn fetch_models_with_token(
+async fn fetch_models(
     client: &reqwest::Client,
-    env: &KimiAuthEnv,
+    kimi: &KimiCode,
     token: &str,
-) -> Result<Vec<KimiCodeModelInfo>, KimiRequestError> {
-    let resp = apply_default_headers(client.get(format!("{}/models", env.api_base)), &env.headers)
+) -> Result<Vec<KimiCodeModelInfo>, AccountError> {
+    let resp = kimi
+        .headers
+        .apply(client.get(format!("{}/models", kimi.api_base)))
         .bearer_auth(token)
         .header("Accept", "application/json")
         .send()
         .await
-        .map_err(|e| {
-            KimiRequestError::retryable(format!("Kimi Code models request failed: {e}"))
-        })?;
+        .map_err(|e| AccountError::Retryable(format!("Kimi Code models request failed: {e}")))?;
     if !resp.status().is_success() {
         let status = resp.status().as_u16();
         let body = resp.text().await.unwrap_or_default();
         let message = format!("Kimi Code models request failed (HTTP {status}): {body}");
         return Err(if status == 401 {
-            KimiRequestError::unauthenticated(message)
+            AccountError::Unauthenticated(message)
         } else if retryable_status(status) {
-            KimiRequestError::retryable(message)
+            AccountError::Retryable(message)
         } else {
-            KimiRequestError::terminal(message)
+            AccountError::Terminal(message)
         });
     }
     let json = resp.json::<serde_json::Value>().await.map_err(|e| {
-        KimiRequestError::terminal(format!("Kimi Code models response was invalid JSON: {e}"))
+        AccountError::Terminal(format!("Kimi Code models response was invalid JSON: {e}"))
     })?;
     Ok(parse_models_response(&json))
 }
@@ -652,6 +731,7 @@ pub async fn fetch_models_with_token(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smelt_test_support::http::{spawn_http_response, spawn_json_response};
 
     #[test]
     fn parse_models_response_keeps_kimi_metadata() {
@@ -862,15 +942,15 @@ mod tests {
 
         assert!(matches!(
             refresh_error(&invalid_grant),
-            KimiRequestError::Unauthenticated(_)
+            AccountError::Unauthenticated(_)
         ));
         assert!(matches!(
             refresh_error(&rate_limited),
-            KimiRequestError::Retryable(_)
+            AccountError::Retryable(_)
         ));
         assert!(matches!(
             refresh_error(&bad_request),
-            KimiRequestError::Terminal(_)
+            AccountError::Terminal(_)
         ));
     }
 
@@ -897,32 +977,101 @@ mod tests {
         );
     }
 
-    fn fixed_now() -> u64 {
-        1_000
-    }
-
-    fn test_env(oauth_host: String) -> KimiAuthEnv {
-        KimiAuthEnv {
+    fn kimi(oauth_host: String) -> KimiCode {
+        KimiCode {
             oauth_host,
             api_base: "http://127.0.0.1:9".to_string(),
-            headers: KimiHeaders {
-                user_agent: "smelt/test".to_string(),
-                version: "test".to_string(),
-                device_name: "device".to_string(),
-                device_model: "model".to_string(),
-                os_version: "os".to_string(),
-                device_id: "id".to_string(),
-            },
-            now: fixed_now,
+            headers: LazyLock::new(|| KimiHeaders([const { ("X-Test", String::new()) }; 7])),
         }
+    }
+
+    fn tokens(name: &str, expires_at: u64) -> KimiCodeTokens {
+        KimiCodeTokens {
+            access_token: format!("{name}-access"),
+            refresh_token: format!("{name}-refresh"),
+            expires_at,
+            scope: String::new(),
+            token_type: default_bearer(),
+            account_scope: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn fresh_tokens_are_used_without_a_refresh() {
+        let tmp = tempfile::tempdir().unwrap();
+        let account = Account::in_dir(kimi("http://127.0.0.1:9".into()), tmp.path(), || 1_000);
+        account.save(&tokens("cached", 4_600)).unwrap();
+
+        let current = account.tokens(&crate::http_client()).await.unwrap();
+
+        assert_eq!(current.access_token, "cached-access");
+    }
+
+    #[tokio::test]
+    async fn expired_tokens_are_refreshed_and_keep_their_usage_scope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, task) = spawn_json_response(
+            r#"{"access_token":"fresh-access","refresh_token":"fresh-refresh","expires_in":120}"#,
+        )
+        .await;
+        let account = Account::in_dir(kimi(host), tmp.path(), || 1_000);
+        let expired = tokens("expired", 999);
+        account.save(&expired).unwrap();
+
+        let current = account.tokens(&crate::http_client()).await.unwrap();
+
+        assert_eq!(current.access_token, "fresh-access");
+        let request = task.await.unwrap();
+        assert!(request.starts_with("POST /api/oauth/token HTTP/1.1"));
+        assert!(request.contains("grant_type=refresh_token"), "{request}");
+        assert!(
+            request.contains("refresh_token=expired-refresh"),
+            "{request}"
+        );
+        let fresh = account.load().unwrap();
+        assert_eq!(fresh.access_token, "fresh-access");
+        assert_eq!(fresh.refresh_token, "fresh-refresh");
+        let scope = KimiCode::usage_scope;
+        assert_eq!(scope(&fresh), scope(&expired));
+        let mut rotated_again = fresh.clone();
+        rotated_again.refresh_token = "next-refresh".into();
+        assert_eq!(scope(&rotated_again), scope(&expired));
+        rotated_again.account_scope = None;
+        assert_ne!(scope(&rotated_again), scope(&expired));
+    }
+
+    #[tokio::test]
+    async fn revoked_refresh_token_asks_to_sign_in_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, task) = spawn_http_response(
+            "400 Bad Request",
+            r#"{"error":"invalid_grant","error_description":"refresh token was revoked"}"#,
+        )
+        .await;
+        let account = Account::in_dir(kimi(host), tmp.path(), || 1_000);
+        account.save(&tokens("revoked", 999)).unwrap();
+        let login = account.model_snapshot().0.unwrap();
+
+        let outcome = account.refresh_models(&crate::http_client(), login).await;
+
+        assert!(matches!(
+            outcome,
+            crate::auth::ManagedModelsRefreshOutcome::Unauthenticated(message)
+                if message.contains("run `smelt auth`")
+        ));
+        let request = task.await.unwrap();
+        assert!(
+            request.contains("refresh_token=revoked-refresh"),
+            "{request}"
+        );
     }
 
     #[test]
     fn build_oauth_form_request_uses_env_host_and_urlencoded_body() {
-        let env = test_env("https://auth.example".to_string());
+        let kimi = kimi("https://auth.example".to_string());
 
         let req = build_oauth_form_request(
-            &env,
+            &kimi,
             "/api/oauth/token",
             &[
                 ("client_id", "client-1"),

@@ -5,14 +5,12 @@ use std::path::{Path, PathBuf};
 struct SourceIcon {
     icon: String,
     color: String,
-    name: String,
 }
 
 #[derive(Clone, Debug)]
 struct GeneratedIcon {
     key: String,
     icon: String,
-    name: String,
     dark: (u8, u8, u8),
     light: (u8, u8, u8),
 }
@@ -64,10 +62,7 @@ fn parse_table(path: &Path) -> BTreeMap<String, SourceIcon> {
         let Some(color) = field(line, "color") else {
             continue;
         };
-        let Some(name) = field(line, "name") else {
-            continue;
-        };
-        out.insert(key.to_string(), SourceIcon { icon, color, name });
+        out.insert(key.to_string(), SourceIcon { icon, color });
     }
     out
 }
@@ -89,7 +84,6 @@ fn merge_icons(
         out.push(GeneratedIcon {
             key: key.clone(),
             icon: dark_icon.icon.clone(),
-            name: dark_icon.name.clone(),
             dark: parse_hex_color(&dark_icon.color),
             light: parse_hex_color(&light_icon.color),
         });
@@ -101,7 +95,6 @@ fn merge_icons(
         out.push(GeneratedIcon {
             key,
             icon: light_icon.icon,
-            name: light_icon.name,
             dark: parse_hex_color(&light_icon.color),
             light: parse_hex_color(&light_icon.color),
         });
@@ -155,7 +148,6 @@ fn render_generated(extension_icons: &[GeneratedIcon], filename_icons: &[Generat
     out.push_str("pub(super) const DEFAULT_ICON: IconEntry = IconEntry {\n");
     out.push_str("    key: \"__default__\",\n");
     out.push_str("    icon: \"\",\n");
-    out.push_str("    name: \"Default\",\n");
     out.push_str("    dark: (0x6d, 0x80, 0x86),\n");
     out.push_str("    light: (0x6d, 0x80, 0x86),\n");
     out.push_str("};\n\n");
@@ -166,12 +158,12 @@ fn render_generated(extension_icons: &[GeneratedIcon], filename_icons: &[Generat
 }
 
 fn render_table(out: &mut String, name: &str, icons: &[GeneratedIcon]) {
+    out.push_str("#[rustfmt::skip]\n");
     out.push_str(&format!("pub(super) const {name}: &[IconEntry] = &[\n"));
     for icon in icons {
         out.push_str("    IconEntry { ");
         out.push_str(&format!("key: {:?}, ", icon.key));
         out.push_str(&format!("icon: {:?}, ", icon.icon));
-        out.push_str(&format!("name: {:?}, ", icon.name));
         out.push_str(&format!(
             "dark: (0x{:02x}, 0x{:02x}, 0x{:02x}), ",
             icon.dark.0, icon.dark.1, icon.dark.2

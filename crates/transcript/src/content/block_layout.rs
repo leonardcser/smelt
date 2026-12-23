@@ -11,9 +11,7 @@ use std::sync::Arc;
 
 pub const DEFAULT_TOOL_BLOCK_ROWS: u16 = 20;
 
-/// Inline-diff render directive. The worker calls `print_inline_diff` directly,
-/// so width / indent / bg-fill / wrap math all live in one render path with no
-/// scratch-buffer seam.
+/// Inline-diff render directive.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DiffSpec {
     pub old: String,
@@ -190,11 +188,14 @@ pub struct ContentDiffSpec {
     pub full_file: bool,
 }
 
-/// Resolved shared content retained by display IR. Cloning this leaf clones only the handle.
+/// Resolved content retained by display IR. Cloning this leaf clones only the handle.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RetainedContentSpec {
     pub content: TranscriptContent,
     pub render: ContentRenderSpec,
+    /// Set when the layout holds the only copy of the content, so its bytes
+    /// count as the layout's.
+    pub owned: bool,
 }
 
 /// Syntax-highlighted code leaf.
@@ -243,12 +244,6 @@ pub struct PanelSpec {
     pub padding: u16,
 }
 
-/// Serializable source-view render directive.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum SourceViewIr {
-    Diff(DiffIr),
-}
-
 /// Width-independent leaf stored in display IR.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum LayoutLeaf {
@@ -256,10 +251,8 @@ pub enum LayoutLeaf {
     Content(RetainedContentSpec),
     Runs(RunsSpec),
     Line(LineSpec),
-    Markdown(MarkdownSpec),
-    Code(CodeSpec),
     Separator(SeparatorSpec),
-    SourceView(SourceViewIr),
+    Diff(DiffIr),
     Image(RetainedImageSpec),
 }
 
@@ -422,16 +415,6 @@ pub enum BlockLayout<L = LuaLeaf> {
     },
 }
 
-impl SourceViewIr {
-    pub fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>().saturating_add(match self {
-            Self::Diff(diff) => diff
-                .retained_bytes()
-                .saturating_sub(std::mem::size_of_val(diff)),
-        })
-    }
-}
-
 impl BlockLayout<LayoutLeaf> {
     pub fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>().saturating_add(layout_dynamic_bytes(self))
@@ -483,7 +466,7 @@ fn leaf_dynamic_bytes(leaf: &LayoutLeaf) -> usize {
             .content
             .capacity()
             .saturating_add(spec.style.dynamic_retained_bytes()),
-        LayoutLeaf::Content(spec) => match &spec.render {
+        LayoutLeaf::Content(spec) => (match &spec.render {
             ContentRenderSpec::Text { style, .. } => style.dynamic_retained_bytes(),
             ContentRenderSpec::Markdown { .. } => 0,
             ContentRenderSpec::Code { lang, cache } => {
@@ -493,7 +476,12 @@ fn leaf_dynamic_bytes(leaf: &LayoutLeaf) -> usize {
                 .capacity()
                 .saturating_add(optional_string_bytes(lang))
                 .saturating_add(cache.retained_bytes()),
-        },
+        })
+        .saturating_add(if spec.owned {
+            spec.content.dynamic_retained_bytes()
+        } else {
+            0
+        }),
         LayoutLeaf::Runs(spec) => styled_lines_bytes(&spec.lines)
             .saturating_add(styled_spans_bytes(&spec.tail, spec.tail.capacity()))
             .saturating_add(styled_spans_bytes(&spec.note, spec.note.capacity()))
@@ -502,14 +490,12 @@ fn leaf_dynamic_bytes(leaf: &LayoutLeaf) -> usize {
         LayoutLeaf::Line(spec) => styled_spans_bytes(&spec.spans, spec.spans.capacity())
             .saturating_add(spec.style.dynamic_retained_bytes())
             .saturating_add(spec.syntax_highlights.retained_bytes()),
-        LayoutLeaf::Markdown(spec) => spec.content.capacity(),
-        LayoutLeaf::Code(spec) => spec.content.capacity().saturating_add(spec.lang.capacity()),
         LayoutLeaf::Separator(spec) => styled_spans_bytes(&spec.label, spec.label.capacity())
             .saturating_add(spec.style.dynamic_retained_bytes()),
         LayoutLeaf::Image(spec) => spec.label.capacity().saturating_add(spec.source.capacity()),
-        LayoutLeaf::SourceView(source_view) => source_view
+        LayoutLeaf::Diff(diff) => diff
             .retained_bytes()
-            .saturating_sub(std::mem::size_of_val(source_view)),
+            .saturating_sub(std::mem::size_of_val(diff)),
     }
 }
 
@@ -544,54 +530,11 @@ fn optional_string_bytes(value: &Option<String>) -> usize {
 
 pub type LayoutNode<L = LuaLeaf> = BlockLayout<L>;
 
-impl<L> BlockLayout<L> {
-    /// Leaf payloads in depth-first order; the composer walks leaves in this order.
-    pub fn leaves(&self) -> Vec<&L> {
-        let mut out = Vec::new();
-        self.collect_leaves(&mut out);
-        out
-    }
-
-    fn collect_leaves<'a>(&'a self, out: &mut Vec<&'a L>) {
-        match self {
-            BlockLayout::Empty => {}
-            BlockLayout::Leaf(l) => out.push(l),
-            BlockLayout::Vbox(items) => {
-                for child in items {
-                    child.collect_leaves(out);
-                }
-            }
-            BlockLayout::Hbox(items) => {
-                for item in items {
-                    item.layout.collect_leaves(out);
-                }
-            }
-            BlockLayout::Gutter { child, .. }
-            | BlockLayout::RowPrefix { child, .. }
-            | BlockLayout::Panel { child, .. }
-            | BlockLayout::Style { child, .. }
-            | BlockLayout::Cap { child, .. }
-            | BlockLayout::Refresh { child, .. } => {
-                child.collect_leaves(out);
-            }
-        }
-    }
-}
-
 /// Allocate column widths from raw constraints (the leaf type is irrelevant). Returns
 /// one width per constraint, summing to at most `total`. `Length` is consumed first,
 /// then `Fit` takes the provided intrinsic width, and remaining width is split among
 /// `Fill` columns by weight; rounding excess lands on the last fill column.
-pub fn solve_hbox_widths_from_constraints(constraints: &[Constraint], total: u16) -> Vec<u16> {
-    let fit_widths = vec![0u16; constraints.len()];
-    solve_hbox_widths_with_fit(constraints, &fit_widths, total)
-}
-
-pub fn solve_hbox_widths_with_fit(
-    constraints: &[Constraint],
-    fit_widths: &[u16],
-    total: u16,
-) -> Vec<u16> {
+pub fn solve_hbox_widths(constraints: &[Constraint], fit_widths: &[u16], total: u16) -> Vec<u16> {
     let mut widths = vec![0u16; constraints.len()];
     let mut used: u16 = 0;
     let mut total_fill: u32 = 0;
@@ -639,41 +582,9 @@ pub fn solve_hbox_widths_with_fit(
     widths
 }
 
-/// Convenience wrapper: extract constraints and dispatch to `_from_constraints`.
-pub fn solve_hbox_widths<L>(items: &[HboxItem<L>], total: u16) -> Vec<u16> {
-    let constraints: Vec<Constraint> = items.iter().map(|i| i.constraint).collect();
-    solve_hbox_widths_from_constraints(&constraints, total)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn leaf(n: u64) -> BlockLayout<u64> {
-        BlockLayout::Leaf(n)
-    }
-
-    #[test]
-    fn leaves_walks_nested_layout_depth_first() {
-        let layout = BlockLayout::Vbox(vec![
-            leaf(1),
-            BlockLayout::Hbox(vec![
-                HboxItem {
-                    constraint: Constraint::Length(5),
-                    layout: leaf(2),
-                    copy_owner: true,
-                },
-                HboxItem {
-                    constraint: Constraint::Fill(1),
-                    layout: BlockLayout::Vbox(vec![leaf(3), leaf(4)]),
-                    copy_owner: false,
-                },
-            ]),
-            leaf(5),
-        ]);
-        let ids: Vec<u64> = layout.leaves().into_iter().copied().collect();
-        assert_eq!(ids, vec![1, 2, 3, 4, 5]);
-    }
 
     #[test]
     fn solve_hbox_widths_allocates_length_fit_then_weighted_fill() {
@@ -693,7 +604,7 @@ mod tests {
         ];
         for (constraints, fits, total, expected) in cases {
             assert_eq!(
-                solve_hbox_widths_with_fit(constraints, fits, total),
+                solve_hbox_widths(constraints, fits, total),
                 expected,
                 "{constraints:?} in {total}"
             );

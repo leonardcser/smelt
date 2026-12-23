@@ -145,18 +145,6 @@ pub fn apply_task_outputs(frontend: &mut impl SessionFrontend, outputs: Vec<Task
     }
 }
 
-/// Hands a Lua tool the result of a core tool it called.
-pub fn resolve_core_tool(
-    frontend: &mut impl SessionFrontend,
-    request_id: u64,
-    content: String,
-    is_error: bool,
-    metadata: Option<Value>,
-) {
-    let lua = frontend.lua();
-    frontend.lend(|| lua.resolve_core_tool_call(request_id, content, is_error, metadata));
-}
-
 /// Sends a tool's result to the engine.
 pub fn send_result(
     core: &mut Core,
@@ -164,21 +152,10 @@ pub fn send_result(
     call_id: String,
     outcome: ToolOutcome,
 ) {
-    let ToolOutcome {
-        content,
-        is_error,
-        metadata,
-        display_content,
-        attachments,
-    } = outcome;
     core.engine.send(UiCommand::ToolResult {
         request_id: invocation.request_id,
         invocation_id: invocation.invocation_id,
         call_id,
-        content,
-        is_error,
-        metadata,
-        display_content,
-        attachments,
+        outcome,
     });
 }

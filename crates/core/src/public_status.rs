@@ -8,7 +8,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 pub const SCHEMA_VERSION: u32 = 3;
 
@@ -140,7 +140,7 @@ impl StatusPublisher {
         if self.last.as_ref().is_some_and(|last| last.report == report) {
             return Ok(());
         }
-        let now = unix_ms();
+        let now = protocol::clock::unix_ms(SystemTime::now());
         let state_since_ms = match &self.last {
             Some(last) if last.report.state == report.state => last.state_since_ms,
             _ => now,
@@ -351,13 +351,6 @@ fn write_status(path: &Path, status: &PublicStatus) -> io::Result<()> {
 
 fn staging_path(path: &Path) -> PathBuf {
     path.with_extension("tmp")
-}
-
-fn unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

@@ -152,7 +152,7 @@ impl TuiApp {
         // composer never observes dangling leaves.
         self.refresh_main_layout();
         for leaf in leaves {
-            self.prompt.clear_placeholder(leaf);
+            self.prompt.placeholders.clear(leaf);
             let released = self.ui.win_close(leaf);
             self.release_lua_callbacks(released);
         }
@@ -187,5 +187,15 @@ impl TuiApp {
             crate::smelt_edit::ModalOwner::Overlay(overlay) => self.close_overlay(overlay),
         }
         true
+    }
+
+    /// Whether the user is free for a dialog of the agent, which then opens
+    /// next.
+    pub(crate) fn claim_agent_dialog(&mut self) -> bool {
+        let free = self.overlays.deferred_dialog().is_none() && self.can_focus_question();
+        if free {
+            self.guard_dialog_keys();
+        }
+        free
     }
 }

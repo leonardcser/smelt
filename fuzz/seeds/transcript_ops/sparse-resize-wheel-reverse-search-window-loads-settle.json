@@ -1,0 +1,185 @@
+{
+  "records": 0,
+  "fixture": 0,
+  "width": 11,
+  "height": 11,
+  "ops": [
+    {
+      "Wheel": {
+        "down": true,
+        "row": 11,
+        "ticks": 7
+      }
+    },
+    {
+      "Resize": {
+        "width": 69,
+        "height": 5
+      }
+    },
+    {
+      "Resize": {
+        "width": 69,
+        "height": 5
+      }
+    },
+    {
+      "Resize": {
+        "width": 69,
+        "height": 5
+      }
+    },
+    {
+      "Resize": {
+        "width": 69,
+        "height": 5
+      }
+    },
+    {
+      "Resize": {
+        "width": 69,
+        "height": 25
+      }
+    },
+    "SearchCommon",
+    {
+      "Scrollbar": {
+        "row": 21
+      }
+    },
+    {
+      "WheelBurst": {
+        "down": true,
+        "row": 21,
+        "ticks": 1
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 11,
+        "ticks": 7
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 11,
+        "ticks": 7
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 11,
+        "ticks": 7
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 11,
+        "ticks": 7
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 11,
+        "ticks": 7
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 11,
+        "ticks": 7
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 11,
+        "ticks": 7
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 11,
+        "ticks": 7
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 11,
+        "ticks": 7
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 11,
+        "ticks": 7
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 11,
+        "ticks": 7
+      }
+    },
+    {
+      "Resize": {
+        "width": 69,
+        "height": 5
+      }
+    },
+    {
+      "Resize": {
+        "width": 69,
+        "height": 5
+      }
+    },
+    {
+      "Resize": {
+        "width": 69,
+        "height": 5
+      }
+    },
+    {
+      "Resize": {
+        "width": 69,
+        "height": 5
+      }
+    },
+    {
+      "Resize": {
+        "width": 25,
+        "height": 25
+      }
+    },
+    {
+      "RepeatSearch": {
+        "reverse": true
+      }
+    },
+    {
+      "RepeatSearch": {
+        "reverse": true
+      }
+    },
+    {
+      "RepeatSearch": {
+        "reverse": true
+      }
+    },
+    {
+      "RepeatSearch": {
+        "reverse": true
+      }
+    }
+  ]
+}

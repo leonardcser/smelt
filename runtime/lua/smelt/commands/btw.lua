@@ -7,7 +7,7 @@
 local frame = require("smelt.chrome.frame")
 local glyphs = require("smelt.chrome.glyphs")
 local hints = require("smelt.chrome.hints")
-local kit = require("smelt.widgets.choices")
+local choices = require("smelt.widgets.choices")
 
 local TARGET = smelt.ui.declare("btw")
 

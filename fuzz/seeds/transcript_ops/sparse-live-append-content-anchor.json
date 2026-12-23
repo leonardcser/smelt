@@ -5,38 +5,38 @@
   "height": 207,
   "ops": [
     {
-      "RepeatSearch": {
-        "reverse": true
+      "Append": {
+        "variant": 207
       }
     },
     {
-      "RepeatSearch": {
-        "reverse": true
+      "Append": {
+        "variant": 207
       }
     },
     {
-      "RepeatSearch": {
-        "reverse": true
+      "Append": {
+        "variant": 207
       }
     },
     {
-      "RepeatSearch": {
-        "reverse": true
+      "Append": {
+        "variant": 207
       }
     },
     {
-      "RepeatSearch": {
-        "reverse": true
+      "Append": {
+        "variant": 207
       }
     },
     {
-      "RepeatSearch": {
-        "reverse": true
+      "Append": {
+        "variant": 207
       }
     },
     {
-      "RepeatSearch": {
-        "reverse": true
+      "Append": {
+        "variant": 207
       }
     },
     {
@@ -47,23 +47,23 @@
       }
     },
     {
-      "RepeatSearch": {
-        "reverse": true
+      "Append": {
+        "variant": 207
       }
     },
     {
-      "RepeatSearch": {
-        "reverse": true
+      "Append": {
+        "variant": 207
       }
     },
     {
-      "RepeatSearch": {
-        "reverse": true
+      "Append": {
+        "variant": 207
       }
     },
     {
-      "RepeatSearch": {
-        "reverse": false
+      "Append": {
+        "variant": 184
       }
     },
     {
@@ -74,8 +74,10 @@
       }
     },
     {
-      "StartEdgeDrag": {
-        "bottom": false
+      "DragSelect": {
+        "from_row": 0,
+        "to_row": 0,
+        "col": 0
       }
     }
   ]

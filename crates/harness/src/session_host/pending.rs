@@ -90,7 +90,7 @@ impl PendingHistory {
     ) -> Result<(), String> {
         match &append.policy {
             Policy::SetContext { .. } | Policy::ClearContext { .. } => {
-                let plan = document.plan_history_append(&append)?;
+                let plan = document.history().plan_history_append(&append)?;
                 self.remove(&append);
                 if plan == HistoryAppendPlan::Unchanged {
                     return Ok(());

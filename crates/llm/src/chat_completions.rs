@@ -2,9 +2,9 @@ use crate::extract::extract_tool_calls_from_text;
 use crate::sse;
 use crate::tool::{tool_result_media, ToolResultMedia};
 use crate::{
-    collect_indexed_tool_calls, non_empty, sanitize_tool_call_arguments, CompletedReasoningPart,
-    Ending, ModelConfig, ParsedResponse, ProviderError, ProviderStreamEvent, ReasoningStreamEvent,
-    ToolCallStreamEvent, ToolDefinition,
+    non_empty, parse_openai_usage, sanitize_tool_call_arguments, CompletedReasoningPart, Ending,
+    ModelConfig, ParsedResponse, ProviderError, ProviderStreamEvent, ReasoningStreamEvent,
+    ToolCallDraft, ToolDefinition,
 };
 use base64::Engine as _;
 use protocol::{
@@ -15,35 +15,8 @@ use sha2::{Digest, Sha256};
 
 use std::collections::BTreeMap;
 
-fn add_tokens(a: Option<u32>, b: Option<u32>) -> Option<u32> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(a.saturating_add(b)),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
-    }
-}
-
 fn parse_usage(u: &serde_json::Value) -> TokenUsage {
-    let total_prompt = u["prompt_tokens"].as_u64().map(|n| n as u32);
-    let cached = u["prompt_tokens_details"]["cached_tokens"]
-        .as_u64()
-        .map(|n| n as u32);
-    let completion = u["completion_tokens"].as_u64().map(|n| n as u32);
-    let total = u["total_tokens"].as_u64().map(|n| n as u32);
-    TokenUsage {
-        context_tokens: total.or_else(|| add_tokens(total_prompt, completion)),
-        prompt_tokens: match (total_prompt, cached) {
-            (Some(t), Some(c)) => Some(t.saturating_sub(c)),
-            (t, _) => t,
-        },
-        completion_tokens: completion,
-        cache_read_tokens: cached,
-        cache_write_tokens: None,
-        reasoning_tokens: u["completion_tokens_details"]["reasoning_tokens"]
-            .as_u64()
-            .map(|n| n as u32),
-    }
+    parse_openai_usage(u, "prompt_tokens", "completion_tokens")
 }
 
 const REASONING_FIELDS: &[&str] = &["reasoning_content", "reasoning", "reasoning_text"];
@@ -349,8 +322,8 @@ pub(crate) struct StreamState {
     content: String,
     reasoning: String,
     reasoning_field: Option<&'static str>,
-    /// content block index -> (id, name, args-json)
-    tool_calls: BTreeMap<usize, (String, String, String)>,
+    /// Tool calls by index.
+    tool_calls: BTreeMap<usize, ToolCallDraft>,
     usage: TokenUsage,
     finish_reason: Option<String>,
     stop_reason: Option<protocol::request_log::StopReason>,
@@ -363,7 +336,7 @@ impl StreamState {
         let content = non_empty(self.content);
         let reasoning = non_empty(self.reasoning);
         let reasoning_blocks = raw_reasoning_blocks(self.reasoning_field);
-        let tool_calls = collect_indexed_tool_calls(self.tool_calls);
+        let tool_calls: Vec<ToolCall> = self.tool_calls.into_values().map(Into::into).collect();
         let usage = self.usage;
 
         if tool_calls.is_empty() {
@@ -497,48 +470,19 @@ fn apply_sse_event(
         for tc in tcs {
             let idx = tc["index"].as_u64().unwrap_or(0) as usize;
             let stream_id = idx.to_string();
-            let mut started = false;
-            let entry = state.tool_calls.entry(idx).or_insert_with(|| {
-                started = true;
-                let id = tc["id"].as_str().unwrap_or("").to_string();
-                let name = tc["function"]["name"].as_str().unwrap_or("").to_string();
-                (id, name, String::new())
-            });
-            let old_call_id_empty = entry.0.is_empty();
-            let old_name_empty = entry.1.is_empty();
-            if let Some(id) = tc["id"].as_str() {
-                if !id.is_empty() && entry.0.is_empty() {
-                    entry.0 = id.to_string();
-                }
+            let is_new = !state.tool_calls.contains_key(&idx);
+            let draft = state.tool_calls.entry(idx).or_default();
+            let missing = |draft: &ToolCallDraft| (draft.call_id.is_empty(), draft.name.is_empty());
+            let missing_before = missing(draft);
+            draft.fill(
+                tc["id"].as_str().unwrap_or(""),
+                tc["function"]["name"].as_str().unwrap_or(""),
+            );
+            if is_new || missing(draft) != missing_before {
+                on_delta(draft.started(&stream_id));
             }
-            if let Some(name) = tc["function"]["name"].as_str() {
-                if !name.is_empty() && entry.1.is_empty() {
-                    entry.1 = name.to_string();
-                }
-            }
-            let metadata_changed = (old_call_id_empty && !entry.0.is_empty())
-                || (old_name_empty && !entry.1.is_empty());
-            if started || metadata_changed {
-                on_delta(ProviderStreamEvent::ToolCall(
-                    ToolCallStreamEvent::Started {
-                        stream_id: &stream_id,
-                        call_id: (!entry.0.is_empty()).then_some(entry.0.as_str()),
-                        tool_name: (!entry.1.is_empty()).then_some(entry.1.as_str()),
-                    },
-                ));
-            }
-            if let Some(args) = tc["function"]["arguments"].as_str() {
-                if !args.is_empty() {
-                    entry.2.push_str(args);
-                    on_delta(ProviderStreamEvent::ToolCall(
-                        ToolCallStreamEvent::ArgsDelta {
-                            stream_id: &stream_id,
-                            call_id: (!entry.0.is_empty()).then_some(entry.0.as_str()),
-                            tool_name: (!entry.1.is_empty()).then_some(entry.1.as_str()),
-                            delta: args,
-                        },
-                    ));
-                }
+            if let Some(arguments) = tc["function"]["arguments"].as_str() {
+                draft.push_arguments(&stream_id, arguments, on_delta);
             }
         }
     }
@@ -554,22 +498,10 @@ fn emit_tool_finishes(
         return;
     }
     state.emitted_tool_finishes = true;
-    for (idx, (call_id, name, args)) in &state.tool_calls {
-        if call_id.is_empty()
-            || name.is_empty()
-            || serde_json::from_str::<serde_json::Value>(args).is_err()
-        {
-            continue;
+    for (idx, draft) in &state.tool_calls {
+        if serde_json::from_str::<serde_json::Value>(&draft.arguments).is_ok() {
+            draft.finish(&idx.to_string(), on_delta);
         }
-        let stream_id = idx.to_string();
-        on_delta(ProviderStreamEvent::ToolCall(
-            ToolCallStreamEvent::Finished {
-                stream_id: &stream_id,
-                call_id,
-                tool_name: name,
-                arguments: args,
-            },
-        ));
     }
 }
 
@@ -577,6 +509,7 @@ fn emit_tool_finishes(
 mod tests {
     use super::*;
     use crate::FunctionSchema;
+    use crate::ToolCallStreamEvent;
     use protocol::{Content, FunctionCall, Message, Role, ToolCall};
     use serde_json::json;
 
@@ -1777,9 +1710,14 @@ mod tests {
                 .into(),
             ..Default::default()
         };
-        state
-            .tool_calls
-            .insert(0, ("c0".into(), "native".into(), "{}".into()));
+        state.tool_calls.insert(
+            0,
+            ToolCallDraft {
+                call_id: "c0".into(),
+                name: "native".into(),
+                arguments: "{}".into(),
+            },
+        );
         let r = state.finalize();
         assert_eq!(r.tool_calls.len(), 1);
         assert_eq!(r.tool_calls[0].function.name, "native");

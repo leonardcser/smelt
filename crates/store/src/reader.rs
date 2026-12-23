@@ -39,13 +39,6 @@ const BLOCK_AT_RECORD: &str = "SELECT block_idx FROM transcript WHERE sid = ?1 A
 const RECORD_FOR_HISTORY: &str =
     "SELECT min(idx) FROM transcript WHERE sid = ?1 AND history_idx = ?2";
 
-fn block_by_id_sql() -> String {
-    format!(
-        "SELECT idx, {TRANSCRIPT_COLUMNS} FROM transcript
-         WHERE sid = ?1 AND block_idx = ?2 ORDER BY idx LIMIT 1"
-    )
-}
-
 /// Decodes [`TRANSCRIPT_COLUMNS`] starting at column `first`.
 pub(crate) fn transcript_from_row_at(
     conn: &Connection,
@@ -112,13 +105,13 @@ impl SessionReader {
     }
 
     fn state_unchecked(&self) -> Result<SessionState> {
-        let (identity, metadata, head, history_text_bytes) = self
+        let (identity, metadata, head) = self
             .conn
             .prepare_cached(
                 "SELECT id, parent_id, created_at, updated_at, title, slug, cwd, mode,
                      reasoning_effort, model, fast_mode, accounting, context_tokens,
                      context_tokens_history_len, display_context_tokens, cost_usd,
-                     history_len, record_count, text_bytes, last_turn_id
+                     history_len, record_count, last_turn_id
                  FROM sessions WHERE sid = ?1",
             )?
             .query_row([self.sid], |row| {
@@ -147,13 +140,12 @@ impl SessionReader {
                         context_tokens_history_len: row.get::<_, Option<i64>>(13)?.map(unsigned),
                         display_context_tokens: row.get::<_, Option<i64>>(14)?.map(unsigned),
                         cost_usd: row.get(15)?,
-                        last_turn_id: unsigned(row.get(19)?),
+                        last_turn_id: unsigned(row.get(18)?),
                     },
                     StoreHead {
                         history_len: HistoryLen::new(unsigned(row.get(16)?)),
                         transcript_record_count: TranscriptRecordCount::new(unsigned(row.get(17)?)),
                     },
-                    unsigned(row.get(18)?),
                 ))
             })?;
         let checkpoint = self
@@ -166,7 +158,6 @@ impl SessionReader {
             first_user_message: self.value("first_user_message")?,
             checkpoint,
             head,
-            history_text_bytes,
             turn_metas: self.side_rows(SideTable::TurnMetas)?,
             metadata_snapshots: self.side_rows(SideTable::MetadataSnapshots)?,
             context_snapshots: self.side_rows(SideTable::ContextSnapshots)?,
@@ -594,36 +585,6 @@ impl SessionReader {
         )
     }
 
-    pub fn transcript_record_before_role(
-        &self,
-        role: &str,
-        before_or_at: usize,
-    ) -> Result<Option<TranscriptNavigationRecord>> {
-        self.navigation_record(
-            &format!(
-                "SELECT {PROFILE_COLUMNS} FROM transcript WHERE sid = ?1 AND role = ?2 AND idx <= ?3
-                 ORDER BY idx DESC LIMIT 1"
-            ),
-            role,
-            before_or_at,
-        )
-    }
-
-    pub fn transcript_record_after_role(
-        &self,
-        role: &str,
-        after_or_at: usize,
-    ) -> Result<Option<TranscriptNavigationRecord>> {
-        self.navigation_record(
-            &format!(
-                "SELECT {PROFILE_COLUMNS} FROM transcript WHERE sid = ?1 AND role = ?2 AND idx >= ?3
-                 ORDER BY idx LIMIT 1"
-            ),
-            role,
-            after_or_at,
-        )
-    }
-
     /// The newest records of `kind` strictly before a history boundary, newest first.
     pub fn transcript_records_before_kind(
         &self,
@@ -682,30 +643,6 @@ impl SessionReader {
                 row.get::<_, Option<i64>>(0)
             })?
             .map(|idx| unsigned(idx) as usize))
-    }
-
-    /// Reads records by block id, in request order with their current indices.
-    /// Blocks the session no longer holds are left out.
-    pub fn transcript_blocks_by_id(
-        &self,
-        blocks: &[TranscriptBlockLookup],
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<Vec<(usize, StoredTranscriptBlock)>> {
-        let mut stmt = self.conn.prepare_cached(&block_by_id_sql())?;
-        let mut found = Vec::with_capacity(blocks.len());
-        for block in blocks {
-            if cancelled() {
-                return Err(StoreError::Cancelled);
-            }
-            let record = stmt
-                .query_row(params![self.sid, signed(block.block_idx)], |row| {
-                    let idx = unsigned(row.get(0)?) as usize;
-                    Ok((idx, transcript_from_row_at(&self.conn, row, 1)?))
-                })
-                .optional()?;
-            found.extend(record);
-        }
-        Ok(found)
     }
 
     /// Records whose indexed text contains `query`, starting at the origin block
@@ -779,15 +716,6 @@ impl SessionReader {
         crate::export::history_jsonl(&self.conn, self.sid, out, cancelled)
     }
 
-    /// Indexed message text for sessions without a saved transcript block.
-    pub fn conversation_item_text(&self, idx: u64) -> Result<Option<String>> {
-        Ok(self
-            .conn
-            .prepare_cached("SELECT text FROM search_text WHERE sid = ?1 AND idx = ?2")?
-            .query_row(params![self.sid, signed(idx)], |row| row.get(0))
-            .optional()?)
-    }
-
     /// User input, assistant replies and compaction summaries of the whole
     /// session, oldest first.
     pub fn conversation_text(&self) -> Result<String> {
@@ -850,12 +778,8 @@ mod tests {
 
     #[test]
     fn block_and_history_lookups_seek_an_index() {
-        for sql in [
-            RECORD_FOR_BLOCK.to_owned(),
-            RECORD_FOR_HISTORY.to_owned(),
-            block_by_id_sql(),
-        ] {
-            crate::db::assert_query_seeks(&sql);
+        for sql in [RECORD_FOR_BLOCK, RECORD_FOR_HISTORY] {
+            crate::db::assert_query_seeks(sql);
         }
     }
 }

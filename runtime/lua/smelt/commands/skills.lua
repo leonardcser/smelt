@@ -2,11 +2,11 @@
 
 local glyphs = require("smelt.chrome.glyphs")
 local spans = require("smelt.widgets.spans")
-local kit = require("smelt.widgets.rows")
+local rows = require("smelt.widgets.rows")
 
-local browse = kit.browser("skills")
+local browse = rows.browser("skills")
 local SKILL = smelt.ui.declare("skills.body")
-local MUTED = kit.MUTED
+local MUTED = rows.MUTED
 
 -- Where a skill comes from, as the user thinks of it.
 local function origin(skill)
@@ -30,11 +30,11 @@ local function preview(skill, width)
   for _, row in ipairs(smelt.text.wrap_prefixed(skill.description or "", width, { prefix = "", cont_prefix = "" })) do
     lines[#lines + 1] = { { text = row } }
   end
-  lines[#lines + 1] = kit.blank()
-  kit.add(lines, kit.kv(width, "from", origin(skill), { label_w = 8 }))
-  kit.add(lines, kit.kv(width, "path", spans.path(skill.location), { label_w = 8, cut = "left" }))
+  lines[#lines + 1] = rows.blank()
+  rows.add(lines, rows.kv(width, "from", origin(skill), { label_w = 8 }))
+  rows.add(lines, rows.kv(width, "path", spans.path(skill.location), { label_w = 8, cut = "left" }))
   for _, shadow in ipairs(skill.shadowed or {}) do
-    kit.add(lines, kit.kv(width, "shadows", spans.path(shadow.location), { label_w = 8, cut = "left", style = MUTED }))
+    rows.add(lines, rows.kv(width, "shadows", spans.path(shadow.location), { label_w = 8, cut = "left", style = MUTED }))
   end
   return lines
 end

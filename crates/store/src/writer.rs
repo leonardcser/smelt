@@ -111,17 +111,6 @@ impl SessionWriter {
         Ok(id)
     }
 
-    /// Copies this session into a new one.
-    pub fn fork_to(
-        &mut self,
-        target_id: &str,
-        created_at: i64,
-        store: &Store,
-    ) -> Result<StoreHead> {
-        let _target = SessionLock::acquire(store, target_id)?;
-        fork(&mut self.conn, &self.session_id, target_id, created_at)
-    }
-
     /// Deletes this session and releases it.
     pub fn delete(mut self, store: &Store) -> Result<()> {
         delete(&mut self.conn, &self.session_id)?;
@@ -848,7 +837,7 @@ mod tests {
             .unwrap();
         assert_eq!(blobs(&store), 1, "equal reasoning is stored once");
 
-        writer.fork_to("b", 1, &store).unwrap();
+        store.fork("a", "b", 1).unwrap();
         assert_eq!(blobs(&store), 1, "a fork shares its source's blobs");
 
         // Rewinding the source drops its references but not the fork's.
@@ -896,7 +885,7 @@ mod tests {
             reader.history_chain_before(2).unwrap(),
             chain_of(&rewritten)
         );
-        writer.fork_to("b", 1, &store).unwrap();
+        store.fork("a", "b", 1).unwrap();
         assert_eq!(
             store.reader("b").unwrap().history_chain_before(2).unwrap(),
             chain_of(&rewritten)
@@ -946,7 +935,7 @@ mod tests {
         assert_eq!(hits[0].history_idx, 3);
         assert!(!store.session_matches("settings").unwrap()[0].user_match);
 
-        writer.fork_to("b", 1, &store).unwrap();
+        store.fork("a", "b", 1).unwrap();
         assert_eq!(search("settings"), ["a", "b"]);
 
         writer

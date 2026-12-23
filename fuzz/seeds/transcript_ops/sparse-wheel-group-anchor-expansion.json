@@ -12,58 +12,114 @@
       }
     },
     {
-      "Reveal": {
-        "record": 31097
-      }
-    },
-    {
-      "Reveal": {
-        "record": 31097
-      }
-    },
-    "UnsettledRender",
-    "UnsettledRender",
-    {
-      "Reveal": {
-        "record": 31097
-      }
-    },
-    {
-      "Reveal": {
-        "record": 31097
-      }
-    },
-    {
       "Command": {
-        "kind": 137,
+        "kind": 121,
         "repeat": 11
       }
     },
     {
-      "Reveal": {
-        "record": 31097
+      "Command": {
+        "kind": 121,
+        "repeat": 11
+      }
+    },
+    "Render",
+    "Render",
+    {
+      "Command": {
+        "kind": 121,
+        "repeat": 11
       }
     },
     {
-      "Reveal": {
-        "record": 31097
+      "Command": {
+        "kind": 121,
+        "repeat": 11
       }
     },
     {
-      "Reveal": {
-        "record": 31097
-      }
-    },
-    "UnsettledRender",
-    "UnsettledRender",
-    {
-      "Reveal": {
-        "record": 31097
+      "StartEdgeDrag": {
+        "bottom": true
       }
     },
     {
-      "Reveal": {
-        "record": 65401
+      "Command": {
+        "kind": 121,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 121,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 121,
+        "repeat": 11
+      }
+    },
+    "Render",
+    "Render",
+    {
+      "Command": {
+        "kind": 121,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 121,
+        "repeat": 11
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "Command": {
+        "kind": 121,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 121,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 121,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 121,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 121,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 121,
+        "repeat": 11
+      }
+    },
+    {
+      "Wheel": {
+        "down": false,
+        "row": 0,
+        "ticks": 0
       }
     }
   ]

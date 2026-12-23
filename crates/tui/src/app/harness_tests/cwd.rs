@@ -271,7 +271,9 @@ fn lua_switch_cwd_updates_runtime_state_and_engine_cwd() {
     );
     assert!(app
         .conversation_probe()
-        .pending_history_appends()
+        .runtime
+        .pending
+        .appends()
         .iter()
         .any(|pending| matches!(
             pending.item,
@@ -347,8 +349,12 @@ async fn enter_worktree_tool_changes_the_process_cwd() {
                 protocol::UiCommand::ToolResult {
                     request_id: 96,
                     call_id,
-                    is_error: false,
-                    metadata: Some(metadata),
+                    outcome:
+                        protocol::ToolOutcome {
+                            is_error: false,
+                            metadata: Some(metadata),
+                            ..
+                        },
                     ..
                 } if call_id == "enter-worktree"
                     && metadata["path"] == expected.as_ref()
@@ -482,8 +488,12 @@ fn switch_cwd_tool_commits_project_context_before_releasing_its_result() {
                 protocol::UiCommand::ToolResult {
                     request_id: 91,
                     call_id,
-                    is_error: false,
-                    metadata: Some(metadata),
+                    outcome:
+                        protocol::ToolOutcome {
+                            is_error: false,
+                            metadata: Some(metadata),
+                            ..
+                        },
                     ..
                 } if call_id == "switch-cwd"
                     && metadata["cwd_committed"] == true
@@ -564,9 +574,13 @@ fn concurrent_model_tool_cannot_commit_a_cwd_change() {
                 protocol::UiCommand::ToolResult {
                     request_id: 93,
                     call_id,
-                    content,
-                    is_error: true,
-                    metadata: None,
+                    outcome:
+                        protocol::ToolOutcome {
+                            content,
+                            is_error: true,
+                            metadata: None,
+                            ..
+                        },
                     ..
                 } if call_id == "concurrent-cwd"
                     && content == "cwd-changing model tools must use sequential execution"
@@ -700,8 +714,12 @@ fn direct_cwd_request_is_not_committed_by_unrelated_tool_completion() {
         protocol::UiCommand::ToolResult {
             request_id: 99,
             call_id,
-            content,
-            is_error: false,
+            outcome:
+                protocol::ToolOutcome {
+                    content,
+                    is_error: false,
+                    ..
+                },
             ..
         } if call_id == "unrelated-tool" && content == "unrelated result"
     )));
@@ -784,9 +802,13 @@ fn failed_switch_cwd_tool_reports_error_without_publishing_partial_context() {
         protocol::UiCommand::ToolResult {
             request_id: 92,
             call_id,
-            content,
-            is_error: true,
-            metadata: Some(metadata),
+            outcome:
+                protocol::ToolOutcome {
+                    content,
+                    is_error: true,
+                    metadata: Some(metadata),
+                    ..
+                },
             ..
         } if call_id == "failed-switch-cwd"
             && content.starts_with("cwd change:")
@@ -858,9 +880,13 @@ async fn failed_worktree_cwd_commit_preserves_creation_result_metadata() {
                 protocol::UiCommand::ToolResult {
                     request_id: 95,
                     call_id,
-                    content,
-                    is_error,
-                    metadata,
+                    outcome:
+                        protocol::ToolOutcome {
+                            content,
+                            is_error,
+                            metadata,
+                            ..
+                        },
                     ..
                 } if call_id == "enter-broken-worktree" => {
                     Some((content, *is_error, metadata.as_ref()))
@@ -1055,6 +1081,7 @@ fn loading_session_restores_persisted_cwd() {
     let _ = app.drain_engine_sends();
 
     let mut session = smelt_session::Session::new(app.core_probe().env.pid(), target.clone());
+    let session_id = session.id.clone();
     session
         .history
         .push(protocol::HistoryItem::user(protocol::Content::text(
@@ -1077,54 +1104,18 @@ fn loading_session_restores_persisted_cwd() {
         app.core_probe().signals.get::<String>("cwd").as_deref(),
         Some(expected.as_str())
     );
-    assert!(!app.conversation_probe().has_live_session());
+    assert_eq!(
+        app.conversation_probe()
+            .document()
+            .history()
+            .store()
+            .map(|store| store.session_id.as_str()),
+        Some(session_id.as_str())
+    );
     assert!(app.drain_engine_sends().into_iter().any(|cmd| matches!(
         cmd,
         protocol::UiCommand::UpdateAgentProjectContext(context)
             if context.cwd.to_string_lossy() == expected
-    )));
-
-    let display_target_dir = tempfile::TempDir::new().expect("create display-only cwd tempdir");
-    let display_target =
-        std::fs::canonicalize(display_target_dir.path()).expect("canonical display-only cwd");
-    let display_expected = display_target.to_string_lossy().into_owned();
-    let display_session =
-        smelt_session::Session::new(app.core_probe().env.pid(), display_target.clone());
-    let display_session_id = display_session.id.clone();
-    let transcript = smelt_transcript::content::transcript::Transcript::new();
-
-    app.load_store_backed_session(
-        crate::app::session_document::StoreBackedSessionDocument::new(
-            display_session,
-            crate::app::transcript::LoadedTranscript::full(transcript),
-            crate::app::history::live_session_for_test(display_session_id.clone(), 0),
-            smelt_store::StoreHead::default(),
-        ),
-    );
-    assert!(app.drain_idle_work());
-    app.wait_for_workspace();
-
-    assert_eq!(app.workspace_probe().cwd(), display_expected);
-    assert_eq!(
-        app.session_snapshot().cwd.as_deref(),
-        Some(display_expected.as_str())
-    );
-    assert_eq!(app.core_probe().env.cwd(), display_target);
-    assert_eq!(std::env::current_dir().unwrap(), display_target);
-    assert_eq!(
-        std::env::var_os("PWD").as_deref(),
-        Some(display_target.as_os_str())
-    );
-    assert_eq!(
-        app.conversation_probe()
-            .live_session()
-            .map(|live| live.id()),
-        Some(display_session_id.as_str())
-    );
-    assert!(app.drain_engine_sends().into_iter().any(|cmd| matches!(
-        cmd,
-        protocol::UiCommand::UpdateAgentProjectContext(context)
-            if context.cwd.to_string_lossy() == display_expected
     )));
 
     let missing_dir = tempfile::TempDir::new().expect("create missing cwd tempdir");

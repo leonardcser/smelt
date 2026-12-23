@@ -54,6 +54,16 @@ function smelt.task.external(start, opts)
   })
 end
 
+-- Start host work with `start(...)`, an internal function returning the ID of
+-- the wait, and park until it is done. Returns the value, or nil and an error.
+-- `name` is the public function to blame outside a task.
+function internal.await(name, start, ...)
+  require_yieldable(name)
+  local result = yield_with_cancel({ __yield = "external", id = start(...) })
+  if result.err ~= nil then return nil, result.err end
+  return result.value, nil
+end
+
 -- Run `fn` with an `ms`-millisecond deadline. Returns `fn`'s result, or
 -- `nil, "timeout"` if the deadline fires first; then `fn`'s coroutine is
 -- cancelled, so its in-flight waits raise `{ kind = "cancelled" }` and it

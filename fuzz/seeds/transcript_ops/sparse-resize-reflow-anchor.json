@@ -4,17 +4,24 @@
   "width": 0,
   "height": 110,
   "ops": [
-    "UnsettledRender",
-    "UnsettledRender",
+    "Render",
+    "Render",
     {
       "StartEdgeDrag": {
         "bottom": true
       }
     },
-    "NoInputRender",
     {
-      "StartEdgeDrag": {
-        "bottom": true
+      "Resize": {
+        "width": 63,
+        "height": 63
+      }
+    },
+    {
+      "Wheel": {
+        "down": false,
+        "row": 0,
+        "ticks": 0
       }
     }
   ]

@@ -82,10 +82,6 @@ impl TrustStore {
     }
 }
 
-pub fn trust_path() -> PathBuf {
-    smelt_paths::state_dir().join(TRUST_FILE)
-}
-
 /// SHA-256 of `.smelt/` files walked in sorted order (deterministic).
 /// Returns `None` when no relevant files exist.
 pub fn project_content_hash(cwd: &Path) -> Option<String> {

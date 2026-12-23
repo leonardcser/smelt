@@ -16,7 +16,7 @@
 local session_tree = require("smelt.session_tree")
 local search = require("smelt.widgets.search")
 local spans = require("smelt.widgets.spans")
-local kit = require("smelt.widgets.panes")
+local panes = require("smelt.widgets.panes")
 local ago = require("smelt.widgets.rows").ago
 local glyphs = require("smelt.chrome.glyphs")
 
@@ -411,7 +411,7 @@ smelt.cmd.register("resume", function()
           }
         end
         if list:selected() then actions[#actions + 1] = { action = "delete", mode = "i" } end
-        actions[#actions + 1] = kit.KEYS
+        actions[#actions + 1] = panes.KEYS
         return actions
       end,
     })

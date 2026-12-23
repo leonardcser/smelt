@@ -77,8 +77,7 @@ impl TestApp {
     ) -> bool {
         self.ensure_writer_ready();
         let sent_at_ms = protocol::clock::unix_time_ms(self.tui.core.clock.as_ref());
-        let turn = self.tui.begin_custom_command_turn(command, sent_at_ms);
-        self.tui.conversation.set_active(turn);
+        self.tui.begin_custom_command_turn(command, sent_at_ms);
         self.wait_for_turn_dispatch();
         self.agent_running()
     }
@@ -91,20 +90,16 @@ impl TestApp {
         start: crate::app::CommandTurnStart,
     ) -> bool {
         self.ensure_writer_ready();
-        let turn = self
-            .tui
-            .begin_command_request_turn(
-                display,
-                evaluated,
-                crate::app::CommandScope {
-                    name: None,
-                    overrides,
-                },
-                start,
-                protocol::clock::unix_time_ms(self.tui.core.clock.as_ref()),
-            )
-            .unwrap_or_default();
-        self.tui.conversation.set_active(turn);
+        self.tui.begin_command_request_turn(
+            display,
+            evaluated,
+            crate::app::CommandScope {
+                name: None,
+                overrides,
+            },
+            start,
+            protocol::clock::unix_time_ms(self.tui.core.clock.as_ref()),
+        );
         self.wait_for_turn_dispatch();
         self.agent_running()
     }
@@ -194,7 +189,8 @@ impl TestApp {
         let mut ctx = crate::input::prompt_ctx_mut(&mut self.tui.ui);
         self.tui
             .prompt
-            .insert_image_for_harness(&mut ctx, label, data_url);
+            .input
+            .insert_image(&mut ctx, label, data_url);
     }
 
     /// Exercise the complete pane chord without depending on random key collisions.
@@ -206,13 +202,13 @@ impl TestApp {
     /// Side-channel: show `text` as the prompt placeholder, as the Lua window
     /// option `placeholder` does. Empty text clears it.
     pub fn install_prompt_placeholder(&mut self, text: String) {
-        let win = self.tui.well_known.prompt;
+        let win = crate::app::PROMPT_WIN;
         self.tui.set_placeholder(win, text);
     }
 
     /// Side-channel: clear the prompt placeholder.
     pub fn clear_prompt_placeholder(&mut self) {
-        let win = self.tui.well_known.prompt;
+        let win = crate::app::PROMPT_WIN;
         self.tui.clear_placeholder(win);
     }
 
@@ -601,25 +597,6 @@ impl TestApp {
         self.tui.prompt.steered(&ids[..count.min(ids.len())]);
     }
 
-    /// Send a `CallCoreTool` UiCommand to the engine channel.
-    pub fn call_core_tool(
-        &mut self,
-        tool_name: &str,
-        args: std::collections::HashMap<String, serde_json::Value>,
-    ) {
-        self.tui
-            .core
-            .engine
-            .send(protocol::UiCommand::CallCoreTool {
-                request_id: 1,
-                parent_invocation_id: next_synthetic_invocation_id(),
-                parent_call_id: String::new(),
-                tool_name: tool_name.to_string(),
-                args,
-            });
-        self.drain_cmd();
-    }
-
     /// Change the active agent mode.
     pub fn set_agent_mode(&mut self, mode: AgentMode) {
         self.tui.core.config.mode = mode;
@@ -640,57 +617,12 @@ impl TestApp {
             ));
     }
 
-    /// Saves one session described by `meta` to the store.
-    pub fn seed_session_meta(&self, meta: &smelt_session::SessionMeta) {
-        let history = if let Some(text_bytes) = meta.text_bytes.filter(|bytes| *bytes > 0) {
-            let mut remaining = usize::try_from(text_bytes).expect("fixture text size fits usize");
-            let mut history = Vec::new();
-            while remaining > 0 {
-                let chunk = remaining.min(60_000);
-                history.push(protocol::HistoryItem::user(protocol::Content::text(
-                    "x".repeat(chunk),
-                )));
-                remaining -= chunk;
-            }
-            history
-        } else {
-            (0..meta.history_len.unwrap_or_default())
-                .map(|index| {
-                    protocol::HistoryItem::user(protocol::Content::text(format!(
-                        "test session fixture row {index}"
-                    )))
-                })
-                .collect::<Vec<_>>()
-        };
-        let mut session = smelt_session::Session::new(1, std::path::PathBuf::new());
-        session.id = meta.id.clone();
-        session.parent_id = meta.parent_id.clone();
-        session.title = meta.title.clone();
-        session.slug = meta.slug.clone();
-        session.first_user_message = meta.first_user_message.clone();
-        session.created_at_ms = meta.created_at_ms;
-        session.updated_at_ms = meta.updated_at_ms;
-        session.mode = meta.mode.clone();
-        session.reasoning_effort = meta.reasoning_effort.clone();
-        session.model = meta.model.clone();
-        session.fast_mode = meta.fast_mode;
-        session.cwd = meta.cwd.clone();
-        session.checkpoint = meta.checkpoint.clone();
-        session.checkpoint_events = meta.checkpoint_events.clone();
-        if let Some(context) = &meta.authoritative_context_tokens {
-            session.context_tokens = Some(context.tokens);
-            session.context_tokens_history_len = Some(context.history_len);
-            session.context_token_identity = Some(context.identity.clone());
-        }
-        if let Some(context) = &meta.display_context_tokens {
-            session.display_context_tokens = Some(context.tokens);
-            session.display_context_token_identity = context.identity.clone();
-        }
-        session.history = history;
+    /// Saves one session to the store.
+    pub fn seed_session(&self, session: &smelt_session::Session) {
         self.tui
             .core
             .sessions
-            .save(&session)
+            .save(session)
             .expect("write session fixture");
     }
 }

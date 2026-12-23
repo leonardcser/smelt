@@ -33,7 +33,7 @@ pub use error::{Result, StoreError};
 pub use history::is_user_turn;
 pub use reader::{SessionReader, StorageStats};
 pub use transcript::{
-    transcript_role, transcript_text_extent_profile, StoredTranscriptBlock, TranscriptBlockLookup,
+    transcript_role, transcript_text_extent_profile, StoredTranscriptBlock,
     TranscriptExtentProfile, TranscriptNavigationRecord, TranscriptRecordHeader,
     TranscriptRecordOffset, TranscriptRecordProfile, TranscriptRecordRange, TranscriptRecordSlice,
     TranscriptSearchCandidate, TranscriptSearchDirection, TranscriptVersion,

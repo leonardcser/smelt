@@ -1,5 +1,8 @@
 //! Custom-command data shared by queued and immediately submitted turns.
 
+use super::queue::PreparingCommand;
+use super::{PromptWorkState, QueueStage, QueuedInput, TuiApp};
+
 #[derive(Debug, Clone, Default)]
 pub struct CommandOverrides {
     pub provider: Option<String>,
@@ -27,5 +30,66 @@ impl CustomCommand {
             overrides: self.overrides,
         };
         (format!("/{}", self.display), self.body, scope)
+    }
+}
+
+impl TuiApp {
+    fn command_sent_at_ms(&self) -> u64 {
+        smelt_core::lua::current_command_sent_at_ms()
+            .unwrap_or_else(|| protocol::clock::unix_time_ms(self.core.clock.as_ref()))
+    }
+
+    pub(crate) fn submit_custom_command(&mut self, command: CustomCommand) {
+        let sent_at_ms = self.command_sent_at_ms();
+        if self.prompt_work_state() == PromptWorkState::Idle {
+            self.begin_custom_command_turn(command, sent_at_ms);
+        } else {
+            self.queue_command_input(QueuedInput::custom_command_request(command, sent_at_ms));
+        }
+    }
+
+    pub(crate) fn prepare_command(
+        &mut self,
+        display: String,
+    ) -> Option<tokio_util::sync::CancellationToken> {
+        let preparation = smelt_core::lua::current_task_cancel()?;
+        let command = PreparingCommand {
+            display: format!("/{display}"),
+            sent_at_ms: self.command_sent_at_ms(),
+            preparation: preparation.clone(),
+        };
+        if self.prompt_work_state() == PromptWorkState::Idle {
+            self.begin_preparing_command_turn(command, false);
+        } else if !self.queue_command_input(QueuedInput::PreparingCommand(command)) {
+            return None;
+        }
+        Some(preparation)
+    }
+
+    fn queue_command_input(&mut self, queued: QueuedInput) -> bool {
+        let target = smelt_core::lua::current_command_queue_target().unwrap_or(QueueStage::Turn);
+        self.queue_explicit_submission(queued, target)
+    }
+
+    pub(crate) fn submit_custom_command_continuation(
+        &mut self,
+        command: CustomCommand,
+        continuation_token: u64,
+    ) -> bool {
+        if self.prompt_input_is_busy()
+            || self.modal_blocks_agent()
+            || self.conversation.runtime.turns.pause.is_some()
+            || !self.prompt.queue_is_empty()
+            || !self
+                .conversation
+                .runtime
+                .turns
+                .consume_continuation(continuation_token)
+        {
+            return false;
+        }
+        let sent_at_ms = self.command_sent_at_ms();
+        self.begin_custom_command_continuation(command, sent_at_ms)
+            .is_accepted()
     }
 }

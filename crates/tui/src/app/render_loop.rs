@@ -275,7 +275,7 @@ fn keep_transcript_marks(
     }
 }
 
-pub(super) fn prepare_transcript_window(
+fn prepare_transcript_window(
     transcript: &mut crate::app::transcript::TranscriptDocument,
     lua: &smelt_core::lua::runtime::LuaRuntime,
     theme: &std::sync::Arc<crate::smelt_edit::Theme>,
@@ -283,9 +283,7 @@ pub(super) fn prepare_transcript_window(
     request: crate::smelt_edit::MaterializeRequest,
     search: Option<crate::app::transcript::TranscriptSearchRangeAnchor>,
 ) -> Option<crate::app::transcript::TranscriptSearchMatch> {
-    if crate::app::document::DocumentRegistry::resolve_optional(request.document_handle)
-        != Some(crate::app::document::RegisteredDocument::Transcript)
-    {
+    if request.document_handle != Some(crate::app::TRANSCRIPT_DOCUMENT) {
         return None;
     }
     let viewport_rows = request.rect.height;
@@ -435,15 +433,16 @@ impl TuiApp {
                         .unwrap_or(false);
                     if projection_is_current {
                         if !request.follow_tail {
-                            conversation.prime_transcript_local_scroll_base(
+                            conversation.transcript_mut().prime_local_scroll_base(
                                 &lua,
                                 request.content_width.max(1),
                                 request.rect.height,
                                 request.scroll_top,
                             );
                         }
-                        if !conversation.transcript_window_load_is_pending() {
-                            conversation.trace_retained_transcript_frame(
+                        #[cfg(any(test, feature = "harness"))]
+                        if !conversation.transcript().window_load_is_pending() {
+                            conversation.transcript_mut().trace_retained_frame(
                                 &lua,
                                 request.content_width.max(1),
                                 request.rect.height,
@@ -451,14 +450,14 @@ impl TuiApp {
                         }
                         sync_retained_transcript_window(ui, request);
                     } else {
-                        transcript_search_match_after_projection = conversation
-                            .prepare_transcript_window(
-                                &lua,
-                                &theme,
-                                ui,
-                                request,
-                                transcript_search_anchor.take(),
-                            );
+                        transcript_search_match_after_projection = prepare_transcript_window(
+                            conversation.transcript_mut(),
+                            &lua,
+                            &theme,
+                            ui,
+                            request,
+                            transcript_search_anchor.take(),
+                        );
                     }
                 })
             })
@@ -469,12 +468,14 @@ impl TuiApp {
                 .win_mut(prepared.win)
                 .and_then(crate::smelt_edit::Window::sync_materialized_scroll_top);
             if let Some(scroll_top) = adjusted_scroll {
-                self.conversation.reanchor_retained_transcript_viewport(
-                    &lua,
-                    prepared.content_width.max(1),
-                    prepared.viewport_rect.height,
-                    scroll_top,
-                );
+                self.conversation
+                    .transcript_mut()
+                    .reanchor_retained_viewport(
+                        &lua,
+                        prepared.content_width.max(1),
+                        prepared.viewport_rect.height,
+                        scroll_top,
+                    );
             }
         }
         self.sync_transcript_scrollbar_displays();
@@ -529,11 +530,15 @@ impl TuiApp {
     }
 
     fn dispatch_pending_transcript_window_load(&mut self) {
-        let context_id = self.conversation.transcript_load_context_id();
+        let context_id = self.conversation.transcript().load_context_id();
         if let Some(loader) = self.transcript_window_loader.as_ref() {
             loader.set_context(context_id);
         }
-        let Some(request) = self.conversation.take_pending_transcript_window_request() else {
+        let Some(request) = self
+            .conversation
+            .transcript_mut()
+            .take_pending_window_request()
+        else {
             return;
         };
         let loader = self.transcript_window_loader.get_or_insert_with(|| {
@@ -635,13 +640,9 @@ impl TuiApp {
 
     /// Drain one bounded batch from a continuously-ready engine output queue.
     /// `FrameBoundary` tells the caller to paint before processing more output.
-    pub(crate) fn drain_ready_engine_outputs_for_frame_to<
-        W: std::io::Write,
-        F: FnMut(&mut Self),
-    >(
+    pub(crate) fn drain_ready_engine_outputs_for_frame_to<W: std::io::Write>(
         &mut self,
         out: &mut W,
-        mut on_transient_frame: F,
     ) -> EngineOutputDrainOutcome {
         let drain_started_at = self.core.clock.instant_now();
         let mut drained_outputs = 0;
@@ -676,9 +677,7 @@ impl TuiApp {
                 }
             };
             drained_outputs += 1;
-            if !self.dispatch_engine_output_in_render_loop_to(output, out, |app| {
-                on_transient_frame(app)
-            }) {
+            if !self.dispatch_engine_output_in_render_loop_to(output, out) {
                 return EngineOutputDrainOutcome::FrameBoundary;
             }
         }
@@ -686,7 +685,7 @@ impl TuiApp {
     }
 
     pub(crate) fn drain_ready_engine_outputs_for_frame(&mut self) -> EngineOutputDrainOutcome {
-        self.drain_ready_engine_outputs_for_frame_to(&mut std::io::stdout(), |_| {})
+        self.drain_ready_engine_outputs_for_frame_to(&mut std::io::stdout())
     }
 
     pub(crate) fn render_requested_transient_frame_to<W: std::io::Write>(
@@ -723,49 +722,37 @@ impl TuiApp {
         output: engine::EngineOutput,
         out: &mut W,
     ) -> bool {
-        let keep_streaming = self.dispatch_engine_output_in_render_loop_to(output, out, |_| {});
+        let keep_streaming = self.dispatch_engine_output_in_render_loop_to(output, out);
         // Selected outputs bypass the ready-queue drain, so honor render
         // requests raised during dispatch before waiting for more input.
         self.render_requested_transient_frame_to(out);
         keep_streaming
     }
 
-    pub(crate) fn dispatch_engine_output_in_render_loop_to<
-        W: std::io::Write,
-        F: FnOnce(&mut Self),
-    >(
+    pub(crate) fn dispatch_engine_output_in_render_loop_to<W: std::io::Write>(
         &mut self,
         output: engine::EngineOutput,
         out: &mut W,
-        on_transient_frame: F,
     ) -> bool {
         match output {
             engine::EngineOutput::Event(event) => {
-                self.dispatch_engine_event_in_render_loop_to(event, out, on_transient_frame)
+                self.dispatch_engine_event_in_render_loop_to(event, out)
             }
             engine::EngineOutput::HostCall(call) => {
-                if self.render_requested_transient_frame_to(out) {
-                    on_transient_frame(self);
-                }
+                self.render_requested_transient_frame_to(out);
                 self.dispatch_host_call(call);
                 true
             }
         }
     }
 
-    pub(crate) fn dispatch_engine_event_in_render_loop_to<
-        W: std::io::Write,
-        F: FnOnce(&mut Self),
-    >(
+    pub(crate) fn dispatch_engine_event_in_render_loop_to<W: std::io::Write>(
         &mut self,
         ev: protocol::EngineEvent,
         out: &mut W,
-        on_transient_frame: F,
     ) -> bool {
         let arrived_at = self.core.clock.instant_now();
-        if self.render_transient_frame_before_engine_event_to(&ev, out) {
-            on_transient_frame(self);
-        }
+        self.render_transient_frame_before_engine_event_to(&ev, out);
         let continuation_started = match &ev {
             protocol::EngineEvent::EngineAskDelta { id, .. } => {
                 self.continuing_engine_ask_ids.contains(id)
@@ -806,7 +793,8 @@ impl TuiApp {
     fn measure_prompt_input_rows(&mut self, width: u16) -> u16 {
         let placeholder_is_empty = self
             .prompt
-            .placeholder_text(crate::app::PROMPT_WIN)
+            .placeholders
+            .text(crate::app::PROMPT_WIN)
             .is_none_or(str::is_empty);
         let ctx = crate::input::prompt_ctx_mut(&mut self.ui);
         let usable = ctx.win.config().gutters.content_width(width);
@@ -862,7 +850,7 @@ impl TuiApp {
             terminal_width: term_w,
             terminal_height: term_h,
             prompt_input_rows: input_rows,
-            prompt_has_stash: self.prompt.has_stash(),
+            prompt_has_stash: self.prompt.input.has_stash(),
             prompt_queue_revision: self.prompt.queue_revision(),
             dialog,
             dialog_buffers,
@@ -1368,6 +1356,43 @@ impl TuiApp {
         }
     }
 
+    /// Repaint after `after`, or on the next frame. `false` for a removed paint.
+    pub(crate) fn invalidate_paint(
+        &mut self,
+        paint: crate::smelt_edit::layout::PaintId,
+        after: Option<std::time::Duration>,
+    ) -> bool {
+        let known = self.paint_registry.contains(paint);
+        if known {
+            let now = self.core.clock.instant_now();
+            let urgency = after.map_or(FrameUrgency::Urgent, |after| {
+                FrameUrgency::Animation(now + after)
+            });
+            // Frame paints draw over the composed screen, so they only
+            // present again. A leaf paints while the screen composes.
+            if self.paint_registry.leaf(paint).is_some() {
+                self.frame_scheduler.request(urgency);
+            } else {
+                self.frame_scheduler.request_present(urgency);
+            }
+        }
+        known
+    }
+
+    pub(crate) fn register_paint(
+        &mut self,
+        callback_id: u64,
+        name: Option<String>,
+        options: crate::lua::paint::PaintOptions,
+    ) -> crate::smelt_edit::layout::PaintId {
+        let (paint_id, previous) = self.paint_registry.register(callback_id, name, options);
+        self.request_urgent_render();
+        let stale = self.ui.leaf_clear_callbacks(paint_id);
+        self.release_lua_callbacks(stale);
+        self.release_lua_callbacks(previous.iter().flat_map(|slot| slot.callbacks()));
+        paint_id
+    }
+
     pub(crate) fn remove_paint(&mut self, paint: crate::smelt_edit::layout::PaintId) -> bool {
         self.request_urgent_render();
         let released = self.ui.leaf_clear_callbacks(paint);
@@ -1412,8 +1437,7 @@ impl TuiApp {
             pctx.buf.ensure_rendered_at(content_width);
             crate::text_edit::sync_overlays(pctx.buf, pctx.win, now);
             pctx.win.ensure_layout(pctx.buf, content_width);
-            self.prompt
-                .sync_display_coords(&mut pctx, prompt_rect.height);
+            crate::text_edit::sync_display_coords(&mut pctx, prompt_rect.height);
             pctx.win.scroll_left = 0;
             pctx.win.pending_recenter = false;
             pctx.win.set_last_render_cpos(Some(pctx.win.cpos()));
@@ -1898,7 +1922,6 @@ mod tests {
                 delta: "first".into(),
             }),
             &mut sink,
-            |_| {},
         );
         app.tui.render_pending_transient_frame_to(&mut sink);
 
@@ -1907,14 +1930,12 @@ mod tests {
                 delta: " second".into(),
             }),
             &mut sink,
-            |_| {},
         );
         app.tui.dispatch_engine_event_in_render_loop_to(
             protocol::EngineEvent::Turn(TurnEvent::TextDelta {
                 delta: " third".into(),
             }),
             &mut sink,
-            |_| {},
         );
 
         fn streamed_text(app: &crate::app::test_harness::TestApp) -> String {
@@ -2061,7 +2082,6 @@ mod tests {
                 delta: "first".into(),
             },
             &mut sink,
-            |_| {},
         );
         assert!(app.tui.continuing_engine_ask_ids.contains(&7));
         assert!(app.tui.transcript_work.is_empty());
@@ -2074,7 +2094,6 @@ mod tests {
                     delta: delta.into(),
                 },
                 &mut sink,
-                |_| {},
             );
         }
         assert_eq!(app.tui.transcript_work.len(), 2);
@@ -2086,7 +2105,6 @@ mod tests {
                 error: None,
             },
             &mut sink,
-            |_| {},
         );
         assert!(app.tui.transcript_work.is_empty());
         assert!(!app.tui.continuing_engine_ask_ids.contains(&7));
@@ -2103,7 +2121,6 @@ mod tests {
                 delta: "visible before cancellation".into(),
             }),
             &mut sink,
-            |_| {},
         );
         app.tui.render_pending_transient_frame_to(&mut sink);
         app.tui.dispatch_engine_event_in_render_loop_to(
@@ -2112,7 +2129,6 @@ mod tests {
                 kind: protocol::ReasoningKind::Raw,
             }),
             &mut sink,
-            |_| {},
         );
         app.tui.dispatch_engine_event_in_render_loop_to(
             protocol::EngineEvent::Turn(TurnEvent::ToolCallDraftStarted {
@@ -2122,14 +2138,12 @@ mod tests {
                 native: false,
             }),
             &mut sink,
-            |_| {},
         );
         app.tui.dispatch_engine_event_in_render_loop_to(
             protocol::EngineEvent::Turn(TurnEvent::TextDelta {
                 delta: " queued text".into(),
             }),
             &mut sink,
-            |_| {},
         );
         app.tui.dispatch_engine_event_in_render_loop_to(
             protocol::EngineEvent::Turn(TurnEvent::ReasoningPartDelta {
@@ -2139,7 +2153,6 @@ mod tests {
                 title: None,
             }),
             &mut sink,
-            |_| {},
         );
         app.tui.dispatch_engine_event_in_render_loop_to(
             protocol::EngineEvent::Turn(TurnEvent::ToolCallDraftDelta {
@@ -2149,11 +2162,10 @@ mod tests {
                 delta: "queued draft".into(),
             }),
             &mut sink,
-            |_| {},
         );
         assert_eq!(app.tui.transcript_work.len(), 3);
 
-        app.tui.cancel_agent();
+        app.tui.discard_turn(crate::app::TurnEnd::Cancelled);
         assert!(app.tui.transcript_work.is_empty());
         let frame = app.render_to_frame();
         assert!(frame.text().contains("visible before cancellation"));

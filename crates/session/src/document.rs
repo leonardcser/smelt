@@ -11,7 +11,7 @@ use protocol::{HistoryItem, ReasoningEffort, TokenUsage, TurnMeta};
 
 use super::{ContextCheckpoint, ContextTokenIdentity, Session, SessionStoreAddress};
 use crate::context_estimate::PrepareContextEstimate;
-use crate::live::{HistoryNavigation, HistoryRead, LiveSession, ModelHistoryRead};
+use crate::history::{ModelHistoryRead, SessionHistory};
 
 /// The transcript records saved with a session.
 pub trait RecordLog {
@@ -30,13 +30,13 @@ pub trait RecordLog {
     fn capture(
         &mut self,
         origins_rewritten_from: Option<usize>,
-        history: HistoryView<'_>,
+        history: &SessionHistory,
     ) -> Result<RecordChanges, String>;
     /// The changes the next capture would take, leaving them in place.
     fn pending(
         &self,
         origins_rewritten_from: Option<usize>,
-        history: HistoryView<'_>,
+        history: &SessionHistory,
     ) -> Result<RecordChanges, String>;
     /// The latest capture, `generation`, was never sent.
     fn abandon_capture(&mut self, generation: u64);
@@ -118,7 +118,7 @@ impl RecordLog for NoRecords {
     fn capture(
         &mut self,
         origins_rewritten_from: Option<usize>,
-        _: HistoryView<'_>,
+        _: &SessionHistory,
     ) -> Result<RecordChanges, String> {
         if !self.drop_stored(origins_rewritten_from) {
             return Ok(RecordChanges {
@@ -134,7 +134,7 @@ impl RecordLog for NoRecords {
     fn pending(
         &self,
         origins_rewritten_from: Option<usize>,
-        _: HistoryView<'_>,
+        _: &SessionHistory,
     ) -> Result<RecordChanges, String> {
         Ok(if self.drop_stored(origins_rewritten_from) {
             self.dropped(self.generation + 1)
@@ -248,27 +248,24 @@ impl DocumentChanges {
 pub struct SessionDocument<R> {
     session: Session,
     records: R,
-    /// The history when it lives in the store, with its recent suffix in memory.
-    live_session: Option<LiveSession>,
-    /// Navigation over `session.history` while there is no live session.
-    navigation: HistoryNavigation,
-    /// The store the history moves into once a save is durable, as for a
-    /// session started here. Without one it stays in memory.
-    history_store: Option<SessionStoreAddress>,
+    /// The history. `session.history` stays empty.
+    history: SessionHistory,
+    /// Whether the store holds the session.
+    stored: bool,
     changes: DocumentChanges,
     tracking: bool,
 }
 
 impl<R: RecordLog> SessionDocument<R> {
-    /// A document for `session`, saved to `store`.
-    pub fn new(session: Session, mut records: R, store: Option<SessionStoreAddress>) -> Self {
+    /// A document for `session`, which `store` does not hold yet. Once a save
+    /// is durable, the saved history leaves memory; without a store it stays.
+    pub fn new(mut session: Session, mut records: R, store: Option<SessionStoreAddress>) -> Self {
         records.set_store(store.clone());
         Self {
-            navigation: HistoryNavigation::from_history(&session.history),
+            history: SessionHistory::new(std::mem::take(&mut session.history), store),
             session,
             records,
-            live_session: None,
-            history_store: store,
+            stored: false,
             changes: DocumentChanges::default(),
             tracking: true,
         }
@@ -292,17 +289,17 @@ impl<R: RecordLog> SessionDocument<R> {
         &mut self.records
     }
 
-    /// Replaces the session, keeping its history in memory.
-    pub fn replace_session(&mut self, session: Session) {
+    /// Replaces the session with one that `store` does not hold yet.
+    pub fn replace_session(&mut self, mut session: Session, store: Option<SessionStoreAddress>) {
+        self.records.set_store(store.clone());
+        self.history = SessionHistory::new(std::mem::take(&mut session.history), store);
         self.session = session;
-        self.clear_live_session();
+        self.stored = false;
     }
 
-    /// Binds the session to `store`: its records read from it, and its history
-    /// moves into it once a save is durable.
-    pub fn set_store(&mut self, store: Option<SessionStoreAddress>) {
-        self.records.set_store(store.clone());
-        self.history_store = store;
+    /// Whether the store holds the session, as after its first durable save.
+    pub fn is_stored(&self) -> bool {
+        self.stored
     }
 
     /// Changes are tracked for saving only while the session may be saved.
@@ -326,87 +323,28 @@ impl<R: RecordLog> SessionDocument<R> {
 
     // History reads.
 
-    pub fn live_session(&self) -> Option<&LiveSession> {
-        self.live_session.as_ref()
-    }
-
-    pub fn clear_live_session(&mut self) {
-        self.live_session = None;
-        self.navigation = HistoryNavigation::from_history(&self.session.history);
-    }
-
-    pub fn navigation(&self) -> &HistoryNavigation {
-        self.live_session
-            .as_ref()
-            .map_or(&self.navigation, LiveSession::navigation)
-    }
-
-    fn history(&self) -> HistoryView<'_> {
-        HistoryView::new(self.live_session.as_ref(), &self.session.history)
+    pub fn history(&self) -> &SessionHistory {
+        &self.history
     }
 
     pub fn history_len(&self) -> usize {
-        self.history().len()
-    }
-
-    pub fn history_is_empty(&self) -> bool {
-        self.history_len() == 0
+        self.history.len()
     }
 
     pub fn history_range(&self, range: std::ops::Range<usize>) -> Result<Vec<HistoryItem>, String> {
-        self.history().range(range)
-    }
-
-    pub fn history_range_read(&self, range: std::ops::Range<usize>) -> HistoryRead {
-        if let Some(live) = &self.live_session {
-            return live.history_range_read(range);
-        }
-        let end = range.end.min(self.session.history.len());
-        let start = range.start.min(end);
-        HistoryRead::loaded(self.session.history[start..end].to_vec())
-    }
-
-    pub fn history_tail_read(
-        &self,
-        max_items: usize,
-        max_bytes: Option<usize>,
-    ) -> Result<HistoryRead, String> {
-        if let Some(live) = &self.live_session {
-            return live.history_tail_read(max_items, max_bytes);
-        }
-        crate::live::bounded_history_tail(&self.session.history, max_items, max_bytes)
-            .map(HistoryRead::loaded)
+        self.history.range(range)
     }
 
     pub fn mode_at_history_boundary(&self, index: usize) -> Result<protocol::AgentMode, String> {
         let fallback = self.session.mode.as_deref().unwrap_or("read");
-        let mode = match &self.live_session {
-            Some(live) => live.effective_mode_at(index, fallback)?,
-            None => protocol::effective_mode_at(&self.session.history, index, fallback).to_owned(),
-        };
+        let mode = self.history.effective_mode_at(index, fallback)?;
         Ok(protocol::AgentMode::parse(&mode).unwrap_or_else(protocol::AgentMode::read))
-    }
-
-    pub fn user_turn_count_before(&self, index: usize) -> Result<usize, String> {
-        match &self.live_session {
-            Some(live) => live.user_turn_count_before(index),
-            None => Ok(self
-                .navigation
-                .user_turn_count_before(index.min(self.session.history.len()))),
-        }
     }
 
     /// The model context; stored items are read by request preparation.
     pub fn model_history_read(&self) -> ModelHistoryRead {
-        let checkpoint = self.session.checkpoint.as_ref();
-        if let Some(live) = &self.live_session {
-            return live.model_history_read(checkpoint);
-        }
-        ModelHistoryRead::loaded(
-            self.session.history.clone(),
-            checkpoint.map(|checkpoint| checkpoint.summary.clone()),
-            checkpoint.map_or(0, |checkpoint| checkpoint.first_live_index),
-        )
+        self.history
+            .model_history_read(self.session.checkpoint.as_ref())
     }
 
     /// The messages the next request sends: the checkpoint summary, then the
@@ -428,34 +366,21 @@ impl<R: RecordLog> SessionDocument<R> {
         first_live_message_index: usize,
         tokens_before: Option<u32>,
     ) -> Result<bool, String> {
-        let mutation = match &self.live_session {
-            Some(live) => {
-                if summary.trim().is_empty() || live.is_empty() {
-                    return Ok(false);
-                }
-                let Some(first_live_index) = live.first_live_history_index_for_model_message(
-                    self.session.checkpoint.as_ref(),
-                    first_live_message_index,
-                )?
-                else {
-                    return Ok(false);
-                };
-                TurnStateMutation::InstallCheckpointAtHistoryIndex {
-                    kind,
-                    summary,
-                    first_live_index,
-                    tokens_before,
-                    history_len: live.history_len(),
-                }
-            }
-            None => TurnStateMutation::InstallCheckpoint {
-                kind,
-                summary,
-                first_live_message_index,
-                tokens_before,
-            },
+        let Some(first_live_index) = self.history.first_live_history_index_for_model_message(
+            self.session.checkpoint.as_ref(),
+            first_live_message_index,
+        )?
+        else {
+            return Ok(false);
         };
-        if !self.apply_turn_state(mutation).applied {
+        let change = self.apply_turn_state(TurnStateMutation::InstallCheckpoint {
+            kind,
+            summary,
+            first_live_index,
+            tokens_before,
+            history_len: self.history_len(),
+        });
+        if !change.applied {
             return Ok(false);
         }
         // The estimate is advisory: without it, the next request reports real usage.
@@ -509,17 +434,6 @@ impl<R: RecordLog> SessionDocument<R> {
         ))
     }
 
-    pub fn plan_history_append(
-        &self,
-        append: &protocol::HistoryAppend,
-    ) -> Result<protocol::HistoryAppendPlan, String> {
-        match &self.live_session {
-            Some(live) => live.plan_history_append(append),
-            None => protocol::plan_history_append(self.session.history.as_slice(), append)
-                .map_err(|never| match never {}),
-        }
-    }
-
     // Mutations.
 
     /// Records that turn `turn_id` started; numbering continues after it.
@@ -536,7 +450,7 @@ impl<R: RecordLog> SessionDocument<R> {
     ) -> Result<protocol::HistoryAppendResult, String> {
         use protocol::HistoryAppendPlan;
 
-        let plan = self.plan_history_append(append)?;
+        let plan = self.history.plan_history_append(append)?;
         if plan == HistoryAppendPlan::Unchanged {
             return Ok(plan.result());
         }
@@ -545,7 +459,7 @@ impl<R: RecordLog> SessionDocument<R> {
                 .history_len()
                 .checked_sub(1)
                 .ok_or("tail history mutation requires an existing item")?;
-            let user_turn_count = self.user_turn_count_before(index)?;
+            let user_turn_count = self.history.user_turn_count_before(index)?;
             self.apply_history(HistoryMutation::TruncateFrom {
                 index,
                 user_turn_count: Some(user_turn_count),
@@ -561,22 +475,7 @@ impl<R: RecordLog> SessionDocument<R> {
     }
 
     pub fn apply_history(&mut self, mutation: HistoryMutation) -> DocumentChange {
-        let change = apply_history(&mut self.session, self.live_session.as_mut(), mutation);
-        if self.live_session.is_none() {
-            if let Some(start) = change.history_dirty_from {
-                self.navigation.truncate(start);
-                for (offset, item) in self
-                    .session
-                    .history
-                    .get(start..)
-                    .unwrap_or(&[])
-                    .iter()
-                    .enumerate()
-                {
-                    self.navigation.append(start + offset, item);
-                }
-            }
-        }
+        let change = apply_history(&mut self.session, &mut self.history, mutation);
         self.track(&change);
         change
     }
@@ -605,7 +504,7 @@ impl<R: RecordLog> SessionDocument<R> {
         let first_changed = first_index + common;
         let changed = first_changed < current_len || common < items.len();
         if changed {
-            let user_turn_count = self.user_turn_count_before(first_changed)?;
+            let user_turn_count = self.history.user_turn_count_before(first_changed)?;
             self.apply_history(HistoryMutation::TruncateFrom {
                 index: first_changed,
                 user_turn_count: Some(user_turn_count),
@@ -683,48 +582,22 @@ impl<R: RecordLog> SessionDocument<R> {
         self.records.require_full_rewrite();
     }
 
-    /// The records were replaced; `persisted` says whether the store holds them.
-    pub fn install_materialized_records(&mut self, persisted: bool) {
-        if persisted {
-            self.records.clear_changes();
-        } else {
-            self.records.require_full_rewrite();
-        }
-    }
-
-    /// Installs a session whose store copy at `store_head` the next save
-    /// rewrites. Its history stays in memory.
-    pub fn install_loaded_full_session(&mut self, store_head: smelt_store::StoreHead) {
-        self.live_session = None;
-        self.history_store = None;
-        self.changes.rewrite_all(store_head);
-        self.records.require_full_rewrite();
-    }
-
-    /// Installs a session the store holds at `store_head`. Its history lives
-    /// in `live_session`, or in the session when there is none.
+    /// Installs the history of a session the store holds at `head`.
     pub fn install_stored_history(
         &mut self,
-        live_session: Option<LiveSession>,
-        store_head: smelt_store::StoreHead,
+        history: SessionHistory,
+        head: smelt_store::StoreHead,
     ) {
-        debug_assert_eq!(
-            store_head.history_len.as_usize(),
-            live_session
-                .as_ref()
-                .map_or(self.session.history.len(), LiveSession::history_len)
-        );
-        self.navigation = match live_session {
-            Some(_) => HistoryNavigation::default(),
-            None => HistoryNavigation::from_history(&self.session.history),
-        };
-        self.live_session = live_session;
-        self.changes = DocumentChanges::new(store_head);
+        debug_assert_eq!(head.history_len.as_usize(), history.len());
+        self.history = history;
+        self.stored = true;
+        self.changes = DocumentChanges::new(head);
     }
 
+    /// Replaces the history without tracking a change.
     #[cfg(any(test, feature = "harness"))]
-    pub fn install_live_session_for_test(&mut self, live_session: LiveSession) {
-        self.live_session = Some(live_session);
+    pub fn set_history_for_test(&mut self, history: SessionHistory) {
+        self.history = history;
     }
 
     #[cfg(any(test, feature = "harness"))]
@@ -757,23 +630,20 @@ impl<R: RecordLog> SessionDocument<R> {
         if change.session_dirty {
             self.changes.record(None);
         }
-        if let Some(live) = &self.live_session {
-            smelt_perf::perf::record_value(
-                "live_session:suffix_items",
-                live.live_suffix_len() as u64,
-            );
-        }
+        smelt_perf::perf::record_value(
+            "session:history:items_in_memory",
+            self.history.items().len() as u64,
+        );
         let resync = self.changes.resync;
         let base = if resync {
             self.changes.durable_head
         } else {
             self.changes.captured_head
         };
-        let history = HistoryView::new(self.live_session.as_ref(), &self.session.history);
-        let history_len = history.len();
+        let history_len = self.history.len();
         let suffix = capture_suffix(
             RecordAccess::Take(&mut self.records),
-            history,
+            &self.history,
             base,
             self.changes.history_dirty_from,
         )?;
@@ -867,7 +737,7 @@ impl<R: RecordLog> SessionDocument<R> {
         apply_metadata(&mut session, metadata.into_mutation());
         let suffix = capture_suffix(
             RecordAccess::Peek(&self.records),
-            self.history(),
+            &self.history,
             base,
             self.changes.history_dirty_from,
         )?;
@@ -899,38 +769,14 @@ impl<R: RecordLog> SessionDocument<R> {
             return true;
         }
         debug_assert_eq!(durable.head, self.changes.captured_head);
-        self.adopt_stored_history();
-        if let Some(live) = self.live_session.as_mut() {
-            let keep_from = durable
-                .head
-                .history_len
-                .as_usize()
-                .min(self.changes.history_dirty_from.unwrap_or(usize::MAX));
-            live.release_before(keep_from);
-        }
+        self.stored = true;
+        let keep_from = durable
+            .head
+            .history_len
+            .as_usize()
+            .min(self.changes.history_dirty_from.unwrap_or(usize::MAX));
+        self.history.release_before(keep_from);
         true
-    }
-
-    /// Moves the history of a session that now exists in the store into a
-    /// store-backed live session, like a resumed one, so durable items can leave memory.
-    fn adopt_stored_history(&mut self) {
-        if self.live_session.is_some() {
-            return;
-        }
-        let Some(address) = self
-            .history_store
-            .as_ref()
-            .filter(|address| address.session_id == self.session.id)
-            .cloned()
-        else {
-            return;
-        };
-        let mut live = LiveSession::from_store(address, 0, 0);
-        for item in std::mem::take(&mut self.session.history) {
-            live.append_history(item);
-        }
-        self.navigation = HistoryNavigation::default();
-        self.live_session = Some(live);
     }
 
     /// Every save in flight was dropped: rewrite everything after the durable head.
@@ -1100,7 +946,7 @@ struct CapturedSuffix {
 
 fn capture_suffix<R: RecordLog>(
     mut records: RecordAccess<'_, R>,
-    source_history: HistoryView<'_>,
+    source_history: &SessionHistory,
     base: smelt_store::StoreHead,
     history_dirty_from: Option<usize>,
 ) -> Result<CapturedSuffix, String> {
@@ -1137,51 +983,6 @@ fn capture_suffix<R: RecordLog>(
             transcript_record_count: records.records().record_count().into(),
         },
     })
-}
-
-/// The history a save writes: in memory, or a live session whose durable
-/// prefix stays in the store.
-#[derive(Clone, Copy)]
-pub enum HistoryView<'a> {
-    Materialized(&'a [HistoryItem]),
-    StoreBacked(&'a LiveSession),
-}
-
-impl<'a> HistoryView<'a> {
-    fn new(live_session: Option<&'a LiveSession>, session_history: &'a [HistoryItem]) -> Self {
-        live_session.map_or(Self::Materialized(session_history), Self::StoreBacked)
-    }
-
-    pub fn len(self) -> usize {
-        match self {
-            Self::Materialized(history) => history.len(),
-            Self::StoreBacked(live) => live.history_len(),
-        }
-    }
-
-    fn range(self, range: std::ops::Range<usize>) -> Result<Vec<HistoryItem>, String> {
-        match self {
-            Self::Materialized(history) => {
-                let end = range.end.min(history.len());
-                Ok(history[range.start.min(end)..end].to_vec())
-            }
-            Self::StoreBacked(live) => live.history_range(range),
-        }
-    }
-
-    pub fn is_empty(self) -> bool {
-        self.len() == 0
-    }
-
-    /// The item at `index`, if it is held in memory.
-    pub fn in_memory(self, index: usize) -> Option<&'a HistoryItem> {
-        match self {
-            Self::Materialized(history) => history.get(index),
-            Self::StoreBacked(live) => index
-                .checked_sub(live.live_start)
-                .and_then(|offset| live.live_history().get(offset)),
-        }
-    }
 }
 
 /// The runtime settings a save records with the session.
@@ -1271,12 +1072,6 @@ pub enum TurnStateMutation {
     InstallCheckpoint {
         kind: String,
         summary: String,
-        first_live_message_index: usize,
-        tokens_before: Option<u32>,
-    },
-    InstallCheckpointAtHistoryIndex {
-        kind: String,
-        summary: String,
         first_live_index: usize,
         tokens_before: Option<u32>,
         history_len: usize,
@@ -1287,10 +1082,6 @@ pub enum TurnStateMutation {
     SetCheckpointTokensAfterEstimate {
         tokens: u32,
         history_len: usize,
-    },
-    PruneRewindable {
-        history_len: usize,
-        identity: ContextTokenIdentity,
     },
 }
 
@@ -1320,91 +1111,52 @@ pub struct DocumentChange {
 
 fn apply_history(
     session: &mut Session,
-    mut live_session: Option<&mut LiveSession>,
+    history: &mut SessionHistory,
     mutation: HistoryMutation,
 ) -> DocumentChange {
-    let rewrites_history = matches!(
-        mutation,
-        HistoryMutation::TruncateFrom { .. } | HistoryMutation::RewindTo { .. }
-    );
-    let live_span = |live: Option<&LiveSession>| live.map(|l| (l.live_start, l.live_suffix_len()));
-    let before_session = rewrites_history.then(|| session.clone());
-    let before_live = rewrites_history
-        .then(|| live_span(live_session.as_deref()))
-        .flatten();
-    let mut result = match mutation {
+    let (index, user_turn_count, identity, keep_checkpoint_at_boundary) = match mutation {
         HistoryMutation::AppendItem { item } => {
-            let idx = append(session, live_session.as_deref_mut(), item);
-            DocumentChange {
+            let index = append(session, history, item);
+            return DocumentChange {
                 session_dirty: true,
                 applied: true,
-                history_idx: Some(idx),
-                history_dirty_from: Some(idx),
+                history_idx: Some(index),
+                history_dirty_from: Some(index),
                 ..Default::default()
-            }
+            };
         }
         HistoryMutation::TruncateFrom {
             index,
             user_turn_count,
             identity,
-        } => {
-            let dirty_from = truncate(session, live_session.as_deref_mut(), index, user_turn_count);
-            let turn_meta = session.prune_rewindable_snapshots(dirty_from);
-            session.clear_context_tokens_baseline_if_mismatched(&identity);
-            DocumentChange {
-                session_dirty: true,
-                history_dirty_from: Some(dirty_from),
-                turn_meta,
-                ..Default::default()
-            }
-        }
+        } => (index, user_turn_count, identity, None),
         HistoryMutation::RewindTo {
             index,
             user_turn_count,
             keep_checkpoint_at_boundary,
             identity,
-        } => {
-            let dirty_from = truncate(session, live_session.as_deref_mut(), index, user_turn_count);
-            let turn_meta = session
-                .restore_rewindable_snapshots_after_rewind(dirty_from, keep_checkpoint_at_boundary);
-            session.clear_context_tokens_baseline_if_mismatched(&identity);
-            DocumentChange {
-                session_dirty: true,
-                history_dirty_from: Some(dirty_from),
-                turn_meta,
-                ..Default::default()
-            }
-        }
+        } => (
+            index,
+            user_turn_count,
+            identity,
+            Some(keep_checkpoint_at_boundary),
+        ),
     };
-    if before_session
-        .as_ref()
-        .is_some_and(|before| before == session)
-        && before_live == live_span(live_session.as_deref())
-    {
-        result.session_dirty = false;
-        result.history_dirty_from = None;
-    }
-    result
-}
-
-/// Truncates the history to `index` items; returns the new length.
-fn truncate(
-    session: &mut Session,
-    live_session: Option<&mut LiveSession>,
-    index: usize,
-    user_turn_count: Option<usize>,
-) -> usize {
-    match live_session {
-        Some(live) => {
-            let index = index.min(live.history_len());
-            live.truncate_from(index, user_turn_count);
-            index
-        }
-        None => {
-            let index = index.min(session.history.len());
-            session.history.truncate(index);
-            index
-        }
+    let before = session.clone();
+    let before_len = history.len();
+    let index = index.min(before_len);
+    history.truncate(index, user_turn_count);
+    let turn_meta = match keep_checkpoint_at_boundary {
+        None => session.prune_rewindable_snapshots(index),
+        Some(keep) => session.restore_rewindable_snapshots_after_rewind(index, keep),
+    };
+    session.clear_context_tokens_baseline_if_mismatched(&identity);
+    let changed = index != before_len || *session != before;
+    DocumentChange {
+        session_dirty: changed,
+        history_dirty_from: changed.then_some(index),
+        turn_meta,
+        ..Default::default()
     }
 }
 
@@ -1427,27 +1179,14 @@ fn naming_text(item: &HistoryItem) -> Option<std::sync::Arc<str>> {
 }
 
 /// Appends `item`. The first user message names the session.
-fn append(
-    session: &mut Session,
-    live_session: Option<&mut LiveSession>,
-    item: HistoryItem,
-) -> usize {
+fn append(session: &mut Session, history: &mut SessionHistory, item: HistoryItem) -> usize {
     if session.first_user_message.is_none() {
         if let Some(name) = naming_text(&item) {
-            let idx = live_session
-                .as_deref()
-                .map_or(session.history.len(), LiveSession::history_len);
             session.first_user_message = Some(name);
-            session.snapshot_metadata_at(idx + 1);
+            session.snapshot_metadata_at(history.len() + 1);
         }
     }
-    match live_session {
-        Some(live) => live.append_history(item),
-        None => {
-            session.history.push(item);
-            session.history.len() - 1
-        }
-    }
+    history.push(item)
 }
 
 fn apply_usage(session: &mut Session, mutation: UsageMutation) -> DocumentChange {
@@ -1575,21 +1314,10 @@ fn apply_turn_state(session: &mut Session, mutation: TurnStateMutation) -> Docum
         TurnStateMutation::InstallCheckpoint {
             kind,
             summary,
-            first_live_message_index,
-            tokens_before,
-        } => applied(session.install_context_checkpoint(
-            kind,
-            summary,
-            first_live_message_index,
-            tokens_before,
-        )),
-        TurnStateMutation::InstallCheckpointAtHistoryIndex {
-            kind,
-            summary,
             first_live_index,
             tokens_before,
             history_len,
-        } => applied(session.install_context_checkpoint_at_history_index(
+        } => applied(session.install_context_checkpoint(
             kind,
             summary,
             first_live_index,
@@ -1610,32 +1338,6 @@ fn apply_turn_state(session: &mut Session, mutation: TurnStateMutation) -> Docum
             tokens,
             history_len,
         } => applied(session.record_checkpoint_tokens_after_estimate(tokens, history_len)),
-        TurnStateMutation::PruneRewindable {
-            history_len,
-            identity,
-        } => {
-            let before = (
-                session.turn_metas.len(),
-                session.context_snapshots.len(),
-                session.metadata_snapshots.len(),
-                session.context_tokens,
-                session.context_token_identity.clone(),
-            );
-            let turn_meta = session.prune_rewindable_snapshots(history_len);
-            session.clear_context_tokens_baseline_if_mismatched(&identity);
-            let after = (
-                session.turn_metas.len(),
-                session.context_snapshots.len(),
-                session.metadata_snapshots.len(),
-                session.context_tokens,
-                session.context_token_identity.clone(),
-            );
-            DocumentChange {
-                session_dirty: before != after,
-                turn_meta,
-                ..Default::default()
-            }
-        }
     }
 }
 
@@ -1646,6 +1348,14 @@ mod tests {
 
     fn session() -> Session {
         Session::new(1, std::path::PathBuf::from("/tmp"))
+    }
+
+    fn history(texts: &[&str]) -> SessionHistory {
+        let items = texts
+            .iter()
+            .map(|text| HistoryItem::user(Content::text(*text)))
+            .collect();
+        SessionHistory::new(items, None)
     }
 
     fn token_identity() -> ContextTokenIdentity {
@@ -1747,8 +1457,9 @@ mod tests {
     #[test]
     fn first_user_item_names_the_session_once() {
         let mut session = session();
-        let append = |session: &mut Session, item| {
-            apply_history(session, None, HistoryMutation::AppendItem { item })
+        let mut history = SessionHistory::default();
+        let mut append = |session: &mut Session, item| {
+            apply_history(session, &mut history, HistoryMutation::AppendItem { item })
         };
 
         append(
@@ -1824,9 +1535,7 @@ mod tests {
     fn rewind_to_start_mutation_clears_history_snapshots_and_tokens() {
         let identity = token_identity();
         let mut session = session();
-        session
-            .history
-            .push(HistoryItem::user(Content::text("prompt")));
+        let mut history = history(&["prompt"]);
         session.record_context_tokens(500, 1, identity.clone());
         session.snapshot_context_at(1);
         apply_metadata(
@@ -1849,7 +1558,7 @@ mod tests {
 
         let result = apply_history(
             &mut session,
-            None,
+            &mut history,
             HistoryMutation::RewindTo {
                 index: 0,
                 user_turn_count: None,
@@ -1859,10 +1568,10 @@ mod tests {
         );
 
         assert!(result.session_dirty);
-        assert!(session.history.is_empty());
+        assert!(history.is_empty());
         assert!(session.turn_metas.is_empty());
         assert!(session.context_snapshots.is_empty());
-        assert_eq!(session.current_context_tokens(session.history.len()), None);
+        assert_eq!(session.current_context_tokens(history.len()), None);
         assert_eq!(session.title, None);
         assert_eq!(session.slug, None);
     }
@@ -1908,23 +1617,15 @@ mod tests {
     #[test]
     fn checkpoint_mutation_installs_checkpoint_and_reports_dirty() {
         let mut session = session();
-        session.history = vec![
-            HistoryItem::user(Content::text("old")),
-            protocol::HistoryItem::Assistant(protocol::AssistantStep::terminal(
-                Some(Content::text("old reply")),
-                None,
-                Vec::new(),
-            )),
-            HistoryItem::user(Content::text("recent")),
-        ];
 
         let result = apply_turn_state(
             &mut session,
             TurnStateMutation::InstallCheckpoint {
                 kind: "compaction".into(),
                 summary: "summary".into(),
-                first_live_message_index: 2,
+                first_live_index: 2,
                 tokens_before: Some(100),
+                history_len: 3,
             },
         );
 
@@ -1937,7 +1638,6 @@ mod tests {
     fn finish_turn_state_mutation_appends_meta_and_snapshots_context() {
         let mut session = session();
         session.context_tokens = Some(123);
-        session.history = vec![HistoryItem::user(Content::text("hello"))];
         let meta = TurnMeta {
             elapsed_ms: 10,
             avg_tps: Some(2.0),
@@ -1963,43 +1663,13 @@ mod tests {
     }
 
     #[test]
-    fn prune_rewindable_state_mutation_truncates_snapshots_and_reports_dirty() {
-        let mut session = session();
-        let meta = TurnMeta {
-            elapsed_ms: 10,
-            avg_tps: None,
-            display_tps: None,
-            interrupted: false,
-        };
-        session.turn_metas.push((2, meta.clone()));
-        session.turn_metas.push((4, meta));
-        session.snapshot_metadata_at(2);
-        session.snapshot_metadata_at(4);
-
-        let result = apply_turn_state(
-            &mut session,
-            TurnStateMutation::PruneRewindable {
-                history_len: 2,
-                identity: token_identity(),
-            },
-        );
-
-        assert!(result.session_dirty);
-        assert!(result.turn_meta.is_some());
-        assert_eq!(session.turn_metas.len(), 1);
-        assert_eq!(session.metadata_snapshots.len(), 1);
-    }
-
-    #[test]
     fn append_history_item_mutation_updates_history_and_reports_dirty_range() {
         let mut session = session();
-        session
-            .history
-            .push(HistoryItem::user(Content::text("existing")));
+        let mut history = history(&["existing"]);
 
         let result = apply_history(
             &mut session,
-            None,
+            &mut history,
             HistoryMutation::AppendItem {
                 item: HistoryItem::user(Content::text("new")),
             },
@@ -2008,22 +1678,18 @@ mod tests {
         assert!(result.session_dirty);
         assert_eq!(result.history_idx, Some(1));
         assert_eq!(result.history_dirty_from, Some(1));
-        assert_eq!(session.history.len(), 2);
+        assert_eq!(history.len(), 2);
     }
 
     #[test]
     fn truncate_history_mutation_updates_history_and_reports_dirty_range() {
         let mut session = session();
-        session.history = vec![
-            HistoryItem::user(Content::text("one")),
-            HistoryItem::user(Content::text("two")),
-            HistoryItem::user(Content::text("three")),
-        ];
+        let mut history = history(&["one", "two", "three"]);
 
         session.snapshot_context_at(3);
         let result = apply_history(
             &mut session,
-            None,
+            &mut history,
             HistoryMutation::TruncateFrom {
                 index: 1,
                 user_turn_count: None,
@@ -2033,28 +1699,20 @@ mod tests {
 
         assert!(result.session_dirty);
         assert_eq!(result.history_dirty_from, Some(1));
-        assert_eq!(session.history.len(), 1);
+        assert_eq!(history.len(), 1);
         assert!(session.context_snapshots.is_empty());
     }
 
     #[test]
-    fn history_append_goes_to_the_live_session() {
+    fn appended_history_is_dirty_from_its_index() {
         let mut document = SessionDocument::new(session(), NoRecords::default(), None);
-        document.install_live_session_for_test(LiveSession::from_parts(
-            document.session().id.clone(),
-            std::path::PathBuf::new(),
-            None,
-            0,
-            0,
-        ));
 
         let result = document.apply_history(HistoryMutation::AppendItem {
-            item: HistoryItem::user(Content::text("live")),
+            item: HistoryItem::user(Content::text("first")),
         });
 
         assert_eq!(result.history_idx, Some(0));
-        assert!(document.session().history.is_empty());
-        assert_eq!(document.live_session().unwrap().history_len(), 1);
+        assert_eq!(document.history_len(), 1);
         assert_eq!(document.revision(), 1);
         assert_eq!(document.dirty_history_from_for_test(), Some(0));
     }
@@ -2106,8 +1764,12 @@ mod tests {
             .commit(&identity, &commit)
             .unwrap();
         assert_eq!(head.transcript_record_count.get(), 1);
+        let address = crate::SessionStoreAddress {
+            store: store.clone(),
+            session_id: session.id.clone(),
+        };
         let mut document = SessionDocument::new(session, NoRecords::stored(1), None);
-        document.install_stored_history(None, head);
+        document.install_stored_history(SessionHistory::stored(address, 1, 1), head);
         let metadata = || RuntimeSessionMetadata {
             updated_at_ms: 1,
             mode: "agent".into(),
@@ -2143,5 +1805,86 @@ mod tests {
         assert_eq!(head.transcript_record_count.get(), 0);
         assert_eq!(head.history_len.get(), 2);
         assert!(!document.has_unsaved_work());
+    }
+
+    fn assistant(text: &str) -> HistoryItem {
+        HistoryItem::Assistant(protocol::AssistantStep::terminal(
+            Some(Content::text(text)),
+            None,
+            Vec::new(),
+        ))
+    }
+
+    fn assistant_with_tool() -> HistoryItem {
+        HistoryItem::Assistant(protocol::AssistantStep::with_invocations(
+            Some(Content::text("done")),
+            None,
+            Vec::new(),
+            vec![protocol::ToolInvocation {
+                call_id: "c1".into(),
+                name: "read".into(),
+                arguments: "{}".into(),
+                result: protocol::ToolOutcome::new("output".into(), false, None),
+                elapsed_ms: None,
+                called_at_ms: None,
+                provider: None,
+            }],
+        ))
+    }
+
+    /// The history index a checkpoint at model message `message_index` keeps
+    /// items from.
+    fn checkpoint_boundary(
+        history: Vec<HistoryItem>,
+        checkpoint: Option<usize>,
+        message_index: usize,
+    ) -> Option<usize> {
+        let mut session = session();
+        session.history = history;
+        session.checkpoint = checkpoint.map(|first_live_index| ContextCheckpoint {
+            summary: "older summary".into(),
+            first_live_index,
+            ..Default::default()
+        });
+        let mut document = SessionDocument::new(session, NoRecords::default(), None);
+        document
+            .install_context_checkpoint(
+                "compaction".into(),
+                "summary".into(),
+                message_index,
+                Some(100),
+            )
+            .unwrap()
+            .then(|| {
+                document
+                    .session()
+                    .checkpoint
+                    .as_ref()
+                    .unwrap()
+                    .first_live_index
+            })
+    }
+
+    #[test]
+    fn checkpoint_starts_at_the_history_item_of_a_model_message() {
+        let user = |text: &str| HistoryItem::user(Content::text(text));
+        let plain = || {
+            vec![
+                user("a"),
+                assistant("b"),
+                user("c"),
+                assistant("d"),
+                user("e"),
+            ]
+        };
+
+        assert_eq!(checkpoint_boundary(plain(), None, 2), Some(2));
+        // The summary of the checkpoint in place is the first model message.
+        assert_eq!(checkpoint_boundary(plain(), Some(2), 2), Some(3));
+        // Everything is kept, so the checkpoint would change nothing.
+        assert_eq!(checkpoint_boundary(plain(), None, 0), None);
+        // Message 2 is the tool result inside the assistant item.
+        let tools = vec![user("a"), assistant_with_tool()];
+        assert_eq!(checkpoint_boundary(tools, None, 2), None);
     }
 }

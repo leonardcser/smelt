@@ -50,10 +50,6 @@ fn edit_layer_benchmark() {
         );
         report("snap grapheme", time_fn(|| text::snap_grapheme(&text, mid)));
         report(
-            "word forward",
-            time_fn(|| text::word_forward_pos(&text, mid, text::CharClass::Word)),
-        );
-        report(
             "vertical move",
             time_fn(|| text::vertical_move(&text, mid, 1, None)),
         );

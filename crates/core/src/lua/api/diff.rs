@@ -1,75 +1,182 @@
 //! Indexed diff and asynchronous Git snapshot primitives.
 
 use super::document::LuaDocument;
+use crate::git::{review, HunkAction, IndexAction, Pathspec};
 use crate::lua::doc::{record_class, Tier};
 use crate::lua::lua_type::{LuaClassDecl, LuaClassField, LuaType};
 use crate::lua::module::LuaMod;
 use crate::lua::LuaShared;
+use lua_doc_derive::LuaRecord;
 use mlua::prelude::*;
-use smelt_transcript::diff::{Diff, DiffView};
-use std::sync::{Arc, Mutex};
+use smelt_transcript::diff::tree::{CommitList, DiffTree, TreeSection};
+use smelt_transcript::diff::{Diff, DiffView, Section};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-/// The `paths` option of a `smelt.git` read, relative to `cwd`.
-fn pathspec(opts: &mlua::Table, cwd: &std::path::Path) -> LuaResult<crate::git::Pathspec> {
+/// The workspace directory and `paths` options of a `smelt.git` read.
+fn location(shared: &LuaShared, opts: &mlua::Table) -> LuaResult<(PathBuf, Pathspec)> {
+    let cwd = match opts.get::<Option<String>>("cwd")? {
+        Some(path) => shared.resolve_project_path(path),
+        None => shared.evaluation_cwd(),
+    };
     let paths = opts
         .get::<Option<Vec<String>>>("paths")?
         .unwrap_or_default();
-    Ok(crate::git::Pathspec::resolve(cwd, &paths))
+    let paths = Pathspec::resolve(&cwd, &paths);
+    Ok((cwd, paths))
 }
 
-/// A diff view, plus the repository root of a working snapshot, which file
-/// changes apply to. Comparisons have no root: they are read-only.
-#[derive(Clone)]
-struct LuaDiff(Arc<DiffView>, Option<Arc<std::path::Path>>);
-
-impl LuaType for LuaDiff {
-    fn lua_type() -> String {
-        "smelt.diff.Diff".into()
-    }
+/// One section's changed file metadata. Paths are repository-relative;
+/// partially staged files have a separate entry in each section. Status is ?,
+/// A, D, M, R, T, or U (unmerged).
+#[derive(LuaRecord)]
+#[lua(name = "smelt.diff.File")]
+struct File {
+    /// New path (old path for a deletion).
+    path: String,
+    /// Original path, including for a rename.
+    old_path: String,
+    /// Git change status.
+    status: &'static str,
+    /// Added lines.
+    additions: u64,
+    /// Removed lines.
+    deletions: u64,
+    /// Theme foreground group for the file's change kind.
+    hl_group: &'static str,
+    /// Raw path bytes, for stable section-local identity across snapshots. Use
+    /// path for display.
+    #[lua(ty = "string")]
+    key: mlua::BString,
+    /// Patch section. Untracked files belong to unstaged with status ?.
+    #[lua(ty = "'unstaged'|'staged'|'changes'")]
+    section: &'static str,
+    /// Whether Git reports a binary patch instead of line changes.
+    binary: bool,
 }
 
-impl FromLua for LuaDiff {
-    fn from_lua(value: LuaValue, _: &Lua) -> LuaResult<Self> {
-        match value {
-            LuaValue::UserData(value) => Ok(value.borrow::<Self>()?.clone()),
-            _ => Err(LuaError::external("expected a smelt.diff.Diff")),
+impl From<&smelt_transcript::diff::File> for File {
+    fn from(file: &smelt_transcript::diff::File) -> Self {
+        Self {
+            path: file.path.clone(),
+            old_path: file.old_path.clone(),
+            status: file.status,
+            additions: file.additions,
+            deletions: file.deletions,
+            hl_group: file.highlight_group(),
+            key: file.raw_path.clone().into(),
+            section: file.section.name(),
+            binary: file.binary,
         }
     }
 }
 
-fn file_metadata(lua: &Lua, file: &smelt_transcript::diff::File) -> LuaResult<mlua::Table> {
-    let row = lua.create_table()?;
-    row.set("key", lua.create_string(&file.raw_path)?)?;
-    row.set("path", file.path.as_str())?;
-    row.set("old_path", file.old_path.as_str())?;
-    row.set("status", file.status)?;
-    row.set("section", file.section.name())?;
-    row.set("additions", file.additions)?;
-    row.set("deletions", file.deletions)?;
-    row.set("binary", file.binary)?;
-    row.set("hl_group", file.highlight_group())?;
-    Ok(row)
+/// Metadata for one visible file-tree row. File indices and tree rows are
+/// 1-based.
+#[derive(LuaRecord)]
+#[lua(name = "smelt.diff.TreeNode")]
+struct TreeNode {
+    /// File index, or nil for a directory or commit.
+    index: Option<usize>,
+    /// The commit an unpushed or unpulled row lists.
+    commit: Option<TreeCommit>,
+    /// First descendant file index.
+    first: usize,
+    /// Inclusive last descendant file index, including collapsed descendants.
+    /// Less than first for an empty section.
+    last: usize,
+    /// Visible parent directory row.
+    parent: Option<u64>,
+    /// Whether this row is an expandable directory. Section headings are fixed.
+    children: bool,
+    /// Section containing this row.
+    #[lua(ty = "'unstaged'|'staged'|'changes'|'unpushed'|'unpulled'")]
+    section: &'static str,
+    /// Whether this is a section header.
+    group: bool,
+    /// Whether the directory is expanded. Always true for section headings.
+    expanded: bool,
 }
 
-fn section(name: &str) -> LuaResult<smelt_transcript::diff::Section> {
-    match name {
-        "unstaged" => Ok(smelt_transcript::diff::Section::Unstaged),
-        "staged" => Ok(smelt_transcript::diff::Section::Staged),
-        "changes" => Ok(smelt_transcript::diff::Section::Changes),
-        _ => Err(LuaError::external(
-            "section must be unstaged, staged, or changes",
-        )),
+#[derive(LuaRecord)]
+struct TreeCommit {
+    id: String,
+    subject: String,
+}
+
+/// A `smelt.git.diff` result. Branch fields are present only for working
+/// snapshots.
+#[derive(LuaRecord)]
+#[lua(name = "smelt.git.Snapshot")]
+struct Snapshot {
+    /// Repository root.
+    root: PathBuf,
+    /// The snapshot.
+    diff: LuaDiff,
+    /// Checked-out branch. Nil when detached.
+    branch: Option<String>,
+    /// `HEAD` commit. Nil before the first commit.
+    head: Option<String>,
+    /// Upstream such as `origin/main`. Nil when none is configured or it was
+    /// deleted.
+    upstream: Option<String>,
+    /// Commits on `HEAD` but not on the upstream.
+    ahead: Option<usize>,
+    /// Commits on the upstream but not on `HEAD`.
+    behind: Option<usize>,
+    /// Rebase, merge, cherry-pick, revert or bisect in progress.
+    operation: Option<&'static str>,
+}
+
+impl From<crate::git::DiffSnapshot> for Snapshot {
+    fn from(snapshot: crate::git::DiffSnapshot) -> Self {
+        let root = (!snapshot.view.diff.is_comparison()).then(|| snapshot.root.as_path().into());
+        let counts = snapshot.tracking.as_ref().map(|t| (t.ahead, t.behind));
+        let tracking = snapshot.tracking.unwrap_or_default();
+        Self {
+            root: snapshot.root,
+            diff: LuaDiff(snapshot.view, root),
+            branch: tracking.branch,
+            head: tracking.head,
+            upstream: tracking.upstream,
+            ahead: counts.map(|(ahead, _)| ahead),
+            behind: counts.map(|(_, behind)| behind),
+            operation: tracking.operation,
+        }
     }
 }
 
-fn tree_section(name: &str) -> LuaResult<smelt_transcript::diff::tree::TreeSection> {
-    use smelt_transcript::diff::tree::{CommitList, TreeSection};
-    match name {
-        "unpushed" => Ok(TreeSection::Commits(CommitList::Unpushed)),
-        "unpulled" => Ok(TreeSection::Commits(CommitList::Unpulled)),
-        _ => section(name).map(TreeSection::Files).map_err(|_| {
-            LuaError::external("section must be unstaged, staged, changes, unpushed, or unpulled")
-        }),
+/// A file section named by Lua.
+struct FileSection(Section);
+
+impl FromLua for FileSection {
+    fn from_lua(value: LuaValue, lua: &Lua) -> LuaResult<Self> {
+        match String::from_lua(value, lua)?.as_str() {
+            "unstaged" => Ok(Self(Section::Unstaged)),
+            "staged" => Ok(Self(Section::Staged)),
+            "changes" => Ok(Self(Section::Changes)),
+            _ => Err(LuaError::external(
+                "section must be unstaged, staged, or changes",
+            )),
+        }
+    }
+}
+
+/// A section of the file tree named by Lua: files or commits.
+struct AnySection(TreeSection);
+
+impl FromLua for AnySection {
+    fn from_lua(value: LuaValue, lua: &Lua) -> LuaResult<Self> {
+        match String::from_lua(value.clone(), lua)?.as_str() {
+            "unpushed" => Ok(Self(TreeSection::Commits(CommitList::Unpushed))),
+            "unpulled" => Ok(Self(TreeSection::Commits(CommitList::Unpulled))),
+            _ => match FileSection::from_lua(value, lua) {
+                Ok(FileSection(section)) => Ok(Self(TreeSection::Files(section))),
+                Err(_) => Err(LuaError::external(
+                    "section must be unstaged, staged, changes, unpushed, or unpulled",
+                )),
+            },
+        }
     }
 }
 
@@ -83,11 +190,21 @@ fn lua_row(row: u64) -> u64 {
     row + 1
 }
 
-struct LuaDiffTree(Arc<smelt_transcript::diff::tree::DiffTree>);
+#[derive(Clone)]
+struct LuaDiffTree(Arc<DiffTree>);
 
 impl LuaType for LuaDiffTree {
     fn lua_type() -> String {
         "smelt.diff.Tree".into()
+    }
+}
+
+impl FromLua for LuaDiffTree {
+    fn from_lua(value: LuaValue, _: &Lua) -> LuaResult<Self> {
+        match value {
+            LuaValue::UserData(value) => Ok(value.borrow::<Self>()?.clone()),
+            _ => Err(LuaError::external("expected a smelt.diff.Tree")),
+        }
     }
 }
 
@@ -98,39 +215,23 @@ impl mlua::UserData for LuaDiffTree {
             this.0.set_width(width);
             Ok(())
         });
-        methods.add_method("commit_row", |_, this, id: String| {
-            Ok(this.0.commit_row(&id).map(lua_row))
-        });
-        methods.add_method("commits", |_, this, ()| Ok(this.0.commit_ids()));
-        methods.add_method("commit_totals", |_, this, totals: mlua::Table| {
-            for pair in totals.pairs::<String, mlua::Table>() {
-                let (id, totals) = pair?;
-                this.0.set_commit_totals(
-                    &id,
-                    totals.get("additions")?,
-                    totals.get("deletions")?,
-                    totals.get::<Option<bool>>("binary")?.unwrap_or(false),
-                );
-            }
-            Ok(())
-        });
-        methods.add_method("section_row", |_, this, name: String| {
-            Ok(this.0.section_row(tree_section(&name)?).map(lua_row))
-        });
-        methods.add_method("collapsed", |_, this, ()| Ok(this.0.collapsed()));
-        methods.add_method(
-            "restore_group",
-            |_, this, (previous, row): (LuaAnyUserData, u64)| {
-                let previous = previous.borrow::<LuaDiffTree>()?;
-                Ok(row_index(row)
-                    .and_then(|row| this.0.restore_group(&previous.0, row))
-                    .map(lua_row))
-            },
-        );
-        methods.add_method("toggle", |_, this, row: u64| {
+        methods.add_method("node", |_, this, row: u64| {
             Ok(row_index(row)
-                .and_then(|row| this.0.toggle(row))
-                .map(lua_row))
+                .and_then(|row| this.0.node(row))
+                .map(|node| TreeNode {
+                    index: node.file.map(|file| file + 1),
+                    commit: node.commit.map(|commit| TreeCommit {
+                        id: commit.id,
+                        subject: commit.subject,
+                    }),
+                    first: node.first + 1,
+                    last: node.end,
+                    parent: node.parent.map(lua_row),
+                    children: node.children,
+                    section: node.section.name(),
+                    group: node.group,
+                    expanded: node.expanded,
+                }))
         });
         methods.add_method(
             "file_row",
@@ -147,29 +248,59 @@ impl mlua::UserData for LuaDiffTree {
                 .and_then(|index| this.0.visible_file_row(index))
                 .map(lua_row))
         });
-        methods.add_method("node", |lua, this, row: u64| {
-            row_index(row)
-                .and_then(|row| this.0.node(row))
-                .map(|node| {
-                    let value = lua.create_table()?;
-                    value.set("index", node.file.map(|file| file + 1))?;
-                    if let Some(commit) = node.commit {
-                        let row = lua.create_table()?;
-                        row.set("id", commit.id)?;
-                        row.set("subject", commit.subject)?;
-                        value.set("commit", row)?;
-                    }
-                    value.set("first", node.first + 1)?;
-                    value.set("last", node.end)?;
-                    value.set("parent", node.parent.map(lua_row))?;
-                    value.set("children", node.children)?;
-                    value.set("section", node.section.name())?;
-                    value.set("group", node.group)?;
-                    value.set("expanded", node.expanded)?;
-                    Ok(value)
-                })
-                .transpose()
+        methods.add_method("toggle", |_, this, row: u64| {
+            Ok(row_index(row)
+                .and_then(|row| this.0.toggle(row))
+                .map(lua_row))
         });
+        methods.add_method("collapsed", |_, this, ()| Ok(this.0.collapsed()));
+        methods.add_method("commit_row", |_, this, id: String| {
+            Ok(this.0.commit_row(&id).map(lua_row))
+        });
+        methods.add_method("commits", |_, this, ()| Ok(this.0.commit_ids()));
+        methods.add_method("commit_totals", |_, this, totals: mlua::Table| {
+            for pair in totals.pairs::<String, mlua::Table>() {
+                let (id, totals) = pair?;
+                this.0.set_commit_totals(
+                    &id,
+                    totals.get("additions")?,
+                    totals.get("deletions")?,
+                    totals.get::<Option<bool>>("binary")?.unwrap_or(false),
+                );
+            }
+            Ok(())
+        });
+        methods.add_method("section_row", |_, this, section: AnySection| {
+            Ok(this.0.section_row(section.0).map(lua_row))
+        });
+        methods.add_method(
+            "restore_group",
+            |_, this, (previous, row): (LuaDiffTree, u64)| {
+                Ok(row_index(row)
+                    .and_then(|row| this.0.restore_group(&previous.0, row))
+                    .map(lua_row))
+            },
+        );
+    }
+}
+
+/// A diff view, plus the repository root of a working snapshot, which file
+/// changes apply to. Comparisons have no root: they are read-only.
+#[derive(Clone)]
+struct LuaDiff(Arc<DiffView>, Option<Arc<Path>>);
+
+impl LuaType for LuaDiff {
+    fn lua_type() -> String {
+        "smelt.diff.Diff".into()
+    }
+}
+
+impl FromLua for LuaDiff {
+    fn from_lua(value: LuaValue, _: &Lua) -> LuaResult<Self> {
+        match value {
+            LuaValue::UserData(value) => Ok(value.borrow::<Self>()?.clone()),
+            _ => Err(LuaError::external("expected a smelt.diff.Diff")),
+        }
     }
 }
 
@@ -184,12 +315,17 @@ impl mlua::UserData for LuaDiff {
             tree.restore_collapsed(&collapsed.unwrap_or_default());
             Ok(LuaDiffTree(Arc::new(tree)))
         });
-        methods.add_method("files", |lua, this, ()| {
-            let files = lua.create_table()?;
-            for (index, file) in this.0.diff.files.iter().enumerate() {
-                files.set(index + 1, file_metadata(lua, file)?)?;
-            }
-            Ok(files)
+        methods.add_method(
+            "restore",
+            |_, this, (previous, cursor, top): (LuaDiff, u64, u64)| {
+                let (cursor, top) =
+                    this.0
+                        .restore(&previous.0, cursor.saturating_sub(1), top.saturating_sub(1));
+                Ok((cursor.map(lua_row), top.map(lua_row)))
+            },
+        );
+        methods.add_method("files", |_, this, ()| {
+            Ok(this.0.diff.files.iter().map(File::from).collect::<Vec<_>>())
         });
         methods.add_method("totals", |_, this, ()| {
             let files = &this.0.diff.files;
@@ -200,34 +336,28 @@ impl mlua::UserData for LuaDiff {
             ))
         });
         methods.add_method("file_count", |_, this, ()| Ok(this.0.diff.files.len()));
-        methods.add_method("file", |lua, this, index: usize| {
-            index
+        methods.add_method("file", |_, this, index: usize| {
+            Ok(index
                 .checked_sub(1)
-                .and_then(|i| this.0.diff.files.get(i))
-                .map(|file| file_metadata(lua, file))
-                .transpose()
+                .and_then(|index| this.0.diff.files.get(index))
+                .map(File::from))
         });
         methods.add_method(
             "find_file",
-            |_, this, (name, key): (String, mlua::LuaString)| {
-                let section = section(&name)?;
-                Ok(this
-                    .0
-                    .diff
-                    .files
-                    .iter()
+            |_, this, (section, key): (FileSection, mlua::LuaString)| {
+                let mut files = this.0.diff.files.iter();
+                Ok(files
                     .position(|file| {
-                        file.section == section && file.raw_path == key.as_bytes().as_ref()
+                        file.section == section.0 && file.raw_path == key.as_bytes().as_ref()
                     })
-                    .map(|i| i + 1))
+                    .map(|index| index + 1))
             },
         );
-        methods.add_method("section_range", |_, this, name: String| {
-            let section = section(&name)?;
+        methods.add_method("section_range", |_, this, section: FileSection| {
             let files = &this.0.diff.files;
             Ok((
-                files.partition_point(|file| file.section < section) + 1,
-                files.partition_point(|file| file.section <= section),
+                files.partition_point(|file| file.section < section.0) + 1,
+                files.partition_point(|file| file.section <= section.0),
             ))
         });
         methods.add_method("file_row", |_, this, index: usize| {
@@ -236,13 +366,13 @@ impl mlua::UserData for LuaDiff {
                 .and_then(|index| this.0.file_row(index))
                 .map(lua_row))
         });
-        methods.add_method("source_line", |_, this, row: u64| {
-            Ok(row_index(row).and_then(|row| this.0.source_line(row)))
-        });
         methods.add_method("file_at", |_, this, row: u64| {
             Ok(row_index(row)
                 .and_then(|row| this.0.file_at(row))
                 .map(|index| index + 1))
+        });
+        methods.add_method("source_line", |_, this, row: u64| {
+            Ok(row_index(row).and_then(|row| this.0.source_line(row)))
         });
         methods.add_method("hunk", |_, this, (row, forward): (u64, bool)| {
             Ok(row_index(row)
@@ -254,104 +384,15 @@ impl mlua::UserData for LuaDiff {
                 .and_then(|row| this.0.toggle_fold(row))
                 .map(lua_row))
         });
-        methods.add_method(
-            "restore",
-            |_, this, (previous, cursor, top): (LuaDiff, u64, u64)| {
-                let (cursor, top) =
-                    this.0
-                        .restore(&previous.0, cursor.saturating_sub(1), top.saturating_sub(1));
-                Ok((cursor.map(lua_row), top.map(lua_row)))
-            },
-        );
     }
 }
 
-enum GitResult {
-    Snapshot(crate::git::DiffSnapshot),
-    History(crate::git::review::Page),
-    Repo(crate::git::repo::Repo),
-    Stats(std::collections::HashMap<String, crate::git::review::Stats>),
-    /// A file change applied.
-    Changed,
-}
-
-type DiffResult = Arc<Mutex<Option<Result<GitResult, String>>>>;
-struct LuaDiffJob(DiffResult);
-
-impl LuaType for LuaDiffJob {
-    fn lua_type() -> String {
-        "userdata".into()
-    }
-}
-
-impl mlua::UserData for LuaDiffJob {
-    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method(
-            "take",
-            |lua, this, ()| -> LuaResult<(mlua::Value, Option<String>)> {
-                let result = this
-                    .0
-                    .lock()
-                    .unwrap()
-                    .take()
-                    .ok_or_else(|| LuaError::external("git diff result is not available"))?;
-                match result {
-                    Ok(value) => {
-                        let result = lua.create_table()?;
-                        let snapshot = match value {
-                            GitResult::History(page) => {
-                                result.set("base", page.base)?;
-                                result.set("base_id", page.base_id)?;
-                                result.set("head", page.head)?;
-                                result.set("more", page.more)?;
-                                result.set("commits", commit_rows(lua, page.commits)?)?;
-                                return Ok((mlua::Value::Table(result), None));
-                            }
-                            GitResult::Repo(repo) => {
-                                return Ok((mlua::Value::Table(repo_table(lua, repo)?), None));
-                            }
-                            GitResult::Stats(stats) => {
-                                for (id, stats) in stats {
-                                    let row = lua.create_table()?;
-                                    row.set("additions", stats.additions)?;
-                                    row.set("deletions", stats.deletions)?;
-                                    row.set("binary", stats.binary)?;
-                                    result.set(id, row)?;
-                                }
-                                return Ok((mlua::Value::Table(result), None));
-                            }
-                            GitResult::Changed => return Ok((mlua::Value::Boolean(true), None)),
-                            GitResult::Snapshot(snapshot) => snapshot,
-                        };
-                        result.set("root", snapshot.root.to_string_lossy().as_ref())?;
-                        if let Some(tracking) = snapshot.tracking {
-                            result.set("branch", tracking.branch)?;
-                            result.set("head", tracking.head)?;
-                            result.set("upstream", tracking.upstream)?;
-                            result.set("ahead", tracking.ahead)?;
-                            result.set("behind", tracking.behind)?;
-                            result.set("operation", tracking.operation)?;
-                        }
-                        let root = (!snapshot.view.diff.is_comparison())
-                            .then(|| Arc::from(snapshot.root.as_path()));
-                        result.set("diff", LuaDiff(snapshot.view, root))?;
-                        Ok((mlua::Value::Table(result), None))
-                    }
-                    Err(error) => Ok((mlua::Value::Nil, Some(error))),
-                }
-            },
-        );
-    }
-}
-
-/// A `git.index` or `git.discard` request.
-use crate::git::HunkAction;
-
+/// What a `git.index` or `git.discard` request does.
 fn change_action(action: &str) -> LuaResult<HunkAction> {
     Ok(match action {
-        "stage" => HunkAction::Index(crate::git::IndexAction::Stage),
-        "unstage" => HunkAction::Index(crate::git::IndexAction::Unstage),
-        "toggle" => HunkAction::Index(crate::git::IndexAction::Toggle),
+        "stage" => HunkAction::Index(IndexAction::Stage),
+        "unstage" => HunkAction::Index(IndexAction::Unstage),
+        "toggle" => HunkAction::Index(IndexAction::Toggle),
         "discard" => HunkAction::Discard,
         _ => {
             return Err(LuaError::external(
@@ -361,140 +402,43 @@ fn change_action(action: &str) -> LuaResult<HunkAction> {
     })
 }
 
-/// Run `change` on the repository behind `diff` off the UI thread and resolve
-/// task `id` with its outcome. Reloading the snapshot is the caller's choice.
-fn start_change<F, Fut>(
-    shared: &Arc<LuaShared>,
-    id: u64,
+/// Run `change` on the repository behind `diff` off the UI thread. Reloading
+/// the snapshot is the caller's choice.
+fn start_change<Fut>(
+    shared: &LuaShared,
     diff: LuaDiff,
-    change: F,
-) -> LuaResult<LuaDiffJob>
+    change: impl FnOnce(PathBuf, LuaDiff, tokio_util::sync::CancellationToken) -> Fut + Send + 'static,
+) -> LuaResult<u64>
 where
-    F: FnOnce(std::path::PathBuf, LuaDiff, tokio_util::sync::CancellationToken) -> Fut
-        + Send
-        + 'static,
-    Fut: std::future::Future<Output = Result<(), String>> + Send,
+    Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
 {
     let root = diff
         .1
         .as_ref()
         .ok_or_else(|| LuaError::external("file changes require a working Git snapshot"))?
         .to_path_buf();
-    let result: DiffResult = Arc::new(Mutex::new(None));
-    let output = Arc::clone(&result);
-    let cancel = crate::lua::current_task_cancel().unwrap_or_default();
-    let sink = shared.resume_sink();
-    tokio::spawn(async move {
-        let outcome = tokio::time::timeout(
-            std::time::Duration::from_secs(120),
-            change(root, diff, cancel),
-        )
-        .await
-        .unwrap_or_else(|_| {
-            Err(
-                "git operation timed out after 120 seconds; refresh to verify repository state"
-                    .into(),
-            )
-        });
-        *output.lock().unwrap() = Some(outcome.map(|()| GitResult::Changed));
-        sink.resolve_json(id, serde_json::Value::Null);
-    });
-    Ok(LuaDiffJob(result))
+    let change = change(root, diff, task_cancel());
+    Ok(shared.start(async move {
+        tokio::time::timeout(std::time::Duration::from_secs(120), change)
+            .await
+            .unwrap_or_else(|_| {
+                Err(
+                    "git operation timed out after 120 seconds; refresh to verify repository state"
+                        .into(),
+                )
+            })
+            .map(|()| true)
+    }))
 }
 
-fn commit_rows(lua: &Lua, commits: Vec<crate::git::review::Commit>) -> LuaResult<mlua::Table> {
-    let rows = lua.create_table()?;
-    for (index, commit) in commits.into_iter().enumerate() {
-        let row = lua.create_table()?;
-        row.set("id", commit.id)?;
-        row.set("author", commit.author)?;
-        row.set("age", commit.age)?;
-        row.set("subject", commit.subject)?;
-        row.set("message", commit.message)?;
-        rows.set(index + 1, row)?;
-    }
-    Ok(rows)
+fn task_cancel() -> tokio_util::sync::CancellationToken {
+    crate::lua::current_task_cancel().unwrap_or_default()
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
     let m = LuaMod::public(lua, smelt, "diff", "Compact unified-patch indexing, metadata and expandable context folds. Rendering cost is proportional to the viewport, not patch length.", Tier::Host)?;
-    record_class(LuaClassDecl {
-        name: "smelt.diff.File",
-        visibility: crate::lua::doc::visibility_for_type("smelt.diff.File"),
-        doc: "One section's changed file metadata. Paths are repository-relative; partially staged files have a separate entry in each section. Status is ?, A, D, M, R, T, or U (unmerged).",
-        fields: vec![
-            LuaClassField {
-                name: "path",
-                ty: "string".into(),
-                optional: false,
-                doc: "New path (old path for a deletion).",
-            },
-            LuaClassField {
-                name: "old_path",
-                ty: "string".into(),
-                optional: false,
-                doc: "Original path, including for a rename.",
-            },
-            LuaClassField {
-                name: "status",
-                ty: "string".into(),
-                optional: false,
-                doc: "Git change status.",
-            },
-            LuaClassField {
-                name: "additions",
-                ty: "integer".into(),
-                optional: false,
-                doc: "Added lines.",
-            },
-            LuaClassField {
-                name: "deletions",
-                ty: "integer".into(),
-                optional: false,
-                doc: "Removed lines.",
-            },
-            LuaClassField {
-                name: "hl_group",
-                ty: "string".into(),
-                optional: false,
-                doc: "Theme foreground group for the file's change kind.",
-            },
-            LuaClassField {
-                name: "key",
-                ty: "string".into(),
-                optional: false,
-                doc: "Raw path bytes, for stable section-local identity across snapshots. Use path for display.",
-            },
-            LuaClassField {
-                name: "section",
-                ty: "'unstaged'|'staged'|'changes'".into(),
-                optional: false,
-                doc: "Patch section. Untracked files belong to unstaged with status ?.",
-            },
-            LuaClassField {
-                name: "binary",
-                ty: "boolean".into(),
-                optional: false,
-                doc: "Whether Git reports a binary patch instead of line changes.",
-            },
-        ],
-    });
-    record_class(LuaClassDecl {
-        name: "smelt.diff.TreeNode",
-        visibility: crate::lua::doc::visibility_for_type("smelt.diff.TreeNode"),
-        doc: "Metadata for one visible file-tree row. File indices and tree rows are 1-based.",
-        fields: vec![
-            LuaClassField { name: "index", ty: "integer".into(), optional: true, doc: "File index, or nil for a directory or commit." },
-            LuaClassField { name: "commit", ty: "{ id: string, subject: string }".into(), optional: true, doc: "The commit an unpushed or unpulled row lists." },
-            LuaClassField { name: "first", ty: "integer".into(), optional: false, doc: "First descendant file index." },
-            LuaClassField { name: "last", ty: "integer".into(), optional: false, doc: "Inclusive last descendant file index, including collapsed descendants. Less than first for an empty section." },
-            LuaClassField { name: "parent", ty: "integer".into(), optional: true, doc: "Visible parent directory row." },
-            LuaClassField { name: "children", ty: "boolean".into(), optional: false, doc: "Whether this row is an expandable directory. Section headings are fixed." },
-            LuaClassField { name: "section", ty: "'unstaged'|'staged'|'changes'|'unpushed'|'unpulled'".into(), optional: false, doc: "Section containing this row." },
-            LuaClassField { name: "group", ty: "boolean".into(), optional: false, doc: "Whether this is a section header." },
-            LuaClassField { name: "expanded", ty: "boolean".into(), optional: false, doc: "Whether the directory is expanded. Always true for section headings." },
-        ],
-    });
+    File::lua_type();
+    TreeNode::lua_type();
     record_class(LuaClassDecl {
         name: "smelt.diff.Tree",
         visibility: crate::lua::doc::visibility_for_type("smelt.diff.Tree"),
@@ -544,394 +488,114 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             Ok(LuaDiff(view, None))
         })?;
     let git = LuaMod::public(lua, smelt, "git", "Asynchronous Git repository facts, history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes. `git.repo(opts?)` reads the branch, upstream, remotes and default branch. `git.history(opts?)` loads bounded commit pages and `git.stats(opts)` their line totals. `git.diff({revision, base?})` compares a commit to its first parent or a branch to its merge base; historical snapshots cannot be staged. `git.diff(opts?)` without a revision yields separate unstaged (index to worktree, including untracked files) and staged (HEAD to index) patches, with the branch, its upstream and ahead/behind counts from the same `git status`; its file tree lists the unpushed and unpulled commits. Unborn repositories use the empty tree for HEAD. `git.index(diff, sel, action)` updates the real index entries of the files or hunks `sel` picks within one section, and `git.discard(diff, sel)` throws away their unstaged worktree changes. File changes return `true` or `nil, error` and leave every snapshot unchanged: load a fresh one with `git.diff` when the view should show them.", Tier::Host)?;
-    record_class(LuaClassDecl {
-        name: "smelt.git.Repo",
-        visibility: crate::lua::doc::visibility_for_type("smelt.git.Repo"),
-        doc: "Facts about the repository that contains a directory, from `git.repo`.",
-        fields: vec![
-            LuaClassField {
-                name: "root",
-                ty: "string".into(),
-                optional: false,
-                doc: "Absolute path of the worktree root.",
-            },
-            LuaClassField {
-                name: "branch",
-                ty: "string".into(),
-                optional: true,
-                doc: "Checked-out branch; nil when `HEAD` is detached.",
-            },
-            LuaClassField {
-                name: "upstream",
-                ty: "smelt.git.Upstream".into(),
-                optional: true,
-                doc: "The branch's upstream; nil when it has none.",
-            },
-            LuaClassField {
-                name: "remote",
-                ty: "string".into(),
-                optional: true,
-                doc: "The branch's remote: its upstream's remote, else `remote.pushDefault`, else `origin`, else the only remote. Nil when several remotes leave it ambiguous.",
-            },
-            LuaClassField {
-                name: "default_branch",
-                ty: "string".into(),
-                optional: true,
-                doc: "The `HEAD` branch of `remote`, else a local `main` or `master`.",
-            },
-            LuaClassField {
-                name: "remotes",
-                ty: "smelt.git.Remote[]".into(),
-                optional: false,
-                doc: "Every remote, in `git remote` order.",
-            },
-        ],
-    });
-    record_class(LuaClassDecl {
-        name: "smelt.git.Upstream",
-        visibility: crate::lua::doc::visibility_for_type("smelt.git.Upstream"),
-        doc: "The upstream branch a local branch tracks.",
-        fields: vec![
-            LuaClassField {
-                name: "name",
-                ty: "string".into(),
-                optional: false,
-                doc: "Short name such as `origin/main`.",
-            },
-            LuaClassField {
-                name: "remote",
-                ty: "string".into(),
-                optional: true,
-                doc: "Remote name; nil when the upstream is a local branch.",
-            },
-            LuaClassField {
-                name: "branch",
-                ty: "string".into(),
-                optional: false,
-                doc: "Branch name on the remote, such as `main`.",
-            },
-            LuaClassField {
-                name: "gone",
-                ty: "boolean".into(),
-                optional: false,
-                doc: "The upstream ref does not exist, e.g. the branch was never pushed or was deleted on the remote.",
-            },
-        ],
-    });
-    record_class(LuaClassDecl {
-        name: "smelt.git.Remote",
-        visibility: crate::lua::doc::visibility_for_type("smelt.git.Remote"),
-        doc: "A configured Git remote.",
-        fields: vec![
-            LuaClassField {
-                name: "name",
-                ty: "string".into(),
-                optional: false,
-                doc: "Remote name, such as `origin`.",
-            },
-            LuaClassField {
-                name: "url",
-                ty: "string".into(),
-                optional: false,
-                doc: "Fetch URL.",
-            },
-            LuaClassField {
-                name: "web_url",
-                ty: "string".into(),
-                optional: true,
-                doc:
-                    "Browser URL `https://host/owner/repo` derived from `url`; nil for local paths.",
-            },
-        ],
-    });
-    record_class(LuaClassDecl {
-        name: "smelt.git.Commit",
-        visibility: crate::lua::doc::visibility_for_type("smelt.git.Commit"),
-        doc: "One commit of a history page or a tracking list.",
-        fields: vec![
-            LuaClassField {
-                name: "id",
-                ty: "string".into(),
-                optional: false,
-                doc: "Full commit ID.",
-            },
-            LuaClassField {
-                name: "author",
-                ty: "string".into(),
-                optional: false,
-                doc: "Author name.",
-            },
-            LuaClassField {
-                name: "age",
-                ty: "string".into(),
-                optional: false,
-                doc: "Relative author date, such as `2 days ago`.",
-            },
-            LuaClassField {
-                name: "subject",
-                ty: "string".into(),
-                optional: false,
-                doc: "First line of the message.",
-            },
-            LuaClassField {
-                name: "message",
-                ty: "string".into(),
-                optional: false,
-                doc: "Full raw message.",
-            },
-        ],
-    });
-    record_class(LuaClassDecl {
-        name: "smelt.git.Snapshot",
-        visibility: crate::lua::doc::visibility_for_type("smelt.git.Snapshot"),
-        doc: "A `smelt.git.diff` result. Branch fields are present only for working snapshots.",
-        fields: vec![
-            LuaClassField {
-                name: "root",
-                ty: "string".into(),
-                optional: false,
-                doc: "Repository root.",
-            },
-            LuaClassField {
-                name: "diff",
-                ty: "smelt.diff.Diff".into(),
-                optional: false,
-                doc: "The snapshot.",
-            },
-            LuaClassField {
-                name: "branch",
-                ty: "string".into(),
-                optional: true,
-                doc: "Checked-out branch. Nil when detached.",
-            },
-            LuaClassField {
-                name: "head",
-                ty: "string".into(),
-                optional: true,
-                doc: "`HEAD` commit. Nil before the first commit.",
-            },
-            LuaClassField {
-                name: "upstream",
-                ty: "string".into(),
-                optional: true,
-                doc:
-                    "Upstream such as `origin/main`. Nil when none is configured or it was deleted.",
-            },
-            LuaClassField {
-                name: "ahead",
-                ty: "integer".into(),
-                optional: true,
-                doc: "Commits on `HEAD` but not on the upstream.",
-            },
-            LuaClassField {
-                name: "behind",
-                ty: "integer".into(),
-                optional: true,
-                doc: "Commits on the upstream but not on `HEAD`.",
-            },
-            LuaClassField {
-                name: "operation",
-                ty: "string".into(),
-                optional: true,
-                doc: "Rebase, merge, cherry-pick, revert or bisect in progress.",
-            },
-        ],
-    });
-    let history_shared = Arc::clone(shared);
+    crate::git::repo::Repo::lua_type();
+    Snapshot::lua_type();
+    review::Commit::lua_type();
+
+    let s = Arc::clone(shared);
     git.private_live_only_fn(
-        "__start_history",
-        &["task_id", "opts"],
-        move |_, (id, opts): (u64, mlua::Table)| -> LuaResult<LuaDiffJob> {
-            let cwd = opts
-                .get::<Option<String>>("cwd")?
-                .map(|path| history_shared.resolve_project_path(path))
-                .unwrap_or_else(|| history_shared.evaluation_cwd());
-            let base = opts.get::<Option<String>>("base")?;
-            let branch = opts.get::<Option<bool>>("branch")?.unwrap_or(false);
-            let head = opts.get::<Option<String>>("head")?;
-            let skip = opts.get::<Option<usize>>("skip")?.unwrap_or(0);
-            let paths = pathspec(&opts, &cwd)?;
-            let result: DiffResult = Arc::new(Mutex::new(None));
-            let output = result.clone();
-            let cancel = crate::lua::current_task_cancel().unwrap_or_default();
-            let sink = history_shared.resume_sink();
-            tokio::spawn(async move {
-                let value =
-                    crate::git::review::history(cwd, base, branch, head, skip, paths, cancel).await;
-                *output.lock().unwrap() = Some(value.map(GitResult::History));
-                sink.resolve_json(id, serde_json::Value::Null);
-            });
-            Ok(LuaDiffJob(result))
+        "__history",
+        &["opts"],
+        move |_, opts: mlua::Table| -> LuaResult<u64> {
+            let (cwd, paths) = location(&s, &opts)?;
+            Ok(s.start(review::history(
+                cwd,
+                opts.get("base")?,
+                opts.get::<Option<bool>>("branch")?.unwrap_or(false),
+                opts.get("head")?,
+                opts.get::<Option<usize>>("skip")?.unwrap_or(0),
+                paths,
+                task_cancel(),
+            )))
         },
     )?;
-    let repo_shared = Arc::clone(shared);
+    let s = Arc::clone(shared);
     git.private_live_only_fn(
-        "__start_repo",
-        &["task_id", "opts"],
-        move |_, (id, opts): (u64, mlua::Table)| -> LuaResult<LuaDiffJob> {
-            let cwd = opts
-                .get::<Option<String>>("cwd")?
-                .map(|path| repo_shared.resolve_project_path(path))
-                .unwrap_or_else(|| repo_shared.evaluation_cwd());
-            let result: DiffResult = Arc::new(Mutex::new(None));
-            let output = result.clone();
-            let cancel = crate::lua::current_task_cancel().unwrap_or_default();
-            let sink = repo_shared.resume_sink();
-            tokio::spawn(async move {
-                let value = crate::git::repo::repo(cwd, cancel).await;
-                *output.lock().unwrap() = Some(value.map(GitResult::Repo));
-                sink.resolve_json(id, serde_json::Value::Null);
-            });
-            Ok(LuaDiffJob(result))
+        "__repo",
+        &["opts"],
+        move |_, opts: mlua::Table| -> LuaResult<u64> {
+            let (cwd, _) = location(&s, &opts)?;
+            Ok(s.start(crate::git::repo::repo(cwd, task_cancel())))
         },
     )?;
-    let stats_shared = Arc::clone(shared);
+    let s = Arc::clone(shared);
     git.private_live_only_fn(
-        "__start_stats",
-        &["task_id", "opts"],
-        move |_, (id, opts): (u64, mlua::Table)| -> LuaResult<LuaDiffJob> {
-            let cwd = opts
-                .get::<Option<String>>("cwd")?
-                .map(|path| stats_shared.resolve_project_path(path))
-                .unwrap_or_else(|| stats_shared.evaluation_cwd());
-            let commits = opts.get::<Vec<String>>("commits")?;
-            let paths = pathspec(&opts, &cwd)?;
-            let result: DiffResult = Arc::new(Mutex::new(None));
-            let output = result.clone();
-            let cancel = crate::lua::current_task_cancel().unwrap_or_default();
-            let sink = stats_shared.resume_sink();
-            tokio::spawn(async move {
-                let value = crate::git::review::stats(cwd, commits, paths, cancel).await;
-                *output.lock().unwrap() = Some(value.map(GitResult::Stats));
-                sink.resolve_json(id, serde_json::Value::Null);
-            });
-            Ok(LuaDiffJob(result))
+        "__stats",
+        &["opts"],
+        move |_, opts: mlua::Table| -> LuaResult<u64> {
+            let (cwd, paths) = location(&s, &opts)?;
+            let commits = opts.get("commits")?;
+            Ok(s.start(review::stats(cwd, commits, paths, task_cancel())))
         },
     )?;
-    let index_shared = Arc::clone(shared);
-    let shared = Arc::clone(shared);
+    let s = Arc::clone(shared);
     git.private_live_only_fn(
-        "__start_diff",
-        &["task_id", "opts"],
-        move |lua, (id, opts): (u64, Option<mlua::Table>)| -> LuaResult<LuaDiffJob> {
-            let opts = match opts {
-                Some(opts) => opts,
-                None => lua.create_table()?,
-            };
-            let cwd = opts
-                .get::<Option<String>>("cwd")?
-                .map(|path| shared.resolve_project_path(path))
-                .unwrap_or_else(|| shared.evaluation_cwd());
+        "__diff",
+        &["opts"],
+        move |_, opts: mlua::Table| -> LuaResult<u64> {
+            let (cwd, paths) = location(&s, &opts)?;
             let context = opts.get::<Option<usize>>("context")?.unwrap_or(3);
             let revision = opts.get::<Option<String>>("revision")?;
             let base = opts.get::<Option<String>>("base")?;
             if base.is_some() && revision.is_none() {
                 return Err(LuaError::external("base requires revision"));
             }
-            let paths = pathspec(&opts, &cwd)?;
-            let result: DiffResult = Arc::new(Mutex::new(None));
-            let output = Arc::clone(&result);
-            let cancel = crate::lua::current_task_cancel().unwrap_or_default();
-            let sink = shared.resume_sink();
-            let wake = shared.waker().as_wake();
-            tokio::spawn(async move {
-                let value = match revision {
+            let cancel = task_cancel();
+            let wake = s.waker().as_wake();
+            Ok(s.start(async move {
+                let snapshot = match revision {
                     Some(revision) => {
-                        crate::git::review::comparison(cwd, revision, base, paths, context, cancel)
-                            .await
+                        review::comparison(cwd, revision, base, paths, context, cancel).await
                     }
                     None => crate::git::working_diff(cwd, paths, context, cancel).await,
-                };
-                if let Ok(snapshot) = &value {
-                    snapshot.view.set_wake(wake);
-                }
-                *output.lock().unwrap() = Some(value.map(GitResult::Snapshot));
-                sink.resolve_json(id, serde_json::Value::Null);
-            });
-            Ok(LuaDiffJob(result))
+                }?;
+                snapshot.view.set_wake(wake);
+                Ok(Snapshot::from(snapshot))
+            }))
         },
     )?;
-    let change_shared = Arc::clone(&index_shared);
+    let s = Arc::clone(shared);
     git.private_live_only_fn(
-        "__start_change",
-        &["task_id", "diff", "file", "action", "last"],
-        move |_,
-              (id, diff, index, action, last): (u64, LuaDiff, usize, String, Option<usize>)|
-              -> LuaResult<LuaDiffJob> {
-            let start = index
+        "__change",
+        &["diff", "first", "last", "action"],
+        move |_, (diff, first, last, action): (LuaDiff, usize, usize, String)| -> LuaResult<u64> {
+            let start = first
                 .checked_sub(1)
                 .ok_or_else(|| LuaError::external("invalid diff file index"))?;
-            let end = last.unwrap_or(index);
-            if start >= end || end > diff.0.diff.files.len() {
+            let files = &diff.0.diff.files;
+            if start >= last || last > files.len() {
                 return Err(LuaError::external("invalid diff file range"));
             }
-            if diff.0.diff.files[start].section != diff.0.diff.files[end - 1].section {
+            if files[start].section != files[last - 1].section {
                 return Err(LuaError::external(
                     "index selection must belong to one section",
                 ));
             }
             let action = change_action(&action)?;
-            start_change(
-                &change_shared,
-                id,
-                diff,
-                move |root, diff, cancel| async move {
-                    let files = &diff.0.diff.files[start..end];
-                    match action {
-                        HunkAction::Index(action) => {
-                            crate::git::update_index(root, files, action, cancel).await
-                        }
-                        HunkAction::Discard => crate::git::discard(root, files, cancel).await,
+            start_change(&s, diff, move |root, diff, cancel| async move {
+                let files = &diff.0.diff.files[start..last];
+                match action {
+                    HunkAction::Index(action) => {
+                        crate::git::update_index(root, files, action, cancel).await
                     }
-                },
-            )
+                    HunkAction::Discard => crate::git::discard(root, files, cancel).await,
+                }
+            })
         },
     )?;
+    let s = Arc::clone(shared);
     git.private_live_only_fn(
-        "__start_hunk_change",
-        &["task_id", "diff", "first", "last", "action"],
-        move |_,
-              (id, diff, first, last, action): (u64, LuaDiff, u64, u64, String)|
-              -> LuaResult<LuaDiffJob> {
+        "__change_hunks",
+        &["diff", "first", "last", "action"],
+        move |_, (diff, first, last, action): (LuaDiff, u64, u64, String)| -> LuaResult<u64> {
             let action = change_action(&action)?;
             let (first, last) = (first.saturating_sub(1), last.saturating_sub(1));
             let selection = diff.0.selection(first.min(last)..=first.max(last));
-            start_change(
-                &index_shared,
-                id,
-                diff,
-                move |root, diff, cancel| async move {
-                    let selection = selection.ok_or("no changes selected")?;
-                    crate::git::change_hunks(root, &diff.0.diff, &selection, action, cancel).await
-                },
-            )
+            start_change(&s, diff, move |root, diff, cancel| async move {
+                let selection = selection.ok_or("no changes selected")?;
+                crate::git::change_hunks(root, &diff.0.diff, &selection, action, cancel).await
+            })
         },
     )?;
     Ok(())
-}
-
-fn repo_table(lua: &Lua, repo: crate::git::repo::Repo) -> LuaResult<mlua::Table> {
-    let table = lua.create_table()?;
-    table.set("root", repo.root.to_string_lossy().into_owned())?;
-    table.set("branch", repo.branch)?;
-    if let Some(upstream) = repo.upstream {
-        let row = lua.create_table()?;
-        row.set("name", upstream.name)?;
-        row.set("remote", upstream.remote)?;
-        row.set("branch", upstream.branch)?;
-        row.set("gone", upstream.gone)?;
-        table.set("upstream", row)?;
-    }
-    table.set("remote", repo.remote)?;
-    table.set("default_branch", repo.default_branch)?;
-    let remotes = lua.create_table()?;
-    for (index, remote) in repo.remotes.into_iter().enumerate() {
-        let row = lua.create_table()?;
-        row.set("name", remote.name)?;
-        row.set("url", remote.url)?;
-        row.set("web_url", remote.web_url)?;
-        remotes.set(index + 1, row)?;
-    }
-    table.set("remotes", remotes)?;
-    Ok(table)
 }

@@ -492,7 +492,7 @@ impl TuiApp {
 
     fn install_runtime_cwd(&mut self, cwd: std::path::PathBuf, cause: CwdCause) {
         self.core.env.set_cwd(cwd.clone());
-        self.prompt.set_cwd(cwd.clone());
+        self.prompt.input.set_cwd(cwd.clone());
         self.workspace.install_cwd(cwd.clone());
         if cause.updates_session() && !self.session_is_read_only() {
             self.conversation.set_cwd(self.workspace.cwd().to_owned());
@@ -547,6 +547,14 @@ impl TuiApp {
             self.ensure_current_context_note();
             self.save_session();
         }
+    }
+
+    /// The working directory and the configured root of managed worktrees.
+    pub(crate) fn worktree_paths(&self) -> (std::path::PathBuf, std::path::PathBuf) {
+        (
+            self.workspace.cwd_path().to_owned(),
+            std::path::PathBuf::from(&self.core.config.settings.worktree_root),
+        )
     }
 }
 
@@ -617,7 +625,15 @@ mod tests {
         wait_for_bash(&mut app, "rename-cwd").await;
         assert!(app.actions().iter().any(|action| matches!(action,
             Action::EngineSend(command) if matches!(command.as_ref(),
-                protocol::UiCommand::ToolResult { call_id, is_error: false, .. }
+                protocol::UiCommand::ToolResult {
+                    call_id,
+                    outcome:
+                        protocol::ToolOutcome {
+                            is_error: false,
+                            ..
+                        },
+                    ..
+                }
                 if call_id == "rename-cwd"))));
         assert_eq!(std::env::current_dir().unwrap(), renamed);
 
@@ -911,8 +927,10 @@ mod tests {
                 Action::EngineSend(command) => match command.as_ref() {
                     protocol::UiCommand::ToolResult {
                         call_id,
-                        content,
-                        is_error,
+                        outcome:
+                            protocol::ToolOutcome {
+                                content, is_error, ..
+                            },
                         ..
                     } if call_id == "released-cwd" => Some((content.clone(), *is_error)),
                     _ => None,

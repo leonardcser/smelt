@@ -1,119 +1,18 @@
-use std::collections::{HashMap, VecDeque};
-use std::hash::{Hash, Hasher};
-
-use serde_json::json;
+//! Pointer input, commands and row access for windows backed by a document.
 
 use crate::app::transcript::TranscriptProjectionRestore;
-use crate::app::transcript_scroll_trace::{
-    TranscriptRevealCursor, TranscriptScrollIntent, TranscriptTraceAnchor,
+use crate::app::transcript_scroll::{
+    signed_row_delta, TranscriptRevealCursor, TranscriptScrollIntent, TranscriptViewportAnchor,
 };
 use crate::app::TuiApp;
 use crate::smelt_edit::{
-    BufferDisplayDocument, CopyOutput, DisplayDocument, DisplayRows, DocPosition, DocumentCommand,
-    DocumentHandle, DocumentViewExecutor, MaterializedRows, RowIndex, RowsCopy, SpanAction, Status,
-    TextRange, WinId,
+    CopyOutput, DisplayDocument, DocPosition, DocumentCommand, DocumentViewExecutor,
+    MaterializedRows, RowIndex, RowsCopy, SpanAction, Status, WinId, Window,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RegisteredDocument {
-    Transcript,
-}
-
-pub(crate) struct DocumentRegistry;
-
-impl DocumentRegistry {
-    pub(crate) fn resolve(handle: DocumentHandle) -> Option<RegisteredDocument> {
-        match handle {
-            crate::app::TRANSCRIPT_DOCUMENT => Some(RegisteredDocument::Transcript),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn resolve_optional(handle: Option<DocumentHandle>) -> Option<RegisteredDocument> {
-        handle.and_then(Self::resolve)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-enum DocumentRenderCacheDocument {
-    Buffer(crate::smelt_edit::BufId),
-    Registered(DocumentHandle),
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-struct DocumentRenderCacheKey {
-    document: DocumentRenderCacheDocument,
-    generation: u64,
-    width: u16,
-    theme: u64,
-    renderer_generation: u64,
-    render_env_key: u64,
-    start: RowIndex,
-    count: RowIndex,
-}
-
-pub(crate) struct DocumentRenderCache {
-    rows: HashMap<DocumentRenderCacheKey, DisplayRows>,
-    order: VecDeque<DocumentRenderCacheKey>,
-    limit: usize,
-}
-
-impl DocumentRenderCache {
-    const DEFAULT_LIMIT: usize = 16;
-
-    pub(crate) fn new() -> Self {
-        Self {
-            rows: HashMap::new(),
-            order: VecDeque::new(),
-            limit: Self::DEFAULT_LIMIT,
-        }
-    }
-
-    fn get(&mut self, key: DocumentRenderCacheKey) -> Option<DisplayRows> {
-        let rows = self.rows.get(&key)?.clone();
-        self.order.retain(|existing| *existing != key);
-        self.order.push_back(key);
-        Some(rows)
-    }
-
-    fn insert(&mut self, key: DocumentRenderCacheKey, rows: DisplayRows) {
-        self.order.retain(|existing| *existing != key);
-        self.order.push_back(key);
-        self.rows.insert(key, rows);
-        while self.order.len() > self.limit {
-            let Some(oldest) = self.order.pop_front() else {
-                break;
-            };
-            if !self.order.contains(&oldest) {
-                self.rows.remove(&oldest);
-            }
-        }
-    }
-}
-
-fn theme_cache_key(theme: &crate::smelt_edit::Theme) -> u64 {
-    let mut groups: Vec<_> = theme.iter().collect();
-    groups.sort_by_key(|(group, _)| *group);
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    theme.is_light().hash(&mut hasher);
-    for (group, style) in groups {
-        group.hash(&mut hasher);
-        style.hash(&mut hasher);
-    }
-    hasher.finish()
-}
-
 impl TuiApp {
-    fn document_handle_for_win(&self, win: WinId) -> Option<DocumentHandle> {
-        self.ui.win(win).and_then(|win| win.document_handle())
-    }
-
-    pub(crate) fn registered_document_for_win(&self, win: WinId) -> Option<RegisteredDocument> {
-        DocumentRegistry::resolve_optional(self.document_handle_for_win(win))
-    }
-
     pub(crate) fn win_uses_document_view(&self, win: WinId) -> bool {
-        self.registered_document_for_win(win).is_some()
+        self.transcript_document_is_attached_to(win)
             || self
                 .ui
                 .win(win)
@@ -121,7 +20,8 @@ impl TuiApp {
     }
 
     pub(crate) fn transcript_document_is_attached_to(&self, win: WinId) -> bool {
-        self.registered_document_for_win(win) == Some(RegisteredDocument::Transcript)
+        self.ui.win(win).and_then(|win| win.document_handle())
+            == Some(crate::app::TRANSCRIPT_DOCUMENT)
     }
 
     pub(crate) fn with_display_document_for_win<R>(
@@ -129,27 +29,20 @@ impl TuiApp {
         win: WinId,
         f: impl FnOnce(&mut dyn DisplayDocument) -> R,
     ) -> Option<R> {
-        let handle = self.document_handle_for_win(win);
-        match DocumentRegistry::resolve_optional(handle) {
-            Some(RegisteredDocument::Transcript) => {
-                self.sync_transcript_renderer_generation();
-                let width = self.transcript_width() as u16;
-                let theme = self.ui.theme().clone();
-                Some(
-                    self.conversation
-                        .with_transcript_display_document(&self.lua, width, &theme, f),
-                )
-            }
-            None if handle.is_some() => None,
-            None if self.session_preview_is_attached_to(win) => {
-                self.with_session_preview_display_document(win, f)
-            }
-            None => {
-                self.ui.win(win)?;
-                let mut document = BufferDisplayDocument::new(&mut self.ui, win);
-                Some(f(&mut document))
-            }
+        if self.transcript_document_is_attached_to(win) {
+            self.sync_transcript_renderer_generation();
+            let width = self.transcript_width() as u16;
+            let theme = self.ui.theme().clone();
+            return Some(
+                self.conversation
+                    .with_transcript_display_document(&self.lua, width, &theme, f),
+            );
         }
+        if self.session_preview_is_attached_to(win) {
+            return self.with_session_preview_display_document(win, f);
+        }
+        let mut document = self.ui.display_document(win)?;
+        Some(f(document.as_mut()))
     }
 
     #[cfg(test)]
@@ -160,81 +53,12 @@ impl TuiApp {
         self.with_display_document_for_win(win, |document| document.snapshot())
     }
 
-    fn render_cache_key_for_win(
-        &mut self,
-        win: WinId,
-        start: RowIndex,
-        count: RowIndex,
-    ) -> Option<DocumentRenderCacheKey> {
-        let handle = self.document_handle_for_win(win);
-        let theme = theme_cache_key(self.ui.theme());
-        match DocumentRegistry::resolve_optional(handle) {
-            Some(RegisteredDocument::Transcript) => {
-                self.sync_transcript_renderer_generation();
-                let inline_options = self.inline_options();
-                let render_env_key = smelt_view::display_layout::transcript_render_env_key(
-                    &self.lua,
-                    &inline_options,
-                );
-                Some(DocumentRenderCacheKey {
-                    document: DocumentRenderCacheDocument::Registered(handle?),
-                    generation: self.conversation.transcript().projection_generation(),
-                    width: self.transcript_width() as u16,
-                    theme,
-                    renderer_generation: self.lua.transcript_renderer_generation(),
-                    render_env_key,
-                    start,
-                    count,
-                })
-            }
-            None if handle.is_some() => None,
-            None => {
-                let win = self.ui.win(win)?;
-                let buf = self.ui.buf(win.buf)?;
-                Some(DocumentRenderCacheKey {
-                    document: DocumentRenderCacheDocument::Buffer(win.buf),
-                    generation: buf.changedtick(),
-                    width: win
-                        .viewport
-                        .map(|viewport| viewport.content_width)
-                        .unwrap_or(0),
-                    theme,
-                    renderer_generation: 0,
-                    render_env_key: 0,
-                    start,
-                    count,
-                })
-            }
-        }
-    }
-
-    pub(crate) fn materialize_document_rows(
-        &mut self,
-        win: WinId,
-        start: RowIndex,
-        count: RowIndex,
-    ) -> Option<DisplayRows> {
-        let key = self.render_cache_key_for_win(win, start, count);
-        if let Some(key) = key {
-            if let Some(rows) = self.document_render_cache.get(key) {
-                return Some(rows);
-            }
-        }
-        let rows = self.with_display_document_for_win(win, |document| {
-            document.materialize(start..start.saturating_add(count))
-        })?;
-        if let Some(key) = key {
-            self.document_render_cache.insert(key, rows.clone());
-        }
-        Some(rows)
-    }
-
     /// The text of `range` in `win`. Warns when the document cannot copy it
     /// now, rather than copying part of it.
     pub(crate) fn copy_document_rows(&mut self, win: WinId, copy: RowsCopy) -> Option<CopyOutput> {
         let copy = self
             .with_display_document_for_win(win, |document| {
-                document.copy_range(TextRange::Rows(copy.range), copy.markdown)
+                document.copy_range(copy.range, copy.markdown)
             })
             .flatten();
         if copy.is_none() {
@@ -326,53 +150,13 @@ impl TuiApp {
                 cursor,
             )
         };
-        let viewport = view.viewport;
         let scroll_top = view.scroll_top;
-
-        let trace_transcript_mouse = win == crate::app::TRANSCRIPT_WIN
-            && self.conversation.transcript().scroll_trace_enabled();
-        if trace_transcript_mouse {
-            let scroll_anchor = self.conversation.transcript_trace_anchor_at_row(
-                &self.lua,
-                viewport.content_width,
-                scroll_top,
-            );
-            let cursor_anchor = self.conversation.transcript_trace_anchor_at_row(
-                &self.lua,
-                viewport.content_width,
-                state.cursor.row,
-            );
-            self.conversation.record_transcript_scroll_trace_event(
-                "document_mouse_before",
-                json!({
-                    "mouse_kind": format!("{:?}", event.kind),
-                    "mouse_row": event.row,
-                    "mouse_column": event.column,
-                    "click_count": click_count,
-                    "viewport_top": viewport.rect.y,
-                    "viewport_height": viewport.rect.height,
-                    "viewport_content_width": viewport.content_width,
-                    "window_scroll_top": scroll_top,
-                    "scroll_anchor": format!("{:?}", scroll_anchor),
-                    "viewer_cursor_before": trace_doc_position_json(cursor),
-                    "document_state_cursor_before": trace_doc_position_json(state.cursor),
-                    "document_state_cursor_anchor_before": format!("{:?}", cursor_anchor),
-                    "selection_anchor_before": state.selection_anchor.map(trace_doc_position_json),
-                    "pointer_drag_before": state.pointer_drag_active(),
-                    "materialized_before": trace_materialized_rows_json(state.materialized),
-                }),
-            );
-        }
-
-        let registered_document = self.registered_document_for_win(win);
 
         // Once a row document has been rendered, mouse coordinates belong to that
         // materialized buffer slice. Sparse documents may refine their estimated
         // total during `snapshot`; using that estimate for hit testing can make a
         // click land on a different row than the one currently on screen.
-        let (status, copied, mut state_after, vim_mode_after) = if registered_document
-            == Some(RegisteredDocument::Transcript)
-        {
+        let (status, copied) = if self.transcript_document_is_attached_to(win) {
             self.sync_transcript_renderer_generation();
             let width = self.transcript_width() as u16;
             let theme = self.ui.theme().clone();
@@ -380,35 +164,20 @@ impl TuiApp {
             let (Some(win_ref), Some(buf_ref)) = (win_ref, buf_ref) else {
                 return (Status::Ignored, None);
             };
-            let (status, range) = self.conversation.with_transcript_display_document(
+            self.conversation.with_transcript_display_document(
                 &self.lua,
                 width,
                 &theme,
                 |document| {
                     win_ref.handle_document_view_mouse(buf_ref, document, event, click_count, now)
                 },
-            );
-            (
-                status,
-                range,
-                win_ref.document_view_state(),
-                win_ref.vim_mode(),
             )
         } else if state.active {
-            let (status, range, state_after, vim_mode_after) = {
-                let (win_ref, buf_ref) = self.ui.win_and_buf_mut(win, buf);
-                let (Some(win_ref), Some(buf_ref)) = (win_ref, buf_ref) else {
-                    return (Status::Ignored, None);
-                };
-                let (status, range) = win_ref.handle_row_mouse(buf_ref, event, click_count, now);
-                (
-                    status,
-                    range,
-                    win_ref.document_view_state(),
-                    win_ref.vim_mode(),
-                )
+            let (win_ref, buf_ref) = self.ui.win_and_buf_mut(win, buf);
+            let (Some(win_ref), Some(buf_ref)) = (win_ref, buf_ref) else {
+                return (Status::Ignored, None);
             };
-            (status, range, state_after, vim_mode_after)
+            win_ref.handle_row_mouse(buf_ref, event, click_count, now)
         } else {
             let Some((status, range, state_after, vim_mode_after)) = self
                 .with_display_document_for_win(win, |document| {
@@ -441,45 +210,20 @@ impl TuiApp {
             else {
                 return (Status::Ignored, None);
             };
-            (status, range, state_after, vim_mode_after)
-        };
-        let copy =
-            copied.and_then(|range| self.copy_document_rows(win, RowsCopy::selection(range)));
-
-        let viewport_rows = viewport.rect.height;
-        if let (Some(win_ref), Some(buf_ref)) = self.ui.win_and_buf_mut(win, buf) {
-            if !state.active {
+            if let Some(win_ref) = self.ui.win_mut(win) {
                 win_ref.set_document_view_state(state_after);
                 if win_ref.vim_mode() != vim_mode_after {
                     win_ref.set_vim_mode(vim_mode_after);
                 }
             }
-            win_ref.sync_row_cursor_to_local(buf_ref, viewport_rows);
-            state_after = win_ref.document_view_state();
-        }
+            (status, range)
+        };
+        let copy =
+            copied.and_then(|range| self.copy_document_rows(win, RowsCopy::selection(range)));
 
-        if trace_transcript_mouse {
-            let window_scroll_after = self.transcript_scroll_top();
-            let state_cursor_anchor = self.conversation.transcript_trace_anchor_at_row(
-                &self.lua,
-                viewport.content_width,
-                state_after.cursor.row,
-            );
-            self.conversation.record_transcript_scroll_trace_event(
-                "document_mouse_after",
-                json!({
-                    "mouse_kind": format!("{:?}", event.kind),
-                    "status": format!("{:?}", status),
-                    "window_scroll_before": scroll_top,
-                    "window_scroll_after": window_scroll_after,
-                    "document_state_cursor_after": trace_doc_position_json(state_after.cursor),
-                    "document_state_cursor_anchor_after": format!("{:?}", state_cursor_anchor),
-                    "selection_anchor_after": state_after.selection_anchor.map(trace_doc_position_json),
-                    "pointer_drag_after": state_after.pointer_drag_active(),
-                    "materialized_after": trace_materialized_rows_json(state_after.materialized),
-                    "copy_returned": copy.is_some(),
-                }),
-            );
+        let viewport_rows = view.viewport.rect.height;
+        if let (Some(win_ref), Some(buf_ref)) = self.ui.win_and_buf_mut(win, buf) {
+            win_ref.reveal_row_cursor(buf_ref, viewport_rows);
         }
 
         (status, copy)
@@ -490,10 +234,12 @@ impl TuiApp {
         viewport_cols: u16,
         row: RowIndex,
     ) -> TranscriptScrollIntent {
-        let anchor =
-            self.conversation
-                .transcript_trace_anchor_at_row(&self.lua, viewport_cols.max(1), row);
-        if matches!(anchor, TranscriptTraceAnchor::EstimatedRow(_)) {
+        let anchor = self.conversation.transcript_mut().viewport_anchor_at_row(
+            &self.lua,
+            viewport_cols.max(1),
+            row,
+        );
+        if matches!(anchor, TranscriptViewportAnchor::EstimatedRow(_)) {
             TranscriptScrollIntent::ApproximateRowSeek(row)
         } else {
             TranscriptScrollIntent::ExactContentAnchor(anchor)
@@ -571,34 +317,6 @@ impl TuiApp {
                 .conversation
                 .transcript()
                 .has_pending_local_scroll_top();
-        let trace_transcript_command = win == crate::app::TRANSCRIPT_WIN
-            && self.conversation.transcript().scroll_trace_enabled();
-        if trace_transcript_command {
-            let scroll_anchor = self.conversation.transcript_trace_anchor_at_row(
-                &self.lua,
-                viewport_cols.max(1),
-                command_scroll_before,
-            );
-            let cursor_anchor = self.conversation.transcript_trace_anchor_at_row(
-                &self.lua,
-                viewport_cols.max(1),
-                state.cursor.row,
-            );
-            self.conversation.record_transcript_scroll_trace_event(
-                "document_command_before",
-                json!({
-                    "command": format!("{:?}", command),
-                    "window_scroll_before": window_scroll_before,
-                    "command_scroll_before": command_scroll_before,
-                    "scroll_anchor_before": format!("{:?}", scroll_anchor),
-                    "viewer_cursor_before": trace_doc_position_json(cursor),
-                    "document_state_cursor_before": trace_doc_position_json(state.cursor),
-                    "document_state_cursor_anchor_before": format!("{:?}", cursor_anchor),
-                    "materialized_before": trace_materialized_rows_json(state.materialized),
-                    "following_tail_before": scroll.following_tail,
-                }),
-            );
-        }
         let defer_transcript_tail = win == crate::app::TRANSCRIPT_WIN
             && command.goes_to_buffer_end()
             && !selection_active_before
@@ -616,20 +334,6 @@ impl TuiApp {
                 restore,
                 None,
             );
-            if trace_transcript_command {
-                self.conversation.record_transcript_scroll_trace_event(
-                    "document_command_after",
-                    json!({
-                        "command": format!("{:?}", command),
-                        "window_scroll_before": window_scroll_before,
-                        "window_scroll_after_apply": self.transcript_scroll_top(),
-                        "document_state_cursor_after": trace_doc_position_json(state.cursor),
-                        "materialized_after": trace_materialized_rows_json(state.materialized),
-                        "copy_returned": false,
-                        "deferred_tail": true,
-                    }),
-                );
-            }
             return None;
         }
         if defer_local_transcript_scroll && state.active && viewport_rows > 0 {
@@ -644,7 +348,7 @@ impl TuiApp {
                 )
             {
                 if !pending_local_scroll_before {
-                    self.conversation.prime_transcript_local_scroll_base(
+                    self.conversation.transcript_mut().prime_local_scroll_base(
                         &self.lua,
                         viewport_cols.max(1),
                         viewport_rows,
@@ -668,27 +372,6 @@ impl TuiApp {
                     restore,
                     Some(local_scroll.next_scroll),
                 );
-                if trace_transcript_command {
-                    let cursor_anchor = self.conversation.transcript_trace_anchor_at_row(
-                        &self.lua,
-                        viewport_cols.max(1),
-                        state.cursor.row,
-                    );
-                    self.conversation.record_transcript_scroll_trace_event(
-                        "document_command_after",
-                        json!({
-                            "command": format!("{:?}", command),
-                            "window_scroll_before": window_scroll_before,
-                            "resolved_scroll_after_command": local_scroll.next_scroll,
-                            "window_scroll_after_apply": self.transcript_scroll_top(),
-                            "document_state_cursor_after": trace_doc_position_json(state.cursor),
-                            "document_state_cursor_anchor_after": format!("{:?}", cursor_anchor),
-                            "materialized_after": trace_materialized_rows_json(state.materialized),
-                            "copy_returned": false,
-                            "deferred_local_scroll": true,
-                        }),
-                    );
-                }
                 return None;
             }
         }
@@ -730,13 +413,17 @@ impl TuiApp {
                 } else if command.goes_to_buffer_end() {
                     self.transcript_anchor_or_approximate_row_seek(viewport_cols, scroll_top)
                 } else if command.goes_to_buffer_start() {
-                    if let Some(reveal) = self.conversation.transcript_record_block_reveal_position(
-                        &self.lua,
-                        viewport_cols.max(1),
-                        0,
-                        0,
-                        viewport_rows,
-                    ) {
+                    if let Some(reveal) = self
+                        .conversation
+                        .transcript_mut()
+                        .record_block_reveal_position(
+                            &self.lua,
+                            viewport_cols.max(1),
+                            0,
+                            0,
+                            viewport_rows,
+                        )
+                    {
                         TranscriptScrollIntent::RevealBlock {
                             record_index: 0,
                             block_id: reveal.block_id,
@@ -760,7 +447,7 @@ impl TuiApp {
                     || matches!(command, DocumentCommand::ScrollCursor(_))
                 {
                     TranscriptProjectionRestore {
-                        cursor_screen_row: Some(screen_row_or_edge(
+                        cursor_screen_row: Some(Window::screen_row_or_edge(
                             state.cursor.row,
                             scroll_top,
                             viewport_rows,
@@ -781,7 +468,7 @@ impl TuiApp {
             || (transcript_scroll_intent.is_some() && !target_viewport_is_materialized);
         if defer_transcript_window_scroll {
             if defer_local_transcript_scroll && !pending_local_scroll_before {
-                self.conversation.prime_transcript_local_scroll_base(
+                self.conversation.transcript_mut().prime_local_scroll_base(
                     &self.lua,
                     viewport_cols.max(1),
                     viewport_rows,
@@ -821,12 +508,14 @@ impl TuiApp {
                         win_ref.pin_current_scroll();
                     }
                 }
-                win_ref.sync_row_cursor_to_local(buf_ref, viewport_rows);
+                win_ref.reveal_row_cursor(buf_ref, viewport_rows);
             }
         }
         if !defer_transcript_window_scroll {
             if let Some((label, intent, before, restore)) = transcript_scroll_intent.as_ref() {
-                self.conversation.clear_pending_transcript_local_scroll();
+                self.conversation
+                    .transcript_mut()
+                    .clear_pending_local_scroll_top();
                 self.record_transcript_scroll_intent_for_projection(
                     *label,
                     intent.clone(),
@@ -849,62 +538,6 @@ impl TuiApp {
             };
             self.navigate_session_preview(win, intent);
         }
-        if trace_transcript_command {
-            let cursor_anchor = self.conversation.transcript_trace_anchor_at_row(
-                &self.lua,
-                viewport_cols.max(1),
-                state.cursor.row,
-            );
-            self.conversation.record_transcript_scroll_trace_event(
-                "document_command_after",
-                json!({
-                    "command": format!("{:?}", command),
-                    "window_scroll_before": window_scroll_before,
-                    "resolved_scroll_after_command": scroll_top,
-                    "window_scroll_after_apply": self.transcript_scroll_top(),
-                    "document_state_cursor_after": trace_doc_position_json(state.cursor),
-                    "document_state_cursor_anchor_after": format!("{:?}", cursor_anchor),
-                    "materialized_after": trace_materialized_rows_json(state.materialized),
-                    "copy_returned": copy.is_some(),
-                }),
-            );
-        }
         copy
     }
-}
-
-fn signed_row_delta(before: RowIndex, after: RowIndex) -> isize {
-    if after >= before {
-        after.saturating_sub(before).min(isize::MAX as RowIndex) as isize
-    } else {
-        -(before.saturating_sub(after).min(isize::MAX as RowIndex) as isize)
-    }
-}
-
-pub(super) fn screen_row_or_edge(row: RowIndex, scroll_top: RowIndex, viewport_rows: u16) -> u16 {
-    let rel = row.checked_sub(scroll_top);
-    rel.and_then(|rel| (rel < RowIndex::from(viewport_rows)).then_some(rel as u16))
-        .unwrap_or_else(|| {
-            if row < scroll_top {
-                0
-            } else {
-                viewport_rows.saturating_sub(1)
-            }
-        })
-}
-
-fn trace_doc_position_json(position: DocPosition) -> serde_json::Value {
-    json!({
-        "row": position.row,
-        "byte_col": position.byte_col,
-    })
-}
-
-fn trace_materialized_rows_json(rows: MaterializedRows) -> serde_json::Value {
-    json!({
-        "clamped_scroll": rows.clamped_scroll,
-        "row_base": rows.row_base,
-        "total_rows": rows.total_rows,
-        "materialized_rows": rows.materialized_rows,
-    })
 }

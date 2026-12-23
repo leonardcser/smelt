@@ -140,9 +140,9 @@ smelt.tools.register({
     return smelt.tools.path_summary(args.notebook_path or "", ctx)
   end,
   prepare = function(args)
-    return smelt.task.external(function(id)
-      __smelt_internal.notebook.__start_prepare_edit(id, args)
-    end)
+    local notebook = __smelt_internal.notebook
+    local prepared, err = __smelt_internal.await("notebook.prepare_edit", notebook.__prepare_edit, args)
+    return prepared or { err = err }
   end,
   preflight = function(_, prepared)
     return prepared and prepared.err

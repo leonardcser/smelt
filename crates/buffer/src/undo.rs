@@ -172,11 +172,6 @@ impl UndoHistory {
         self.undo.len()
     }
 
-    /// Number of redo steps.
-    pub fn redo_len(&self) -> usize {
-        self.redo.len()
-    }
-
     /// Bytes of text the history keeps to revert its steps.
     pub fn retained_bytes(&self) -> usize {
         self.undo

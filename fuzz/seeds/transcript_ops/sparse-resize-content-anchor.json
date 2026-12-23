@@ -18,50 +18,93 @@
         "ticks": 7
       }
     },
-    "Render",
-    "Render",
-    "Render",
-    "Render",
-    "Render",
-    "Render",
-    "Render",
-    "Render",
-    "Render",
-    "Render",
-    "Render",
-    "Render",
-    "Render",
-    "Render",
-    "Render",
-    "Render",
-    "Render",
     {
-      "Wheel": {
-        "down": false,
+      "Resize": {
+        "width": 185,
+        "height": 185
+      }
+    },
+    {
+      "Resize": {
+        "width": 185,
+        "height": 185
+      }
+    },
+    {
+      "Resize": {
+        "width": 185,
+        "height": 185
+      }
+    },
+    {
+      "Resize": {
+        "width": 185,
+        "height": 185
+      }
+    },
+    {
+      "Resize": {
+        "width": 185,
+        "height": 185
+      }
+    },
+    {
+      "Resize": {
+        "width": 185,
+        "height": 185
+      }
+    },
+    {
+      "Resize": {
+        "width": 185,
+        "height": 185
+      }
+    },
+    {
+      "Resize": {
+        "width": 185,
+        "height": 185
+      }
+    },
+    {
+      "Resize": {
+        "width": 185,
+        "height": 185
+      }
+    },
+    {
+      "Resize": {
+        "width": 185,
+        "height": 185
+      }
+    },
+    {
+      "Resize": {
+        "width": 185,
+        "height": 185
+      }
+    },
+    {
+      "Resize": {
+        "width": 185,
+        "height": 185
+      }
+    },
+    {
+      "Resize": {
+        "width": 0,
+        "height": 0
+      }
+    },
+    {
+      "Append": {
+        "variant": 207
+      }
+    },
+    {
+      "Click": {
         "row": 207,
-        "ticks": 7
-      }
-    },
-    {
-      "RepeatSearch": {
-        "reverse": true
-      }
-    },
-    {
-      "RepeatSearch": {
-        "reverse": false
-      }
-    },
-    {
-      "RepeatSearch": {
-        "reverse": false
-      }
-    },
-    {
-      "Wheel": {
-        "down": false,
-        "row": 0,
-        "ticks": 0
+        "col": 207
       }
     }
   ]

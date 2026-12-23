@@ -1,3 +1,5 @@
+use super::display_tools::{display_tool, save_swatch};
+use super::transcript_scroll::wheel_and_render;
 use super::*;
 use crate::smelt_edit::Rect;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -785,4 +787,338 @@ fn keyed_split_remembers_dragged_size_and_follows_configured_default() {
     "#,
     )
     .unwrap();
+}
+
+#[test]
+fn transcript_user_resize_keeps_viewport_top_content_stable() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(56, 20);
+    let before = "before wrapping content ".repeat(6);
+    app.push_transcript_block(smelt_transcript::transcript_model::Block::User {
+        text: format!("{before}\nANCHOR stay at viewport top\nafter"),
+        image_labels: vec![],
+        command: false,
+        sent_at_ms: None,
+    });
+    for i in 0..120 {
+        app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+            content: format!("tail {i}").into(),
+        });
+    }
+    app.render_silent();
+    pin_transcript_top_to_line_containing(&mut app, "ANCHOR");
+
+    app.set_terminal_size(96, 20);
+    app.render_silent();
+
+    assert!(
+        transcript_viewport_top_line(&app).contains("ANCHOR"),
+        "viewport top moved to {:?}",
+        transcript_viewport_top_line(&app)
+    );
+
+    app.set_terminal_size(56, 20);
+    app.render_silent();
+
+    assert!(
+        transcript_viewport_top_line(&app).contains("ANCHOR"),
+        "viewport top moved to {:?}",
+        transcript_viewport_top_line(&app)
+    );
+}
+
+#[test]
+fn transcript_resize_keeps_markdown_anchor_visible() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(58, 20);
+    app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+        content: format!(
+            "# Heading\n\n{} ANCHOR markdown paragraph {}\n\n- {}\n- tail item",
+            "paragraph with `inline code`, **bold text**, and wrap pressure".repeat(5),
+            "after anchor content that continues wrapping".repeat(4),
+            "list item with enough words to wrap around the viewport".repeat(5),
+        )
+        .into(),
+    });
+    for i in 0..120 {
+        app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+            content: format!("tail {i}").into(),
+        });
+    }
+    app.render_silent();
+    pin_transcript_viewport_to_line_containing(&mut app, "ANCHOR");
+
+    app.set_terminal_size(96, 20);
+    app.render_silent();
+    assert!(
+        transcript_viewport_lines(&app)
+            .iter()
+            .any(|line| line.contains("ANCHOR")),
+        "viewport moved to {:?}",
+        transcript_viewport_lines(&app)
+    );
+
+    app.set_terminal_size(42, 20);
+    app.render_silent();
+    assert!(
+        transcript_viewport_lines(&app)
+            .iter()
+            .any(|line| line.contains("ANCHOR")),
+        "viewport moved to {:?}",
+        transcript_viewport_lines(&app)
+    );
+}
+
+#[test]
+fn transcript_height_resize_keeps_top_when_cursor_is_lower_in_viewport() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(64, 28);
+    app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+        content: "ANCHOR pinned top before height resize".into(),
+    });
+    for i in 0..160 {
+        app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+            content: format!("tail {i}").into(),
+        });
+    }
+    app.render_silent();
+    let anchor_scroll = pin_transcript_top_to_line_containing(&mut app, "ANCHOR");
+    move_transcript_cursor_to_row(&mut app, anchor_scroll + 14);
+    assert!(
+        transcript_viewport_top_line(&app).contains("ANCHOR"),
+        "initial viewport top moved to {:?}; lines: {:?}",
+        transcript_viewport_top_line(&app),
+        transcript_viewport_lines(&app)
+    );
+
+    app.set_terminal_size(64, 12);
+    app.render_silent();
+
+    assert!(
+        transcript_viewport_top_line(&app).contains("ANCHOR"),
+        "height resize moved viewport top to {:?}; lines: {:?}",
+        transcript_viewport_top_line(&app),
+        transcript_viewport_lines(&app)
+    );
+}
+
+#[test]
+fn transcript_width_resize_keeps_top_when_cursor_is_lower_in_viewport() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(80, 28);
+    app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+        content: format!(
+            "{} ANCHOR pinned top before width resize {}",
+            "leading wrapped text".repeat(4),
+            "trailing wrapped text".repeat(8),
+        )
+        .into(),
+    });
+    for i in 0..160 {
+        app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+            content: format!("tail {i}").into(),
+        });
+    }
+    app.render_silent();
+    let anchor_scroll = pin_transcript_top_to_line_containing(&mut app, "ANCHOR");
+    move_transcript_cursor_to_row(&mut app, anchor_scroll + 16);
+    assert!(
+        transcript_viewport_top_line(&app).contains("ANCHOR"),
+        "initial viewport top moved to {:?}; lines: {:?}",
+        transcript_viewport_top_line(&app),
+        transcript_viewport_lines(&app)
+    );
+
+    app.set_terminal_size(44, 28);
+    app.render_silent();
+
+    assert!(
+        transcript_viewport_top_line(&app).contains("ANCHOR"),
+        "width resize moved viewport top to {:?}; lines: {:?}",
+        transcript_viewport_top_line(&app),
+        transcript_viewport_lines(&app)
+    );
+}
+
+fn wrapped_prose_transcript_scrolled_into_the_middle() -> TestApp {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(120, 40);
+    let words = |idx: usize, part: &str, count: usize| {
+        (0..count)
+            .map(|word| format!("b{idx:03}{part}{word:03}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    for idx in 0..120 {
+        app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+            content: format!(
+                "{}\n\n- {}\n- item\n\n{}",
+                words(idx, "p", 60),
+                words(idx, "l", 40),
+                words(idx, "m", 80),
+            )
+            .into(),
+        });
+    }
+    app.follow_transcript_tail();
+    app.render_silent();
+    for _ in 0..200 {
+        wheel_and_render(&mut app, crossterm::event::MouseEventKind::ScrollUp);
+    }
+    app
+}
+
+fn resize_and_render(app: &mut TestApp, width: u16, height: u16) {
+    app.feed_one(SourceEvent::Resize { width, height });
+    app.render_silent();
+}
+
+const ZOOM_STEPS: [(u16, u16); 5] = [(110, 37), (100, 34), (90, 30), (80, 27), (70, 24)];
+
+#[test]
+fn transcript_zoom_round_trip_restores_the_viewport() {
+    let mut app = wrapped_prose_transcript_scrolled_into_the_middle();
+    let before = transcript_viewport_lines(&app);
+    assert!(
+        !app.transcript_window().is_following_tail(),
+        "test needs an unpinned viewport"
+    );
+
+    let top_word = before
+        .iter()
+        .flat_map(|line| line.split_whitespace())
+        .next()
+        .expect("viewport shows text")
+        .to_string();
+
+    for (width, height) in ZOOM_STEPS.into_iter().chain(ZOOM_STEPS.into_iter().rev()) {
+        resize_and_render(&mut app, width, height);
+        let lines = transcript_viewport_lines(&app);
+        assert!(
+            lines
+                .iter()
+                .find(|line| !line.trim().is_empty())
+                .is_some_and(|line| line.contains(&top_word)),
+            "{width}x{height} moved {top_word} off the top row: {lines:?}"
+        );
+    }
+    resize_and_render(&mut app, 120, 40);
+
+    assert_eq!(transcript_viewport_lines(&app), before);
+}
+
+#[test]
+fn transcript_resize_after_scrolling_anchors_the_new_position() {
+    let mut app = wrapped_prose_transcript_scrolled_into_the_middle();
+    resize_and_render(&mut app, 90, 30);
+    for _ in 0..20 {
+        wheel_and_render(&mut app, crossterm::event::MouseEventKind::ScrollUp);
+    }
+    let before = transcript_viewport_lines(&app);
+
+    resize_and_render(&mut app, 70, 24);
+    resize_and_render(&mut app, 90, 30);
+
+    assert_eq!(transcript_viewport_lines(&app), before);
+}
+
+/// Prose, a capped thinking peek, capped tool output, an image and capped
+/// exec output, repeated, with the viewport scrolled to the tail.
+fn mixed_transcript_with_caps_and_images(image: &std::path::Path) -> TestApp {
+    use smelt_transcript::transcript_model::Block;
+
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(120, 40);
+    app.start_turn(42);
+    for idx in 0..4u64 {
+        app.push_transcript_block(Block::Text {
+            content: format!(
+                "para{idx} {}\n\n- item{idx} {}\n- second\n\n```rust\nfn f{idx}() {{}}\n```",
+                "lorem ipsum dolor ".repeat(12),
+                "sit amet ".repeat(10),
+            )
+            .into(),
+        });
+        app.push_transcript_block(Block::Thinking {
+            title: None,
+            summary_titles: Vec::new(),
+            kind: protocol::ReasoningKind::Raw,
+            content: format!("think{idx} {}", "reasoning step ".repeat(60)).into(),
+        });
+        let output = (0..80)
+            .map(|line| format!("out{idx}-{line} word word word\n"))
+            .collect::<String>();
+        let call_id = format!("bash-{idx}");
+        let invocation_id = app.tool_started(&call_id, "bash", std::collections::HashMap::new());
+        app.tool_finished(
+            invocation_id,
+            call_id,
+            protocol::ToolOutcome::new(output, false, None),
+            Some(1),
+        );
+        display_tool(
+            &mut app,
+            100 + idx,
+            "show_image",
+            &[("file_path", serde_json::json!(image.to_string_lossy()))],
+        );
+        app.push_transcript_block(Block::Exec {
+            command: format!("echo {idx}"),
+            output: (0..40)
+                .map(|line| format!("exec{idx}-{line}\n"))
+                .collect::<String>()
+                .into(),
+        });
+    }
+    app.follow_transcript_tail();
+    app.render_silent();
+    app
+}
+
+#[test]
+fn transcript_zoom_round_trip_restores_capped_blocks_and_images() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = mixed_transcript_with_caps_and_images(&save_swatch(dir.path()));
+    for depth in (3..600).step_by(3) {
+        if app.transcript_window().scroll_top() == 0 {
+            return;
+        }
+        for _ in 0..3 {
+            wheel_and_render(&mut app, crossterm::event::MouseEventKind::ScrollUp);
+        }
+        let before = transcript_viewport_lines(&app);
+
+        for (width, height) in ZOOM_STEPS.into_iter().chain(ZOOM_STEPS.into_iter().rev()) {
+            resize_and_render(&mut app, width, height);
+        }
+        resize_and_render(&mut app, 120, 40);
+
+        assert_eq!(
+            transcript_viewport_lines(&app),
+            before,
+            "zoom moved the viewport {depth} wheel steps from the tail"
+        );
+    }
+    panic!("wheel scrolling never reached the top of the transcript");
+}
+
+#[test]
+fn transcript_height_growth_while_blocks_load_keeps_the_visible_rows() {
+    let mut app = TestApp::builder().build();
+    app.install_sparse_transcript_scroll_fixture(150, 120, 40);
+    for _ in 0..40 {
+        wheel_and_render(&mut app, crossterm::event::MouseEventKind::ScrollUp);
+    }
+    resize_and_render(&mut app, 120, 24);
+    let before = transcript_viewport_lines(&app);
+
+    app.feed_one(SourceEvent::Resize {
+        width: 120,
+        height: 40,
+    });
+    app.render_unsettled_silent();
+    app.render_silent();
+
+    let after = transcript_viewport_lines(&app);
+    assert_eq!(after[..before.len()], before[..]);
 }

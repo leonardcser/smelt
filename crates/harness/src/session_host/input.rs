@@ -2,7 +2,7 @@
 //! and stored history but cannot change a live session or its read cache.
 
 use protocol::{Content, ContentPart};
-use smelt_session::live::{ModelHistoryRead, TurnHistoryForm};
+use smelt_session::history::{ModelHistoryRead, TurnHistoryForm};
 use smelt_tools::workspace::Workspace;
 use std::sync::Arc;
 

@@ -1,10 +1,135 @@
-use crate::app::transcript::TranscriptProjectionRestore;
-use crate::app::transcript_scroll_trace::{
-    TranscriptScrollIntent, TranscriptScrollTraceRenderInput,
-};
+//! Window scrolling and the transcript scroll contract.
+//!
+//! The transcript scroll model treats user input as semantic intent over
+//! content, not as a durable assignment to `Window::scroll_top`.
+//!
+//! Contract:
+//!
+//! - Wheel deltas are local content movement. A wheel tick requests movement by
+//!   the input policy's row delta from the current visible anchor. Repeated
+//!   ticks must not speed up, slow down, or reverse because unloaded extent
+//!   estimates refined while the gesture was in flight.
+//! - Drag autoscroll is the same local content movement as wheel scrolling,
+//!   driven by edge ticks while selection state remains in document
+//!   coordinates. Each tick advances by the configured content-row amount until
+//!   a real content boundary is reached.
+//! - Scrollbar clicks and drags are coarse far-seek intents. They may use stable
+//!   unloaded record estimates to choose an initial record window, but
+//!   the resolved viewport must be re-anchored to exact materialized content
+//!   before text, selection, actions, or hit testing are exposed.
+//! - Tail-follow is a mode, not a request for the latest numeric total row. It
+//!   remains pinned to the semantic tail while appends and extent observations
+//!   update the scrollbar projection.
+//! - Resize and reflow preserve the visible content anchor and row bias across
+//!   width changes. They do not reinterpret the previous `scroll_top` as a new
+//!   exact row in a different layout.
+//! - Estimate refinement can update scrollbar totals and coarse seek math, but
+//!   it cannot move visible content. Exact observations gathered during a frame
+//!   must leave the top visible content anchor stable unless the user supplied a
+//!   new intent or the viewport reached a real boundary.
+
+use crate::app::transcript::{TranscriptProjectionRestore, TranscriptSearchAnchor};
 use crate::app::TuiApp;
-use crate::smelt_edit::{RowIndex, WinId};
-use serde_json::json;
+use crate::smelt_edit::{DocPosition, RowIndex, WinId};
+use smelt_transcript::transcript_model::BlockId;
+use smelt_view::transcript_scene::RenderNodeId;
+
+/// Where a block reveal puts the cursor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TranscriptRevealCursor {
+    /// On the block's first row, at `byte_col`.
+    BlockStart { byte_col: usize },
+    /// At the start of the block's text, past any padding or header chrome.
+    TextStart,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TranscriptScrollIntent {
+    Tail,
+    PreserveViewport,
+    UserDelta {
+        rows: isize,
+    },
+    ExactContentAnchor(TranscriptViewportAnchor),
+    SearchJump {
+        anchor: TranscriptSearchAnchor,
+        target_screen_row: RowIndex,
+        match_start_byte_col: usize,
+        match_end_byte_col: usize,
+    },
+    RevealBlock {
+        record_index: usize,
+        block_id: BlockId,
+        screen_padding_top: RowIndex,
+        cursor: Option<TranscriptRevealCursor>,
+    },
+    RevealFirstRecord {
+        screen_padding_top: RowIndex,
+        cursor: Option<TranscriptRevealCursor>,
+    },
+    ResizeReflow {
+        previous_width: u16,
+    },
+    ScrollbarFraction {
+        numerator: u64,
+        denominator: u64,
+    },
+    ApproximateRowSeek(RowIndex),
+    RevealPosition {
+        anchor: TranscriptViewportAnchor,
+        target_screen_row: RowIndex,
+        cursor_position: Option<DocPosition>,
+    },
+}
+
+impl TranscriptScrollIntent {
+    pub(crate) fn is_explicit_tail_intent(&self) -> bool {
+        match self {
+            Self::Tail => true,
+            Self::ScrollbarFraction {
+                numerator,
+                denominator,
+            } => *numerator >= (*denominator).max(1),
+            Self::ApproximateRowSeek(_) => true,
+            Self::PreserveViewport
+            | Self::UserDelta { .. }
+            | Self::ExactContentAnchor(_)
+            | Self::RevealPosition { .. }
+            | Self::SearchJump { .. }
+            | Self::RevealBlock { .. }
+            | Self::RevealFirstRecord { .. }
+            | Self::ResizeReflow { .. } => false,
+        }
+    }
+
+    pub(crate) fn may_repin_when_semantic_tail_reached(&self) -> bool {
+        match self {
+            Self::UserDelta { rows } => *rows > 0,
+            _ => self.is_explicit_tail_intent(),
+        }
+    }
+
+    pub(crate) fn is_downward_local_delta(&self) -> bool {
+        match self {
+            Self::UserDelta { rows } => *rows > 0,
+            _ => false,
+        }
+    }
+}
+
+/// A place in the transcript a viewport can be put at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TranscriptViewportAnchor {
+    Tail,
+    Content {
+        virtual_row: RowIndex,
+        record_index: usize,
+        block_id: BlockId,
+        node_id: RenderNodeId,
+        row_offset: RowIndex,
+    },
+    EstimatedRow(RowIndex),
+}
 
 pub(crate) enum WindowScrollCommand {
     By { rows: isize, duration_ms: u16 },
@@ -32,6 +157,16 @@ impl WindowScrollSnapshot {
             && !window.selection_active()
             && document_view.selection_anchor.is_none()
             && !document_view.pointer_drag_active()
+    }
+}
+
+/// The signed distance from `before` to `after`.
+pub(crate) fn signed_row_delta(before: RowIndex, after: RowIndex) -> isize {
+    let distance = isize::try_from(after.abs_diff(before)).unwrap_or(isize::MAX);
+    if after >= before {
+        distance
+    } else {
+        -distance
     }
 }
 
@@ -106,9 +241,7 @@ impl TuiApp {
                     self.record_transcript_scroll_intent(
                         "lua_scroll",
                         TranscriptScrollIntent::ExactContentAnchor(
-                            crate::app::transcript_scroll_trace::TranscriptTraceAnchor::EstimatedRow(
-                                scroll_top,
-                            ),
+                            TranscriptViewportAnchor::EstimatedRow(scroll_top),
                         ),
                         window_scroll_before,
                     );
@@ -150,6 +283,8 @@ impl TuiApp {
         );
     }
 
+    /// `label` and `window_scroll_before` only describe the input to the scroll trace.
+    #[cfg_attr(not(any(test, feature = "harness")), allow(unused_variables))]
     pub(crate) fn record_transcript_scroll_intent_for_projection(
         &mut self,
         label: impl Into<String>,
@@ -158,7 +293,6 @@ impl TuiApp {
         mut restore: TranscriptProjectionRestore,
         local_scroll_top: Option<RowIndex>,
     ) {
-        let label = label.into();
         if matches!(&intent, TranscriptScrollIntent::UserDelta { .. })
             && restore.cursor_screen_row.is_none()
         {
@@ -175,7 +309,7 @@ impl TuiApp {
                         .transcript()
                         .local_command_scroll_top(win.scroll_top());
                     let cursor_row = win.document_view_state().cursor.row;
-                    Some(crate::app::document::screen_row_or_edge(
+                    Some(crate::smelt_edit::Window::screen_row_or_edge(
                         cursor_row,
                         logical_scroll_top,
                         viewport_rows,
@@ -200,29 +334,17 @@ impl TuiApp {
                 win.pin_current_scroll();
             }
         }
-        let projected_intent =
+        self.conversation.transcript_mut().set_pending_projection(
+            intent,
+            restore,
+            local_scroll_top,
+        );
+        #[cfg(any(test, feature = "harness"))]
+        {
+            let scroll_top = self.transcript_scroll_top();
             self.conversation
-                .set_pending_transcript_projection(intent, restore, local_scroll_top);
-        if !self.conversation.transcript().scroll_trace_enabled() {
-            return;
+                .transcript_mut()
+                .trace_pending_scroll_input(label.into(), window_scroll_before, scroll_top);
         }
-        let window_scroll_after_input = self.transcript_scroll_top();
-        self.conversation.record_transcript_scroll_trace_event(
-            "scroll_intent_input",
-            json!({
-                "label": &label,
-                "intent": format!("{:?}", projected_intent),
-                "window_scroll_before": window_scroll_before,
-                "window_scroll_after_input": window_scroll_after_input,
-            }),
-        );
-        self.conversation.set_next_transcript_scroll_trace_input(
-            TranscriptScrollTraceRenderInput {
-                input_event_or_tick: label,
-                scroll_intent: projected_intent,
-                window_scroll_before,
-                window_scroll_after_input,
-            },
-        );
     }
 }

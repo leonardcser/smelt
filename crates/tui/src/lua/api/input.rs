@@ -53,10 +53,9 @@ impl mlua::UserData for LuaInput {
         methods.add_method(
             "buf",
             |_, this, ()| -> LuaResult<Option<super::buf::LuaBuf>> {
-                let bid = crate::lua::try_with_ui_host(|host| {
-                    host.with_ui(|ui| ui.win(this.win).map(|window| window.buf))
-                })
-                .flatten();
+                let bid =
+                    crate::lua::try_with_app(|app| app.ui.win(this.win).map(|window| window.buf))
+                        .flatten();
                 Ok(bid.map(|id| super::buf::LuaBuf { id }))
             },
         );
@@ -66,7 +65,7 @@ impl mlua::UserData for LuaInput {
         });
 
         methods.add_method("set_text", |_, this, text: String| -> LuaResult<()> {
-            crate::lua::with_ui_host(|host| host.set_input_text(this.win, &text))
+            crate::lua::with_app(|app| crate::lua::ui_ops::set_input_text(app, this.win, &text))
         });
 
         methods.add_function(
@@ -144,16 +143,15 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 buf_opts.set("name", format!("{name}.buf"))?;
             }
             let buf = super::buf::create_or_open(&shared, Some(&buf_opts))?;
-            crate::lua::try_with_ui_host(|host| {
-                host.with_ui(|ui| {
-                    if let Some(buffer) = ui.buf_mut(buf) {
+            crate::lua::try_with_app(|app| {
+if let Some(buffer) = app.ui.buf_mut(buf) {
                         buffer.set_lines(
                             0,
                             buffer.line_count(),
-                            vec![crate::line_input::normalize_single_line(&text)],
+                            vec![crate::text_edit::normalize_single_line(&text)],
                         );
                     }
-                });
+
             });
             let win = window_opts.open(buf, Some(crate::lua::ui_ops::LeafKind::Input));
             Ok(win.map(|win| LuaInput { win }))
@@ -164,11 +162,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 }
 
 fn input_text(win: crate::smelt_edit::WinId) -> Option<String> {
-    crate::lua::try_with_ui_host(|host| {
-        host.with_ui(|ui| {
-            let buffer = ui.win(win)?.buf;
-            ui.buf(buffer)?.get_line(0).map(str::to_string)
-        })
+    crate::lua::try_with_app(|app| {
+        let ui = &mut app.ui;
+        let buffer = ui.win(win)?.buf;
+        ui.buf(buffer)?.get_line(0).map(str::to_string)
     })
     .flatten()
 }

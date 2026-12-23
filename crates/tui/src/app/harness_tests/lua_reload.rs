@@ -1255,11 +1255,7 @@ fn manual_reload_refreshes_context_window_without_restarting_session() {
     let target = ContextWindowTarget::from_active(app.core_probe().config.active_model().unwrap());
     app.tui
         .request_context_window(ContextWindowRequest::Reconcile);
-    let mut revision = app
-        .tui
-        .runtime_controller_status()
-        .context_window
-        .desired_revision;
+    let mut revision = app.tui.platform.context_window_status().desired_revision;
     app.tui.apply_context_window_update(ContextWindowUpdate {
         revision,
         target: target.clone(),
@@ -1270,7 +1266,7 @@ fn manual_reload_refreshes_context_window_without_restarting_session() {
         let previous = app.core_probe().config.context_window;
         app.reload_lua();
         assert!(app.tui.lua_reload_failure().is_none());
-        let status = app.tui.runtime_controller_status().context_window;
+        let status = app.tui.platform.context_window_status();
         assert_eq!(status.desired_revision, revision + 1);
         assert_eq!(status.observed_revision, revision);
         assert_eq!(app.core_probe().config.context_window, previous);
@@ -1294,24 +1290,21 @@ fn manual_reload_refreshes_context_window_without_restarting_session() {
             "assert(smelt.session.status().context.window == {window})"
         )));
         assert_eq!(
-            app.tui
-                .runtime_controller_status()
-                .context_window
-                .observed_revision,
+            app.tui.platform.context_window_status().observed_revision,
             revision
         );
     }
 
-    let status = app.tui.runtime_controller_status().context_window;
+    let status = app.tui.platform.context_window_status();
     app.reload_lua_config();
     assert!(app.tui.lua_reload_failure().is_none());
-    assert_eq!(app.tui.runtime_controller_status().context_window, status);
+    assert_eq!(app.tui.platform.context_window_status(), status);
     assert_eq!(app.core_probe().config.context_window, Some(16_384));
 
     std::fs::write(&init, "error('invalid candidate')").unwrap();
     app.reload_lua();
     assert!(app.tui.lua_reload_failure().is_some());
-    assert_eq!(app.tui.runtime_controller_status().context_window, status);
+    assert_eq!(app.tui.platform.context_window_status(), status);
     assert_eq!(app.core_probe().config.context_window, Some(16_384));
     assert_eq!(app.session_snapshot().id, session_id);
     assert_eq!(app.model_history(), history);
@@ -2560,7 +2553,7 @@ fn full_reload_stays_full_when_merged_with_auto_reload_or_cwd_change() {
         std::fs::create_dir(&target).unwrap();
         let mut app = TestApp::builder().with_cwd(&start).build();
         let generation = app.lua_probe().id;
-        let context_window = app.tui.runtime_controller_status().context_window;
+        let context_window = app.tui.platform.context_window_status();
         let project = if follow_up == "cwd" { &target } else { &start };
         std::fs::write(project.join("AGENTS.md"), "instructions after full reload").unwrap();
 
@@ -2591,10 +2584,7 @@ fn full_reload_stays_full_when_merged_with_auto_reload_or_cwd_change() {
             "{follow_up}"
         );
         assert_eq!(
-            app.tui
-                .runtime_controller_status()
-                .context_window
-                .desired_revision,
+            app.tui.platform.context_window_status().desired_revision,
             context_window.desired_revision + 1,
             "{follow_up} must keep the context window refresh"
         );
@@ -3253,4 +3243,40 @@ fn prompt_types_in_insert_mode_whenever_vim_turns_on() {
     assert!(!vim(&app).0);
     assert!(app.run_lua("smelt.settings.vim = true"));
     assert_eq!(vim(&app), (true, VimMode::Insert));
+}
+
+#[test]
+fn optional_goal_and_notebook_plugins_follow_config_reload() {
+    let config = tempfile::tempdir().unwrap();
+    let init = config.path().join("init.lua");
+    std::fs::write(&init, "").unwrap();
+    let mut app = TestApp::builder().with_config_dir(config.path()).build();
+    let assert_tools = |app: &mut TestApp, enabled: bool| {
+        assert!(app.run_lua(&format!(
+            r#"
+            local tools = {{}}
+            for _, name in ipairs(smelt.tools.list()) do tools[name] = true end
+            for _, name in ipairs({{
+                'create_goal', 'get_goal', 'update_goal', 'set_goal_state', 'clear_goal', 'edit_notebook'
+            }}) do
+                assert((tools[name] == true) == {enabled}, name)
+            end
+            assert((package.loaded['smelt.goal.command'] ~= nil) == {enabled})
+        "#
+        )));
+    };
+    assert_tools(&mut app, false);
+    assert!(app.run_lua("assert(package.loaded['smelt.goal'] == nil)"));
+    std::fs::write(
+        &init,
+        "require('smelt.plugins.goal')\nrequire('smelt.plugins.notebook')\n",
+    )
+    .unwrap();
+    app.reload_lua();
+    assert_tools(&mut app, true);
+    app.reload_lua();
+    assert_tools(&mut app, true);
+    std::fs::write(&init, "").unwrap();
+    app.reload_lua();
+    assert_tools(&mut app, false);
 }

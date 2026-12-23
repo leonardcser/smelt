@@ -15,7 +15,7 @@ use crate::lua::doc::Tier;
 use crate::lua::event_stream::EventStream;
 use crate::lua::module::LuaMod;
 use crate::lua::shared::lock;
-use crate::lua::LuaShared;
+use crate::lua::{LuaJson, LuaShared};
 use smelt_tools::process;
 use smelt_tools::workspace::{ProcessKind, ProcessSpec};
 
@@ -158,11 +158,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     {
         let shared_spawn = Arc::clone(shared);
         m.private_live_only_fn(
-            "__start_spawn_bg",
-            &["task_id", "command", "opts"],
-            move |_,
-                  (task_id, command, opts): (u64, String, Option<mlua::Table>)|
-                  -> LuaResult<()> {
+            "__spawn_bg",
+            &["command", "opts"],
+            move |_, (command, opts): (String, Option<mlua::Table>)| -> LuaResult<u64> {
                 let notify = match &opts {
                     Some(opts) => opts.get::<Option<bool>>("notify_on_completion")?,
                     None => None,
@@ -173,9 +171,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 .ok_or_else(|| mlua::Error::external("process.spawn_bg: app unavailable"))?;
                 let cwd = shared_spawn.evaluation_cwd();
                 let shell = current_shell_spec(&shared_spawn, opts.as_ref())?;
-                let sink = shared_spawn.resume_sink();
-                tokio::spawn(async move {
-                    let payload = match supervisor
+                Ok(shared_spawn.start(async move {
+                    supervisor
                         .spawn_background_with_notification(
                             &command,
                             &shell,
@@ -184,55 +181,38 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                             notify.unwrap_or(true),
                         )
                         .await
-                    {
-                        Ok(id) => serde_json::json!({ "id": id }),
-                        Err(error) => serde_json::json!({ "err": error.to_string() }),
-                    };
-                    sink.resolve_json(task_id, payload);
-                });
-                Ok(())
+                        .map_err(|error| error.to_string())
+                }))
             },
         )?;
     }
     {
         let s = Arc::clone(shared);
         m.private_live_only_fn(
-            "__start_run",
-            &["task_id", "cmd", "args", "opts"],
+            "__run",
+            &["cmd", "args", "opts"],
             move |_,
-                  (task_id, cmd, args, opts): (
-                u64,
-                String,
-                Option<Vec<String>>,
-                Option<mlua::Table>,
-            )|
-                  -> LuaResult<()> {
+                  (cmd, args, opts): (String, Option<Vec<String>>, Option<mlua::Table>)|
+                  -> LuaResult<u64> {
                 let runtime_cwd = s.evaluation_cwd();
                 let mut parsed = parse_run_options(opts.as_ref(), &runtime_cwd)?;
                 parsed.sandbox = sandbox_for(&s, opts.as_ref())?;
                 let args = args.unwrap_or_default();
                 let cancel = crate::lua::current_task_cancel().unwrap_or_default();
-                let sink = s.resume_sink();
                 let workspace = s.workspace();
-                tokio::spawn(async move {
-                    let payload =
-                        match process::run_async(workspace.as_ref(), &cmd, &args, &parsed, cancel)
-                            .await
-                        {
-                            Ok(process::RunOutcome::Done(out)) => serde_json::json!({
-                                "stdout": out.stdout,
-                                "stderr": out.stderr,
-                                "exit_code": out.exit_code,
-                                "timed_out": out.timed_out,
-                            }),
-                            Ok(process::RunOutcome::Cancelled) => {
-                                serde_json::json!({ "__cancelled": true })
-                            }
-                            Err(err) => serde_json::json!({ "err": err.to_string() }),
-                        };
-                    sink.resolve_json(task_id, payload);
-                });
-                Ok(())
+                Ok(s.start(async move {
+                    match process::run_async(workspace.as_ref(), &cmd, &args, &parsed, cancel).await
+                    {
+                        Ok(process::RunOutcome::Done(out)) => LuaJson::new(serde_json::json!({
+                            "stdout": out.stdout,
+                            "stderr": out.stderr,
+                            "exit_code": out.exit_code,
+                            "timed_out": out.timed_out,
+                        })),
+                        Ok(process::RunOutcome::Cancelled) => Err("cancelled".into()),
+                        Err(err) => Err(err.to_string()),
+                    }
+                }))
             },
         )?;
     }

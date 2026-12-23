@@ -2,8 +2,6 @@
 //! highlighting used for inline code in confirm dialogs and the transcript.
 
 use super::source::{self, SourceHighlighter, Syntax};
-use super::GutterStyle;
-use crate::buffer::SpanMeta;
 use crate::content::builder::{wrapped_segments, LineBuilder};
 use crate::content::code_block::CodeBlock;
 use crate::content::default_width;
@@ -27,6 +25,13 @@ pub fn lang_to_ext(lang: &str) -> &str {
     }
 }
 
+/// The syntax extension of a source: its language token, else its path.
+pub fn syntax_ext<'a>(lang: Option<&'a str>, path: &'a str) -> &'a str {
+    lang.map(lang_to_ext)
+        .or_else(|| std::path::Path::new(path).extension()?.to_str())
+        .unwrap_or("txt")
+}
+
 /// Render a code block. When `fence` is true, each line's `source_text` carries the fenced
 /// markdown form so partial selections can round-trip back to raw markdown.
 pub fn render_code_block(
@@ -34,11 +39,10 @@ pub fn render_code_block(
     block: &CodeBlock,
     width: usize,
     dim: bool,
-    bctx: Option<&super::super::BoxContext>,
     fence: bool,
 ) -> u16 {
-    render_code_block_range(out, block, width, dim, bctx, fence, 0..usize::MAX)
-        .min(u16::MAX as usize) as u16
+    render_code_block_range(out, block, width, dim, fence, 0..usize::MAX).min(u16::MAX as usize)
+        as u16
 }
 
 /// Emit only the requested visual rows, preserving syntax state and wrapped source metadata.
@@ -48,7 +52,6 @@ pub fn render_code_block_range(
     block: &CodeBlock,
     width: usize,
     dim: bool,
-    bctx: Option<&super::super::BoxContext>,
     fence: bool,
     range: std::ops::Range<usize>,
 ) -> usize {
@@ -56,8 +59,7 @@ pub fn render_code_block_range(
     if range.is_empty() {
         return 0;
     }
-    let content_width = if let Some(b) = bctx { b.inner_w } else { width };
-    let text_w = content_width.max(1);
+    let text_w = width.max(1);
     let mut rows = 0usize;
     let mut emitted = 0usize;
     let plain = source::plain_foreground(out.theme());
@@ -86,7 +88,7 @@ pub fn render_code_block_range(
             None => vec![(plain, line)],
         });
         let visual_rows = highlighted.wrap_fragments(text_w);
-        for (offset, segment) in wrapped_segments(out, &visual_rows).enumerate() {
+        for (offset, segment) in wrapped_segments(&visual_rows).enumerate() {
             let row = rows.saturating_add(offset);
             if row >= range.end {
                 break;
@@ -119,25 +121,12 @@ pub fn render_code_block_range(
                     }
                     out.set_external_source_text(&external_src);
                 }
-                if let Some(b) = bctx {
-                    b.print_left(out);
-                }
                 if dim {
                     out.set_dim();
                 }
                 let cols = print_split_regions(out, &vrow, Some(bg));
-                let pad = content_width.saturating_sub(cols);
-                if pad > 0 {
-                    out.set_bg(bg);
-                    if bctx.is_some() {
-                        out.print_with_meta(&" ".repeat(pad), SpanMeta::unselectable());
-                    } else {
-                        out.fill_line_bg(bg);
-                    }
-                }
-                if let Some(b) = bctx {
-                    out.set_hl(b.group);
-                    out.print(b.right);
+                if cols < width {
+                    out.fill_line_bg(bg);
                 }
                 out.pop_style();
             });
@@ -150,85 +139,41 @@ pub fn render_code_block_range(
     emitted
 }
 
-fn render_highlighted(
-    out: &mut LineBuilder,
-    lines: &[&str],
-    syntax: Syntax,
-    gutter: GutterStyle,
-    skip: u16,
-    max_rows: u16,
-) -> u16 {
-    let _perf = smelt_perf::perf::begin("render:highlighted");
-    let lineno_digits = smelt_buffer::buffer::line_number_digits(lines.len());
-    // `Stamped` reserves gutter cells for the host window's `LineNumberGutter`.
-    // `None` reserves nothing. Inline-gutter callers go through
-    // `build_file_view_ir` + `print_diff_ir` instead.
-    let gutter_cells = match gutter {
-        GutterStyle::Stamped => lineno_digits + 2,
-        GutterStyle::None | GutterStyle::InlineLineNumbers => 0,
-    };
+/// Render `source` with syntax colours for the language token or extension
+/// `lang`, stamping line numbers for the host window's `LineNumberGutter`.
+pub fn print_syntax_file(out: &mut LineBuilder, source: &str, lang: &str) {
+    let _perf = smelt_perf::perf::begin("render:syntax_file");
+    const MAX_ROWS: usize = u16::MAX as usize;
+    let lines: Vec<&str> = source.lines().collect();
+    let gutter_cells = smelt_buffer::buffer::line_number_digits(lines.len()) + 2;
     let max_content = default_width().saturating_sub(gutter_cells + 1).max(1);
-    let emit_limit = if max_rows == 0 { u16::MAX } else { max_rows };
     // Every source line takes at least one row, so no later line can be emitted.
-    let limit = lines
-        .len()
-        .min(usize::from(skip).saturating_add(usize::from(emit_limit)));
-    let spans = SourceHighlighter::new(syntax).spans(lines, 0..limit, out.theme());
+    let limit = lines.len().min(MAX_ROWS);
+    let spans =
+        SourceHighlighter::new(Syntax::for_lang(lang)).spans(&lines[..], 0..limit, out.theme());
     let plain = source::plain_foreground(out.theme());
 
-    let mut total_rows = 0u16;
-    let mut emitted = 0u16;
+    let mut emitted = 0;
     for (i, line) in lines[..limit].iter().enumerate() {
-        if emitted >= emit_limit {
-            break;
-        }
         let regions = line_regions(line, &spans[i], plain);
-        let visual_rows = split_regions_into_rows(out, &regions, max_content);
-        for (vi, vrow) in visual_rows.iter().enumerate() {
-            if total_rows >= skip && emitted < emit_limit {
-                if matches!(gutter, GutterStyle::Stamped) {
-                    out.stamp_chunk(
-                        vi,
-                        smelt_buffer::buffer::SourceLine::Linear {
-                            lineno: (i + 1) as u32,
-                        },
-                    );
-                }
-                print_split_regions(out, vrow, None);
-                out.newline();
-                emitted += 1;
+        for (chunk, row) in split_regions_into_rows(&regions, max_content)
+            .iter()
+            .enumerate()
+        {
+            if emitted == MAX_ROWS {
+                return;
             }
-            total_rows += 1;
+            out.stamp_chunk(
+                chunk,
+                smelt_buffer::buffer::SourceLine::Linear {
+                    lineno: (i + 1) as u32,
+                },
+            );
+            print_split_regions(out, row, None);
+            out.newline();
+            emitted += 1;
         }
     }
-    emitted
-}
-
-pub fn print_syntax_file(
-    out: &mut LineBuilder,
-    content: &str,
-    path: &str,
-    gutter: GutterStyle,
-    skip: u16,
-    max_rows: u16,
-) -> u16 {
-    print_syntax_file_ext(out, content, path, None, gutter, skip, max_rows)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn print_syntax_file_ext(
-    out: &mut LineBuilder,
-    content: &str,
-    path: &str,
-    syntax_ext: Option<&str>,
-    gutter: GutterStyle,
-    skip: u16,
-    max_rows: u16,
-) -> u16 {
-    let _perf = smelt_perf::perf::begin("render:syntax_file");
-    let syntax = syntax_ext.map_or_else(|| Syntax::for_path(path), Syntax::for_ext);
-    let lines: Vec<&str> = content.lines().collect();
-    render_highlighted(out, &lines, syntax, gutter, skip, max_rows)
 }
 
 /// Text runs of `line` in their syntax colours; bytes no span covers are plain.
@@ -273,19 +218,14 @@ fn highlighted_line(regions: &[(Color, &str)]) -> InlineLine<Color> {
 
 /// Split syntax regions into visual rows that each fit within `max_width` columns.
 fn split_regions_into_rows(
-    out: &mut LineBuilder,
     regions: &[(Color, &str)],
     max_width: usize,
 ) -> Vec<Vec<(Color, String)>> {
-    let rows: Vec<Vec<(Color, String)>> = highlighted_line(regions)
+    highlighted_line(regions)
         .wrap_ranges(max_width.max(1))
         .into_iter()
         .map(|row| row.into_iter().map(|run| (run.meta, run.text)).collect())
-        .collect();
-    if rows.len() > 1 {
-        out.mark_wrapped();
-    }
-    rows
+        .collect()
 }
 
 /// One retained syntax-color range within an inline source span.
@@ -348,25 +288,6 @@ fn print_spans_range(
     out.pop_style();
 }
 
-/// Render `content` as a plain code block - one source line per row, no gutter, no line
-/// numbers, no soft wrap. Indentation is the caller's responsibility (panel `pad_left`,
-/// composed leading spaces, etc.). Suited to inline command previews and other
-/// "show this snippet" cases where the file-view gutter from `print_syntax_file`
-/// would be too heavy.
-pub fn print_code_lines(out: &mut LineBuilder, content: &str, lang: &str) {
-    let _perf = smelt_perf::perf::begin("render:code_lines");
-    let lines: Vec<&str> = content.lines().collect();
-    let spans = SourceHighlighter::new(Syntax::for_lang(lang)).spans(
-        &lines[..],
-        0..lines.len(),
-        out.theme(),
-    );
-    for (line, spans) in lines.iter().zip(&spans) {
-        print_spans_range(out, line, spans, 0..line.len());
-        out.newline();
-    }
-}
-
 fn print_split_regions(
     out: &mut LineBuilder,
     regions: &[(Color, String)],
@@ -393,29 +314,9 @@ fn print_split_regions(
 mod tests {
     use super::*;
     use crate::content::builder::{display_width, test_util::render_test};
-    use crate::content::BoxContext;
-    use crate::theme::HlGroup;
 
     fn style((r, g, b): (u8, u8, u8)) -> Color {
         Color::Rgb { r, g, b }
-    }
-
-    fn join_text(block: &crate::content::builder::test_util::TestBlock) -> String {
-        block
-            .lines
-            .iter()
-            .map(|l| l.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    fn bctx(inner_w: usize) -> BoxContext {
-        BoxContext {
-            left: "│ ",
-            right: " │",
-            group: HlGroup::default(),
-            inner_w,
-        }
     }
 
     #[test]
@@ -437,11 +338,10 @@ mod tests {
         lang: &str,
         width: usize,
         dim: bool,
-        bctx: Option<&BoxContext>,
         fence: bool,
     ) -> u16 {
         let block = crate::content::code_block::parse_code_block(lines, lang);
-        super::render_code_block(out, &block, width, dim, bctx, fence)
+        super::render_code_block(out, &block, width, dim, fence)
     }
 
     // ── render_code_block ─────────────────────────────────────────────
@@ -455,7 +355,6 @@ mod tests {
                 "absolutely-no-such-lang-xyz",
                 80,
                 false,
-                None,
                 false,
             );
         });
@@ -466,7 +365,7 @@ mod tests {
     #[test]
     fn render_code_block_expands_tabs_to_four_spaces() {
         let block = render_test(80, |out| {
-            render_code_block(out, &["\tindented"], "rust", 80, false, None, false);
+            render_code_block(out, &["\tindented"], "rust", 80, false, false);
         });
         assert!(block.lines[0].text.contains("    indented"));
         assert!(!block.lines[0].text.contains('\t'));
@@ -476,7 +375,7 @@ mod tests {
     fn render_code_block_dim_does_not_crash_and_emits_output() {
         let mut rows = 0u16;
         let block = render_test(80, |out| {
-            rows = render_code_block(out, &["let x = 1;"], "rust", 80, true, None, false);
+            rows = render_code_block(out, &["let x = 1;"], "rust", 80, true, false);
         });
         assert!(rows >= 1);
         assert!(block.lines[0].text.contains("let x = 1;"));
@@ -485,15 +384,7 @@ mod tests {
     #[test]
     fn render_code_block_dim_applies_to_every_row() {
         let block = render_test(80, |out| {
-            render_code_block(
-                out,
-                &["first", "second", "third"],
-                "rust",
-                80,
-                true,
-                None,
-                false,
-            );
+            render_code_block(out, &["first", "second", "third"], "rust", 80, true, false);
         });
         assert_eq!(block.lines.len(), 3, "expected 3 rows");
         for line in &block.lines {
@@ -509,7 +400,7 @@ mod tests {
     fn render_code_block_preserves_outer_dim_style() {
         let block = render_test(80, |out| {
             out.set_dim();
-            render_code_block(out, &["first", "second"], "rust", 80, false, None, false);
+            render_code_block(out, &["first", "second"], "rust", 80, false, false);
             out.print("after");
         });
 
@@ -526,49 +417,17 @@ mod tests {
     fn render_code_block_lang_alias_maps_to_extension() {
         // "javascript" should hit the js extension branch.
         let block = render_test(80, |out| {
-            render_code_block(out, &["const x = 1;"], "javascript", 80, false, None, false);
+            render_code_block(out, &["const x = 1;"], "javascript", 80, false, false);
         });
         assert!(block.lines[0].text.contains("const x = 1;"));
     }
 
     #[test]
-    fn render_code_block_with_box_context_prints_borders_per_row() {
-        let ctx = bctx(40);
-        let block = render_test(80, |out| {
-            render_code_block(out, &["hi"], "rust", 80, false, Some(&ctx), false);
-        });
-        let joined = join_text(&block);
-        assert!(joined.contains("│"));
-    }
-
-    #[test]
-    fn render_code_block_without_box_uses_background_fill_not_fake_spaces() {
+    fn render_code_block_uses_background_fill_not_fake_spaces() {
         let block = render_test(10, |out| {
-            render_code_block(out, &["hi"], "rust", 10, false, None, false);
+            render_code_block(out, &["hi"], "rust", 10, false, false);
         });
         assert_eq!(block.lines[0].text, "hi");
-    }
-
-    #[test]
-    fn render_code_block_box_padding_is_not_selectable() {
-        let ctx = bctx(6);
-        let block = render_test(80, |out| {
-            render_code_block(out, &["hi"], "rust", 80, false, Some(&ctx), false);
-        });
-        assert!(block.lines[0]
-            .spans
-            .iter()
-            .any(|span| span.text == "    " && !span.meta.selectable));
-    }
-
-    #[test]
-    fn render_code_block_with_box_context_and_dim_renders() {
-        let ctx = bctx(40);
-        let mut rows = 0u16;
-        render_test(80, |out| {
-            rows = render_code_block(out, &["x"], "rust", 80, true, Some(&ctx), false);
-        });
-        assert!(rows >= 1);
     }
 
     #[test]
@@ -576,7 +435,7 @@ mod tests {
         let long: String = "x".repeat(100);
         let mut rows = 0u16;
         let block = render_test(80, |out| {
-            rows = render_code_block(out, &[long.as_str()], "rust", 20, false, None, false);
+            rows = render_code_block(out, &[long.as_str()], "rust", 20, false, false);
         });
         assert!(rows >= 2);
         // Every visual row's text contains some 'x'.
@@ -588,7 +447,7 @@ mod tests {
     #[test]
     fn render_code_block_wraps_wide_chars_by_cells() {
         let block = render_test(80, |out| {
-            render_code_block(out, &["abぁ"], "txt", 3, false, None, false);
+            render_code_block(out, &["abぁ"], "txt", 3, false, false);
         });
         assert_eq!(block.lines.len(), 2);
         for line in &block.lines {
@@ -603,7 +462,7 @@ mod tests {
     #[test]
     fn render_code_block_fence_attaches_source_text_per_line() {
         let block = render_test(80, |out| {
-            render_code_block(out, &["a", "b", "c"], "rust", 80, false, None, true);
+            render_code_block(out, &["a", "b", "c"], "rust", 80, false, true);
         });
         assert_eq!(block.lines[0].source_text.as_deref(), Some("a"));
         assert_eq!(
@@ -622,7 +481,7 @@ mod tests {
     #[test]
     fn render_code_block_no_fence_attaches_raw_source_per_line() {
         let block = render_test(80, |out| {
-            render_code_block(out, &["a", "b"], "rust", 80, false, None, false);
+            render_code_block(out, &["a", "b"], "rust", 80, false, false);
         });
         assert_eq!(block.lines[0].source_text.as_deref(), Some("a"));
         assert_eq!(block.lines[1].source_text.as_deref(), Some("b"));
@@ -640,11 +499,10 @@ mod tests {
                 ],
                 lang,
             );
-            let ctx = bctx(8);
-            for box_context in [None, Some(&ctx)] {
+            {
                 for fence in [false, true] {
                     let full = render_test(12, |out| {
-                        super::render_code_block(out, &code, 12, true, box_context, fence);
+                        super::render_code_block(out, &code, 12, true, fence);
                     });
                     for start in 0..=full.lines.len() + 1 {
                         for end in start..=full.lines.len() + 1 {
@@ -654,7 +512,6 @@ mod tests {
                                     &code,
                                     12,
                                     true,
-                                    box_context,
                                     fence,
                                     start..end,
                                 );
@@ -693,162 +550,96 @@ mod tests {
         }
     }
 
-    // ── render_highlighted / print_syntax_file ────────────────────────
+    // ── print_syntax_file ─────────────────────────────────────────────
 
     #[test]
-    fn print_syntax_file_uses_extension_from_path() {
-        let block = render_test(80, |out| {
-            print_syntax_file(
-                out,
-                "let x = 1;\nlet y = 2;\n",
-                "/path/file.rs",
-                GutterStyle::InlineLineNumbers,
-                0,
-                0,
+    fn print_syntax_file_numbers_lines_and_highlights_language_tokens() {
+        use smelt_buffer::buffer::SourceLine;
+        let theme = crate::theme::Theme::default();
+        for lang in ["rs", "rust"] {
+            let (buf, rows) = crate::content::builder::render_into_fresh(80, &theme, |out| {
+                print_syntax_file(out, &format!("let x = 1;\n{}\n", "y".repeat(80)), lang);
+            });
+            assert_eq!(rows, 3);
+            assert_eq!(buf.get_line(0), Some("let x = 1;"));
+            assert_eq!(
+                (0..rows)
+                    .map(|row| buf.decoration_at(row).source_line)
+                    .collect::<Vec<_>>(),
+                [
+                    Some(SourceLine::Linear { lineno: 1 }),
+                    Some(SourceLine::Linear { lineno: 2 }),
+                    Some(SourceLine::Synthetic),
+                ]
             );
-        });
-        let joined = join_text(&block);
-        assert!(joined.contains("let x = 1;"));
-        assert!(joined.contains("let y = 2;"));
-        // Gutter shows line numbers 1 and 2.
-        assert!(joined.contains(" 1"));
-        assert!(joined.contains(" 2"));
-    }
-
-    #[test]
-    fn print_syntax_file_falls_back_to_plain_text_for_unknown_extension() {
-        let block = render_test(80, |out| {
-            print_syntax_file(out, "content\n", "/path/no_ext", GutterStyle::None, 0, 0);
-        });
-        assert!(join_text(&block).contains("content"));
-    }
-
-    #[test]
-    fn print_syntax_file_ext_override_takes_precedence_over_path_extension() {
-        // Force rust highlighting on a .txt path.
-        let mut emitted_a = 0u16;
-        render_test(80, |out| {
-            emitted_a = print_syntax_file_ext(
-                out,
-                "let x = 1;\n",
-                "/path/file.txt",
-                Some("rs"),
-                GutterStyle::None,
-                0,
-                0,
-            );
-        });
-        assert!(emitted_a >= 1);
-    }
-
-    #[test]
-    fn print_syntax_file_respects_max_rows_emit_limit() {
-        let content = "a\nb\nc\nd\ne\n";
-        let mut emitted = 0u16;
-        render_test(80, |out| {
-            emitted = print_syntax_file(out, content, "/path/file.txt", GutterStyle::None, 0, 2);
-        });
-        assert_eq!(emitted, 2);
-    }
-
-    #[test]
-    fn print_syntax_file_skips_leading_rows() {
-        let content = "first\nsecond\nthird\n";
-        let block = render_test(80, |out| {
-            print_syntax_file(out, content, "/path/file.txt", GutterStyle::None, 2, 0);
-        });
-        let joined = join_text(&block);
-        assert!(joined.contains("third"));
-        assert!(!joined.contains("first"));
-        assert!(!joined.contains("second"));
-    }
-
-    #[test]
-    fn print_syntax_file_zero_max_rows_means_unlimited() {
-        let content = "1\n2\n3\n";
-        let mut emitted = 0u16;
-        render_test(80, |out| {
-            emitted = print_syntax_file(out, content, "/path/file.txt", GutterStyle::None, 0, 0);
-        });
-        assert_eq!(emitted, 3);
+            assert!(buf.highlights_at(0).len() > 1, "{lang} is highlighted");
+        }
     }
 
     // ── split_regions_into_rows ───────────────────────────────────────
 
     #[test]
     fn split_regions_into_rows_wraps_at_max_width() {
-        render_test(80, |out| {
-            let regions = vec![(style((255, 0, 0)), "abcdefgh")];
-            let rows = split_regions_into_rows(out, &regions, 3);
-            assert_eq!(rows.len(), 3);
-            let concat: String = rows
-                .iter()
-                .flat_map(|r| r.iter().map(|(_, t)| t.as_str()))
-                .collect();
-            assert_eq!(concat, "abcdefgh");
-        });
+        let regions = vec![(style((255, 0, 0)), "abcdefgh")];
+        let rows = split_regions_into_rows(&regions, 3);
+        assert_eq!(rows.len(), 3);
+        let concat: String = rows
+            .iter()
+            .flat_map(|r| r.iter().map(|(_, t)| t.as_str()))
+            .collect();
+        assert_eq!(concat, "abcdefgh");
     }
 
     #[test]
     fn split_regions_into_rows_wraps_wide_chars_by_cells() {
-        render_test(80, |out| {
-            let regions = vec![(style((0, 0, 0)), "abぁ")];
-            let rows = split_regions_into_rows(out, &regions, 3);
-            assert_eq!(rows.len(), 2);
-            for row in rows {
-                let text: String = row.iter().map(|(_, t)| t.as_str()).collect();
-                assert!(
-                    display_width(text.as_str()) <= 3,
-                    "row overflowed width: {text:?}"
-                );
-            }
-        });
+        let regions = vec![(style((0, 0, 0)), "abぁ")];
+        let rows = split_regions_into_rows(&regions, 3);
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            let text: String = row.iter().map(|(_, t)| t.as_str()).collect();
+            assert!(
+                display_width(text.as_str()) <= 3,
+                "row overflowed width: {text:?}"
+            );
+        }
     }
 
     #[test]
     fn split_regions_into_rows_strips_trailing_newline_and_cr() {
-        render_test(80, |out| {
-            let regions = vec![(style((0, 0, 0)), "hello\r\n")];
-            let rows = split_regions_into_rows(out, &regions, 10);
-            assert_eq!(rows.len(), 1);
-            let concat: String = rows[0].iter().map(|(_, t)| t.as_str()).collect();
-            assert_eq!(concat, "hello");
-        });
+        let regions = vec![(style((0, 0, 0)), "hello\r\n")];
+        let rows = split_regions_into_rows(&regions, 10);
+        assert_eq!(rows.len(), 1);
+        let concat: String = rows[0].iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(concat, "hello");
     }
 
     #[test]
     fn split_regions_into_rows_ignores_empty_regions() {
-        render_test(80, |out| {
-            let regions = vec![
-                (style((0, 0, 0)), ""),
-                (style((0, 0, 0)), "ab"),
-                (style((0, 0, 0)), ""),
-            ];
-            let rows = split_regions_into_rows(out, &regions, 10);
-            assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].len(), 1);
-            assert_eq!(rows[0][0].1, "ab");
-        });
+        let regions = vec![
+            (style((0, 0, 0)), ""),
+            (style((0, 0, 0)), "ab"),
+            (style((0, 0, 0)), ""),
+        ];
+        let rows = split_regions_into_rows(&regions, 10);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].len(), 1);
+        assert_eq!(rows[0][0].1, "ab");
     }
 
     #[test]
     fn split_regions_into_rows_clamps_max_width_to_one() {
-        render_test(80, |out| {
-            let regions = vec![(style((0, 0, 0)), "ab")];
-            let rows = split_regions_into_rows(out, &regions, 0);
-            assert_eq!(rows.len(), 2);
-            assert_eq!(rows[0][0].1, "a");
-            assert_eq!(rows[1][0].1, "b");
-        });
+        let regions = vec![(style((0, 0, 0)), "ab")];
+        let rows = split_regions_into_rows(&regions, 0);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][0].1, "a");
+        assert_eq!(rows[1][0].1, "b");
     }
 
     #[test]
     fn split_regions_into_rows_emits_empty_row_for_empty_input() {
-        render_test(80, |out| {
-            let rows = split_regions_into_rows(out, &[], 4);
-            assert_eq!(rows.len(), 1);
-            assert!(rows[0].is_empty());
-        });
+        let rows = split_regions_into_rows(&[], 4);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].is_empty());
     }
 
     // ── inline syntax ─────────────────────────────────────────────────
@@ -865,16 +656,6 @@ mod tests {
             assert_eq!(block.lines[0].text, "echo hello");
             assert_eq!(block.lines[1].text, "hello");
         }
-    }
-
-    #[test]
-    fn print_code_lines_renders_each_line_without_gutter() {
-        let block = render_test(80, |out| {
-            print_code_lines(out, "echo hi\nls\n", "bash");
-        });
-        assert_eq!(block.lines.len(), 2);
-        assert_eq!(block.lines[0].text, "echo hi");
-        assert_eq!(block.lines[1].text, "ls");
     }
 
     #[test]

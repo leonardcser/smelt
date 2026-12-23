@@ -181,7 +181,7 @@ fn parse_table<T: DeserializeOwned + Serialize>(
 /// Let a live runtime pick up a changed setting.
 fn changed(shared: &SharedRef) {
     if shared.is_live() {
-        crate::lua::try_with_runtime_host(|host| host.schedule_runtime_reconcile());
+        crate::lua::try_with_app(|app| app.schedule_runtime_reconcile());
     }
 }
 
@@ -343,7 +343,7 @@ fn scalar_value(shared: &SharedRef, decl: &smelt_core::config::SettingDecl) -> S
         .cloned();
     desired
         .or_else(|| smelt_core::host::try_with_core(|core| (decl.read)(&core.config.settings)))
-        .or_else(|| crate::lua::try_with_runtime_host(|host| host.setting_value(decl.key))?)
+        .or_else(|| crate::lua::try_with_app(|app| (decl.read)(&app.core.config.settings)))
         .unwrap_or_else(|| (decl.read)(&ResolvedSettings::default()))
 }
 

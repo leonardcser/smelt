@@ -94,31 +94,6 @@ impl RowsCopy {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TextRange {
-    Bytes(Range<usize>),
-    Rows(DocRange),
-}
-
-impl TextRange {
-    pub fn rows(&self) -> Option<DocRange> {
-        match self {
-            Self::Rows(range) => Some(*range),
-            Self::Bytes(_) => None,
-        }
-    }
-
-    pub fn start_position(&self) -> Option<DocPosition> {
-        self.rows().map(|range| range.start)
-    }
-}
-
-impl From<DocRange> for TextRange {
-    fn from(range: DocRange) -> Self {
-        Self::Rows(range)
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowBreak {
     Soft,
@@ -215,7 +190,7 @@ pub struct DisplaySnapshot {
 pub trait DisplayDocument {
     fn snapshot(&mut self) -> DisplaySnapshot;
     fn materialize(&mut self, range: Range<RowIndex>) -> DisplayRows;
-    fn copy_range(&mut self, range: TextRange, markdown: BlockMarkdown) -> Option<CopyOutput>;
+    fn copy_range(&mut self, range: DocRange, markdown: BlockMarkdown) -> Option<CopyOutput>;
 
     /// Where `marks` are now. A document that measures rows as it loads
     /// them moves its content to other rows; it keeps each mark on the
@@ -223,17 +198,6 @@ pub trait DisplayDocument {
     /// last returned it is set anew where it is.
     fn keep_marks(&mut self, marks: DocMarks) -> DocMarks {
         marks
-    }
-
-    fn search_matches(
-        &mut self,
-        query: &str,
-        _origin: DocPosition,
-        _forward: bool,
-        chunk_rows: RowIndex,
-    ) -> Vec<DocRange> {
-        let total_rows = self.snapshot().total_rows;
-        scan_document_rows(self, query, 0, total_rows, chunk_rows)
     }
 
     fn search_next_match(
@@ -403,32 +367,6 @@ fn link_text_edge(row: &DisplayRow, edge: RowEdge) -> Option<(&str, bool)> {
     Some((piece, ranges.len() == 1 && piece.len() == selectable.len()))
 }
 
-pub(crate) fn scan_document_rows<D: DisplayDocument + ?Sized>(
-    document: &mut D,
-    query: &str,
-    start: RowIndex,
-    total_rows: RowIndex,
-    chunk_rows: RowIndex,
-) -> Vec<DocRange> {
-    if query.is_empty() || start >= total_rows {
-        return Vec::new();
-    }
-    let mut matches = Vec::new();
-    let chunk_rows = chunk_rows.max(1);
-    let mut row = start;
-    while row < total_rows {
-        let count = chunk_rows.min(total_rows - row);
-        collect_range_matches(
-            document,
-            query,
-            row..row.saturating_add(count),
-            &mut matches,
-        );
-        row = row.saturating_add(count);
-    }
-    matches
-}
-
 /// Runs of rows in `range` that may hold a match of `query`: all of `range`
 /// unless the document can rule rows out without rendering them.
 fn candidate_runs<D: DisplayDocument + ?Sized>(
@@ -456,18 +394,6 @@ fn candidate_runs<D: DisplayDocument + ?Sized>(
         runs
     } else {
         vec![range]
-    }
-}
-
-fn collect_range_matches<D: DisplayDocument + ?Sized>(
-    document: &mut D,
-    query: &str,
-    range: Range<RowIndex>,
-    matches: &mut Vec<DocRange>,
-) {
-    for run in candidate_runs(document, query, range) {
-        let display = document.materialize(run.clone());
-        collect_display_matches(&display.rows, run.start, query, matches);
     }
 }
 
@@ -665,44 +591,6 @@ fn first_backward_match(
     None
 }
 
-pub(crate) fn scan_document_row_window<D: DisplayDocument + ?Sized>(
-    document: &mut D,
-    query: &str,
-    origin: DocPosition,
-    total_rows: RowIndex,
-    chunk_rows: RowIndex,
-) -> Vec<DocRange> {
-    if total_rows == 0 {
-        return Vec::new();
-    }
-    let chunk_rows = chunk_rows.max(1);
-    let mut matches = Vec::new();
-    let start = origin.row.min(total_rows.saturating_sub(1));
-    let count = chunk_rows.min(total_rows - start);
-    collect_range_matches(
-        document,
-        query,
-        start..start.saturating_add(count),
-        &mut matches,
-    );
-    if matches.is_empty() && start > 0 {
-        collect_range_matches(document, query, 0..chunk_rows.min(start), &mut matches);
-    }
-    matches
-}
-
-fn collect_display_matches(
-    rows: &[DisplayRow],
-    start: RowIndex,
-    query: &str,
-    matches: &mut Vec<DocRange>,
-) {
-    for (offset, row) in rows.iter().enumerate() {
-        let row_index = start.saturating_add(offset as RowIndex);
-        matches.extend(display_row_matches(row, row_index, query));
-    }
-}
-
 pub fn row_match_is_selectable(row: &DisplayRow, byte_col: usize, end_col: usize) -> bool {
     row.selectable_ranges
         .iter()
@@ -744,87 +632,6 @@ pub fn doc_range_for_match(row: RowIndex, byte_col: usize, end_col: usize) -> Do
             row,
             byte_col: end_col,
         },
-    }
-}
-
-pub struct StaticRowsDocument {
-    rows: Vec<DisplayRow>,
-    generation: u64,
-}
-
-impl StaticRowsDocument {
-    pub fn new(rows: Vec<DisplayRow>) -> Self {
-        Self {
-            rows,
-            generation: 0,
-        }
-    }
-
-    pub fn from_text_rows(rows: Vec<String>) -> Self {
-        Self::new(
-            rows.into_iter()
-                .map(|text| {
-                    let range = 0..text.len();
-                    DisplayRow::new(text, vec![range])
-                })
-                .collect(),
-        )
-    }
-
-    pub fn set_rows(&mut self, rows: Vec<DisplayRow>) {
-        self.rows = rows;
-        self.generation = self.generation.wrapping_add(1);
-    }
-}
-
-impl DisplayDocument for StaticRowsDocument {
-    fn snapshot(&mut self) -> DisplaySnapshot {
-        DisplaySnapshot {
-            generation: self.generation,
-            total_rows: self.rows.len() as RowIndex,
-        }
-    }
-
-    fn materialize(&mut self, range: Range<RowIndex>) -> DisplayRows {
-        let start = row_to_usize(range.start).min(self.rows.len());
-        let end = row_to_usize(range.end).min(self.rows.len());
-        DisplayRows {
-            rows: self.rows[start..end].to_vec(),
-        }
-    }
-
-    fn copy_range(&mut self, range: TextRange, _markdown: BlockMarkdown) -> Option<CopyOutput> {
-        let range = range.rows()?;
-        let start_row = range.start.row.min(range.end.row);
-        let end_row = range.start.row.max(range.end.row);
-        let mut out = String::new();
-        for row_idx in start_row..=end_row {
-            let row = self.rows.get(row_to_usize(row_idx))?;
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            if start_row == end_row {
-                let start = range.start.byte_col.min(range.end.byte_col);
-                let end = range.start.byte_col.max(range.end.byte_col);
-                out.push_str(smelt_buffer::text::slice_snapped_graphemes(
-                    &row.text,
-                    start..end,
-                ));
-            } else if row_idx == range.start.row {
-                out.push_str(smelt_buffer::text::slice_snapped_graphemes(
-                    &row.text,
-                    range.start.byte_col..row.text.len(),
-                ));
-            } else if row_idx == range.end.row {
-                out.push_str(smelt_buffer::text::slice_snapped_graphemes(
-                    &row.text,
-                    0..range.end.byte_col,
-                ));
-            } else {
-                out.push_str(&row.text);
-            }
-        }
-        Some(CopyOutput::same(out))
     }
 }
 
@@ -873,62 +680,77 @@ impl DisplayDocument for RowSourceDocument<'_> {
         self.source.search_text(rows, visit)
     }
 
-    fn copy_range(&mut self, range: TextRange, _markdown: BlockMarkdown) -> Option<CopyOutput> {
-        let range = range.rows()?;
-        if (range.start.row, range.start.byte_col) >= (range.end.row, range.end.byte_col) {
-            return None;
-        }
-        let total = self.source.snapshot().total_rows;
-        let mut text_out = String::new();
-        let mut first = true;
-        let end_row = range
-            .end
-            .row
-            .saturating_add(u64::from(range.end.byte_col > 0))
-            .min(total);
-        let mut base = range.start.row;
-        while base < end_row {
-            let end = base.saturating_add(256).min(end_row);
-            let rows = self.materialize(base..end).rows;
-            if rows.len() as u64 != end - base {
-                return None;
+    fn copy_range(&mut self, range: DocRange, _markdown: BlockMarkdown) -> Option<CopyOutput> {
+        const CHUNK_ROWS: RowIndex = 256;
+        let total_rows = self.source.snapshot().total_rows;
+        let end = DocPosition {
+            row: total_rows,
+            byte_col: 0,
+        };
+        let range = DocRange {
+            end: range.end.min(end),
+            ..range
+        };
+        let mut chunk = Vec::new().into_iter();
+        copy_doc_range(range, |out, row, bytes| {
+            if chunk.len() == 0 {
+                let end = row.saturating_add(CHUNK_ROWS).min(total_rows);
+                chunk = self.materialize(row..end).rows.into_iter();
             }
-            for (offset, row) in rows.into_iter().enumerate() {
-                let index = base + offset as u64;
-                let start = if index == range.start.row {
-                    range.start.byte_col
-                } else {
-                    0
-                };
-                let end = if index == range.end.row {
-                    range.end.byte_col
-                } else {
-                    row.text.len()
-                };
-                if !first {
-                    text_out.push('\n');
-                }
-                first = false;
-                for selectable in row.selectable_ranges {
-                    text_out.push_str(slice(
-                        &row.text,
-                        start.max(selectable.start)..end.min(selectable.end),
-                    ));
-                }
+            let row = chunk.next()?;
+            for selectable in row.selectable_ranges {
+                out.push_str(slice(
+                    &row.text,
+                    bytes.start.max(selectable.start)..bytes.end.min(selectable.end),
+                ));
             }
-            base = end;
-        }
-        Some(CopyOutput::same(text_out))
+            Some(())
+        })
     }
 }
 
-pub struct BufferDocument<'a> {
+/// The rows of a document a buffer holds: every line of the buffer, or, with
+/// `rows`, a slice of a longer document.
+pub(crate) struct BufferDocument<'a> {
     buf: &'a Buffer,
+    rows: MaterializedRows,
 }
 
 impl<'a> BufferDocument<'a> {
-    pub fn new(buf: &'a Buffer) -> Self {
-        Self { buf }
+    pub fn new(buf: &'a Buffer, rows: Option<MaterializedRows>) -> Self {
+        Self {
+            buf,
+            rows: rows.unwrap_or_else(|| MaterializedRows::whole(buf.line_count() as RowIndex)),
+        }
+    }
+
+    /// The buffer line behind document row `row`, and its index.
+    fn line(&self, row: RowIndex) -> Option<(usize, &'a str)> {
+        if !self.rows.contains_abs_row(row) {
+            return None;
+        }
+        let local = row_to_usize(self.rows.local_row(row));
+        Some((local, self.buf.get_line(local)?))
+    }
+
+    /// Row `row`; one outside the loaded slice reads as an empty one.
+    fn display_row(&self, row: RowIndex) -> DisplayRow {
+        let Some((local, line)) = self.line(row) else {
+            return DisplayRow::new(String::new(), Vec::new()).with_break_before(RowBreak::Hard);
+        };
+        let spans = self.buf.highlights_at(local);
+        let break_before = if self.buf.decoration_at(local).soft_wrapped {
+            RowBreak::Soft
+        } else {
+            RowBreak::Hard
+        };
+        DisplayRow::new(
+            line.to_string(),
+            crate::selectable_byte_ranges_for_line(line, &spans),
+        )
+        .with_atomic_spans(&spans)
+        .with_actions(crate::display_actions_for_spans(&spans))
+        .with_break_before(break_before)
     }
 }
 
@@ -936,64 +758,65 @@ impl DisplayDocument for BufferDocument<'_> {
     fn snapshot(&mut self) -> DisplaySnapshot {
         DisplaySnapshot {
             generation: self.buf.changedtick(),
-            total_rows: self.buf.line_count() as RowIndex,
+            total_rows: self.rows.total_rows,
         }
     }
 
     fn materialize(&mut self, range: Range<RowIndex>) -> DisplayRows {
-        let start = row_to_usize(range.start).min(self.buf.line_count());
-        let end = row_to_usize(range.end).min(self.buf.line_count());
-        let rows = self
-            .buf
-            .get_lines(start, end)
-            .iter()
-            .enumerate()
-            .map(|(offset, line)| {
-                DisplayRow::new(line.clone(), std::iter::once(0..line.len()).collect())
-                    .with_atomic_spans(&self.buf.highlights_at(start + offset))
-            })
+        let mut rows: Vec<_> = (range.start..range.end.min(self.rows.total_rows))
+            .map(|row| self.display_row(row))
             .collect();
+        if let Some(first) = rows.first_mut() {
+            first.break_before = None;
+        }
         DisplayRows { rows }
     }
 
-    fn copy_range(&mut self, range: TextRange, _markdown: BlockMarkdown) -> Option<CopyOutput> {
-        match range {
-            TextRange::Bytes(range) => Some(self.buf.copy_range(range)),
-            TextRange::Rows(range) => copy_buffer_doc_range(self.buf, range),
+    fn copy_range(&mut self, range: DocRange, _markdown: BlockMarkdown) -> Option<CopyOutput> {
+        copy_doc_range(range, |out, row, bytes| {
+            let (_, line) = self.line(row)?;
+            out.push_str(text::slice_snapped_graphemes(line, bytes));
+            Some(())
+        })
+    }
+
+    fn search_text(
+        &mut self,
+        rows: Range<RowIndex>,
+        visit: &mut dyn FnMut(RowIndex, Option<&str>),
+    ) -> bool {
+        // A buffer row renders as its line, so the line holds every match.
+        for row in rows {
+            if let Some((_, line)) = self.line(row) {
+                visit(row, Some(line));
+            }
         }
+        true
     }
 }
 
-pub(crate) fn copy_buffer_doc_range(buf: &Buffer, range: DocRange) -> Option<CopyOutput> {
-    let lines = buf.lines();
-    if lines.is_empty()
-        || (range.start.row, range.start.byte_col) >= (range.end.row, range.end.byte_col)
-    {
+/// The text of the rows of `range`, a line each. `push` appends the bytes of a
+/// row that `range` covers, which may end past the row's text; `None` when it
+/// cannot read the row.
+fn copy_doc_range(
+    range: DocRange,
+    mut push: impl FnMut(&mut String, RowIndex, Range<usize>) -> Option<()>,
+) -> Option<CopyOutput> {
+    if range.start >= range.end {
         return None;
     }
     let mut out = String::new();
-    for row_idx in range.start.row..=range.last_selected_row() {
-        let row = lines.get(row_to_usize(row_idx))?;
-        if !out.is_empty() {
+    for row in range.start.row..=range.last_selected_row() {
+        let mut bytes = 0..usize::MAX;
+        if row == range.start.row {
+            bytes.start = range.start.byte_col;
+        } else {
             out.push('\n');
         }
-        if range.start.row == range.end.row {
-            let start = range.start.byte_col.min(range.end.byte_col);
-            let end = range.start.byte_col.max(range.end.byte_col);
-            out.push_str(smelt_buffer::text::slice_snapped_graphemes(row, start..end));
-        } else if row_idx == range.start.row {
-            out.push_str(smelt_buffer::text::slice_snapped_graphemes(
-                row,
-                range.start.byte_col..row.len(),
-            ));
-        } else if row_idx == range.end.row {
-            out.push_str(smelt_buffer::text::slice_snapped_graphemes(
-                row,
-                0..range.end.byte_col,
-            ));
-        } else {
-            out.push_str(row);
+        if row == range.end.row {
+            bytes.end = range.end.byte_col;
         }
+        push(&mut out, row, bytes)?;
     }
     Some(CopyOutput::same(out))
 }
@@ -1063,6 +886,15 @@ pub struct MaterializedRows {
 }
 
 impl MaterializedRows {
+    /// Every row of a document of `total_rows` rows.
+    pub fn whole(total_rows: RowIndex) -> Self {
+        Self {
+            total_rows,
+            materialized_rows: total_rows,
+            ..Self::default()
+        }
+    }
+
     pub fn materialized_range(self) -> Range<RowIndex> {
         self.row_base
             ..self
@@ -1155,6 +987,56 @@ pub fn row_to_usize(row: RowIndex) -> usize {
     row.min(usize::MAX as RowIndex) as usize
 }
 
+/// Fixed rows, for tests.
+#[cfg(test)]
+pub(crate) struct StaticRowsDocument {
+    rows: Vec<DisplayRow>,
+}
+
+#[cfg(test)]
+impl StaticRowsDocument {
+    pub fn new(rows: Vec<DisplayRow>) -> Self {
+        Self { rows }
+    }
+
+    pub fn from_text_rows(rows: Vec<String>) -> Self {
+        Self::new(
+            rows.into_iter()
+                .map(|text| {
+                    let range = 0..text.len();
+                    DisplayRow::new(text, vec![range])
+                })
+                .collect(),
+        )
+    }
+}
+
+#[cfg(test)]
+impl DisplayDocument for StaticRowsDocument {
+    fn snapshot(&mut self) -> DisplaySnapshot {
+        DisplaySnapshot {
+            generation: 0,
+            total_rows: self.rows.len() as RowIndex,
+        }
+    }
+
+    fn materialize(&mut self, range: Range<RowIndex>) -> DisplayRows {
+        let start = row_to_usize(range.start).min(self.rows.len());
+        let end = row_to_usize(range.end).min(self.rows.len());
+        DisplayRows {
+            rows: self.rows[start..end].to_vec(),
+        }
+    }
+
+    fn copy_range(&mut self, range: DocRange, _markdown: BlockMarkdown) -> Option<CopyOutput> {
+        copy_doc_range(range, |out, row, bytes| {
+            let row = self.rows.get(row_to_usize(row))?;
+            out.push_str(text::slice_snapped_graphemes(&row.text, bytes));
+            Some(())
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1243,38 +1125,14 @@ mod tests {
     }
 
     #[test]
-    fn static_rows_document_materializes_and_copies_ranges() {
-        let mut doc = StaticRowsDocument::from_text_rows(vec!["alpha".into(), "beta".into()]);
-        assert_eq!(doc.snapshot().total_rows, 2);
-        assert_eq!(doc.materialize(1..2).text_rows(), vec!["beta"]);
-
-        let copied = doc
-            .copy_range(
-                TextRange::Rows(DocRange {
-                    start: DocPosition {
-                        row: 0,
-                        byte_col: 1,
-                    },
-                    end: DocPosition {
-                        row: 1,
-                        byte_col: 2,
-                    },
-                }),
-                BlockMarkdown::default(),
-            )
-            .expect("copy range");
-        assert_eq!(copied.kill_ring.text(), "lpha\nbe");
-    }
-
-    #[test]
     fn buffer_document_copies_row_ranges() {
         let mut buf = Buffer::new(BufId(1), crate::BufCreateOpts::default());
         buf.set_all_lines(vec!["alpha".into(), "beta".into(), "gamma".into()]);
-        let mut doc = BufferDocument::new(&buf);
+        let mut doc = BufferDocument::new(&buf, None);
 
         let copied = doc
             .copy_range(
-                TextRange::Rows(DocRange {
+                DocRange {
                     start: DocPosition {
                         row: 0,
                         byte_col: 1,
@@ -1283,7 +1141,7 @@ mod tests {
                         row: 2,
                         byte_col: 2,
                     },
-                }),
+                },
                 BlockMarkdown::default(),
             )
             .expect("copy range");
@@ -1291,12 +1149,66 @@ mod tests {
     }
 
     #[test]
+    fn copied_rows_keep_leading_blank_rows() {
+        let mut buf = Buffer::new(BufId(1), crate::BufCreateOpts::default());
+        buf.set_all_lines(vec!["".into(), "".into(), "beta".into()]);
+
+        let copied = BufferDocument::new(&buf, None)
+            .copy_range(
+                DocRange {
+                    start: DocPosition::default(),
+                    end: DocPosition {
+                        row: 2,
+                        byte_col: 4,
+                    },
+                },
+                BlockMarkdown::default(),
+            )
+            .expect("copy range");
+        assert_eq!(copied.kill_ring.text(), "\n\nbeta");
+    }
+
+    #[test]
+    fn rows_outside_the_loaded_slice_read_as_empty_and_do_not_copy() {
+        let mut buf = Buffer::new(BufId(1), crate::BufCreateOpts::default());
+        buf.set_all_lines(vec!["ten".into(), "eleven".into()]);
+        let mut doc = BufferDocument::new(
+            &buf,
+            Some(MaterializedRows {
+                clamped_scroll: 10,
+                row_base: 10,
+                total_rows: 20,
+                materialized_rows: 2,
+            }),
+        );
+        assert_eq!(
+            doc.materialize(9..13).text_rows(),
+            ["", "ten", "eleven", ""]
+        );
+
+        let copy = |doc: &mut BufferDocument, first, end| {
+            let at = |row| DocPosition { row, byte_col: 0 };
+            let range = DocRange {
+                start: at(first),
+                end: at(end),
+            };
+            doc.copy_range(range, BlockMarkdown::default())
+                .map(|copy| copy.clipboard)
+        };
+        assert_eq!(copy(&mut doc, 10, 12).as_deref(), Some("ten\neleven"));
+        assert_eq!(copy(&mut doc, 9, 11), None);
+        assert_eq!(copy(&mut doc, 11, 13), None);
+    }
+
+    #[test]
     fn row_document_copy_snaps_stale_offsets_to_graphemes() {
         let grapheme = "e\u{301}";
-        let mut doc = StaticRowsDocument::from_text_rows(vec![format!("{grapheme}x")]);
+        let mut buf = Buffer::new(BufId(1), crate::BufCreateOpts::default());
+        buf.set_all_lines(vec![format!("{grapheme}x")]);
+        let mut doc = BufferDocument::new(&buf, None);
         let copied = doc
             .copy_range(
-                TextRange::Rows(DocRange {
+                DocRange {
                     start: DocPosition {
                         row: 0,
                         byte_col: 1,
@@ -1305,7 +1217,7 @@ mod tests {
                         row: 0,
                         byte_col: grapheme.len(),
                     },
-                }),
+                },
                 BlockMarkdown::default(),
             )
             .expect("copy range");
@@ -1339,7 +1251,7 @@ mod tests {
 
             fn copy_range(
                 &mut self,
-                _range: TextRange,
+                _range: DocRange,
                 _markdown: BlockMarkdown,
             ) -> Option<CopyOutput> {
                 None
@@ -1408,7 +1320,7 @@ mod tests {
 
             fn copy_range(
                 &mut self,
-                _range: TextRange,
+                _range: DocRange,
                 _markdown: BlockMarkdown,
             ) -> Option<CopyOutput> {
                 None
@@ -1451,10 +1363,6 @@ mod tests {
                 unfiltered.search_next_match("needle", origin, forward, 8),
             );
         }
-        assert_eq!(
-            filtered.search_matches("needle", origin, true, 8),
-            unfiltered.search_matches("needle", origin, true, 8),
-        );
         // Only rows holding the needle, plus the opaque row, ever render.
         assert!(filtered
             .materialized

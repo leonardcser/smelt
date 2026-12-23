@@ -204,17 +204,6 @@ impl TuiApp {
         elapsed_ms: Option<u64>,
         status: ToolStatus,
     ) {
-        self.finish_tool_now_for_engine_event(pending, invocation_id, result, elapsed_ms, status);
-    }
-
-    fn finish_tool_now_for_engine_event(
-        &mut self,
-        pending: &mut Vec<PendingTool>,
-        invocation_id: protocol::InvocationId,
-        result: protocol::ToolOutcome,
-        elapsed_ms: Option<u64>,
-        status: ToolStatus,
-    ) {
         let mut finished = None;
         let finished_is_error = result.is_error;
         if let Some(idx) = pending
@@ -431,7 +420,7 @@ impl TuiApp {
                 return true;
             }
             EngineEvent::NativeHeldNotes { notes } => {
-                self.conversation.set_held_native_notes(notes);
+                self.conversation.runtime.pending.set_held(notes);
                 return true;
             }
             EngineEvent::NativeSessionEvent { session_id, event } => {
@@ -701,7 +690,7 @@ impl TuiApp {
                             line, sent_at_ms, ..
                         } = queued
                         {
-                            self.run_queued_command_line(&line, sent_at_ms);
+                            self.run_prompt_command(&line, sent_at_ms);
                         }
                     }
                 }
@@ -1123,9 +1112,9 @@ impl TuiApp {
                     .cancel_invocation(invocation_id);
                 SessionControl::Continue
             }
-            EngineEvent::ToolDispatch { .. }
-            | EngineEvent::ToolEvaluationRequest { .. }
-            | EngineEvent::CoreToolResult { .. } => SessionControl::Continue,
+            EngineEvent::ToolDispatch { .. } | EngineEvent::ToolEvaluationRequest { .. } => {
+                SessionControl::Continue
+            }
         };
         if let Some(first) = draft_boundary {
             self.conversation.track_response_draft_from(first);

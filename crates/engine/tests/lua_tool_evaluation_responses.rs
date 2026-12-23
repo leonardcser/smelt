@@ -208,10 +208,7 @@ async fn lua_tool_evaluation_error_rejects_without_started_flash() {
         single_tool_sse(TOOL_NAME),
     ));
 
-    let config = EngineConfig {
-        host_callbacks: engine::HostCallbacks::Disabled,
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
-    };
+    let config = EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock));
     let target = model_target(addr);
 
     let mut handle = engine::start(config, Box::new(smelt_kernel::NoTools));
@@ -295,10 +292,7 @@ async fn lua_tool_evaluation_responses_are_not_lost_while_classifying_parallel_c
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(run_server(listener));
 
-    let config = EngineConfig {
-        host_callbacks: engine::HostCallbacks::Disabled,
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
-    };
+    let config = EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock));
     let target = model_target(addr);
 
     let mut handle = engine::start(config, Box::new(smelt_kernel::NoTools));
@@ -376,11 +370,7 @@ async fn lua_tool_evaluation_responses_are_not_lost_while_classifying_parallel_c
                             request_id,
                             invocation_id,
                             call_id,
-                            content: "ok".into(),
-                            is_error: false,
-                            metadata: None,
-                            display_content: Vec::new(),
-                            attachments: Vec::new(),
+                            outcome: protocol::ToolOutcome::ok("ok"),
                         });
                     }
                     Ok(Some(EngineEvent::Turn(TurnEvent::TurnError { message, .. }))) => {
@@ -448,10 +438,7 @@ async fn approval_message_reaches_the_model_with_the_tool_result() {
         single_tool_sse(TOOL_NAME),
     ));
 
-    let config = EngineConfig {
-        host_callbacks: engine::HostCallbacks::Disabled,
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
-    };
+    let config = EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock));
     let mut handle = engine::start(config, Box::new(smelt_kernel::NoTools));
     while !matches!(handle.recv().await, Some(EngineEvent::Ready)) {}
 
@@ -516,11 +503,7 @@ async fn approval_message_reaches_the_model_with_the_tool_result() {
                     request_id,
                     invocation_id,
                     call_id,
-                    content: "ok".into(),
-                    is_error: false,
-                    metadata: None,
-                    display_content: Vec::new(),
-                    attachments: Vec::new(),
+                    outcome: protocol::ToolOutcome::ok("ok"),
                 });
             }
             Ok(Some(EngineEvent::Turn(TurnEvent::ToolFinished { result, .. }))) => {

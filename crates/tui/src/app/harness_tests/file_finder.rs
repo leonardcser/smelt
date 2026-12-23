@@ -456,11 +456,11 @@ fn standalone_search_edits_matches_and_quits_when_closed() {
         .unwrap();
     let frame = wait_for_frame(&mut app, "saved in the editor");
     assert!(frame.contains("alpha.rs:1"), "{frame}");
-    assert!(!app.tui.pending_quit);
+    assert!(!app.tui.quit_is_pending());
 
     app.press(KeyCode::Esc);
     app.settle_frame();
-    assert!(app.tui.pending_quit);
+    assert!(app.tui.quit_is_pending());
     assert_eq!(app.tui.quit_exit().map(|exit| exit.code), None);
 }
 
@@ -1251,7 +1251,7 @@ fn search_selection_stays_on_the_bottom_row_while_typing() {
                 let (selected, bottom) = search_selection(&frame);
                 assert_eq!(selected, Some(bottom), "{text}");
                 assert!(frame.rows[bottom].contains("f0000.rs:"), "{text}");
-                let counter = text.lines().find(|row| row.contains(" matches")).unwrap();
+                let counter = text.lines().find(|row| row.contains(" match")).unwrap();
                 if !counter.contains('%') {
                     break;
                 }

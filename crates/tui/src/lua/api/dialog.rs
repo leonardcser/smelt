@@ -33,10 +33,10 @@ impl smelt_core::lua::lua_type::LuaType for LuaDockedDialog {
 impl mlua::UserData for LuaDockedDialog {
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("close", |_, this, ()| {
-            crate::lua::with_ui_host(|host| host.close_docked_dialog(this.id))
+            crate::lua::with_app(|app| app.close_docked_dialog(this.id))
         });
         methods.add_method("toggle_expanded", |_, this, ()| {
-            crate::lua::with_ui_host(|host| host.toggle_docked_dialog_expanded(this.id))
+            crate::lua::with_app(|app| app.toggle_docked_dialog_expanded(this.id))
         });
         methods.add_method(
             "scope",
@@ -77,7 +77,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "height",
         &["width", "height", "fit_cap"],
         |_, (width, height, fit_cap): (u16, u16, u16)| {
-            crate::lua::with_ui_host(|host| host.dialog_height((width, height), fit_cap))
+            crate::lua::with_app(|app| {
+                let id = app.active_docked_dialog()?;
+                app.ui.docked_surface_height(id, (width, height), fit_cap)
+            })
         },
     )?;
     module.private_fn(
@@ -94,7 +97,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     )?;
     // Whether the user is free for a dialog of the agent, which then opens next.
     module.private_fn("__claim", &[], |_, ()| -> LuaResult<bool> {
-        crate::lua::with_ui_host(|host| host.claim_agent_dialog())
+        crate::lua::with_app(|app| app.claim_agent_dialog())
     })?;
     // Queue `open` for when the user is free for a dialog of the agent, and
     // return an id for `__cancel_queued`.
@@ -102,14 +105,14 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "__queue",
         &["open"],
         |_, open: mlua::Function| -> LuaResult<u64> {
-            crate::lua::with_ui_host(|host| host.queue_agent_dialog(open))
+            crate::lua::with_app(|app| app.overlays.deferred_dialogs_mut().push_lua(open))
         },
     )?;
     module.private_fn("__cancel_queued", &["id"], |_, id: u64| -> LuaResult<()> {
-        crate::lua::with_ui_host(|host| host.cancel_agent_dialog(id))
+        crate::lua::with_app(|app| app.overlays.deferred_dialogs_mut().cancel_lua(id))
     })?;
     module.private_fn("__close_all", &[], |_, ()| -> LuaResult<()> {
-        crate::lua::with_ui_host(|host| host.close_modals())
+        crate::lua::with_app(|app| while app.close_active_modal() {})
     })?;
     module.private_fn(
         "__open",
@@ -135,8 +138,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             let max_height = optional_constraint(&opts, "max_height")?;
             let blocks_agent = opts.get::<bool>("blocks_agent").unwrap_or(false);
             let resizable = opts.get::<Option<bool>>("resizable")?.unwrap_or(true);
-            let (id, modal) = crate::lua::with_ui_host(|host| {
-                host.open_docked_dialog(
+            let (id, modal) = crate::lua::with_app(|app| {
+                app.open_docked_dialog(
                     layout,
                     height,
                     min_height,

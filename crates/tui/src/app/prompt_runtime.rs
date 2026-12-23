@@ -4,7 +4,7 @@ use crossterm::event::Event;
 use super::queue::{QueueStage, QueuedInput, QueuedRow};
 use super::PlaceholderState;
 use crate::input::{Action, PromptCut, PromptState};
-use crate::smelt_edit::{AttachedText, BufId, Buffer, Clipboard, VimMode, WinId, Window};
+use crate::smelt_edit::{AttachedText, BufId, Buffer, Clipboard};
 use crate::text_edit::{EditCtx, EditCtxRef};
 use smelt_harness::queue::{InputQueue, InterruptedQueue};
 use tokio_util::sync::CancellationToken;
@@ -14,8 +14,8 @@ use tokio_util::sync::CancellationToken;
 /// The canonical prompt buffer and window remain in `Ui`; every operation that can
 /// mutate them receives the relevant prompt context explicitly.
 pub(crate) struct PromptRuntime {
-    history: History,
-    input: PromptState,
+    pub(crate) history: History,
+    pub(crate) input: PromptState,
     queues: InputQueue<QueuedInput>,
     queue_revision: u64,
     /// The steer the agent reads next, since everything the turn waited for
@@ -23,7 +23,7 @@ pub(crate) struct PromptRuntime {
     pub(super) cleared_steer: Option<protocol::SteerId>,
     last_published_text: std::sync::Arc<String>,
     last_published_source: Option<(BufId, u64)>,
-    placeholders: PlaceholderState,
+    pub(crate) placeholders: PlaceholderState,
 }
 
 /// A temporary prompt editor can roll back without making its filter text
@@ -87,10 +87,6 @@ impl PromptRuntime {
         }
     }
 
-    pub(crate) fn set_cwd(&mut self, cwd: std::path::PathBuf) {
-        self.input.set_cwd(cwd);
-    }
-
     pub(crate) fn handle_event(
         &mut self,
         ctx: &mut EditCtx<'_>,
@@ -101,14 +97,6 @@ impl PromptRuntime {
     ) -> Action {
         let history = use_history.then_some(&mut self.history);
         self.input.handle_event(ctx, event, history, clipboard, now)
-    }
-
-    pub(crate) fn submit_action(
-        &mut self,
-        ctx: &mut EditCtx<'_>,
-        stage: crate::app::QueueStage,
-    ) -> Action {
-        self.input.submit_action(ctx, stage)
     }
 
     /// Run text action `action`, with input history.
@@ -122,19 +110,6 @@ impl PromptRuntime {
         ctx.win.commit_pending_caret_click(ctx.buf);
         self.input
             .run_text_action(ctx, action, Some(&mut self.history), clipboard, now)
-    }
-
-    pub(crate) fn apply_cut(&mut self, ctx: &mut EditCtx<'_>, cut: PromptCut) {
-        self.input.apply_cut(ctx, cut);
-    }
-
-    pub(crate) fn restore_attached(
-        &mut self,
-        ctx: &mut EditCtx<'_>,
-        text: AttachedText,
-        cpos: usize,
-    ) {
-        self.input.restore_attached(ctx, text, cpos);
     }
 
     pub(super) fn prepare_submission_recovery(
@@ -179,14 +154,6 @@ impl PromptRuntime {
         self.input.from_paste = skip_shell_escape;
     }
 
-    pub(crate) fn labelled_text(&self, ctx: EditCtxRef<'_>) -> String {
-        self.input.labelled_text(ctx)
-    }
-
-    pub(crate) fn replace_labelled_text(&mut self, ctx: &mut EditCtx<'_>, text: &str) {
-        self.input.replace_labelled_text(ctx, text);
-    }
-
     pub(crate) fn draft(&self, ctx: EditCtxRef<'_>) -> PromptDraft {
         PromptDraft {
             source_tick: ctx.buf.source_tick(),
@@ -207,79 +174,6 @@ impl PromptRuntime {
             .install_source(ctx, text, draft.cursor, attachments);
         ctx.buf.history = draft.history;
         true
-    }
-
-    pub(crate) fn replace_text(&mut self, ctx: &mut EditCtx<'_>, text: String) {
-        self.input.replace_text(ctx, text);
-    }
-
-    pub(crate) fn clear(&mut self, ctx: &mut EditCtx<'_>) {
-        self.input.clear(ctx);
-    }
-
-    pub(crate) fn restore_from_rewind(
-        &mut self,
-        ctx: &mut EditCtx<'_>,
-        text: String,
-        images: Vec<(String, String)>,
-        placement: Option<protocol::history::ImagePlacement>,
-    ) {
-        self.input.restore_from_rewind(ctx, text, images, placement);
-    }
-
-    pub(crate) fn stash(&mut self, ctx: &mut EditCtx<'_>) -> bool {
-        self.input.stash_scope(ctx)
-    }
-
-    pub(crate) fn unstash(&mut self, ctx: &mut EditCtx<'_>) -> bool {
-        self.input.restore_stash(ctx)
-    }
-
-    pub(crate) fn has_stash(&self) -> bool {
-        self.input.has_stash()
-    }
-
-    pub(crate) fn skip_shell_escape(&self) -> bool {
-        self.input.skip_shell_escape()
-    }
-
-    pub(crate) fn vim_enabled(&self, win: &Window) -> bool {
-        self.input.vim_enabled(win)
-    }
-
-    pub(crate) fn vim_mode(&self, win: &Window) -> VimMode {
-        self.input.vim_mode(win)
-    }
-
-    pub(crate) fn set_vim_mode(&mut self, win: &mut Window, mode: VimMode) {
-        self.input.set_vim_mode(win, mode);
-    }
-
-    pub(crate) fn sync_display_coords(&mut self, ctx: &mut EditCtx<'_>, viewport_rows: u16) {
-        crate::text_edit::sync_display_coords(ctx, viewport_rows);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn render_input(&self) -> &PromptState {
-        &self.input
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn insert_image_for_harness(
-        &mut self,
-        ctx: &mut EditCtx<'_>,
-        label: String,
-        data_url: String,
-    ) {
-        self.input.insert_image(ctx, label, data_url);
-    }
-
-    pub(crate) fn push_history(&mut self, entry: String) -> Option<&str> {
-        self.history.push(entry)
-    }
-
-    pub(crate) fn history(&self) -> &History {
-        &self.history
     }
 
     pub(crate) fn try_queue_turn(&mut self, queued: QueuedInput) -> bool {
@@ -514,35 +408,5 @@ impl PromptRuntime {
             _ => self.last_published_text = std::sync::Arc::new(buf.source().to_owned()),
         }
         Some(std::sync::Arc::clone(&self.last_published_text))
-    }
-
-    pub(crate) fn sync_prompt_placeholder_display(&mut self) -> bool {
-        self.placeholders.sync_prompt_display()
-    }
-
-    pub(crate) fn placeholder_text(&self, win: WinId) -> Option<&str> {
-        self.placeholders.text(win)
-    }
-
-    pub(crate) fn set_placeholder_text(&mut self, win: WinId, text: String) {
-        self.placeholders.set_text(win, text);
-    }
-
-    pub(crate) fn clear_placeholder(&mut self, win: WinId) {
-        self.placeholders.clear(win);
-    }
-
-    pub(crate) fn begin_lua_placeholders(
-        &self,
-        ui: &mut crate::smelt_edit::Ui,
-    ) -> PlaceholderState {
-        self.placeholders.begin_lua_generation(ui)
-    }
-
-    pub(crate) fn swap_lua_placeholders(
-        &mut self,
-        placeholders: PlaceholderState,
-    ) -> PlaceholderState {
-        std::mem::replace(&mut self.placeholders, placeholders)
     }
 }

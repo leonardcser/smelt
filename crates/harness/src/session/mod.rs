@@ -7,8 +7,6 @@
 //! and persists; a client renders and answers the questions it is asked.
 
 mod handle;
-mod output;
-pub use output::SessionOutput;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -362,9 +360,7 @@ impl Session {
     }
 
     fn report(&self, event: EngineEvent) {
-        if let Some(output) = SessionOutput::from_event(event) {
-            self.emit(SessionEvent::Output(output));
-        }
+        self.emit(SessionEvent::Output(event));
     }
 
     fn notice(&self, kind: MessageKind, body: String) {
@@ -373,13 +369,14 @@ impl Session {
 
     /// Reports why the turn failed, as the engine reports its own failures.
     fn fail(&self, message: String) {
-        self.emit(SessionEvent::Output(SessionOutput::Turn(
+        self.emit(SessionEvent::Output(
             TurnEvent::TurnError {
                 message,
                 kind: None,
                 retry_at_ms: None,
-            },
-        )));
+            }
+            .into(),
+        ));
     }
 
     fn info(&self) -> SessionInfo {
@@ -436,12 +433,12 @@ impl Session {
             || document
                 .history_range(index..index + 1)?
                 .first()
-                .and_then(smelt_session::live::rewind_label)
+                .and_then(smelt_session::history::rewind_label)
                 .is_none()
         {
             return Err(format!("no user prompt at history index {index}"));
         }
-        let count = document.user_turn_count_before(index)?;
+        let count = document.history().user_turn_count_before(index)?;
         let mode = document.mode_at_history_boundary(index)?;
         let keep = self.runtime.keep_checkpoint_at(index);
         // All fallible reads precede destructive work.
@@ -538,11 +535,11 @@ impl Session {
         let resume = sessions
             .load_resume(&address.session_id, 0, 0)
             .map_err(|error| failed(&error))?;
-        let live = resume.live_history();
+        let history = resume.history();
         candidate.install_loaded(resume.session);
         let document = candidate.document_mut();
         *document.records_mut() = NoRecords::stored(resume.head.transcript_record_count.as_usize());
-        document.install_stored_history(Some(live), resume.head);
+        document.install_stored_history(history, resume.head);
         candidate
             .claim_writer_access(writer)
             .map_err(|cause| failed(&cause.message))

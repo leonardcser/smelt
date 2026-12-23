@@ -2,12 +2,12 @@
 local ui = smelt.ui
 local glyphs = require("smelt.chrome.glyphs")
 local spans = require("smelt.widgets.spans")
-local kit = require("smelt.widgets.rows")
+local rows = require("smelt.widgets.rows")
 
-local MUTED = kit.MUTED
+local MUTED = rows.MUTED
 
 local function window_rows(width)
-  local lines = { kit.section("windows", width) }
+  local lines = { rows.section("windows", width) }
   for _, row in ipairs(ui.windows()) do
     local source = row.target and (row.target .. "." .. (row.source or "?")) or row.owner
     lines[#lines + 1] = spans.cells(width, {
@@ -21,7 +21,7 @@ local function window_rows(width)
 end
 
 local function slot_rows(width)
-  local lines = { kit.section("slots", width) }
+  local lines = { rows.section("slots", width) }
   for _, slot in ipairs(ui.slots()) do
     local opts = ui.presentation(slot.name)
     local rules = {}
@@ -55,7 +55,7 @@ require("smelt.viewer")("ui", "inspect UI sources and layout parts", {
   context = function() return #ui.windows() .. " windows " .. glyphs.sep .. " " .. #ui.slots() .. " slots" end,
   build = function(width)
     local lines = window_rows(width)
-    lines[#lines + 1] = kit.blank()
-    return kit.add(lines, slot_rows(width))
+    lines[#lines + 1] = rows.blank()
+    return rows.add(lines, slot_rows(width))
   end,
 })

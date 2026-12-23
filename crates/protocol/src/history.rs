@@ -484,17 +484,15 @@ pub enum HistoryNoteKind {
     Compaction,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "policy", rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq)]
 pub enum HistoryAppendPolicy {
     Append,
-    ReplaceNoteKind { kind: HistoryNoteKind },
     SetContext { name: String },
     ClearContext { name: String },
     ModeChange { base: crate::mode::AgentMode },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HistoryAppend {
     pub item: HistoryItem,
     pub policy: HistoryAppendPolicy,
@@ -609,7 +607,6 @@ impl HistoryAppendPolicy {
     pub fn coalescing_note_kind(&self) -> Option<HistoryNoteKind> {
         match self {
             Self::Append => None,
-            Self::ReplaceNoteKind { kind } => Some(*kind),
             Self::SetContext { .. } | Self::ClearContext { .. } => Some(HistoryNoteKind::Context),
             Self::ModeChange { .. } => Some(HistoryNoteKind::ModeChange),
         }
@@ -657,13 +654,6 @@ impl HistoryAppend {
         Self {
             item,
             policy: HistoryAppendPolicy::Append,
-        }
-    }
-
-    pub fn replace_note_kind(item: HistoryItem, kind: HistoryNoteKind) -> Self {
-        Self {
-            item,
-            policy: HistoryAppendPolicy::ReplaceNoteKind { kind },
         }
     }
 
@@ -977,23 +967,6 @@ pub fn displayed_tool_name(provider: Option<&str>, name: &str) -> String {
 }
 
 impl ToolInvocation {
-    pub fn from_call(
-        call: &ToolCall,
-        result: ToolOutcome,
-        elapsed_ms: Option<u64>,
-        called_at_ms: Option<u64>,
-    ) -> Self {
-        Self {
-            call_id: call.id.clone(),
-            name: call.function.name.clone(),
-            arguments: call.function.arguments.clone(),
-            result,
-            elapsed_ms,
-            called_at_ms,
-            provider: None,
-        }
-    }
-
     pub fn displayed_name(&self) -> String {
         displayed_tool_name(self.provider.as_deref(), &self.name)
     }
@@ -1165,17 +1138,6 @@ pub fn plan_history_append<V: HistoryAppendView + ?Sized>(
     let len = view.history_len();
     match &append.policy {
         HistoryAppendPolicy::Append => Ok(HistoryAppendPlan::Push),
-        HistoryAppendPolicy::ReplaceNoteKind { kind } => {
-            if append.item.note_kind() == Some(*kind)
-                && view
-                    .last_note_projection()?
-                    .is_some_and(|note| note.kind == *kind)
-            {
-                Ok(HistoryAppendPlan::ReplaceLast)
-            } else {
-                Ok(HistoryAppendPlan::Push)
-            }
-        }
         HistoryAppendPolicy::SetContext { name } => {
             if append.item.as_note().and_then(HistoryNote::context_name) != Some(name.as_str()) {
                 return Ok(HistoryAppendPlan::Unchanged);

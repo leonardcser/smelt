@@ -1,7 +1,7 @@
 use super::prompt_runtime::PendingPromptRecovery;
 use crate::input::{PromptReplay, PromptState, PromptSubmission};
 use protocol::Content;
-pub(crate) use smelt_harness::queue::QueueStage;
+pub(crate) use smelt_core::lua::QueueStage;
 #[cfg(any(test, feature = "harness"))]
 pub(crate) use smelt_harness::queue::MAX_QUEUED_MESSAGES;
 use tokio_util::sync::CancellationToken;

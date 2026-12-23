@@ -2,7 +2,7 @@
 -- enters a smelt-managed worktree and switches the session into it.
 
 local glyphs = require("smelt.chrome.glyphs")
-local kit = require("smelt.widgets.rows")
+local row_kit = require("smelt.widgets.rows")
 local spans = require("smelt.widgets.spans")
 local search = require("smelt.widgets.search")
 
@@ -41,10 +41,10 @@ local USAGE = { "/worktree <name> [--base <ref>]", "/wt <name> [-b <ref>]" }
 
 local function status_lines(rows, width)
   local lines = {}
-  for _, row in ipairs(rows) do kit.add(lines, kit.kv(width, row[1], row[2])) end
-  kit.add(lines, { kit.blank(), kit.section("usage", width) })
+  for _, row in ipairs(rows) do row_kit.add(lines, row_kit.kv(width, row[1], row[2])) end
+  row_kit.add(lines, { row_kit.blank(), row_kit.section("usage", width) })
   for _, text in ipairs(USAGE) do lines[#lines + 1] = { { text = text } } end
-  lines[#lines + 1] = kit.note("names may contain spaces and are normalized by smelt")
+  lines[#lines + 1] = row_kit.note("names may contain spaces and are normalized by smelt")
   return lines
 end
 
@@ -74,7 +74,7 @@ local function show_status()
     context = wt.name,
     hints = { { action = "copy" }, { "f1", "keys" } },
     panels = { { function()
-      return (kit.body(function(width) return status_lines(rows, width) end))
+      return (row_kit.body(function(width) return status_lines(rows, width) end))
     end, name = "status" } },
     scope = "worktree.status",
     actions = {

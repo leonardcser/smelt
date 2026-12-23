@@ -6,7 +6,7 @@
 //! checked as the smelt tool of the same capability on the paths it names.
 
 use super::schema as acp;
-use crate::native::CheckedAs;
+use crate::external::CheckedAs;
 use protocol::Access;
 use serde_json::{json, Value};
 use std::collections::HashMap;

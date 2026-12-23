@@ -3,7 +3,7 @@
 
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 const DEFAULT_TTL: Duration = Duration::from_secs(15 * 60);
 
@@ -19,10 +19,7 @@ fn key_path(cache_root: &Path, key: &str) -> PathBuf {
 }
 
 fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
+    protocol::clock::unix_secs(SystemTime::now())
 }
 
 /// Return the cached body for `key`, or `None` if missing or expired (expired entries deleted).

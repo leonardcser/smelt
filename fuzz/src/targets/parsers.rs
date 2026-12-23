@@ -23,7 +23,9 @@ use smelt_core::theme::Theme;
 use smelt_text::cell_width;
 use smelt_text::ATTACHMENT_MARKER;
 use smelt_transcript::content::builder::render_into;
-use smelt_transcript::content::highlight::{parse_inline_spans, wrap_inline_spans, InlineSpan};
+use smelt_transcript::content::highlight::{
+    parse_inline_spans, wrap_inline_spans, InlineOptions, InlineSpan,
+};
 use smelt_transcript::content::markdown_ir::{parse_markdown, MarkdownNode};
 use smelt_transcript::content::markdown_stream::MarkdownStream;
 use smelt_transcript::diff::Diff;
@@ -244,7 +246,7 @@ fn markdown(text: &str, width: usize) {
     let width = width.max(1);
     let render_width = u16::try_from(width).expect("u8 width");
     render_into(&mut buf, render_width, &theme, |out| {
-        smelt_view::display_renderers::render_markdown_inner(out, text, width, "", false, None);
+        smelt_view::display_renderers::render_markdown_inner(out, text, width, false);
     });
     // Narrower than this, the one-column margin and quote or list chrome,
     // which the renderer never drops, leave no room for text.
@@ -281,7 +283,7 @@ fn assert_char_range(text: &str, range: &std::ops::Range<usize>, what: &str) {
 
 fn inline_spans(text: &str, width: usize) {
     for line in text.split('\n') {
-        let spans = parse_inline_spans(line, false);
+        let spans = parse_inline_spans(line, false, &InlineOptions::default());
         let rows = wrap_inline_spans(&spans, width);
         let joined =
             |spans: &[InlineSpan]| spans.iter().map(|s| s.text.as_str()).collect::<String>();
@@ -562,9 +564,7 @@ fn patch_text(patch: String) {
 }
 
 fn edit_diff(file: &str, old: &str, new: &str, anchor: &str) {
-    let ir = smelt_transcript::content::highlight::build_diff_ir_ext_with_source(
-        old, new, "", anchor, None, file,
-    );
+    let ir = smelt_transcript::content::highlight::build_diff_ir(old, new, anchor, "txt", file);
     let value = serde_json::to_value(&ir).expect("diff IR serializes");
     for line in value["lines"].as_array().expect("diff IR lines") {
         let Some((kind, line)) = line.as_object().and_then(|o| o.iter().next()) else {

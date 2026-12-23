@@ -11,6 +11,7 @@ pub(crate) mod drafts;
 pub(crate) mod editor_windows;
 pub(crate) mod engine_events;
 pub(crate) mod events;
+mod exit;
 #[cfg(test)]
 mod harness_tests;
 pub(crate) mod history;
@@ -20,6 +21,7 @@ mod latest_worker;
 pub(crate) mod lua_bridge;
 pub(crate) mod lua_handlers;
 pub(crate) mod lua_lifecycle;
+mod lua_prompt;
 pub(crate) mod managed_models;
 pub(crate) mod mouse;
 pub(crate) mod overlay_runtime;
@@ -29,12 +31,13 @@ pub(crate) mod prompt_runtime;
 pub(crate) mod queue;
 pub(crate) mod render_loop;
 pub(crate) mod reveal;
+pub(crate) mod rewind;
 pub(crate) mod runtime_sync;
 pub(crate) mod scope_actions;
 pub(crate) mod scroll;
 pub(crate) mod search;
-pub(crate) mod session_document;
 mod session_frontend;
+pub(crate) mod session_info;
 pub(crate) mod session_load;
 pub(crate) mod session_preview;
 mod shell;
@@ -43,12 +46,12 @@ pub(crate) mod stream_reveal;
 pub mod test_harness;
 pub(crate) mod transcript;
 pub(crate) mod transcript_detail;
+pub(crate) mod transcript_mutation;
+pub(crate) mod transcript_rebuild;
 pub(crate) mod transcript_record_loader;
 pub(crate) mod transcript_scroll;
-pub(crate) mod transcript_scroll_trace;
 pub(crate) mod transcript_search;
 pub(crate) mod transcript_work;
-pub(crate) mod ui_host;
 pub(crate) mod well_known;
 pub(crate) mod working;
 
@@ -127,14 +130,6 @@ pub struct ControllerRevisionStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RuntimeControllerStatus {
-    pub mcp: Option<smelt_mcp::McpControllerStatus>,
-    pub lsp: smelt_core::lsp::LspControllerStatus,
-    pub auto_reload: ControllerRevisionStatus,
-    pub context_window: ControllerRevisionStatus,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ManagedProviderStatusSnapshot {
     pub(crate) name: String,
     pub(crate) authenticated: bool,
@@ -172,36 +167,6 @@ pub struct SharedSessionState {
     /// The command that reopens the session, `None` while there is
     /// nothing to resume.
     pub resume_argv: Option<Vec<String>>,
-}
-
-/// What ends the app once it quits.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum ExitKind {
-    /// The user, or Lua through `smelt.quit()`, quit.
-    #[default]
-    Quit,
-    /// `smelt.restart()` continues the session in a new process.
-    Restart,
-    /// A signal or the lost terminal ended the app, not the user.
-    Terminated,
-}
-
-impl ExitKind {
-    /// `reason` of the exit-time `unload` event.
-    pub(crate) fn reason(self) -> &'static str {
-        match self {
-            Self::Quit => "quit",
-            Self::Restart => "restart",
-            Self::Terminated => "terminated",
-        }
-    }
-}
-
-/// How the process should exit after the app quits, from `smelt.quit(opts)`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct QuitExit {
-    pub code: i32,
-    pub message: Option<String>,
 }
 
 pub struct TuiAppOptions {
@@ -284,16 +249,13 @@ pub struct TuiApp {
     /// The candidate generation while it loads against staged TUI state.
     loading_lua: Option<Arc<crate::lua::LuaShared>>,
     command_catalog: Arc<smelt_core::commands::CommandCatalog>,
-    pub(crate) document_render_cache: crate::app::document::DocumentRenderCache,
+    pub(crate) transcript_rows_cache: crate::app::transcript::TranscriptRowsCache,
     pub(crate) prompt: crate::app::prompt_runtime::PromptRuntime,
     pub(crate) overlays: crate::app::overlay_runtime::OverlayRuntime,
     pub(crate) workspace: crate::app::cwd::WorkspaceState,
-    pub(crate) task_label: Option<String>,
-    pub(crate) pending_quit: bool,
-    pub(crate) exit_kind: ExitKind,
+    /// The requested exit, once there is one.
+    pub(crate) exit: Option<Exit>,
     pub(crate) pending_session_save: bool,
-    /// Exit status and message requested by `smelt.quit(opts)`.
-    pub(crate) quit_exit: Option<QuitExit>,
     /// The Lua subcommand, such as `smelt diff`, that the app runs instead
     /// of an agent session. The Lua launch inputs name it.
     pub(crate) standalone: Option<smelt_core::lua::CommandArgs>,
@@ -313,7 +275,7 @@ pub struct TuiApp {
     transcript_window_loader: Option<crate::app::transcript_record_loader::TranscriptWindowLoader>,
     transcript_detail: crate::app::transcript_detail::TranscriptDetailRuntime,
     session_load: crate::app::session_load::SessionLoadRuntime,
-    pending_rewind: Option<crate::app::history::PendingRewind>,
+    pending_rewind: Option<crate::app::rewind::PendingRewind>,
     rewind_operations: crate::app::session_load::SessionOperationRuntime,
     session_preview: crate::app::session_preview::SessionPreviewRuntime,
     pending_transcript_search: Option<crate::app::search::PendingTranscriptSearch>,
@@ -338,7 +300,6 @@ pub struct TuiApp {
     /// Latest-desired owner for filesystem watcher setup and events.
     pub(crate) auto_reload: crate::auto_reload::AutoReloadController,
     pub(crate) ui: crate::smelt_edit::Ui,
-    pub(crate) well_known: WellKnown,
     /// Timers + chord state observed and updated by event dispatch.
     pub(crate) timers: Timers,
     /// Mode and reasoning choices the engine has not heard of yet.
@@ -374,7 +335,7 @@ pub enum AppEvent {
     SessionLoadCompleted(Box<crate::app::session_load::SessionLoadWorkerResult>),
     SessionForked(crate::app::session_load::SessionForkResult),
     OwnershipRecoveryReady,
-    RewindPrepared(Box<crate::app::history::RewindWorkerResult>),
+    RewindPrepared(Box<crate::app::rewind::RewindWorkerResult>),
     SessionPreviewCompleted(crate::app::session_preview::SessionPreviewWorkerResult),
     ShutdownSignal,
 }
@@ -469,6 +430,8 @@ impl PlaceholderState {
 pub(crate) use queue::MAX_QUEUED_MESSAGES;
 pub(crate) use queue::{QueueStage, QueuedInput, QueuedTurnOptions};
 
+pub(crate) use exit::Exit;
+pub use exit::QuitExit;
 pub use well_known::{PROMPT_EDIT_BUF, PROMPT_WIN, TRANSCRIPT_DOCUMENT, TRANSCRIPT_WIN};
 
 /// Stack of live busy tokens, the host's and `smelt.work.busy`'s. Each
@@ -676,15 +639,6 @@ fn release_busy_entry(state: &mut BusyStackState, id: u64) -> bool {
     }
 }
 
-/// Well-known stable `WinId`s for the always-present split-tree windows.
-/// Prompt input and the transcript stay engine-owned; the prompt chrome and
-/// statusline are Lua-allocated by `runtime/lua/smelt/prompt_chrome.lua` and
-/// `runtime/lua/smelt/statusline.lua`.
-pub(crate) struct WellKnown {
-    pub(crate) prompt: crate::smelt_edit::WinId,
-    pub(crate) transcript: crate::smelt_edit::WinId,
-}
-
 /// Which pane currently holds focus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppFocus {
@@ -713,7 +667,6 @@ pub(crate) struct TurnState {
 
 pub(crate) enum EventOutcome {
     Noop,
-    Redraw,
     Quit,
     CancelAgent,
     /// Cancel the running agent and immediately start a new turn with the next queued item.
@@ -723,13 +676,8 @@ pub(crate) enum EventOutcome {
     Submit {
         submission: crate::input::PromptSubmission,
         cut: PromptCut,
+        stage: QueueStage,
     },
-    Exec(crate::commands::ExecHandle),
-}
-
-pub(crate) enum CommandAction {
-    Continue,
-    Exec(crate::commands::ExecHandle),
 }
 
 /// Mutable timer state shared across event handlers.
@@ -911,26 +859,24 @@ impl TuiApp {
     }
 
     pub(crate) fn reasoning_effort_pending(&self) -> bool {
-        self.conversation.applied_reasoning_effort() != &self.core.config.reasoning_effort
+        self.conversation.applied_reasoning_effort != self.core.config.reasoning_effort
     }
 
     pub(crate) fn mode_pending(&self) -> bool {
         self.active_agent_turn_id().is_some()
-            && self.conversation.applied_mode() != &self.core.config.mode
+            && self.conversation.applied_mode != self.core.config.mode
     }
 
     pub(crate) fn sync_agent_mode_applied(&mut self) {
-        self.conversation
-            .set_applied_mode(self.core.config.mode.clone());
+        self.conversation.applied_mode = self.core.config.mode.clone();
     }
 
     pub(crate) fn sync_reasoning_effort_applied(&mut self) {
-        self.conversation
-            .set_applied_reasoning_effort(self.core.config.reasoning_effort.clone());
+        self.conversation.applied_reasoning_effort = self.core.config.reasoning_effort.clone();
     }
 
     pub(crate) fn active_agent_turn_id(&self) -> Option<u64> {
-        self.conversation.active_id()
+        self.conversation.runtime.turns.active_id()
     }
 
     pub(crate) fn agent_is_running(&self) -> bool {
@@ -982,7 +928,9 @@ impl TuiApp {
             PromptWorkState::BackgroundBusy
         } else if self
             .conversation
-            .turn_pause()
+            .runtime
+            .turns
+            .pause
             .is_some_and(|pause| pause.kind != Some(protocol::ModelErrorKind::Cancelled))
         {
             PromptWorkState::Paused
@@ -1024,22 +972,15 @@ impl TuiApp {
     }
 
     fn visible_session_history(&self) -> Result<bool, String> {
-        if let Some(live) = self.conversation.live_session() {
-            return live.any_transcript_visible_before(live.history_len());
-        }
-        Ok(self
-            .conversation
-            .session()
-            .history
-            .iter()
-            .any(protocol::HistoryItem::is_transcript_visible))
+        let history = self.conversation.document().history();
+        history.any_transcript_visible_before(history.len())
     }
 
     pub(crate) fn has_visible_session_history(&mut self) -> bool {
         match self.visible_session_history() {
             Ok(visible) => visible,
             Err(err) => {
-                smelt_perf::perf::record_value("live_session:visible_scan_error", 1);
+                smelt_perf::perf::record_value("session:history:visible_scan_error", 1);
                 self.notify_session_error_sticky(format!("failed to read session history: {err}"));
                 false
             }
@@ -1141,12 +1082,12 @@ impl TuiApp {
             text.push(&input.into_prompt_replay().into_attached());
         }
         let cpos = text.text().len();
-        self.prompt.restore_attached(&mut pctx, text, cpos);
+        self.prompt.input.restore_attached(&mut pctx, text, cpos);
         let _ = self.queue_prompt_text_changed_if_dirty();
     }
 
     pub(crate) fn clear_prompt_prediction(&mut self) {
-        self.clear_placeholder(self.well_known.prompt);
+        self.clear_placeholder(PROMPT_WIN);
     }
 
     pub(crate) fn invalidate_prompt_prediction(&mut self) {
@@ -1176,29 +1117,13 @@ impl TuiApp {
 
     pub(crate) fn mode_history_base(&self) -> Result<protocol::AgentMode, String> {
         let len = self.session_history_len();
-        let last_is_mode_change = if let Some(live) = self.conversation.live_session() {
-            live.history_range(len.saturating_sub(1)..len)?
-                .last()
-                .is_some_and(|item| {
-                    item.note_kind() == Some(protocol::HistoryNoteKind::ModeChange)
-                        && item
-                            .as_note()
-                            .and_then(protocol::HistoryNote::mode)
-                            .is_some()
-                })
-        } else {
-            self.conversation
-                .session()
-                .history
-                .last()
-                .is_some_and(|item| {
-                    item.note_kind() == Some(protocol::HistoryNoteKind::ModeChange)
-                        && item
-                            .as_note()
-                            .and_then(protocol::HistoryNote::mode)
-                            .is_some()
-                })
-        };
+        let last_is_mode_change = self
+            .session_history_range(len.saturating_sub(1)..len)?
+            .last()
+            .and_then(protocol::HistoryItem::as_note)
+            .is_some_and(|note| {
+                note.kind() == protocol::HistoryNoteKind::ModeChange && note.mode().is_some()
+            });
         let end = if last_is_mode_change {
             len.saturating_sub(1)
         } else {
@@ -1236,12 +1161,13 @@ impl TuiApp {
     }
 
     fn latest_context_note_text(&self, name: &str) -> Option<&str> {
-        if let Some(text) = self.conversation.pending_context_note(name) {
+        if let Some(text) = self.conversation.runtime.pending.context(name) {
             return text;
         }
         self.conversation
-            .session()
-            .history
+            .document()
+            .history()
+            .items()
             .iter()
             .rev()
             .filter_map(protocol::HistoryItem::as_note)
@@ -1269,7 +1195,7 @@ impl TuiApp {
             match self.visible_session_history() {
                 Ok(visible) => visible,
                 Err(err) => {
-                    smelt_perf::perf::record_value("live_session:visible_scan_error", 1);
+                    smelt_perf::perf::record_value("session:history:visible_scan_error", 1);
                     self.notify_session_error_sticky(format!(
                         "failed to read session history: {err}"
                     ));
@@ -1280,14 +1206,14 @@ impl TuiApp {
         if has_visible_history {
             let _ = self.queue_history_append(append);
         } else if let Err(err) = self.conversation.queue_history_append(append) {
-            smelt_perf::perf::record_value("live_session:history_append_plan_error", 1);
+            smelt_perf::perf::record_value("session:history:append_plan_error", 1);
             self.notify_session_error_sticky(format!("failed to update session context: {err}"));
         }
     }
 
     pub(crate) fn mode_append_base(&self) -> Result<protocol::AgentMode, String> {
         if self.agent_is_running() {
-            Ok(self.conversation.applied_mode().clone())
+            Ok(self.conversation.applied_mode.clone())
         } else {
             self.mode_history_base()
         }
@@ -1296,7 +1222,7 @@ impl TuiApp {
     fn queue_history_append(&mut self, append: HistoryAppend) -> Result<(), &'static str> {
         if self.agent_is_running() {
             if let Err(err) = self.conversation.queue_history_append(append.clone()) {
-                smelt_perf::perf::record_value("live_session:history_append_plan_error", 1);
+                smelt_perf::perf::record_value("session:history:append_plan_error", 1);
                 self.notify_session_error_sticky(format!("failed to queue session history: {err}"));
                 return Err("history append failed");
             }
@@ -1312,19 +1238,11 @@ impl TuiApp {
         Ok(())
     }
 
-    pub(crate) fn run_queued_command_line(&mut self, line: &str, sent_at_ms: u64) {
-        crate::commands::run_command_with_context(
-            self,
-            line,
-            crate::commands::CommandContext::prompt().with_sent_at_ms(sent_at_ms),
-        );
-    }
-
     pub(crate) fn start_queued_input(&mut self, queued: QueuedInput) -> Result<(), QueuedInput> {
         self.clear_prompt_prediction();
         match &queued {
             QueuedInput::Request(req) => {
-                use agent::CommandStartError;
+                use agent::{TurnRejection, TurnStart};
                 use prompt_runtime::PendingPromptRecovery;
                 let outcome = match &req.turn_options {
                     QueuedTurnOptions::CustomCommand { scope } => self.begin_command_request_turn(
@@ -1334,26 +1252,24 @@ impl TuiApp {
                         CommandTurnStart::Fresh,
                         req.sent_at_ms,
                     ),
-                    QueuedTurnOptions::Default if !req.content.is_empty() => Ok(self
+                    QueuedTurnOptions::Default if !req.content.is_empty() => self
                         .begin_agent_turn_with_placement(
                             &req.display,
                             req.content.clone(),
                             req.sent_at_ms,
                             req.image_placement(),
-                        )),
+                        ),
                     QueuedTurnOptions::Default => return Ok(()),
                 };
                 match outcome {
-                    Ok(Some(turn)) => self.conversation.set_active(Some(turn)),
-                    Ok(None) if self.turn_submission_is_pending() => self
-                        .preserve_pending_prompt_submission(PendingPromptRecovery::for_request(
-                            queued.into_prompt_replay(),
-                            true,
-                        )),
-                    Err(CommandStartError::Rejected) => self.restore_rejected_input(
+                    TurnStart::Started => {}
+                    TurnStart::Pending => self.preserve_pending_prompt_submission(
                         PendingPromptRecovery::for_request(queued.into_prompt_replay(), true),
                     ),
-                    Ok(None) | Err(CommandStartError::Unavailable) => return Err(queued),
+                    TurnStart::Rejected(TurnRejection::Invalid) => self.restore_rejected_input(
+                        PendingPromptRecovery::for_request(queued.into_prompt_replay(), true),
+                    ),
+                    TurnStart::Rejected(TurnRejection::Unavailable) => return Err(queued),
                 }
             }
             QueuedInput::PreparingCommand(command) => {
@@ -1362,14 +1278,12 @@ impl TuiApp {
             QueuedInput::Command {
                 line, sent_at_ms, ..
             } => {
-                self.run_queued_command_line(line, *sent_at_ms);
+                self.run_prompt_command(line, *sent_at_ms);
             }
             QueuedInput::Delivery(note) if !note.text().is_empty() => {
-                let turn = self.begin_delivery_turn(note.clone());
-                if turn.is_none() && !self.turn_submission_is_pending() {
+                if !self.begin_delivery_turn(note.clone()).is_accepted() {
                     return Err(queued);
                 }
-                self.conversation.set_active(turn);
             }
             QueuedInput::Delivery(_) => {}
         }
@@ -1385,7 +1299,7 @@ impl TuiApp {
 
     /// Starts the next queued input, even while background work is busy.
     pub(crate) fn start_next_queued_input(&mut self) -> bool {
-        if self.conversation.turn_pause().is_some() {
+        if self.conversation.runtime.turns.pause.is_some() {
             return false;
         }
         let Some((stage, queued)) = self.prompt.pop_next_for_turn() else {
@@ -1464,24 +1378,6 @@ impl TuiApp {
         }
     }
 
-    pub fn runtime_controller_status(&self) -> RuntimeControllerStatus {
-        let (auto_desired, auto_observed, auto_error) = self.auto_reload.status();
-        RuntimeControllerStatus {
-            mcp: self
-                .core
-                .mcp
-                .as_ref()
-                .map(|manager| manager.controller_status()),
-            lsp: self.lua.shared().session.lsp.controller_status(),
-            auto_reload: ControllerRevisionStatus {
-                desired_revision: auto_desired,
-                observed_revision: auto_observed,
-                error: auto_error,
-            },
-            context_window: self.platform.context_window_status(),
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         config: smelt_core::RuntimeState,
@@ -1529,7 +1425,7 @@ impl TuiApp {
         let (term_w, term_h) = terminal::size().unwrap_or((80, 24));
         let placeholder_state = PlaceholderState::default();
         let prompt_placeholder_display = placeholder_state.prompt_display();
-        let (ui, well_known) = {
+        let ui = {
             let mut ui = crate::smelt_edit::Ui::new();
             lua.shared().bind_window_lifetimes(&mut ui);
             let ui_clock = Arc::clone(&clock);
@@ -1623,13 +1519,7 @@ impl TuiApp {
                 // none of the session's windows.
                 ui.set_layout(crate::smelt_edit::LayoutTree::vbox(Vec::new()));
             }
-            (
-                ui,
-                WellKnown {
-                    prompt: crate::app::PROMPT_WIN,
-                    transcript: crate::app::TRANSCRIPT_WIN,
-                },
-            )
+            ui
         };
 
         let inline_options = smelt_transcript::content::highlight::InlineOptions {
@@ -1697,12 +1587,13 @@ impl TuiApp {
                 open_session,
                 resume_preview_cache,
                 shared_session,
-                crate::app::agent::TurnLifecycle::new(initial_agent_mode, initial_reasoning_effort),
+                initial_agent_mode,
+                initial_reasoning_effort,
             ),
             lua,
             loading_lua: None,
             command_catalog,
-            document_render_cache: crate::app::document::DocumentRenderCache::new(),
+            transcript_rows_cache: Default::default(),
             prompt: crate::app::prompt_runtime::PromptRuntime::new(
                 prompt_history,
                 input,
@@ -1710,11 +1601,8 @@ impl TuiApp {
             ),
             overlays: crate::app::overlay_runtime::OverlayRuntime::default(),
             workspace,
-            task_label: None,
-            pending_quit: false,
-            exit_kind: ExitKind::Quit,
+            exit: None,
             pending_session_save: false,
-            quit_exit: None,
             standalone,
             paint_registry: crate::lua::paint::PaintRegistry::default(),
             paint_timeline: crate::lua::paint::PaintTimeline::default(),
@@ -1748,7 +1636,6 @@ impl TuiApp {
             app_focus: AppFocus::Prompt,
             auto_reload,
             ui,
-            well_known,
             timers: Timers {
                 last_prompt_clear: None,
                 last_keypress: None,
@@ -1859,16 +1746,12 @@ impl TuiApp {
             .publish_if_changed("prompt_queue_revision", prompt_queue_revision);
         self.core
             .signals
-            .publish_if_changed("prompt_stashed", self.prompt.has_stash());
+            .publish_if_changed("prompt_stashed", self.prompt.input.has_stash());
         let tps = self.working.display_tps().unwrap_or(0.0);
         self.core.signals.publish_if_changed("tps", tps);
 
         self.publish_workspace_signals();
 
-        let task_label = self.task_label.clone().unwrap_or_default();
-        self.core
-            .signals
-            .publish_if_changed("task_label", task_label);
         self.core.signals.publish_if_changed(
             "session_title",
             self.conversation
@@ -1877,10 +1760,17 @@ impl TuiApp {
                 .clone()
                 .unwrap_or_default(),
         );
-        self.core.signals.publish_if_changed(
-            "session_slug",
-            self.conversation.session().slug.clone().unwrap_or_default(),
-        );
+        let slug = self.conversation.session().slug.clone().unwrap_or_default();
+        // The label is the slug to show: empty when there is nothing to see.
+        let task_label = if slug.trim().is_empty() {
+            String::new()
+        } else {
+            slug.clone()
+        };
+        self.core
+            .signals
+            .publish_if_changed("task_label", task_label);
+        self.core.signals.publish_if_changed("session_slug", slug);
 
         let running_procs = self.core.running_process_count() as u32;
         self.core
@@ -2023,17 +1913,21 @@ impl TuiApp {
     }
 
     fn continuation_is_scheduled(&self) -> bool {
-        self.conversation.continuation_token().is_some_and(|token| {
-            self.lua
-                .shared()
-                .scheduled_continuation
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|(session_id, scheduled_token)| {
-                    session_id == &self.conversation.session().id && *scheduled_token == token
-                })
-        })
+        self.conversation
+            .runtime
+            .turns
+            .continuation
+            .is_some_and(|token| {
+                self.lua
+                    .shared()
+                    .scheduled_continuation
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|(session_id, scheduled_token)| {
+                        session_id == &self.conversation.session().id && *scheduled_token == token
+                    })
+            })
     }
 
     /// Logical activity for the UI, plugins, and public status. Scheduled
@@ -2106,12 +2000,14 @@ impl TuiApp {
         self.core.signals.publish_if_changed("work_label", label);
         self.core.signals.publish_if_changed(
             "work_continuation_token",
-            self.conversation.continuation_token().unwrap_or(0),
+            self.conversation.runtime.turns.continuation.unwrap_or(0),
         );
         self.core.signals.publish_if_changed(
             "work_pause_kind",
             self.conversation
-                .turn_pause()
+                .runtime
+                .turns
+                .pause
                 .map(|pause| pause.kind.map_or("other", |kind| kind.as_str()))
                 .unwrap_or("")
                 .to_string(),
@@ -2204,7 +2100,8 @@ impl TuiApp {
                 (PublicState::Busy, None)
             }
             WorkState::Done | WorkState::Idle | WorkState::Interrupted
-                if self.conversation.turn_pause().is_some() && self.continuation_is_scheduled() =>
+                if self.conversation.runtime.turns.pause.is_some()
+                    && self.continuation_is_scheduled() =>
             {
                 (PublicState::Waiting, None)
             }
@@ -2266,7 +2163,7 @@ impl TuiApp {
     }
 
     pub(crate) fn sync_prompt_placeholder_display(&mut self) {
-        if self.prompt.sync_prompt_placeholder_display() {
+        if self.prompt.placeholders.sync_prompt_display() {
             if let Some(buf) = self.ui.buf_mut(crate::app::PROMPT_EDIT_BUF) {
                 buf.invalidate_render_cache();
             }
@@ -2276,7 +2173,7 @@ impl TuiApp {
     /// Returns the current placeholder text on `win`, if any.
     #[cfg(any(test, feature = "harness"))]
     pub(crate) fn placeholder_text(&mut self, win: crate::smelt_edit::WinId) -> Option<String> {
-        if let Some(text) = self.prompt.placeholder_text(win) {
+        if let Some(text) = self.prompt.placeholders.text(win) {
             return Some(text.to_string());
         }
         let buf = self.ui.win_buf_mut(win)?;
@@ -2290,14 +2187,14 @@ impl TuiApp {
             return;
         }
         if win == crate::app::PROMPT_WIN {
-            self.prompt.set_placeholder_text(win, text);
+            self.prompt.placeholders.set_text(win, text);
             self.sync_prompt_placeholder_display();
             return;
         }
         if self.ui.win(win).is_none() {
             return;
         }
-        self.prompt.set_placeholder_text(win, text.clone());
+        self.prompt.placeholders.set_text(win, text.clone());
         if let Some(buf) = self.ui.win_buf_mut(win) {
             crate::content::prompt_buf::set_placeholder_extmark(buf, Some(text));
         }
@@ -2305,7 +2202,7 @@ impl TuiApp {
 
     /// Clear the placeholder on `win`. Idempotent.
     pub fn clear_placeholder(&mut self, win: crate::smelt_edit::WinId) {
-        self.prompt.clear_placeholder(win);
+        self.prompt.placeholders.clear(win);
         if win == crate::app::PROMPT_WIN {
             self.sync_prompt_placeholder_display();
         }
@@ -2315,15 +2212,11 @@ impl TuiApp {
     }
 
     pub(crate) fn transcript_win(&self) -> &crate::smelt_edit::Window {
-        self.ui
-            .win(self.well_known.transcript)
-            .expect("transcript window")
+        self.ui.win(TRANSCRIPT_WIN).expect("transcript window")
     }
 
     pub(crate) fn transcript_win_mut(&mut self) -> &mut crate::smelt_edit::Window {
-        self.ui
-            .win_mut(self.well_known.transcript)
-            .expect("transcript window")
+        self.ui.win_mut(TRANSCRIPT_WIN).expect("transcript window")
     }
 
     pub(crate) fn prompt_buf(&self) -> &crate::smelt_edit::Buffer {
@@ -2345,7 +2238,7 @@ impl TuiApp {
     /// Width available for transcript content (window width minus gutter and scrollbar columns).
     pub(crate) fn transcript_width(&self) -> usize {
         self.ui
-            .win_content_width(self.well_known.transcript)
+            .win_content_width(TRANSCRIPT_WIN)
             .map(|width| (width as usize).max(1))
             .unwrap_or_else(|| {
                 let (terminal_width, _) = self.ui.terminal_size();
@@ -2454,8 +2347,11 @@ impl TuiApp {
                     .as_ref()
                     .is_some_and(|loader| loader.is_current(&result));
                 if current {
-                    let redraw = self.conversation.install_transcript_window_load(*result);
-                    if !self.conversation.transcript_window_load_is_pending() {
+                    let redraw = self
+                        .conversation
+                        .transcript_mut()
+                        .install_window_load(*result);
+                    if !self.conversation.transcript().window_load_is_pending() {
                         self.retry_pending_transcript_search();
                     }
                     if redraw {
@@ -2674,14 +2570,6 @@ impl TuiApp {
         })
     }
 
-    pub(crate) fn set_task_label(&mut self, label: String) {
-        self.task_label = if label.trim().is_empty() {
-            None
-        } else {
-            Some(label)
-        };
-    }
-
     /// Deliver the window events of what the user did so far. Lua runs only
     /// after them: a key binding, task step or timer never reads a cursor or
     /// scroll the window's handlers have not seen, so a Lua write of the
@@ -2747,8 +2635,7 @@ impl TuiApp {
 
     pub(crate) fn finalize_graceful_shutdown(&mut self) -> Result<(), String> {
         if self.conversation.is_active() {
-            self.cancel_agent();
-            self.conversation.clear_active();
+            self.abandon_turn();
         }
         self.drain_signals_pending();
         self.stop_shell_jobs();
@@ -2802,9 +2689,6 @@ impl TuiApp {
         self.dispatch_ui_window_events(true);
     }
 
-    /// Whether the app runs an agent session. A Lua subcommand such as
-    /// `smelt diff` runs without one: no session control, model catalog,
-    /// context window, reload or `smelt status` entry.
     /// Tell the terminal the command that reopens this session.
     fn sync_program_resume(&mut self, resume: &mut crate::program_resume::ProgramResume) {
         let target = self
@@ -2816,6 +2700,9 @@ impl TuiApp {
         });
     }
 
+    /// Whether the app runs an agent session. A Lua subcommand such as
+    /// `smelt diff` runs without one: no session control, model catalog,
+    /// context window, reload or `smelt status` entry.
     pub(crate) fn agent_session(&self) -> bool {
         self.standalone.is_none()
     }
@@ -2827,16 +2714,15 @@ impl TuiApp {
         let Some(command) = &self.standalone else {
             return;
         };
-        if self.pending_quit || self.ui.active_modal().is_some() {
+        if self.quit_is_pending() || self.ui.active_modal().is_some() {
             return;
         }
         let reason = failure.unwrap_or("no view opened");
         let message = format!("smelt {}: {reason}", command.name);
-        self.pending_quit = true;
-        self.quit_exit = Some(QuitExit {
+        self.request_quit(Some(QuitExit {
             code: 1,
             message: Some(message),
-        });
+        }));
     }
 
     /// Once a Lua subcommand's view closes, quit: it was the only UI. The
@@ -2844,7 +2730,7 @@ impl TuiApp {
     /// that closed the view ends the run.
     pub(crate) fn quit_closed_standalone(&mut self) {
         if self.standalone_without_view() {
-            self.pending_quit = true;
+            self.request_quit(None);
         }
     }
 
@@ -2854,20 +2740,6 @@ impl TuiApp {
         self.standalone.is_some() && self.ui.active_modal().is_none()
     }
 
-    /// Exit status and message requested by `smelt.quit(opts)`, if any.
-    pub fn quit_exit(&self) -> Option<&QuitExit> {
-        self.quit_exit.as_ref()
-    }
-
-    /// The resume command and current selections if `smelt.restart()`
-    /// requested a restart and no signal ended the app first.
-    pub fn restart(&self) -> Option<(Vec<String>, &smelt_core::RuntimeState)> {
-        if self.exit_kind != ExitKind::Restart {
-            return None;
-        }
-        Some((self.conversation.restart_argv()?, &self.core.config))
-    }
-
     /// Draw with the terminal's own palette, on its light or dark background.
     fn use_terminal_colors(&mut self, colors: &smelt_term::TerminalColors) {
         smelt_core::palette::set_terminal(colors.palette());
@@ -2875,11 +2747,6 @@ impl TuiApp {
             let theme = self.lua.shared().appearance().set_background(light);
             self.show_theme(theme);
         }
-    }
-
-    fn terminate(&mut self) {
-        self.exit_kind = ExitKind::Terminated;
-        self.pending_quit = true;
     }
 
     pub async fn run(
@@ -2942,12 +2809,6 @@ impl TuiApp {
         }
 
         if !self.session_is_empty() {
-            if !self.conversation.has_live_session() {
-                self.restore_screen();
-            }
-            if let Some(ref slug) = self.conversation.session().slug {
-                self.set_task_label(slug.clone());
-            }
             self.finish_transcript_turn();
             self.transcript_win_mut().follow_tail();
         }
@@ -2999,9 +2860,7 @@ impl TuiApp {
         if let Some(msg) = initial_message {
             let trimmed = smelt_buffer::text::trim_whitespace(&msg);
             if let Some(cmd) = trimmed.strip_prefix('!') {
-                if let Some(handle) = self.start_shell_escape(cmd) {
-                    self.overlays.install_execution(handle);
-                }
+                self.start_shell_escape(cmd, crate::commands::ShellSink::Transcript);
             } else if let Some(name) = smelt_core::commands::command_name(trimmed)
                 .filter(|name| self.lua.has_command(name))
             {
@@ -3039,8 +2898,7 @@ impl TuiApp {
                         });
                     });
                 } else {
-                    let turn = self.begin_agent_turn(&msg, content, sent_at_ms);
-                    self.conversation.set_active(turn);
+                    self.begin_agent_turn(&msg, content, sent_at_ms);
                 }
             }
         }
@@ -3048,7 +2906,7 @@ impl TuiApp {
         let mut animating_last_tick = false;
         'main: loop {
             self.quit_closed_standalone();
-            if self.pending_quit {
+            if self.quit_is_pending() {
                 self.discard_turn(TurnEnd::Cancelled);
                 break 'main;
             }
@@ -3103,7 +2961,8 @@ impl TuiApp {
             let next_runtime_sync_delay = self.runtime_sync_delay();
             let next_transcript_refresh_delay = self
                 .conversation
-                .next_transcript_refresh_at()
+                .transcript()
+                .next_refresh_at()
                 .map(|deadline| deadline.saturating_duration_since(now));
             let next_idle_delay = [
                 next_timer_delay,
@@ -3249,7 +3108,7 @@ impl TuiApp {
                     let now = self.core.clock.instant_now();
                     if self
                         .conversation
-                        .next_transcript_refresh_at()
+                        .transcript().next_refresh_at()
                         .is_some_and(|due| due <= now)
                     {
                         self.request_continuation_render();
@@ -3318,7 +3177,7 @@ impl TuiApp {
         // signal should still reopen it, and a restart reports it again.
         if let Some(resume) = program_resume
             .as_mut()
-            .filter(|_| self.exit_kind == ExitKind::Quit)
+            .filter(|_| self.exit_kind() == exit::ExitKind::Quit)
         {
             resume.sync(None, |bytes| {
                 matches!(self.platform.write_terminal_control(bytes), Ok(true))
@@ -3512,11 +3371,7 @@ mod tests {
         let target = active_context_target(&app.tui);
         app.tui
             .request_context_window(ContextWindowRequest::Refresh);
-        let revision = app
-            .tui
-            .runtime_controller_status()
-            .context_window
-            .desired_revision;
+        let revision = app.tui.platform.context_window_status().desired_revision;
 
         app.tui.apply_context_window_update(ContextWindowUpdate {
             revision,
@@ -3526,7 +3381,7 @@ mod tests {
 
         assert_eq!(app.tui.core.config.context_window, Some(32_768));
         assert_eq!(
-            app.tui.runtime_controller_status().context_window,
+            app.tui.platform.context_window_status(),
             ControllerRevisionStatus {
                 desired_revision: revision,
                 observed_revision: revision,

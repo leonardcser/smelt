@@ -1,0 +1,151 @@
+{
+  "records": 53,
+  "fixture": 1,
+  "width": 63,
+  "height": 0,
+  "ops": [
+    {
+      "Wheel": {
+        "down": true,
+        "row": 121,
+        "ticks": 7
+      }
+    },
+    {
+      "Search": {
+        "record": 31097
+      }
+    },
+    {
+      "Search": {
+        "record": 31097
+      }
+    },
+    "FinishDrag",
+    "FinishDrag",
+    "NoInputRender",
+    "NoInputRender",
+    {
+      "DragSelect": {
+        "from_row": 65,
+        "to_row": 65,
+        "col": 65
+      }
+    },
+    {
+      "DragSelect": {
+        "from_row": 65,
+        "to_row": 117,
+        "col": 117
+      }
+    },
+    {
+      "Command": {
+        "kind": 5,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 5,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 5,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 5,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 5,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 5,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 5,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 5,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 5,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 5,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 5,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 5,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 1,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 1,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 5,
+        "repeat": 11
+      }
+    },
+    {
+      "DragSelect": {
+        "from_row": 65,
+        "to_row": 65,
+        "col": 65
+      }
+    },
+    {
+      "Reveal": {
+        "record": 37265
+      }
+    },
+    {
+      "Reveal": {
+        "record": 57233
+      }
+    },
+    "NoInputRender"
+  ]
+}

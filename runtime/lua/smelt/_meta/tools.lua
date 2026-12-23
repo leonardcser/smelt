@@ -15,10 +15,9 @@ local tools = {}
 ---@type fun(name: string): smelt.tools.ToolDef
 tools.builtin = nil
 
---- Call another tool from within `execute`. Pass `opts.parent_call_id` so
---- streamed output groups under the parent invocation. Returns
---- `{ content, is_error, metadata? }`.
----@type fun(name: string, args: table?, opts?: { parent_call_id: string? }): { content: string, is_error: boolean?, metadata: table? }
+--- Call MCP tool `name` from within `execute` and wait for its result.
+--- Cancelling the calling tool cancels the call.
+---@type fun(name: string, args: table?): { content: string, is_error: boolean }
 tools.call = nil
 
 --- Best-effort one-liner summary of a tool call's arguments. Picks a sensible field from `args` in priority order: `questions` (returns `"N question(s)"`), `pattern` (optionally suffixed with ` in <display path>`), then the first non-empty `command | file_path | notebook_path | path | url | query | name | id`. Returns `""` if nothing matches. Used as the default `summary` field on tools registered via `smelt.tools.register`.

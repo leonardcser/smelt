@@ -377,17 +377,14 @@ end
 local function request_backend(name, args)
   local operation = backend_operation(name)
   if not operation or not __smelt_internal.lsp or not __smelt_internal.lsp.__call then
-    return { err = "Language server backend is unavailable." }
+    return nil, "Language server backend is unavailable."
   end
-  return smelt.task.external(function(id)
-    __smelt_internal.lsp.__call(id, operation, args or {})
-  end)
+  return __smelt_internal.await("lsp." .. operation, __smelt_internal.lsp.__call, operation, args or {})
 end
 
 local function call_backend(name, args)
-  local payload = request_backend(name, args)
-  if payload.err then return { content = payload.err, is_error = true } end
-  local result = payload.result
+  local result, err = request_backend(name, args)
+  if err then return { content = err, is_error = true } end
   if type(result) == "string" then return { content = result } end
   if type(result) == "table" and type(result.warning) == "string" then
     local formatted = format_structured_result(name, args, result.data or result)
@@ -490,9 +487,9 @@ local function register_tool(name, description, properties, required)
   if name == "rename_symbol" then
     tool.access = "write"
     tool.prepare = function(args)
-      local payload = request_backend("preview_rename", args)
-      if payload.err then error(payload.err, 0) end
-      return payload.result
+      local result, err = request_backend("preview_rename", args)
+      if err then error(err, 0) end
+      return result
     end
     tool.paths = rename_paths
     tool.execute = function(_, ctx)

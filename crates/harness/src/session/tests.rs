@@ -222,23 +222,23 @@ fn permission_request(request_id: u64, access: protocol::Access) -> EngineEvent 
     }
 }
 
-#[test]
-fn child_output_keeps_json_shape_but_never_forwards_host_calls() {
-    let child = |event| EngineEvent::AgentOutput {
-        session_id: "session".into(),
-        agent_id: "child".into(),
-        generation: 1,
-        event: Box::new(event),
+#[tokio::test(flavor = "current_thread")]
+async fn child_output_is_reported_without_its_host_requests() {
+    let mut session = ephemeral(false).session;
+    let mut route = |event| {
+        session.handle_control_event(&EngineEvent::AgentOutput {
+            session_id: "session".into(),
+            agent_id: "child".into(),
+            generation: 1,
+            event: Box::new(event),
+        })
     };
-    let event = child(EngineEvent::Turn(TurnEvent::TextDelta {
+
+    let text = TurnEvent::TextDelta {
         delta: "hello".into(),
-    }));
-    let expected = serde_json::to_value(&event).unwrap();
-    let output = SessionOutput::from_event(event).unwrap();
-    assert_eq!(serde_json::to_value(output).unwrap(), expected);
-    assert!(
-        SessionOutput::from_event(child(permission_request(1, protocol::Access::Read))).is_none()
-    );
+    };
+    assert!(route(text.into()) == Route::Report);
+    assert!(route(permission_request(1, protocol::Access::Read)) == Route::Internal);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -471,7 +471,10 @@ async fn headless_notebook_preparation_retains_preview_and_rejects_newer_read() 
     loop {
         session.drive_lua();
         if let Ok(UiCommand::ToolResult {
-            content, is_error, ..
+            outcome: protocol::ToolOutcome {
+                content, is_error, ..
+            },
+            ..
         }) = commands.try_recv()
         {
             assert!(is_error);
@@ -701,7 +704,7 @@ async fn a_turn_fails_when_the_engine_disconnects() {
         assert!(matches!(end, TurnEnd::Errored { .. }));
         assert!(seen.iter().any(|event| matches!(
             event,
-            SessionEvent::Output(SessionOutput::Turn(TurnEvent::TurnError { message, .. }))
+            SessionEvent::Output(EngineEvent::Turn(TurnEvent::TurnError { message, .. }))
                 if message.contains("engine disconnected")
         )));
     };
@@ -794,8 +797,9 @@ fn ui_only_tools_are_rejected_at_dispatch() {
         UiCommand::ToolResult {
             request_id,
             call_id,
-            content,
-            is_error,
+            outcome: protocol::ToolOutcome {
+                content, is_error, ..
+            },
             ..
         } => {
             assert_eq!(request_id, 7);
@@ -805,6 +809,139 @@ fn ui_only_tools_are_rejected_at_dispatch() {
         }
         other => panic!("unexpected command: {other:?}"),
     }
+}
+
+/// `smelt.tools.call` gives a running Lua tool the result of an MCP tool, an
+/// error for an unknown one, and cancels the call on the server with the tool.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_lua_tool_calls_mcp_tools() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    // Answers the handshake and the first call, then records what follows.
+    let script = format!(
+        r#"
+        read -r _; printf '%s\n' '{{"jsonrpc":"2.0","id":0,"result":{{"protocolVersion":"2025-06-18","capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"sh","version":"1"}}}}}}'
+        read -r _
+        read -r _; printf '%s\n' '{{"jsonrpc":"2.0","id":1,"result":{{"tools":[{{"name":"echo","inputSchema":{{"type":"object"}}}}]}}}}'
+        read -r call; printf '%s\n' "$call" >> '{log}'
+        printf '%s\n' '{{"jsonrpc":"2.0","id":2,"result":{{"content":[{{"type":"text","text":"echoed"}}]}}}}'
+        cat >> '{log}'
+        "#,
+        log = log.path().display()
+    );
+    let servers = HashMap::from([(
+        "sh".into(),
+        smelt_mcp::McpServerConfig {
+            description: String::new(),
+            enabled: true,
+            transport: smelt_mcp::McpTransportConfig::Local {
+                command: vec!["sh".into(), "-c".into(), script],
+                env: HashMap::new(),
+                timeout: 30_000,
+            },
+        },
+    )]);
+    let lua = bare_lua();
+    lua.lua
+        .load(
+            r#"
+            smelt.tools.register({
+                name = "caller",
+                description = "calls another tool",
+                parameters = { type = "object", properties = {} },
+                execute = function(args, ctx)
+                    local result = smelt.tools.call(args.tool, { text = "hi" })
+                    return { content = "done", metadata = { result = result } }
+                end,
+            })
+            "#,
+        )
+        .exec()
+        .unwrap();
+    let Fixture {
+        mut session,
+        handle,
+        mut engine,
+        engine_out,
+        ..
+    } = fixture(
+        runtime_state(true),
+        lua,
+        SessionPersistence::ephemeral().unwrap(),
+        None,
+    );
+    let cwd = std::env::current_dir().unwrap();
+    session.core.mcp = Some(smelt_mcp::McpManager::start(&servers, &cwd).await);
+    let logged = |expected: &'static str| {
+        let path = log.path().to_owned();
+        async move {
+            while !std::fs::read_to_string(&path).unwrap().contains(expected) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        }
+    };
+
+    let client = async move {
+        handle.send(Content::text("go"));
+        let Some(UiCommand::StartTurn(turn)) = engine.recv().await else {
+            panic!("expected a turn")
+        };
+        let call = |id: u64, tool: &str| {
+            engine_out
+                .send(EngineEvent::ToolDispatch {
+                    request_id: id,
+                    invocation_id: protocol::InvocationId::new(id),
+                    call_id: format!("call-{id}"),
+                    tool_name: "caller".into(),
+                    args: HashMap::from([("tool".into(), tool.into())]),
+                })
+                .unwrap();
+        };
+        let result = async |engine: &mut UnboundedReceiver<UiCommand>| loop {
+            if let Some(UiCommand::ToolResult {
+                outcome: protocol::ToolOutcome { metadata, .. },
+                ..
+            }) = engine.recv().await
+            {
+                return metadata.unwrap()["result"].take();
+            }
+        };
+        call(1, "sh_echo");
+        assert_eq!(
+            result(&mut engine).await,
+            serde_json::json!({"content": "echoed", "is_error": false})
+        );
+        logged(r#""arguments":{"text":"hi"}"#).await;
+
+        call(2, "sh_missing");
+        assert_eq!(
+            result(&mut engine).await,
+            serde_json::json!({"content": "tool not found: sh_missing", "is_error": true})
+        );
+
+        call(3, "sh_echo");
+        logged(r#""id":3"#).await;
+        engine_out
+            .send(EngineEvent::ToolExecutionCancelled {
+                turn_id: turn.turn_id,
+                invocation_id: protocol::InvocationId::new(3),
+            })
+            .unwrap();
+        logged("notifications/cancelled").await;
+        engine_out
+            .send(EngineEvent::Turn(TurnEvent::TurnComplete {
+                turn_id: turn.turn_id,
+                history: None,
+                meta: None,
+            }))
+            .unwrap();
+        handle.close().await.unwrap();
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        tokio::join!(session.run(), client)
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test(flavor = "current_thread")]

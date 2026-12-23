@@ -1688,7 +1688,8 @@ fn transcript_cache_budget_follows_the_viewport_until_pinned() {
     let budget = |app: &TestApp| {
         app.tui
             .conversation
-            .transcript_memory_snapshot_for_harness()
+            .transcript()
+            .memory_snapshot()
             .rendered_budget_bytes
     };
     let mut app = TestApp::builder().build();
@@ -1709,7 +1710,8 @@ fn transcript_cache_budget_follows_the_viewport_until_pinned() {
     };
     app.tui
         .conversation
-        .set_transcript_memory_budget_for_harness(pinned);
+        .transcript_mut()
+        .set_memory_budget(pinned);
     app.set_terminal_size(100, 30);
     app.render_silent();
     assert_eq!(budget(&app), 5 << 20);

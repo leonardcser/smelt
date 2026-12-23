@@ -2,39 +2,10 @@
 
 use std::path::Path;
 
-const MANAGED_MODEL_CACHE_SCHEMA_VERSION: u32 = 1;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ManagedModelRefreshError {
-    Retryable(String),
-    Terminal(String),
-    Unauthenticated(String),
-}
-
-impl ManagedModelRefreshError {
-    pub(crate) fn retryable(message: impl Into<String>) -> Self {
-        Self::Retryable(message.into())
-    }
-
-    pub(crate) fn terminal(message: impl Into<String>) -> Self {
-        Self::Terminal(message.into())
-    }
-
-    pub(crate) fn unauthenticated(message: impl Into<String>) -> Self {
-        Self::Unauthenticated(message.into())
-    }
-
-    pub(crate) fn into_message(self) -> String {
-        match self {
-            Self::Retryable(message) | Self::Terminal(message) | Self::Unauthenticated(message) => {
-                message
-            }
-        }
-    }
-}
+const SCHEMA_VERSION: u32 = 1;
 
 #[derive(serde::Serialize, serde::Deserialize)]
-struct ManagedModelCache<T> {
+struct ModelCache<T> {
     schema_version: u32,
     provider_kind: String,
     fetched_at: u64,
@@ -42,21 +13,17 @@ struct ManagedModelCache<T> {
     models: Vec<T>,
 }
 
-pub(crate) fn load_managed_model_cache<T>(
-    path: &Path,
-    provider_kind: &str,
-    account_fingerprint: &str,
-) -> Vec<T>
+pub(super) fn load<T>(path: &Path, provider_kind: &str, account_fingerprint: &str) -> Vec<T>
 where
     T: serde::de::DeserializeOwned,
 {
     let Ok(data) = std::fs::read(path) else {
         return Vec::new();
     };
-    let Ok(cache) = serde_json::from_slice::<ManagedModelCache<T>>(&data) else {
+    let Ok(cache) = serde_json::from_slice::<ModelCache<T>>(&data) else {
         return Vec::new();
     };
-    if cache.schema_version != MANAGED_MODEL_CACHE_SCHEMA_VERSION
+    if cache.schema_version != SCHEMA_VERSION
         || cache.provider_kind != provider_kind
         || cache.account_fingerprint != account_fingerprint
     {
@@ -65,7 +32,7 @@ where
     cache.models
 }
 
-pub(crate) fn save_managed_model_cache<T>(
+pub(super) fn save<T>(
     path: &Path,
     provider_kind: &str,
     account_fingerprint: String,
@@ -74,8 +41,8 @@ pub(crate) fn save_managed_model_cache<T>(
 where
     T: serde::Serialize + Clone,
 {
-    let cache = ManagedModelCache {
-        schema_version: MANAGED_MODEL_CACHE_SCHEMA_VERSION,
+    let cache = ModelCache {
+        schema_version: SCHEMA_VERSION,
         provider_kind: provider_kind.to_string(),
         fetched_at: crate::unix_now(),
         account_fingerprint,

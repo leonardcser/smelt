@@ -234,9 +234,6 @@ pub(crate) enum PostCheck {
     /// `ToolEvaluationRequest` always produces exactly one `ToolEvaluationResponse`
     /// UiCommand, regardless of whether hooks are registered.
     ToolEvaluationRequested,
-    /// `CoreToolResult` with no pending Lua coroutine is silently dropped;
-    /// only the no-panic invariant matters.
-    CoreToolResultReceived,
     /// `Shutdown` ends any active turn.
     ShutdownReceived,
     /// `Cancel` side channel ends any active turn and flushes streaming.
@@ -584,10 +581,6 @@ pub(crate) fn run_check(check: PostCheck, pre: &Snapshot, post: &Snapshot, new_a
                     "ToolEvaluationRequest should queue exactly one ToolEvaluationResponse (got {new_responses})",
                 );
             }
-        }
-        PostCheck::CoreToolResultReceived => {
-            // No-op when no pending coroutine matches the request_id.
-            // `assert_invariants` covers the no-panic property.
         }
         PostCheck::ShutdownReceived => {
             if pre.agent_running {

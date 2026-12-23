@@ -30,10 +30,9 @@ process.output = nil
 --- `(nil, err)` on spawn failure. If the calling coroutine is cancelled
 --- (e.g. by `smelt.task.timeout` or by `:remove()` on the parent spawn),
 --- the child process is killed (SIGTERM to its process group) and
---- `smelt.task.external` raises `{ kind = "cancelled" }` - same as every
+--- this call raises `{ kind = "cancelled" }` - same as every
 --- other yielding API.
 ---@see smelt.task.timeout
----@see smelt.task.external
 ---@type fun(cmd: string, args: string[]?, opts: table?): { stdout: string, stderr: string, exit_code: integer, timed_out: boolean }?, string?
 process.run = nil
 

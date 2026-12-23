@@ -48,8 +48,8 @@ fn smaller_model_compaction_stops_on_context_rejection() {
         });
         let sends = app.drain_engine_sends();
         for send in &sends {
-            if let protocol::UiCommand::EngineAsk { target, .. } = send {
-                assert_eq!(target.model, "smaller");
+            if let protocol::UiCommand::EngineAsk(ask) = send {
+                assert_eq!(ask.target.model, "smaller");
             }
         }
         assert_eq!(ask_messages(sends).len(), 1);
@@ -87,11 +87,11 @@ fn smaller_model_compaction_stops_on_context_rejection() {
             .drain_engine_sends()
             .into_iter()
             .find_map(|command| match command {
-                protocol::UiCommand::EngineAsk {
-                    id,
-                    reply: protocol::AskReply::Summary(_),
-                    ..
-                } => Some(id),
+                protocol::UiCommand::EngineAsk(ask)
+                    if matches!(ask.reply, protocol::AskReply::Summary(_)) =>
+                {
+                    Some(ask.id)
+                }
                 _ => None,
             })
             .expect("manual retry summary request");
@@ -305,7 +305,8 @@ fn compact_command_shows_preview_before_first_delta() {
 
     let preview_id = app
         .conversation_probe()
-        .transcript_compaction_preview_id()
+        .transcript()
+        .compaction_preview_id()
         .expect("/compact should create a preview before the provider responds");
     assert!(matches!(
         app.conversation_probe().transcript().history().block(preview_id),
@@ -376,14 +377,16 @@ fn streaming_compaction_preview_keeps_sparse_projection_viewport_bounded() {
     app.clock.advance(crate::app::stream_reveal::MAX_SPREAD);
     app.tui
         .conversation
-        .reset_transcript_projection_counters_for_harness();
+        .transcript_mut()
+        .reset_projection_counters_for_harness();
     let frame = app.render_to_frame().text();
 
     assert!(frame.contains("compacting"), "frame: {frame}");
     assert!(frame.contains(marker), "frame: {frame}");
     let counters = app
         .conversation_probe()
-        .transcript_projection_counters_for_harness();
+        .transcript()
+        .projection_counters_for_harness();
     assert_eq!(
         counters.full_layout_materializations, 0,
         "streaming a transient tail block must not materialize the full loaded transcript"
@@ -690,9 +693,9 @@ fn auto_compaction_requests_frame_before_coalesced_response_clears_preview() {
         .drain_engine_sends()
         .into_iter()
         .filter_map(|cmd| match cmd {
-            protocol::UiCommand::EngineAsk { id, stream, .. } => {
-                assert!(stream, "auto-compaction EngineAsk should stream");
-                Some(id)
+            protocol::UiCommand::EngineAsk(ask) => {
+                assert!(ask.stream, "auto-compaction EngineAsk should stream");
+                Some(ask.id)
             }
             _ => None,
         })
@@ -712,17 +715,11 @@ fn auto_compaction_requests_frame_before_coalesced_response_clears_preview() {
         )),
         error: None,
     };
-    let mut transient_frame = None;
-    {
-        let mut sink = std::io::sink();
-        app.dispatch_engine_event_in_render_loop_to(response, &mut sink, |frame| {
-            transient_frame = Some(frame)
-        });
-    }
+    app.tui
+        .dispatch_engine_event_in_render_loop_to(response, &mut std::io::sink());
 
-    let streamed_frame = transient_frame
-        .expect("response should render the requested transient frame")
-        .text();
+    // The frame painted before the response took effect.
+    let streamed_frame = app.presented_frame().text();
     assert!(
         streamed_frame.contains("compacting"),
         "frame: {streamed_frame}"
@@ -734,7 +731,8 @@ fn auto_compaction_requests_frame_before_coalesced_response_clears_preview() {
 
     assert!(app
         .conversation_probe()
-        .transcript_compaction_preview_id()
+        .transcript()
+        .compaction_preview_id()
         .is_none());
 }
 
@@ -789,14 +787,9 @@ fn ordered_prepare_request_paints_transient_streaming_state() {
     );
 
     let mut streamed_frames = Vec::new();
-    loop {
-        let outcome = app.drain_ready_engine_outputs_for_frame_to(&mut std::io::sink(), |frame| {
-            streamed_frames.push(frame.text())
-        });
-        if outcome == crate::app::render_loop::EngineOutputDrainOutcome::Drained {
-            break;
-        }
-        app.render_normal_to(&mut std::io::sink());
+    while let Ok(output) = app.try_receive_engine_output() {
+        app.tui
+            .dispatch_engine_output_in_render_loop_to(output, &mut std::io::sink());
         streamed_frames.push(app.presented_frame().text());
     }
 
@@ -809,7 +802,8 @@ fn ordered_prepare_request_paints_transient_streaming_state() {
     );
     assert!(
         app.conversation_probe()
-            .transcript_compaction_preview_id()
+            .transcript()
+            .compaction_preview_id()
             .is_none(),
         "final response should clear the transient preview"
     );
@@ -895,11 +889,11 @@ fn sent_compaction_ids(app: &mut TestApp) -> Vec<u64> {
     app.drain_engine_sends()
         .into_iter()
         .filter_map(|cmd| match cmd {
-            protocol::UiCommand::EngineAsk {
-                id,
-                reply: protocol::AskReply::Summary(_),
-                ..
-            } => Some(id),
+            protocol::UiCommand::EngineAsk(ask)
+                if matches!(ask.reply, protocol::AskReply::Summary(_)) =>
+            {
+                Some(ask.id)
+            }
             _ => None,
         })
         .collect()
@@ -1299,7 +1293,8 @@ fn engine_ask_delta_callbacks_can_update_compaction_preview_from_dispatch() {
     app.render_to_frame();
     let preview_id = app
         .conversation_probe()
-        .transcript_compaction_preview_id()
+        .transcript()
+        .compaction_preview_id()
         .expect("compaction preview id");
     assert!(matches!(
         app.conversation_probe().transcript().history().block(preview_id),
@@ -1355,7 +1350,7 @@ async fn timed_render_loop_shows_compaction_preview_only_while_following_tail() 
         }
 
         let marker = "render-loop preview marker";
-        let mut source = crate::event_source::ScriptedSource::new([
+        let frames = app.run_scripted_render_loop([
             SourceEvent::Tick(20),
             SourceEvent::engine(protocol::EngineEvent::EngineAskDelta {
                 id: ask_id,
@@ -1377,7 +1372,6 @@ async fn timed_render_loop_shows_compaction_preview_only_while_following_tail() 
                 error: None,
             }),
         ]);
-        let frames = app.run_scripted_render_loop(&mut source).await;
         let preview_frames: Vec<_> = frames
             .iter()
             .map(|frame| (frame.kind, frame.snapshot.text()))
@@ -1403,7 +1397,8 @@ async fn timed_render_loop_shows_compaction_preview_only_while_following_tail() 
         }
         assert!(
             app.conversation_probe()
-                .transcript_compaction_preview_id()
+                .transcript()
+                .compaction_preview_id()
                 .is_none(),
             "response should replace the transient preview"
         );
@@ -2101,7 +2096,8 @@ async fn real_engine_one_shot_auto_compaction_preserves_lifecycle() {
     assert_eq!(compacted_block_count(&app), 1);
     assert!(app
         .conversation_probe()
-        .transcript_compaction_preview_id()
+        .transcript()
+        .compaction_preview_id()
         .is_none());
     let final_frame = final_frame.expect("final foreground frame");
     assert!(final_frame.contains("foreground complete"));
@@ -2284,11 +2280,11 @@ fn late_compaction_callbacks_preserve_new_preview() {
         app.drain_engine_sends()
             .into_iter()
             .filter_map(|command| match command {
-                protocol::UiCommand::EngineAsk {
-                    id,
-                    reply: protocol::AskReply::Summary(_),
-                    ..
-                } => Some(id),
+                protocol::UiCommand::EngineAsk(ask)
+                    if matches!(ask.reply, protocol::AskReply::Summary(_)) =>
+                {
+                    Some(ask.id)
+                }
                 _ => None,
             })
             .next_back()

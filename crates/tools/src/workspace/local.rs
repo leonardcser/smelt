@@ -10,6 +10,8 @@ use super::{
     WriteError,
 };
 use crate::file_rules::RootedRules;
+#[cfg(not(windows))]
+use crate::process::{kill_process_group, signal_process_group};
 use futures_util::future::BoxFuture;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -18,7 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 #[cfg(any(target_os = "linux", all(test, unix)))]
 use std::time::Duration;
-use std::time::{Instant, UNIX_EPOCH};
+use std::time::Instant;
 
 const DEFAULT_NONINTERACTIVE_ENV: &[(&str, &str)] = &[
     ("GIT_EDITOR", "true"),
@@ -192,7 +194,7 @@ impl LocalWorkspace {
             .take()
             .map(|stderr| Box::pin(stderr) as ProcessOutput);
         #[cfg(not(windows))]
-        let process_group = child.id().and_then(|pid| i32::try_from(pid).ok());
+        let process_group = child.id();
         #[cfg(target_os = "linux")]
         let containment = match scope {
             Some(unit) => Containment::SystemdScope {
@@ -354,7 +356,7 @@ fn metadata_of(metadata: &std::fs::Metadata) -> io::Result<Metadata> {
     Ok(Metadata {
         kind: kind_of(metadata),
         len: metadata.len(),
-        mtime_ms: unix_ms(metadata.modified()?),
+        mtime_ms: protocol::clock::unix_ms(metadata.modified()?),
         revision: revision(metadata)?,
     })
 }
@@ -377,12 +379,6 @@ fn revision(metadata: &std::fs::Metadata) -> io::Result<u64> {
             .hash(&mut hash);
     }
     Ok(hash.finish() & i64::MAX as u64)
-}
-
-fn unix_ms(time: std::time::SystemTime) -> u64 {
-    time.duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 /// Publish a new file at `path`, which must be free.
@@ -748,10 +744,10 @@ enum Containment {
     #[cfg(target_os = "linux")]
     SystemdScope {
         unit: String,
-        process_group: Option<i32>,
+        process_group: Option<u32>,
     },
     #[cfg(not(windows))]
-    ProcessGroup { process_group: Option<i32> },
+    ProcessGroup { process_group: Option<u32> },
     #[cfg(windows)]
     JobObject,
 }
@@ -819,28 +815,6 @@ impl Containment {
         }
     }
 }
-
-#[cfg(unix)]
-fn signal_process_group(process_group: Option<i32>, signal: i32) {
-    if let Some(process_group) = process_group {
-        // SAFETY: the process starts as a session leader, so this negative
-        // pid targets only its process group.
-        unsafe {
-            libc::kill(-process_group, signal);
-        }
-    }
-}
-
-#[cfg(unix)]
-fn kill_process_group(process_group: Option<i32>) {
-    signal_process_group(process_group, libc::SIGKILL);
-}
-
-#[cfg(all(not(unix), not(windows)))]
-fn signal_process_group(_process_group: Option<i32>, _signal: i32) {}
-
-#[cfg(all(not(unix), not(windows)))]
-fn kill_process_group(_process_group: Option<i32>) {}
 
 #[cfg(target_os = "linux")]
 const SYSTEMD_COMMAND_TIMEOUT: Duration = Duration::from_secs(2);

@@ -19,65 +19,70 @@
       }
     },
     {
-      "DragAutoscroll": {
-        "ticks": 15
+      "StartEdgeDrag": {
+        "bottom": true
       }
     },
     {
-      "DragAutoscroll": {
-        "ticks": 15
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
       }
     },
     {
-      "FinishScrollbarDrag": {
-        "row": 241
+      "Resize": {
+        "width": 165,
+        "height": 165
       }
     },
     {
-      "FinishScrollbarDrag": {
-        "row": 241
+      "Resize": {
+        "width": 165,
+        "height": 165
       }
     },
     {
-      "FinishScrollbarDrag": {
-        "row": 241
+      "Resize": {
+        "width": 165,
+        "height": 165
       }
     },
     {
-      "FinishScrollbarDrag": {
-        "row": 241
+      "Resize": {
+        "width": 165,
+        "height": 165
       }
     },
     {
-      "FinishScrollbarDrag": {
-        "row": 241
+      "Resize": {
+        "width": 121,
+        "height": 121
       }
     },
     {
-      "FinishScrollbarDrag": {
-        "row": 241
+      "Command": {
+        "kind": 114,
+        "repeat": 11
       }
     },
+    "NoInputRender",
+    "NoInputRender",
     {
-      "FinishScrollbarDrag": {
-        "row": 241
-      }
-    },
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    {
-      "Reveal": {
-        "record": 5397
-      }
-    },
-    {
-      "Search": {
-        "record": 103
+      "RepeatSearch": {
+        "reverse": true
       }
     },
     {
@@ -86,19 +91,9 @@
       }
     },
     {
-      "Search": {
-        "record": 65375
+      "RepeatSearch": {
+        "reverse": true
       }
-    },
-    "UnsettledRender",
-    "UnsettledRender",
-    {
-      "Wheel": {
-        "down": false,
-        "row": 186,
-        "ticks": 7
-      }
-    },
-    "UnsettledRender"
+    }
   ]
 }

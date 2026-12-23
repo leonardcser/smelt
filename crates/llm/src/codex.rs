@@ -1,24 +1,23 @@
+//! ChatGPT sign-in for Codex: OAuth, the account's models, and the aliases of
+//! its reasoning efforts.
+
+use crate::auth::{Account, AccountError, AuthProvider, LoginMethod, LoginProgress, OAuthProvider};
 use protocol::ReasoningEffort;
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use std::time::Duration;
 
 const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
-pub const ISSUER: &str = "https://auth.openai.com";
+pub(crate) const ISSUER: &str = "https://auth.openai.com";
 /// Client identity OpenAI's auth server and Codex backend attribute requests to.
-pub const ORIGINATOR: &str = "smelt";
-pub const CHATGPT_BACKEND_API_BASE: &str = "https://chatgpt.com/backend-api";
+pub(crate) const ORIGINATOR: &str = "smelt";
+pub(crate) const CHATGPT_BACKEND_API_BASE: &str = "https://chatgpt.com/backend-api";
 pub const CODEX_API_BASE: &str = "https://chatgpt.com/backend-api/codex";
-pub const FAST_SERVICE_TIER: &str = "priority";
-pub const REFRESH_INTERVAL_SECS: u64 = 8 * 24 * 3600;
-pub const OAUTH_PORT: u16 = 1455;
+pub(crate) const FAST_SERVICE_TIER: &str = "priority";
+pub(crate) const REFRESH_INTERVAL_SECS: u64 = 8 * 24 * 3600;
+pub(crate) const OAUTH_PORT: u16 = 1455;
 // Known working client version for model discovery when GitHub is unavailable.
 const FALLBACK_CLIENT_VERSION: &str = "0.153.4";
-
-pub struct CodexLoginProgress<'a> {
-    pub on_prompt: &'a (dyn Fn(&str, &str) + Send + Sync),
-    pub on_progress: &'a (dyn Fn(&str) + Send + Sync),
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CodexTokens {
@@ -31,15 +30,15 @@ pub struct CodexTokens {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CodexModel {
+pub(crate) struct CodexModel {
     pub slug: String,
     pub display_name: String,
     pub context_window: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub supports_fast_mode: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub supports_reasoning: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub multi_agent_reasoning_effort: Option<ReasoningEffort>,
     #[serde(flatten)]
     pub catalog: protocol::ModelCatalogMetadata,
@@ -94,13 +93,89 @@ pub(crate) fn resolve_reasoning_effort(
     }
 }
 
-impl CodexTokens {
-    pub fn needs_refresh_at(&self, now: u64) -> bool {
-        now + 60 >= self.expires_at
-            || (self.last_refresh > 0 && now - self.last_refresh >= REFRESH_INTERVAL_SECS)
+/// Codex accounts, signed in at `issuer`.
+pub(crate) struct Codex {
+    issuer: String,
+}
+
+impl Codex {
+    pub(crate) fn account() -> Account<Self> {
+        Account::new(Self {
+            issuer: ISSUER.into(),
+        })
+    }
+}
+
+impl OAuthProvider for Codex {
+    const KIND: AuthProvider = AuthProvider::Codex;
+    const TOKENS_ENV: &'static str = "SMELT_CODEX_TOKENS";
+    const SIGNED_OUT: &'static str = "not logged in to Codex; run `smelt auth` first";
+
+    type Tokens = CodexTokens;
+    type Model = CodexModel;
+
+    fn expires_at(tokens: &CodexTokens) -> u64 {
+        tokens.expires_at
     }
 
-    pub fn apply_headers(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    fn needs_refresh(tokens: &CodexTokens, now: u64) -> bool {
+        now + 60 >= tokens.expires_at
+            || (tokens.last_refresh > 0 && now - tokens.last_refresh >= REFRESH_INTERVAL_SECS)
+    }
+
+    fn identity(tokens: &CodexTokens) -> (&'static str, &str) {
+        match &tokens.account_id {
+            Some(account_id) => ("account_id", account_id),
+            None => ("refresh_token", &tokens.refresh_token),
+        }
+    }
+
+    async fn refresh(
+        &self,
+        client: &reqwest::Client,
+        stale: &CodexTokens,
+        stored: &CodexTokens,
+        now: fn() -> u64,
+    ) -> Result<CodexTokens, AccountError> {
+        refresh_tokens(client, &stale.refresh_token, stored, &self.issuer, now())
+            .await
+            .map_err(AccountError::Retryable)
+    }
+
+    async fn fetch_models(
+        &self,
+        client: &reqwest::Client,
+        tokens: &CodexTokens,
+    ) -> Result<Vec<CodexModel>, AccountError> {
+        fetch_models(client, tokens)
+            .await
+            .map_err(AccountError::Retryable)
+    }
+}
+
+pub(crate) async fn login(
+    method: LoginMethod,
+    client: &reqwest::Client,
+    progress: &LoginProgress<'_>,
+) -> Result<(), String> {
+    let account = Codex::account();
+    let issuer = &account.provider.issuer;
+    let tokens = match method {
+        LoginMethod::Browser => browser_login(client, progress, issuer, account.now).await?,
+        LoginMethod::DeviceCode => device_code_login(client, progress, issuer, account.now).await?,
+    };
+    account.save(&tokens).map_err(|error| error.to_string())
+}
+
+pub(crate) fn cached_model(model: &str) -> Option<CodexModel> {
+    Codex::account()
+        .cached_models()
+        .into_iter()
+        .find(|info| info.slug == model)
+}
+
+impl CodexTokens {
+    pub(crate) fn apply_headers(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         let req = req.bearer_auth(&self.access_token);
         if let Some(account_id) = self.account_id.as_deref() {
             req.header("ChatGPT-Account-ID", account_id)
@@ -108,11 +183,6 @@ impl CodexTokens {
             req
         }
     }
-}
-
-struct TokenRefreshRequest<'a> {
-    url: String,
-    body: TokenRefreshBody<'a>,
 }
 
 #[derive(Serialize)]
@@ -123,7 +193,7 @@ struct TokenRefreshBody<'a> {
 }
 
 #[derive(Deserialize)]
-pub struct TokenResponse {
+pub(crate) struct TokenResponse {
     pub access_token: Option<String>,
     pub refresh_token: Option<String>,
     pub id_token: Option<String>,
@@ -135,12 +205,12 @@ fn token_url(issuer: &str) -> String {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PkceCodes {
+pub(crate) struct PkceCodes {
     pub verifier: String,
     pub challenge: String,
 }
 
-pub fn generate_pkce() -> PkceCodes {
+pub(crate) fn generate_pkce() -> PkceCodes {
     use base64::Engine;
 
     let verifier =
@@ -155,36 +225,13 @@ pub fn generate_pkce() -> PkceCodes {
     }
 }
 
-pub fn generate_state() -> String {
+pub(crate) fn generate_state() -> String {
     use base64::Engine;
 
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(crate::random_bytes::<32>())
 }
 
-struct TokenExchangeRequest {
-    url: String,
-    body: String,
-}
-
-fn build_exchange_request(
-    issuer: &str,
-    code: &str,
-    code_verifier: &str,
-    redirect_uri: &str,
-) -> TokenExchangeRequest {
-    TokenExchangeRequest {
-        url: token_url(issuer),
-        body: url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("grant_type", "authorization_code")
-            .append_pair("code", code)
-            .append_pair("redirect_uri", redirect_uri)
-            .append_pair("client_id", CLIENT_ID)
-            .append_pair("code_verifier", code_verifier)
-            .finish(),
-    }
-}
-
-pub fn build_authorize_url(
+pub(crate) fn build_authorize_url(
     issuer: &str,
     redirect_uri: &str,
     pkce: &PkceCodes,
@@ -229,9 +276,9 @@ padding:1rem;background:#3c140d;border-radius:.5rem}}</style>
     )
 }
 
-pub async fn browser_login(
+pub(crate) async fn browser_login(
     client: &reqwest::Client,
-    progress: &CodexLoginProgress<'_>,
+    progress: &LoginProgress<'_>,
     issuer: &str,
     now: fn() -> u64,
 ) -> Result<CodexTokens, String> {
@@ -256,16 +303,7 @@ pub async fn browser_login(
         return Err("state mismatch; potential CSRF attack".into());
     }
 
-    exchange_authorization_code(
-        client,
-        issuer,
-        &code,
-        &pkce.verifier,
-        &redirect_uri,
-        None,
-        now(),
-    )
-    .await
+    exchange_authorization_code(client, issuer, &code, &pkce.verifier, &redirect_uri, now()).await
 }
 
 async fn wait_for_callback(listener: &tokio::net::TcpListener) -> Result<(String, String), String> {
@@ -325,21 +363,25 @@ async fn wait_for_callback(listener: &tokio::net::TcpListener) -> Result<(String
     Ok((code, state))
 }
 
-pub async fn exchange_authorization_code(
+pub(crate) async fn exchange_authorization_code(
     client: &reqwest::Client,
     issuer: &str,
     code: &str,
     code_verifier: &str,
     redirect_uri: &str,
-    previous: Option<&CodexTokens>,
     now: u64,
 ) -> Result<CodexTokens, String> {
-    let spec = build_exchange_request(issuer, code, code_verifier, redirect_uri);
-
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("grant_type", "authorization_code")
+        .append_pair("code", code)
+        .append_pair("redirect_uri", redirect_uri)
+        .append_pair("client_id", CLIENT_ID)
+        .append_pair("code_verifier", code_verifier)
+        .finish();
     let resp = client
-        .post(spec.url)
+        .post(token_url(issuer))
         .header("Content-Type", "application/x-www-form-urlencoded")
-        .body(spec.body)
+        .body(body)
         .send()
         .await
         .map_err(|e| format!("token exchange failed: {e}"))?;
@@ -354,7 +396,7 @@ pub async fn exchange_authorization_code(
         .await
         .map_err(|e| format!("bad token response: {e}"))?;
 
-    merge_token_response(tokens, previous, now)
+    merge_token_response(tokens, None, now)
 }
 
 #[derive(Deserialize)]
@@ -388,9 +430,9 @@ struct DeviceCodePollResponse {
     code_verifier: Option<String>,
 }
 
-pub async fn device_code_login(
+pub(crate) async fn device_code_login(
     client: &reqwest::Client,
-    progress: &CodexLoginProgress<'_>,
+    progress: &LoginProgress<'_>,
     issuer: &str,
     now: fn() -> u64,
 ) -> Result<CodexTokens, String> {
@@ -466,7 +508,6 @@ pub async fn device_code_login(
                 &code,
                 &verifier,
                 &redirect_uri,
-                None,
                 now(),
             )
             .await;
@@ -476,17 +517,6 @@ pub async fn device_code_login(
             let body = resp.text().await.unwrap_or_default();
             return Err(format!("device auth failed (HTTP {poll_status}): {body}"));
         }
-    }
-}
-
-fn build_refresh_request<'a>(issuer: &str, refresh_token: &'a str) -> TokenRefreshRequest<'a> {
-    TokenRefreshRequest {
-        url: token_url(issuer),
-        body: TokenRefreshBody {
-            client_id: CLIENT_ID,
-            grant_type: "refresh_token",
-            refresh_token,
-        },
     }
 }
 
@@ -509,7 +539,7 @@ fn model_reasoning_efforts(model: &serde_json::Value) -> Vec<protocol::Reasoning
         .collect()
 }
 
-pub fn parse_models_response(data: &serde_json::Value) -> Result<Vec<CodexModel>, String> {
+pub(crate) fn parse_models_response(data: &serde_json::Value) -> Result<Vec<CodexModel>, String> {
     let models = data["models"]
         .as_array()
         .ok_or("missing 'models' key in response")?;
@@ -556,25 +586,17 @@ pub fn parse_models_response(data: &serde_json::Value) -> Result<Vec<CodexModel>
     Ok(result.into_iter().map(|(_, model)| model).collect())
 }
 
-pub async fn fetch_models(
+pub(crate) async fn fetch_models(
     client: &reqwest::Client,
-    access_token: &str,
-    account_id: Option<&str>,
+    tokens: &CodexTokens,
 ) -> Result<Vec<CodexModel>, String> {
     let version = fetch_latest_release_version(client)
         .await
         .unwrap_or_else(|_| FALLBACK_CLIENT_VERSION.into());
     let url = format!("{CHATGPT_BACKEND_API_BASE}/codex/models?client_version={version}");
 
-    let mut req = client
-        .get(&url)
-        .header("Accept", "application/json")
-        .bearer_auth(access_token);
-    if let Some(id) = account_id {
-        req = req.header("ChatGPT-Account-Id", id);
-    }
-
-    let resp = req
+    let resp = tokens
+        .apply_headers(client.get(&url).header("Accept", "application/json"))
         .send()
         .await
         .map_err(|e| format!("models request failed: {e}"))?;
@@ -624,19 +646,20 @@ fn release_version(url: &url::Url) -> Option<&str> {
     .then_some(version)
 }
 
-pub async fn refresh_tokens(
+pub(crate) async fn refresh_tokens(
     client: &reqwest::Client,
     refresh_token: &str,
-    previous: Option<&CodexTokens>,
+    previous: &CodexTokens,
     issuer: &str,
     now: u64,
 ) -> Result<CodexTokens, String> {
-    let spec = build_refresh_request(issuer, refresh_token);
-
     let resp = client
-        .post(spec.url)
-        .header("Content-Type", "application/json")
-        .json(&spec.body)
+        .post(token_url(issuer))
+        .json(&TokenRefreshBody {
+            client_id: CLIENT_ID,
+            grant_type: "refresh_token",
+            refresh_token,
+        })
         .send()
         .await
         .map_err(|e| format!("token refresh failed: {e}"))?;
@@ -651,10 +674,10 @@ pub async fn refresh_tokens(
         .await
         .map_err(|e| format!("bad refresh response: {e}"))?;
 
-    merge_token_response(tokens, previous, now)
+    merge_token_response(tokens, Some(previous), now)
 }
 
-pub fn classify_refresh_error(body: &str) -> String {
+pub(crate) fn classify_refresh_error(body: &str) -> String {
     if body.contains("refresh_token_expired") {
         "your refresh token has expired; run `smelt auth` to sign in again".into()
     } else if body.contains("refresh_token_reused") {
@@ -666,7 +689,7 @@ pub fn classify_refresh_error(body: &str) -> String {
     }
 }
 
-pub fn merge_token_response(
+pub(crate) fn merge_token_response(
     tokens: TokenResponse,
     previous: Option<&CodexTokens>,
     now: u64,
@@ -696,7 +719,7 @@ pub fn merge_token_response(
     })
 }
 
-pub fn extract_account_id(access_token: &str, id_token: Option<&str>) -> Option<String> {
+pub(crate) fn extract_account_id(access_token: &str, id_token: Option<&str>) -> Option<String> {
     for token in id_token.into_iter().chain(std::iter::once(access_token)) {
         if let Some(claims) = parse_jwt_claims(token) {
             if let Some(id) = claims.chatgpt_account_id.or_else(|| {
@@ -713,18 +736,18 @@ pub fn extract_account_id(access_token: &str, id_token: Option<&str>) -> Option<
 }
 
 #[derive(Deserialize)]
-pub struct JwtClaims {
+pub(crate) struct JwtClaims {
     pub chatgpt_account_id: Option<String>,
     #[serde(rename = "https://api.openai.com/auth")]
     pub auth_ext: Option<AuthExt>,
 }
 
 #[derive(Deserialize)]
-pub struct AuthExt {
+pub(crate) struct AuthExt {
     pub chatgpt_account_id: Option<String>,
 }
 
-pub fn parse_jwt_claims(token: &str) -> Option<JwtClaims> {
+pub(crate) fn parse_jwt_claims(token: &str) -> Option<JwtClaims> {
     decode_jwt_payload(token)
 }
 
@@ -745,13 +768,15 @@ struct ExpClaim {
     exp: Option<u64>,
 }
 
-pub fn parse_jwt_expiration(token: &str) -> Option<u64> {
+pub(crate) fn parse_jwt_expiration(token: &str) -> Option<u64> {
     decode_jwt_payload::<ExpClaim>(token).and_then(|c| c.exp)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine;
+    use smelt_test_support::http::spawn_json_response;
 
     /// Serves one request with a 404 and returns its lowercased request head.
     async fn capture_request_head(
@@ -786,9 +811,9 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let issuer = format!("http://{}", listener.local_addr().unwrap());
         let head = capture_request_head(listener).await;
-        let progress = CodexLoginProgress {
+        let progress = LoginProgress {
             on_prompt: &|_, _| {},
-            on_progress: &|_| {},
+            on_message: &|_| {},
         };
 
         let result = device_code_login(&crate::http_client(), &progress, &issuer, || 0).await;
@@ -843,12 +868,15 @@ mod tests {
 
     #[test]
     fn needs_refresh_on_expiry_or_stale_last_refresh() {
-        assert!(tokens(1_030, 900).needs_refresh_at(1_000));
-        assert!(tokens(900, 800).needs_refresh_at(1_000));
-        assert!(!tokens(8_200, 940).needs_refresh_at(1_000));
-        assert!(!tokens(8_200, 0).needs_refresh_at(1_000));
+        assert!(Codex::needs_refresh(&tokens(1_030, 900), 1_000));
+        assert!(Codex::needs_refresh(&tokens(900, 800), 1_000));
+        assert!(!Codex::needs_refresh(&tokens(8_200, 940), 1_000));
+        assert!(!Codex::needs_refresh(&tokens(8_200, 0), 1_000));
         let stale = tokens(REFRESH_INTERVAL_SECS + 2_000, 1_000);
-        assert!(stale.needs_refresh_at(1_000 + REFRESH_INTERVAL_SECS + 1));
+        assert!(Codex::needs_refresh(
+            &stale,
+            1_000 + REFRESH_INTERVAL_SECS + 1
+        ));
     }
 
     #[test]
@@ -1065,5 +1093,344 @@ mod tests {
     #[test]
     fn api_base_needs_no_normalization() {
         assert!(crate::api_base_normalization_hint(CODEX_API_BASE).is_none());
+    }
+
+    fn jwt_with(payload: &serde_json::Value) -> String {
+        let header = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b"{\"alg\":\"none\"}");
+        let body = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(payload).unwrap());
+        format!("{header}.{body}.sig")
+    }
+
+    // ---- parse_jwt_claims ----
+
+    #[test]
+    fn parse_jwt_claims_reads_chatgpt_account_id_from_top_level() {
+        let jwt = jwt_with(&serde_json::json!({"chatgpt_account_id": "acct-1"}));
+        let c = parse_jwt_claims(&jwt).unwrap();
+        assert_eq!(c.chatgpt_account_id.as_deref(), Some("acct-1"));
+    }
+
+    #[test]
+    fn parse_jwt_claims_reads_chatgpt_account_id_from_auth_ext() {
+        let jwt = jwt_with(&serde_json::json!({
+            "https://api.openai.com/auth": {"chatgpt_account_id": "from-ext"}
+        }));
+        let c = parse_jwt_claims(&jwt).unwrap();
+        assert_eq!(
+            c.auth_ext
+                .as_ref()
+                .and_then(|a| a.chatgpt_account_id.clone()),
+            Some("from-ext".to_string())
+        );
+    }
+
+    #[test]
+    fn parse_jwt_claims_returns_none_when_token_does_not_have_three_segments() {
+        assert!(parse_jwt_claims("notajwt").is_none());
+        assert!(parse_jwt_claims("a.b").is_none());
+    }
+
+    #[test]
+    fn parse_jwt_claims_returns_none_when_payload_is_not_base64() {
+        assert!(parse_jwt_claims("header.!!!.sig").is_none());
+    }
+
+    // ---- extract_account_id ----
+
+    #[test]
+    fn extract_account_id_prefers_id_token_over_access_token() {
+        let id = jwt_with(&serde_json::json!({"chatgpt_account_id": "from-id"}));
+        let access = jwt_with(&serde_json::json!({"chatgpt_account_id": "from-access"}));
+        assert_eq!(
+            extract_account_id(&access, Some(&id)).as_deref(),
+            Some("from-id")
+        );
+    }
+
+    #[test]
+    fn extract_account_id_falls_back_to_access_token_when_id_token_lacks_claim() {
+        let id = jwt_with(&serde_json::json!({}));
+        let access = jwt_with(&serde_json::json!({"chatgpt_account_id": "from-access"}));
+        assert_eq!(
+            extract_account_id(&access, Some(&id)).as_deref(),
+            Some("from-access")
+        );
+    }
+
+    #[test]
+    fn extract_account_id_returns_none_when_neither_token_has_claim() {
+        let id = jwt_with(&serde_json::json!({}));
+        let access = jwt_with(&serde_json::json!({}));
+        assert!(extract_account_id(&access, Some(&id)).is_none());
+    }
+
+    #[test]
+    fn extract_account_id_uses_auth_ext_fallback_path() {
+        let access = jwt_with(&serde_json::json!({
+            "https://api.openai.com/auth": {"chatgpt_account_id": "ext-acct"}
+        }));
+        assert_eq!(
+            extract_account_id(&access, None).as_deref(),
+            Some("ext-acct")
+        );
+    }
+
+    #[tokio::test]
+    async fn refresh_merges_with_the_stored_tokens_and_saves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let access = jwt_with(&serde_json::json!({
+            "exp": 1_500_u64,
+            "chatgpt_account_id": "new-acct"
+        }));
+        let (issuer, task) = spawn_json_response(
+            serde_json::json!({
+                "access_token": access,
+                "expires_in": 120
+            })
+            .to_string(),
+        )
+        .await;
+        let account = Account::in_dir(Codex { issuer }, tmp.path(), || 1_000);
+        account.save(&previous_tokens()).unwrap();
+
+        let out = account.tokens(&crate::http_client()).await.unwrap();
+
+        assert_eq!(out.refresh_token, "prev-refresh");
+        assert_eq!(out.expires_at, 1_500);
+        assert_eq!(out.account_id.as_deref(), Some("new-acct"));
+        assert_eq!(out.last_refresh, 1_000);
+        let request = task.await.unwrap();
+        assert!(request.starts_with("POST /oauth/token HTTP/1.1"));
+        assert!(request.contains(r#""grant_type":"refresh_token""#));
+        assert!(request.contains(r#""refresh_token":"prev-refresh""#));
+        let saved = account.load().unwrap();
+        assert_eq!(saved.refresh_token, "prev-refresh");
+        assert_eq!(saved.account_id.as_deref(), Some("new-acct"));
+    }
+
+    // ---- classify_refresh_error ----
+
+    #[test]
+    fn classify_refresh_error_expired() {
+        let s = classify_refresh_error(r#"{"error":"refresh_token_expired"}"#);
+        assert!(s.contains("expired"));
+        assert!(s.contains("smelt auth"));
+    }
+
+    #[test]
+    fn classify_refresh_error_reused() {
+        let s = classify_refresh_error("refresh_token_reused");
+        assert!(s.contains("already used"));
+    }
+
+    #[test]
+    fn classify_refresh_error_invalidated() {
+        let s = classify_refresh_error("refresh_token_invalidated detail");
+        assert!(s.contains("revoked"));
+    }
+
+    #[test]
+    fn classify_refresh_error_unknown_returns_raw_body_prefixed() {
+        let s = classify_refresh_error("server is on fire");
+        assert!(s.starts_with("token refresh error:"));
+        assert!(s.contains("server is on fire"));
+    }
+
+    // ---- parse_jwt_expiration ----
+
+    #[test]
+    fn parse_jwt_expiration_reads_exp_claim() {
+        let jwt = jwt_with(&serde_json::json!({"exp": 1_700_000_000_u64}));
+        assert_eq!(parse_jwt_expiration(&jwt), Some(1_700_000_000));
+    }
+
+    #[test]
+    fn parse_jwt_expiration_returns_none_without_exp() {
+        let jwt = jwt_with(&serde_json::json!({}));
+        assert_eq!(parse_jwt_expiration(&jwt), None);
+    }
+
+    #[test]
+    fn parse_jwt_expiration_returns_none_for_garbage() {
+        assert_eq!(parse_jwt_expiration("not-a-jwt"), None);
+    }
+
+    // ---- merge_token_response ----
+
+    fn previous_tokens() -> CodexTokens {
+        CodexTokens {
+            access_token: "prev-access".into(),
+            refresh_token: "prev-refresh".into(),
+            expires_at: 0,
+            account_id: Some("prev-acct".into()),
+            last_refresh: 0,
+        }
+    }
+
+    #[test]
+    fn merge_token_response_reuses_previous_refresh_token_when_missing() {
+        let access = jwt_with(&serde_json::json!({"exp": 1_700_000_000_u64}));
+        let resp = TokenResponse {
+            access_token: Some(access.clone()),
+            refresh_token: None,
+            id_token: None,
+            expires_in: None,
+        };
+        let out = merge_token_response(resp, Some(&previous_tokens()), 1_000).unwrap();
+        assert_eq!(out.access_token, access);
+        assert_eq!(out.refresh_token, "prev-refresh");
+        assert_eq!(out.account_id.as_deref(), Some("prev-acct"));
+        assert_eq!(out.last_refresh, 1_000);
+    }
+
+    #[test]
+    fn merge_token_response_prefers_jwt_exp_over_expires_in() {
+        let jwt_exp = 1_800_000_000_u64;
+        let access = jwt_with(&serde_json::json!({"exp": jwt_exp}));
+        let resp = TokenResponse {
+            access_token: Some(access),
+            refresh_token: Some("new-refresh".into()),
+            id_token: None,
+            expires_in: Some(60),
+        };
+        let out = merge_token_response(resp, Some(&previous_tokens()), 1_000).unwrap();
+        assert_eq!(out.expires_at, jwt_exp);
+        assert_eq!(out.refresh_token, "new-refresh");
+    }
+
+    #[test]
+    fn merge_token_response_falls_back_to_expires_in_when_jwt_has_no_exp() {
+        let access = jwt_with(&serde_json::json!({}));
+        let resp = TokenResponse {
+            access_token: Some(access),
+            refresh_token: Some("r".into()),
+            id_token: None,
+            expires_in: Some(120),
+        };
+        let out = merge_token_response(resp, None, 1_000).unwrap();
+        assert_eq!(out.expires_at, 1_120);
+    }
+
+    #[test]
+    fn merge_token_response_errors_when_no_access_token_anywhere() {
+        let resp = TokenResponse {
+            access_token: None,
+            refresh_token: Some("r".into()),
+            id_token: None,
+            expires_in: Some(60),
+        };
+        let err = merge_token_response(resp, None, 0).unwrap_err();
+        assert!(err.contains("access_token"));
+    }
+
+    #[test]
+    fn merge_token_response_errors_when_no_refresh_token_anywhere() {
+        let access = jwt_with(&serde_json::json!({"exp": 1_700_000_000_u64}));
+        let resp = TokenResponse {
+            access_token: Some(access),
+            refresh_token: None,
+            id_token: None,
+            expires_in: Some(60),
+        };
+        let err = merge_token_response(resp, None, 0).unwrap_err();
+        assert!(err.contains("refresh_token"));
+    }
+
+    #[test]
+    fn parse_jwt_claims_returns_none_when_payload_is_not_json() {
+        let header = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b"{\"alg\":\"none\"}");
+        let body = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b"not-json");
+        assert!(parse_jwt_claims(&format!("{header}.{body}.sig")).is_none());
+    }
+
+    #[test]
+    fn apply_headers_includes_bearer_and_optional_account_id() {
+        let client = crate::http_client();
+        let req = CodexTokens {
+            access_token: "access-token".into(),
+            refresh_token: "refresh-token".into(),
+            expires_at: 0,
+            account_id: Some("acct-123".into()),
+            last_refresh: 0,
+        }
+        .apply_headers(client.get("https://example.invalid"))
+        .build()
+        .unwrap();
+
+        assert_eq!(
+            req.headers().get("authorization").unwrap(),
+            "Bearer access-token"
+        );
+        assert_eq!(req.headers().get("ChatGPT-Account-ID").unwrap(), "acct-123");
+    }
+
+    #[test]
+    fn merge_token_response_prefers_new_account_id_from_id_token() {
+        let access = jwt_with(&serde_json::json!({"exp": 1_800_000_000_u64}));
+        let id = jwt_with(&serde_json::json!({"chatgpt_account_id": "new-acct"}));
+        let resp = TokenResponse {
+            access_token: Some(access),
+            refresh_token: Some("new-refresh".into()),
+            id_token: Some(id),
+            expires_in: None,
+        };
+
+        let out = merge_token_response(resp, Some(&previous_tokens()), 1_000).unwrap();
+
+        assert_eq!(out.account_id.as_deref(), Some("new-acct"));
+    }
+
+    #[test]
+    fn merge_token_response_reuses_previous_access_token_when_missing() {
+        let resp = TokenResponse {
+            access_token: None,
+            refresh_token: Some("new-refresh".into()),
+            id_token: None,
+            expires_in: Some(60),
+        };
+
+        let out = merge_token_response(resp, Some(&previous_tokens()), 1_000).unwrap();
+
+        assert_eq!(out.access_token, "prev-access");
+        assert_eq!(out.refresh_token, "new-refresh");
+        assert_eq!(out.expires_at, 1_060);
+    }
+
+    #[test]
+    fn codex_model_metadata_preserves_display_and_context() {
+        let meta: protocol::ModelMetadata = CodexModel {
+            slug: "codex-mini".into(),
+            display_name: "Codex Mini".into(),
+            context_window: Some(1234),
+            supports_fast_mode: Some(true),
+            supports_reasoning: Some(true),
+            multi_agent_reasoning_effort: None,
+            catalog: protocol::ModelCatalogMetadata {
+                description: Some("desc".into()),
+                show_in_picker: false,
+                default_reasoning_effort: Some(protocol::ReasoningEffort::Low),
+                supported_reasoning_efforts: vec![
+                    protocol::ReasoningEffort::Low,
+                    protocol::ReasoningEffort::XHigh,
+                ],
+                resolved: None,
+            },
+        }
+        .into();
+
+        assert_eq!(meta.id, "codex-mini");
+        assert_eq!(meta.display_name.as_deref(), Some("Codex Mini"));
+        assert_eq!(meta.context_window, Some(1234));
+        assert_eq!(meta.supports_reasoning, Some(true));
+        assert_eq!(meta.supports_fast_mode, Some(true));
+        assert!(!meta.catalog.show_in_picker);
+        assert_eq!(
+            meta.catalog.supported_reasoning_efforts,
+            vec![
+                protocol::ReasoningEffort::Low,
+                protocol::ReasoningEffort::XHigh,
+            ]
+        );
     }
 }

@@ -92,10 +92,8 @@ impl KeymapChain {
         let link = self.links.get(frame)?;
         let (win, scope) = match link.owner {
             LinkOwner::Lua(owner) => {
-                if let Some(handle) = crate::lua::try_with_ui_host(|host| {
-                    host.with_ui(|ui| ui.scope_action(owner, name))
-                })
-                .flatten()
+                if let Some(handle) =
+                    crate::lua::try_with_app(|app| app.ui.scope_action(owner, name)).flatten()
                 {
                     return Some(ScopeActionImpl::Lua(handle.0));
                 }
@@ -210,8 +208,10 @@ impl TuiApp {
             Some(crate::app::AppFocus::Content) if self.transcript_win().vim_enabled() => {
                 Some(self.transcript_win().vim_mode())
             }
-            Some(crate::app::AppFocus::Prompt) if self.prompt.vim_enabled(self.prompt_win()) => {
-                Some(self.prompt.vim_mode(self.prompt_win()))
+            Some(crate::app::AppFocus::Prompt)
+                if self.prompt.input.vim_enabled(self.prompt_win()) =>
+            {
+                Some(self.prompt.input.vim_mode(self.prompt_win()))
             }
             _ => None,
         }
@@ -236,7 +236,7 @@ impl TuiApp {
                     .ui
                     .win_mut(crate::app::PROMPT_WIN)
                     .expect("prompt window");
-                self.prompt.set_vim_mode(win, mode);
+                self.prompt.input.set_vim_mode(win, mode);
             }
             _ => {}
         }

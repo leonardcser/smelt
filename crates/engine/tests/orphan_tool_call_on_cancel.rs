@@ -103,10 +103,7 @@ async fn mid_turn_messages_snapshot_never_contains_orphan_tool_call() {
     });
 
     // ── Engine ─────────────────────────────────────────────────────────
-    let config = EngineConfig {
-        host_callbacks: engine::HostCallbacks::Disabled,
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
-    };
+    let config = EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock));
     let target = ModelTarget {
         model: "test-model".into(),
         api_base: format!("http://{addr}"),

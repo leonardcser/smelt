@@ -1,10 +1,9 @@
-//! GitHub Copilot provider protocol helpers.
-//!
-//! This module owns the device-code and Copilot-token HTTP protocol plus
-//! provider response parsing. Credential persistence and model-cache storage stay
-//! in `smelt-engine`.
+//! GitHub Copilot: device-code sign-in, the account's models, and which wire
+//! API and headers each request uses.
 
+use crate::auth::{Account, AccountError, AuthProvider, LoginProgress, OAuthProvider};
 use crate::WireApi;
+use protocol::log;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -13,13 +12,13 @@ const CLIENT_ID_B64: &str = "SXYxLmI1MDdhMDhjODdlY2ZlOTg=";
 
 const GITHUB_DEVICE_CODE_URL: &str = "https://github.com/login/device/code";
 const GITHUB_ACCESS_TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
-pub const COPILOT_TOKEN_URL: &str = "https://api.github.com/copilot_internal/v2/token";
+pub(crate) const COPILOT_TOKEN_URL: &str = "https://api.github.com/copilot_internal/v2/token";
 pub const DEFAULT_COPILOT_API_BASE: &str = "https://api.individual.githubcopilot.com";
 
-pub const EDITOR_VERSION: &str = "vscode/1.107.0";
-pub const EDITOR_PLUGIN_VERSION: &str = "copilot-chat/0.35.0";
-pub const COPILOT_USER_AGENT: &str = "GitHubCopilotChat/0.35.0";
-pub const COPILOT_INTEGRATION_ID: &str = "vscode-chat";
+pub(crate) const EDITOR_VERSION: &str = "vscode/1.107.0";
+pub(crate) const EDITOR_PLUGIN_VERSION: &str = "copilot-chat/0.35.0";
+pub(crate) const COPILOT_USER_AGENT: &str = "GitHubCopilotChat/0.35.0";
+pub(crate) const COPILOT_INTEGRATION_ID: &str = "vscode-chat";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CopilotTokens {
@@ -31,33 +30,111 @@ pub struct CopilotTokens {
     pub last_refresh: u64,
 }
 
-impl CopilotTokens {
-    pub fn needs_refresh_at(&self, now: u64) -> bool {
-        now + 60 >= self.expires_at
+/// Copilot accounts, whose access tokens come from `token_url`.
+pub(crate) struct Copilot {
+    token_url: String,
+}
+
+impl Copilot {
+    pub(crate) fn new(token_url: String) -> Self {
+        Self { token_url }
+    }
+
+    pub(crate) fn account() -> Account<Self> {
+        Account::new(Self::new(COPILOT_TOKEN_URL.into()))
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct CopilotAuthConfig {
-    pub copilot_token_url: String,
-    pub now: fn() -> u64,
-}
+impl OAuthProvider for Copilot {
+    const KIND: AuthProvider = AuthProvider::Copilot;
+    const TOKENS_ENV: &'static str = "SMELT_COPILOT_TOKENS";
+    const SIGNED_OUT: &'static str = "not logged in to GitHub Copilot; run `smelt auth` first";
 
-impl CopilotAuthConfig {
-    pub fn production(now: fn() -> u64) -> Self {
-        Self {
-            copilot_token_url: COPILOT_TOKEN_URL.to_string(),
-            now,
+    type Tokens = CopilotTokens;
+    type Model = CopilotModel;
+
+    fn expires_at(tokens: &CopilotTokens) -> u64 {
+        tokens.expires_at
+    }
+
+    fn identity(tokens: &CopilotTokens) -> (&'static str, &str) {
+        ("refresh_token", &tokens.refresh_token)
+    }
+
+    async fn refresh(
+        &self,
+        client: &reqwest::Client,
+        stale: &CopilotTokens,
+        _stored: &CopilotTokens,
+        now: fn() -> u64,
+    ) -> Result<CopilotTokens, AccountError> {
+        fetch_tokens(client, &stale.refresh_token, &self.token_url, now)
+            .await
+            .map_err(AccountError::Retryable)
+    }
+
+    async fn fetch_models(
+        &self,
+        client: &reqwest::Client,
+        tokens: &CopilotTokens,
+    ) -> Result<Vec<CopilotModel>, AccountError> {
+        fetch_available_models(client, tokens)
+            .await
+            .map_err(AccountError::Retryable)
+    }
+
+    /// A cache without any policy state predates it and is fetched again.
+    fn usable_models(models: Vec<CopilotModel>) -> Vec<CopilotModel> {
+        if models.iter().all(|model| model.policy_state.is_none()) {
+            return Vec::new();
         }
+        models
+            .into_iter()
+            .filter(|model| model.policy_state.as_deref() != Some("disabled"))
+            .collect()
     }
 }
 
-pub struct CopilotLoginProgress<'a> {
-    pub on_prompt: &'a (dyn Fn(&str, &str) + Send + Sync),
-    pub on_progress: &'a (dyn Fn(&str) + Send + Sync),
+pub(crate) async fn login(
+    client: &reqwest::Client,
+    progress: &LoginProgress<'_>,
+) -> Result<(), String> {
+    let account = Copilot::account();
+    let github_token = device_code_login(client, progress).await?;
+    (progress.on_message)("Fetching Copilot token…");
+    let tokens = fetch_tokens(
+        client,
+        &github_token,
+        &account.provider.token_url,
+        account.now,
+    )
+    .await?;
+    account.save(&tokens).map_err(|error| error.to_string())?;
+
+    (progress.on_message)("Fetching Copilot models…");
+    match fetch_available_models(client, &tokens).await {
+        Ok(models) if !models.is_empty() => {
+            (progress.on_message)(&format!("Fetched {} Copilot models", models.len()));
+            account.cache_models(&tokens, &models);
+        }
+        Ok(_) => {}
+        Err(error) => log::entry(
+            log::Level::Warn,
+            "copilot_fetch_models_failed",
+            &serde_json::json!({ "error": error }),
+        ),
+    }
+    Ok(())
 }
 
-pub fn client_id() -> String {
+pub(crate) fn cached_model(model: &str) -> Option<CopilotModel> {
+    Copilot::account()
+        .cached_models()
+        .into_iter()
+        .find(|info| info.id == model)
+}
+
+pub(crate) fn client_id() -> String {
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(CLIENT_ID_B64)
@@ -66,7 +143,7 @@ pub fn client_id() -> String {
 }
 
 /// Extract the Copilot API base URL from the `proxy-ep=` claim in a Copilot token.
-pub fn base_url_from_token(token: &str) -> Option<String> {
+pub(crate) fn base_url_from_token(token: &str) -> Option<String> {
     let proxy_host = token
         .split(';')
         .find_map(|kv| kv.strip_prefix("proxy-ep="))?;
@@ -74,7 +151,7 @@ pub fn base_url_from_token(token: &str) -> Option<String> {
     Some(format!("https://api.{api_host}"))
 }
 
-pub fn base_headers() -> [(&'static str, &'static str); 4] {
+pub(crate) fn base_headers() -> [(&'static str, &'static str); 4] {
     [
         ("User-Agent", COPILOT_USER_AGENT),
         ("Editor-Version", EDITOR_VERSION),
@@ -83,7 +160,7 @@ pub fn base_headers() -> [(&'static str, &'static str); 4] {
     ]
 }
 
-pub fn select_wire_api(model: &str, metadata: Option<&CopilotModel>) -> WireApi {
+pub(crate) fn select_wire_api(model: &str, metadata: Option<&CopilotModel>) -> WireApi {
     if metadata.is_some_and(model_is_anthropic) {
         return WireApi::AnthropicMessages;
     }
@@ -115,14 +192,14 @@ fn model_needs_responses(model: &str, metadata: Option<&CopilotModel>) -> bool {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum GitHubPollDecision {
+pub(crate) enum GitHubPollDecision {
     Authorized(String),
     Pending,
     SlowDown { interval_ms: u64 },
     Failed(String),
 }
 
-pub fn github_poll_decision(
+pub(crate) fn github_poll_decision(
     data: &serde_json::Value,
     current_interval_ms: u64,
 ) -> GitHubPollDecision {
@@ -165,11 +242,11 @@ struct DeviceCodeResponse {
     expires_in: u64,
 }
 
-pub async fn device_code_login(
+/// Sign in with a device code and return the GitHub token.
+async fn device_code_login(
     client: &reqwest::Client,
-    progress: &CopilotLoginProgress<'_>,
-    config: &CopilotAuthConfig,
-) -> Result<CopilotTokens, String> {
+    progress: &LoginProgress<'_>,
+) -> Result<String, String> {
     let cid = client_id();
 
     let body = url::form_urlencoded::Serializer::new(String::new())
@@ -199,17 +276,14 @@ pub async fn device_code_login(
 
     (progress.on_prompt)(&device.verification_uri, &device.user_code);
 
-    let github_token = poll_for_github_token(
+    poll_for_github_token(
         client,
         &cid,
         &device.device_code,
         device.interval,
         device.expires_in,
     )
-    .await?;
-
-    (progress.on_progress)("Fetching Copilot token…");
-    refresh_tokens(client, &github_token, config).await
+    .await
 }
 
 async fn poll_for_github_token(
@@ -277,31 +351,18 @@ async fn poll_for_github_token(
     }
 }
 
-pub struct CopilotTokenRequest {
-    pub url: String,
-    pub authorization: String,
-}
-
-pub fn build_copilot_token_request(
-    config: &CopilotAuthConfig,
-    github_token: &str,
-) -> CopilotTokenRequest {
-    CopilotTokenRequest {
-        url: config.copilot_token_url.clone(),
-        authorization: format!("Bearer {github_token}"),
-    }
-}
-
-pub async fn refresh_tokens(
+/// Exchange a GitHub token, which Copilot keeps as the refresh token, for a
+/// Copilot access token.
+async fn fetch_tokens(
     client: &reqwest::Client,
-    refresh_token: &str,
-    config: &CopilotAuthConfig,
+    github_token: &str,
+    token_url: &str,
+    now: fn() -> u64,
 ) -> Result<CopilotTokens, String> {
-    let spec = build_copilot_token_request(config, refresh_token);
     let mut req = client
-        .get(spec.url)
+        .get(token_url)
         .header("Accept", "application/json")
-        .header("Authorization", spec.authorization);
+        .bearer_auth(github_token);
     for (k, v) in base_headers() {
         req = req.header(k, v);
     }
@@ -336,11 +397,11 @@ pub async fn refresh_tokens(
         base_url_from_token(&access_token).unwrap_or_else(|| DEFAULT_COPILOT_API_BASE.to_string());
 
     Ok(CopilotTokens {
-        refresh_token: refresh_token.to_string(),
+        refresh_token: github_token.to_string(),
         access_token,
         expires_at,
         api_base,
-        last_refresh: (config.now)(),
+        last_refresh: now(),
     })
 }
 
@@ -382,16 +443,18 @@ impl From<CopilotModel> for protocol::ModelMetadata {
     }
 }
 
-pub async fn fetch_available_models(
+pub(crate) async fn fetch_available_models(
     client: &reqwest::Client,
-    access_token: &str,
-    api_base: &str,
+    tokens: &CopilotTokens,
 ) -> Result<Vec<CopilotModel>, String> {
-    let url = format!("{}/models", crate::endpoint::trim_api_base(api_base));
+    let url = format!(
+        "{}/models",
+        crate::endpoint::trim_api_base(&tokens.api_base)
+    );
     let mut req = client
         .get(&url)
         .header("Accept", "application/json")
-        .bearer_auth(access_token);
+        .bearer_auth(&tokens.access_token);
     for (k, v) in base_headers() {
         req = req.header(k, v);
     }
@@ -414,7 +477,6 @@ pub async fn fetch_available_models(
     parse_models_response(&data).ok_or_else(|| "missing 'data' array in models response".into())
 }
 
-/// Filter, sort, and dedup chat-capable models from the `/models` endpoint payload. Pure.
 fn infer_family(id: &str, name: &str, vendor: Option<&str>) -> Option<String> {
     let id_lower = id.to_ascii_lowercase();
     let name_lower = name.to_ascii_lowercase();
@@ -433,7 +495,8 @@ fn infer_family(id: &str, name: &str, vendor: Option<&str>) -> Option<String> {
     vendor.map(|v| v.to_ascii_lowercase())
 }
 
-pub fn parse_models_response(data: &serde_json::Value) -> Option<Vec<CopilotModel>> {
+/// The chat-capable models of a `/models` payload, sorted by id.
+pub(crate) fn parse_models_response(data: &serde_json::Value) -> Option<Vec<CopilotModel>> {
     let entries = data.get("data").and_then(|v| v.as_array())?;
     let mut out: Vec<CopilotModel> = Vec::with_capacity(entries.len());
     for m in entries {
@@ -525,28 +588,7 @@ pub fn parse_models_response(data: &serde_json::Value) -> Option<Vec<CopilotMode
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    async fn spawn_json_response(body: String) -> (String, tokio::task::JoinHandle<String>) {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .unwrap();
-        let addr = listener.local_addr().unwrap();
-        let handle = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0u8; 4096];
-            let n = stream.read(&mut buf).await.unwrap();
-            let request = String::from_utf8_lossy(&buf[..n]).to_string();
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            stream.write_all(resp.as_bytes()).await.unwrap();
-            request
-        });
-        (format!("http://{addr}"), handle)
-    }
+    use smelt_test_support::http::spawn_json_response;
 
     #[test]
     fn client_id_decodes() {
@@ -590,9 +632,9 @@ mod tests {
 
     #[test]
     fn needs_refresh_within_a_minute_of_expiry() {
-        assert!(tokens(1_030).needs_refresh_at(1_000));
-        assert!(tokens(999).needs_refresh_at(1_000));
-        assert!(!tokens(4_600).needs_refresh_at(1_000));
+        assert!(Copilot::needs_refresh(&tokens(1_030), 1_000));
+        assert!(Copilot::needs_refresh(&tokens(999), 1_000));
+        assert!(!Copilot::needs_refresh(&tokens(4_600), 1_000));
     }
 
     #[test]
@@ -688,25 +730,9 @@ mod tests {
         );
     }
 
-    fn fixed_now() -> u64 {
-        1_000
-    }
-
-    #[test]
-    fn build_copilot_token_request_uses_env_url_and_bearer_token() {
-        let config = CopilotAuthConfig {
-            copilot_token_url: "https://copilot-token.example".to_string(),
-            now: fixed_now,
-        };
-
-        let req = build_copilot_token_request(&config, "github-token");
-
-        assert_eq!(req.url, "https://copilot-token.example");
-        assert_eq!(req.authorization, "Bearer github-token");
-    }
-
     #[tokio::test]
-    async fn refresh_tokens_uses_config_and_fixed_clock() {
+    async fn refresh_exchanges_the_github_token_and_saves() {
+        let tmp = tempfile::tempdir().unwrap();
         let (token_url, task) = spawn_json_response(
             serde_json::json!({
                 "token": "tid=abc;proxy-ep=proxy.business.githubcopilot.com",
@@ -715,24 +741,25 @@ mod tests {
             .to_string(),
         )
         .await;
-        let config = CopilotAuthConfig {
-            copilot_token_url: token_url,
-            now: fixed_now,
-        };
+        let account = Account::in_dir(Copilot::new(token_url), tmp.path(), || 1_000);
+        let mut stale = tokens(0);
+        stale.refresh_token = "github-refresh".into();
+        account.save(&stale).unwrap();
 
-        let tokens = refresh_tokens(&crate::http_client(), "github-refresh", &config)
-            .await
-            .unwrap();
+        let tokens = account.tokens(&crate::http_client()).await.unwrap();
 
         assert_eq!(tokens.refresh_token, "github-refresh");
         assert_eq!(tokens.expires_at, 1_500);
-        assert_eq!(tokens.last_refresh, fixed_now());
+        assert_eq!(tokens.last_refresh, 1_000);
         assert_eq!(tokens.api_base, "https://api.business.githubcopilot.com");
         let request = task.await.unwrap();
         assert!(request.starts_with("GET / HTTP/1.1"));
         assert!(request
             .to_ascii_lowercase()
             .contains("authorization: bearer github-refresh"));
+        let saved = account.load().unwrap();
+        assert_eq!(saved.refresh_token, "github-refresh");
+        assert_eq!(saved.api_base, "https://api.business.githubcopilot.com");
     }
 
     fn model(id: &str, capability_type: Option<&str>, picker: Option<bool>) -> serde_json::Value {

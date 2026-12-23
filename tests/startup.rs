@@ -5229,7 +5229,8 @@ fn headless_stream_tool_finish_does_not_execute_before_stream_validation() {
         assert!(!trial
             .events
             .iter()
-            .any(|ev| ev.get("ToolDispatch").is_some()));
+            .any(|ev| ev.get("ToolStarted").is_some()));
+        assert!(trial.tool_effect.is_none());
     }
 }
 

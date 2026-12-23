@@ -5,8 +5,9 @@
   "height": 255,
   "ops": [
     {
-      "Search": {
-        "record": 110
+      "Command": {
+        "kind": 110,
+        "repeat": 0
       }
     }
   ]

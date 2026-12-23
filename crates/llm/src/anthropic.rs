@@ -1,9 +1,9 @@
 use crate::sse;
 use crate::{
-    collect_indexed_tool_calls, non_empty, non_empty_blocks, parse_claude_model_version,
+    non_empty, non_empty_blocks, parse_claude_model_version, sum_tokens,
     tool::{tool_result_media, ToolResultMedia},
     CacheConfig, ClaudeModelFamily, CompletedReasoningPart, Ending, ModelConfig, ParsedResponse,
-    ProviderError, ProviderStreamEvent, ReasoningStreamEvent, ToolCallStreamEvent, ToolDefinition,
+    ProviderError, ProviderStreamEvent, ReasoningStreamEvent, ToolCallDraft, ToolDefinition,
 };
 use protocol::{
     FunctionCall, Message, ReasoningBlock, ReasoningEffort, ReasoningKind, Role, TokenUsage,
@@ -98,14 +98,6 @@ fn parse_cache_write_tokens(u: &serde_json::Value) -> Option<u32> {
                 None
             }
         })
-}
-
-fn sum_tokens(parts: impl IntoIterator<Item = Option<u32>>) -> Option<u32> {
-    let mut total: Option<u32> = None;
-    for part in parts.into_iter().flatten() {
-        total = Some(total.unwrap_or(0).saturating_add(part));
-    }
-    total
 }
 
 fn context_tokens_from_usage(usage: &TokenUsage) -> Option<u32> {
@@ -481,8 +473,8 @@ pub(crate) struct StreamState {
     reasoning: String,
     /// content block index -> verbatim thinking block, replayed on next turn.
     thinking_blocks: BTreeMap<usize, ThinkingAccum>,
-    /// content block index -> (id, name, args-json)
-    tool_calls: BTreeMap<usize, (String, String, String)>,
+    /// Tool calls by content block index.
+    tool_calls: BTreeMap<usize, ToolCallDraft>,
     initial_tool_inputs: HashMap<usize, String>,
     usage: TokenUsage,
     saw_message_stop: bool,
@@ -521,7 +513,7 @@ impl StreamState {
             reasoning: non_empty(self.reasoning),
             reasoning_parts: Vec::new(),
             reasoning_blocks: non_empty_blocks(reasoning_blocks),
-            tool_calls: collect_indexed_tool_calls(self.tool_calls),
+            tool_calls: self.tool_calls.into_values().map(Into::into).collect(),
             usage: self.usage,
         }
     }
@@ -635,26 +627,19 @@ fn apply_sse_event(
                 if let Some(cb) = ev.get("content_block") {
                     match cb["type"].as_str() {
                         Some("tool_use") => {
-                            let id = cb["id"].as_str().unwrap_or_default().to_string();
-                            let name = cb["name"].as_str().unwrap_or_default().to_string();
                             let stream_id = idx.to_string();
                             if let Some(input) = cb.get("input") {
                                 state
                                     .initial_tool_inputs
                                     .insert(idx as usize, input.to_string());
                             }
-                            state
-                                .tool_calls
-                                .insert(idx as usize, (id, name, String::new()));
-                            if let Some((id, name, _)) = state.tool_calls.get(&(idx as usize)) {
-                                on_delta(ProviderStreamEvent::ToolCall(
-                                    ToolCallStreamEvent::Started {
-                                        stream_id: &stream_id,
-                                        call_id: (!id.is_empty()).then_some(id.as_str()),
-                                        tool_name: (!name.is_empty()).then_some(name.as_str()),
-                                    },
-                                ));
-                            }
+                            let mut draft = ToolCallDraft::default();
+                            draft.fill(
+                                cb["id"].as_str().unwrap_or_default(),
+                                cb["name"].as_str().unwrap_or_default(),
+                            );
+                            on_delta(draft.started(&stream_id));
+                            state.tool_calls.insert(idx as usize, draft);
                         }
                         Some("thinking") => {
                             // Initial `thinking` field may already carry partial
@@ -749,24 +734,10 @@ fn apply_sse_event(
                         }
                     }
                     Some("input_json_delta") => {
-                        if let Some(partial_json) = delta["partial_json"].as_str() {
-                            if !partial_json.is_empty() {
-                                if let Some(idx) = ev["index"].as_u64() {
-                                    if let Some(entry) = state.tool_calls.get_mut(&(idx as usize)) {
-                                        let stream_id = idx.to_string();
-                                        entry.2.push_str(partial_json);
-                                        on_delta(ProviderStreamEvent::ToolCall(
-                                            ToolCallStreamEvent::ArgsDelta {
-                                                stream_id: &stream_id,
-                                                call_id: (!entry.0.is_empty())
-                                                    .then_some(entry.0.as_str()),
-                                                tool_name: (!entry.1.is_empty())
-                                                    .then_some(entry.1.as_str()),
-                                                delta: partial_json,
-                                            },
-                                        ));
-                                    }
-                                }
+                        if let Some(idx) = ev["index"].as_u64() {
+                            if let Some(draft) = state.tool_calls.get_mut(&(idx as usize)) {
+                                let partial_json = delta["partial_json"].as_str().unwrap_or("");
+                                draft.push_arguments(&idx.to_string(), partial_json, on_delta);
                             }
                         }
                     }
@@ -802,24 +773,13 @@ fn apply_sse_event(
             }
         }
         "message_stop" => {
-            for (idx, (call_id, name, args)) in &mut state.tool_calls {
-                if args.is_empty() {
+            for (idx, draft) in &mut state.tool_calls {
+                if draft.arguments.is_empty() {
                     if let Some(input) = state.initial_tool_inputs.remove(idx) {
-                        *args = input;
+                        draft.arguments = input;
                     }
                 }
-                if call_id.is_empty() || name.is_empty() {
-                    continue;
-                }
-                let stream_id = idx.to_string();
-                on_delta(ProviderStreamEvent::ToolCall(
-                    ToolCallStreamEvent::Finished {
-                        stream_id: &stream_id,
-                        call_id,
-                        tool_name: name,
-                        arguments: args,
-                    },
-                ));
+                draft.finish(&idx.to_string(), on_delta);
             }
             state.saw_message_stop = true;
         }
@@ -831,6 +791,7 @@ fn apply_sse_event(
 mod tests {
     use super::*;
     use crate::FunctionSchema;
+    use crate::ToolCallStreamEvent;
     use protocol::{Content, ContentPart, FunctionCall, Message, Role, ToolCall};
     use serde_json::json;
 
@@ -1831,9 +1792,9 @@ mod tests {
             }),
         );
         let entry = state.tool_calls.get(&3).unwrap();
-        assert_eq!(entry.0, "id3");
-        assert_eq!(entry.1, "f");
-        assert_eq!(entry.2, "");
+        assert_eq!(entry.call_id, "id3");
+        assert_eq!(entry.name, "f");
+        assert_eq!(entry.arguments, "");
     }
 
     #[test]
@@ -2010,15 +1971,30 @@ mod tests {
     #[test]
     fn finalize_returns_tool_calls_sorted_by_index() {
         let mut state = StreamState::default();
-        state
-            .tool_calls
-            .insert(2, ("b".into(), "B".into(), "{}".into()));
-        state
-            .tool_calls
-            .insert(0, ("a".into(), "A".into(), "{}".into()));
-        state
-            .tool_calls
-            .insert(1, ("c".into(), "C".into(), "{}".into()));
+        state.tool_calls.insert(
+            2,
+            ToolCallDraft {
+                call_id: "b".into(),
+                name: "B".into(),
+                arguments: "{}".into(),
+            },
+        );
+        state.tool_calls.insert(
+            0,
+            ToolCallDraft {
+                call_id: "a".into(),
+                name: "A".into(),
+                arguments: "{}".into(),
+            },
+        );
+        state.tool_calls.insert(
+            1,
+            ToolCallDraft {
+                call_id: "c".into(),
+                name: "C".into(),
+                arguments: "{}".into(),
+            },
+        );
         let r = state.finalize();
         let names: Vec<_> = r
             .tool_calls
@@ -2419,7 +2395,7 @@ mod tests {
     }
 
     /// Invalidated (expected): re-ordering tools rewrites the prefix.
-    /// `agent.rs` sorts tools by name precisely so this doesn't happen
+    /// Callers sort tools by name precisely so this doesn't happen
     /// in practice; this test pins the dependency on that sort.
     #[test]
     fn cache_invalidates_when_tools_reorder() {
@@ -2449,7 +2425,7 @@ mod tests {
         assert_ne!(
             without_markers(&before["tools"]),
             without_markers(&after["tools"]),
-            "reordering tools must perturb the prefix (agent.rs sorts to prevent this)",
+            "reordering tools must perturb the prefix (callers sort tools to prevent this)",
         );
     }
 
@@ -2536,7 +2512,7 @@ mod tests {
     }
 
     /// Stable: tools registered in any order must reach the provider
-    /// sorted by name. `agent.rs` and `spawn_engine_ask` both call
+    /// sorted by name. Turns and asks both call
     /// `sort_tools_for_cache_stability` before `provider.chat`; this
     /// test pins that helper. A regression that drops the sort would
     /// have the provider see different prefix bytes every time plugin

@@ -5,7 +5,7 @@
 local placement = require("smelt.chrome.placement")
 local spans = require("smelt.widgets.spans")
 local hints = require("smelt.chrome.hints")
-local kit = require("smelt.widgets.hud")
+local hud = require("smelt.widgets.hud")
 
 local M = {}
 
@@ -40,7 +40,7 @@ local TYPING = {
 local function short_desc(scope)
   local desc = scope and scope.desc or ""
   desc = desc:gsub(":.*$", ""):gsub("^The ", ""):gsub("^/", "/")
-  return kit.lower_first(desc)
+  return hud.lower_first(desc)
 end
 
 local function index()
@@ -89,7 +89,7 @@ local function entries_for(by_name, scope, mode, skip)
       local target = row.action or row.chord
       local entry = by_target[target]
       if not entry then
-        entry = { desc = kit.lower_first(row.desc), keys = {}, seen = {}, rank = ranks[row.action] or math.huge, seq = #entries + 1 }
+        entry = { desc = hud.lower_first(row.desc), keys = {}, seen = {}, rank = ranks[row.action] or math.huge, seq = #entries + 1 }
         by_target[target] = entry
         entries[#entries + 1] = entry
       end
@@ -236,7 +236,7 @@ local function render(list, width, all)
     for _, entry in ipairs(section.entries) do entry_rows(entry, key_w, col_w - key_w, rows, not all) end
     blocks[#blocks + 1] = { title = section.title, rows = rows }
   end
-  return kit.layout(blocks, width, nil, { min_col = MIN_COL })
+  return hud.layout(blocks, width, nil, { min_col = MIN_COL })
 end
 
 -- ── View ─────────────────────────────────────────────────────────────

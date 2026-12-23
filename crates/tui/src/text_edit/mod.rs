@@ -1,5 +1,5 @@
-//! Text editing for every editable window: the prompt and plugin editor
-//! windows. Edits go through the window's buffer, so undo, Vim, the kill
+//! Text editing for every editable window: the prompt, plugin editor windows
+//! and single-line inputs. Edits go through the window's buffer, so undo, Vim, the kill
 //! ring and selections behave the same in each. Hosts add their own actions
 //! on top, such as the prompt's submit, history and stash.
 
@@ -64,18 +64,7 @@ fn changed(moved: bool) -> Outcome {
 
 /// The selection, `(start, end)` in bytes: Vim Visual or a shift+key one.
 pub(crate) fn selection_range(ctx: EditCtxRef<'_>) -> Option<(usize, usize)> {
-    let endpoint = ctx.win.effective_endpoint();
-    if ctx.win.vim_enabled() {
-        if let Some(range) = crate::smelt_edit::vim::visual_range(
-            ctx.win.vim_state(),
-            ctx.buf.source(),
-            endpoint,
-            ctx.win.vim_mode(),
-        ) {
-            return Some(range);
-        }
-    }
-    ctx.win.selection_range_at(endpoint, ctx.buf.source())
+    ctx.win.selection_range_in(ctx.buf, ctx.buf.source())
 }
 
 /// The text a yank just copied, highlighted briefly as Neovim's
@@ -181,11 +170,13 @@ pub(crate) fn begin_action(ctx: &mut EditCtx<'_>, action: TextAction, clipboard:
             | A::SelectWordBackward
             | A::SelectStartOfLine
             | A::SelectEndOfLine
+            | A::SelectAll
             | A::Backspace
             | A::DeleteCharForward
             | A::DeleteWordBackward
             | A::DeleteWordForward
             | A::DeleteToStartOfLine
+            | A::DeleteToEndOfLine
             | A::KillToEndOfLine
             | A::KillToStartOfLine
             | A::InsertNewline
@@ -277,6 +268,12 @@ pub(crate) fn apply_action(
             ops::insert_whitespace(ctx, &newline);
             Outcome::Changed
         }
+        A::SelectAll => {
+            let end = ctx.buf.source().len();
+            ctx.win.set_selection_anchor((end > 0).then_some(0));
+            ctx.win.set_cpos(end);
+            Outcome::Changed
+        }
         A::MoveUp | A::SelectUp => changed(ops::move_vertical(ctx, -1)),
         A::MoveDown | A::SelectDown => changed(ops::move_vertical(ctx, 1)),
         A::MoveLeft
@@ -310,6 +307,7 @@ pub(crate) fn apply_action(
         A::DeleteWordBackward
         | A::DeleteWordForward
         | A::DeleteToStartOfLine
+        | A::DeleteToEndOfLine
         | A::KillToEndOfLine
         | A::KillToStartOfLine => {
             begin_undo_step(ctx);
@@ -324,6 +322,7 @@ pub(crate) fn apply_action(
                 A::DeleteWordBackward => ops::delete_word_backward(ctx),
                 A::DeleteWordForward => ops::delete_word_forward(ctx),
                 A::DeleteToStartOfLine => ops::delete_to_start_of_line(ctx),
+                A::DeleteToEndOfLine => ops::delete_to_end_of_line(ctx),
                 A::KillToEndOfLine => ops::kill_to_end_of_line(ctx, clipboard),
                 _ => ops::kill_to_start_of_line(ctx, clipboard),
             }
@@ -437,6 +436,28 @@ pub(crate) fn paste(ctx: &mut EditCtx<'_>, data: &str) -> bool {
     ops::insert_paste(ctx, data)
 }
 
+/// `text` on one line: each line break becomes a space.
+pub(crate) fn normalize_single_line(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut pending_space = false;
+    for c in input.chars() {
+        if matches!(c, '\n' | '\r') {
+            pending_space = true;
+            continue;
+        }
+        if pending_space
+            && !out.is_empty()
+            && !out.chars().next_back().is_some_and(char::is_whitespace)
+            && !c.is_whitespace()
+        {
+            out.push(' ');
+        }
+        pending_space = false;
+        out.push(c);
+    }
+    out
+}
+
 /// Run `key` through Vim. `None` when Vim is off or passes the key on.
 pub(crate) fn dispatch_vim(
     ctx: &mut EditCtx<'_>,
@@ -511,5 +532,16 @@ pub(crate) fn typed_char(key: &KeyEvent) -> Option<char> {
             Some(c)
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn single_line_text_joins_lines_with_a_space() {
+        assert_eq!(
+            super::normalize_single_line("hello\nworld \r\nagain\n"),
+            "hello world again"
+        );
     }
 }

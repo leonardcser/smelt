@@ -620,3 +620,44 @@ fn focused_decoration_window_keeps_keys_across_frames() {
     );
     assert_eq!(app.state().prompt_text, "x");
 }
+
+#[test]
+fn slow_double_escape_is_two_single_escapes() {
+    let mut app = TestApp::builder().build();
+    app.start_turn(1);
+
+    app.press(KeyCode::Esc);
+    app.feed_one(SourceEvent::Tick(501));
+    app.press(KeyCode::Esc);
+
+    assert!(app.agent_running(), "expired Esc prefix must not cancel");
+}
+
+#[test]
+fn non_escape_key_breaks_pending_escape_sequence() {
+    let mut app = TestApp::builder().build();
+    app.start_turn(1);
+
+    app.press(KeyCode::Esc);
+    app.type_char('x');
+    app.press(KeyCode::Esc);
+
+    assert!(
+        app.agent_running(),
+        "Esc, other key, Esc is not a double Esc"
+    );
+}
+
+#[test]
+fn enter_right_after_single_escape_submits_the_prompt() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.ensure_writer_ready();
+    app.type_text("hello");
+
+    app.press(KeyCode::Esc);
+    app.press(KeyCode::Enter);
+
+    assert_eq!(app.state().prompt_text, "");
+    app.wait_for_turn_dispatch();
+    assert!(app.agent_running());
+}

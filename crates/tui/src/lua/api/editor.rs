@@ -1,7 +1,7 @@
 //! The original bytes and revision belong to the human editor, never to the
 //! agent's file observation cache. Only the buffer owns the working text.
 use super::{buf::LuaBuf, win::LuaWin};
-use crate::lua::{with_ui_host, LuaShared};
+use crate::lua::{with_app, LuaShared};
 use mlua::prelude::*;
 use smelt_core::lua::{doc::Tier, lua_type::LuaType, module::LuaMod};
 use smelt_tools::workspace::{EntryKind, Workspace, WriteCondition};
@@ -105,30 +105,26 @@ impl LuaType for File {
 impl mlua::UserData for File {
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("install", |_, file, buf: LuaBuf| {
-            with_ui_host(|host| {
-                host.with_ui(|ui| {
-                    let buffer = ui
-                        .buf_mut(buf.id)
-                        .ok_or_else(|| LuaError::runtime("buffer closed"))?;
-                    buffer.set_text(file.saved.clone());
-                    Ok::<_, LuaError>(())
-                })
+            with_app(|app| {
+                let buffer = app
+                    .ui
+                    .buf_mut(buf.id)
+                    .ok_or_else(|| LuaError::runtime("buffer closed"))?;
+                buffer.set_text(file.saved.clone());
+                Ok::<_, LuaError>(())
             })?
         });
         methods.add_method("current", |_, file, ()| Ok(file.current()));
         methods.add_method("dirty", |_, file, buf: LuaBuf| {
-            with_ui_host(|host| {
-                host.with_ui(|ui| ui.buf(buf.id).is_some_and(|b| b.source() != file.saved))
-            })
+            with_app(|app| app.ui.buf(buf.id).is_some_and(|b| b.source() != file.saved))
         });
         methods.add_method_mut("save", |_, file, buf: LuaBuf| {
-            with_ui_host(|host| {
-                host.with_ui(|ui| {
-                    let buffer = ui
-                        .buf(buf.id)
-                        .ok_or_else(|| LuaError::runtime("buffer closed"))?;
-                    Ok::<_, LuaError>(file.save(buffer.source()).err())
-                })
+            with_app(|app| {
+                let buffer = app
+                    .ui
+                    .buf(buf.id)
+                    .ok_or_else(|| LuaError::runtime("buffer closed"))?;
+                Ok::<_, LuaError>(file.save(buffer.source()).err())
             })?
         });
     }
@@ -140,7 +136,7 @@ pub(super) fn register(lua: &Lua, shared: &Arc<LuaShared>) -> LuaResult<()> {
         "save_prompt",
         &["original", "text"],
         |_, (original, text): (String, String)| {
-            crate::lua::with_conversation_host(|host| host.save_prompt_draft(&original, &text))
+            crate::lua::with_app(|app| app.save_prompt_draft(&original, &text))
         },
     )?;
     let wake = shared.core.waker().as_wake();
@@ -173,26 +169,25 @@ pub(super) fn register(lua: &Lua, shared: &Arc<LuaShared>) -> LuaResult<()> {
         "locate",
         &["win", "row", "text", "column"],
         |_, (win, row, text, column): (LuaWin, u64, String, usize)| {
-            with_ui_host(|host| {
-                host.with_ui(|ui| {
-                    let Some(id) = ui.win(win.id).map(|w| w.buf) else {
-                        return;
-                    };
-                    let (Some(w), Some(buf)) = ui.win_and_buf_mut(win.id, id) else {
-                        return;
-                    };
-                    let mut byte_col =
-                        smelt_buffer::text::byte_of_char(&text, column.saturating_sub(1));
-                    if w.row_source().is_some() {
-                        byte_col =
-                            smelt_buffer::text::DisplayOffsets::default().display(&text, byte_col);
-                    }
-                    let pos = crate::smelt_edit::DocPosition {
-                        row: row.saturating_sub(1),
-                        byte_col,
-                    };
-                    w.jump_to_position(buf, pos, w.viewport.map_or(0, |v| v.rect.height));
-                })
+            with_app(|app| {
+                let ui = &mut app.ui;
+                let Some(id) = ui.win(win.id).map(|w| w.buf) else {
+                    return;
+                };
+                let (Some(w), Some(buf)) = ui.win_and_buf_mut(win.id, id) else {
+                    return;
+                };
+                let mut byte_col =
+                    smelt_buffer::text::byte_of_char(&text, column.saturating_sub(1));
+                if w.row_source().is_some() {
+                    byte_col =
+                        smelt_buffer::text::DisplayOffsets::default().display(&text, byte_col);
+                }
+                let pos = crate::smelt_edit::DocPosition {
+                    row: row.saturating_sub(1),
+                    byte_col,
+                };
+                w.jump_to_position(buf, pos, w.viewport.map_or(0, |v| v.rect.height));
             })
         },
     )?;
@@ -200,24 +195,23 @@ pub(super) fn register(lua: &Lua, shared: &Arc<LuaShared>) -> LuaResult<()> {
         "column",
         &["win", "source"],
         |_, (win, source): (LuaWin, Option<String>)| {
-            with_ui_host(|host| {
-                host.with_ui(|ui| {
-                    let w = ui.win(win.id)?;
-                    let buf = ui.buf(w.buf)?;
-                    if let Some(source) = source {
-                        let col = w.viewer_doc_cursor(buf)?.byte_col;
-                        let mut offsets = smelt_buffer::text::DisplayOffsets::default();
-                        return Some(
-                            source
-                                .char_indices()
-                                .take_while(|(i, _)| offsets.display(&source, *i) < col)
-                                .count()
-                                + 1,
-                        );
-                    }
-                    let (row, col) = buf.display_byte_pos(w.cpos());
-                    Some(smelt_buffer::text::char_pos(buf.get_line(row)?, col) + 1)
-                })
+            with_app(|app| {
+                let ui = &mut app.ui;
+                let w = ui.win(win.id)?;
+                let buf = ui.buf(w.buf)?;
+                if let Some(source) = source {
+                    let col = w.viewer_doc_cursor(buf)?.byte_col;
+                    let mut offsets = smelt_buffer::text::DisplayOffsets::default();
+                    return Some(
+                        source
+                            .char_indices()
+                            .take_while(|(i, _)| offsets.display(&source, *i) < col)
+                            .count()
+                            + 1,
+                    );
+                }
+                let (row, col) = buf.display_byte_pos(w.cpos());
+                Some(smelt_buffer::text::char_pos(buf.get_line(row)?, col) + 1)
             })
         },
     )?;
@@ -225,13 +219,10 @@ pub(super) fn register(lua: &Lua, shared: &Arc<LuaShared>) -> LuaResult<()> {
         "syntax",
         &["win", "path"],
         move |_, (win, path): (LuaWin, String)| {
-            with_ui_host(|host| {
-                host.with_ui(|ui| {
-                    if let Some(w) = ui.win_mut(win.id) {
-                        w.syntax =
-                            smelt_transcript::file_preview::editable_syntax(&path, wake.clone());
-                    }
-                })
+            with_app(|app| {
+                if let Some(w) = app.ui.win_mut(win.id) {
+                    w.syntax = smelt_transcript::file_preview::editable_syntax(&path, wake.clone());
+                }
             })
         },
     )?;

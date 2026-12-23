@@ -11,7 +11,6 @@ pub mod auto_reload;
 pub mod benchmark_config;
 pub(crate) mod commands;
 pub(crate) mod content;
-pub mod event_source;
 pub(crate) mod format;
 #[cfg(all(test, feature = "harness"))]
 mod prompt_benchmarks;
@@ -21,7 +20,6 @@ mod transcript_benchmarks;
 mod transcript_layout_bench;
 pub use smelt_core::fuzzy;
 pub(crate) mod keymap;
-pub(crate) mod line_input;
 pub mod lua;
 pub use lua::{
     is_release_build, BUILD_SHA, BUILD_TAG, BUILD_TARGET, DISPLAY, SOURCE_BUILD_VERSION,
@@ -53,5 +51,5 @@ pub use smelt_core::lua::{CommandArgs, CommandSpec, FlagKind, FlagSpec, FlagValu
 pub fn project_session_transcript_records(
     session: &smelt_session::Session,
 ) -> Result<Vec<smelt_store::StoredTranscriptBlock>, smelt_store::StoreError> {
-    app::history::project_session_transcript_records(session)
+    app::transcript_rebuild::project_session_transcript_records(session)
 }

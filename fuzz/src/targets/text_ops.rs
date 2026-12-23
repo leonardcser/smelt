@@ -15,10 +15,10 @@ use serde::{Deserialize, Serialize};
 use smelt_text::{
     byte_of_char, byte_to_cell, ceil_grapheme, cell_to_byte, char_pos, contained_grapheme_range,
     covering_grapheme_range, display_text, grapheme_prefix, grapheme_suffix, insert, insert_str,
-    joining_grapheme_prefix_len, line_start_offsets, next_char_boundary, next_grapheme_boundary,
-    prev_char_boundary, prev_grapheme_boundary, replace_range, slice, slice_cells,
-    slice_snapped_graphemes, snap, snap_grapheme, snap_grapheme_in_line, snapped_grapheme_range,
-    trim_end_whitespace, trim_start_whitespace, trim_whitespace, CellCursor, DisplayOffsets,
+    joining_grapheme_prefix_len, next_char_boundary, next_grapheme_boundary, prev_char_boundary,
+    prev_grapheme_boundary, replace_range, slice, slice_cells, slice_snapped_graphemes, snap,
+    snap_grapheme, snap_grapheme_in_line, snapped_grapheme_range, trim_end_whitespace,
+    trim_start_whitespace, trim_whitespace, CellCursor, DisplayOffsets,
 };
 
 /// A query at a byte offset, as `smelt_text` answers it or the model does.
@@ -124,11 +124,6 @@ pub fn run(input: Input) {
         }
         apply(&mut s, op);
     }
-    let lines: Vec<String> = s.split('\n').map(str::to_owned).collect();
-    let starts: Vec<usize> = std::iter::once(0)
-        .chain(s.match_indices('\n').map(|(i, _)| i + 1))
-        .collect();
-    assert_eq!(line_start_offsets(&lines), starts, "line_start_offsets");
 }
 
 fn apply(s: &mut String, op: TextOp) {

@@ -129,8 +129,8 @@ pub struct Services {
 }
 
 impl Services {
-    /// Starts `servers` in the background, and an engine whose core tools
-    /// are theirs. The manager exists even with no servers, so a reload can
+    /// Starts `servers` in the background, and an engine that offers
+    /// their tools. The manager exists even with no servers, so a reload can
     /// add some later.
     pub fn start(
         servers: &HashMap<String, McpServerConfig>,

@@ -44,8 +44,6 @@ pub(crate) struct AutoReloadController {
     pub(crate) start_pending: bool,
     desired: Option<WatchPaths>,
     desired_revision: u64,
-    observed_revision: u64,
-    last_error: Option<String>,
 }
 
 impl AutoReloadController {
@@ -57,8 +55,6 @@ impl AutoReloadController {
             start_pending: enabled,
             desired: enabled.then_some(paths),
             desired_revision: u64::from(enabled),
-            observed_revision: 0,
-            last_error: None,
         }
     }
 
@@ -73,10 +69,6 @@ impl AutoReloadController {
         self.events = None;
         self.handle = None;
         self.start_pending = enabled;
-        self.last_error = None;
-        if !enabled {
-            self.observed_revision = self.desired_revision;
-        }
         true
     }
 
@@ -101,23 +93,11 @@ impl AutoReloadController {
         if revision != self.desired_revision || self.desired.is_none() {
             return false;
         }
-        self.observed_revision = revision;
         if let Some((handle, events)) = setup {
             self.handle = Some(handle);
             self.events = Some(events);
-            self.last_error = None;
-        } else {
-            self.last_error = Some("no committed Lua config root could be watched".into());
         }
         true
-    }
-
-    pub(crate) fn status(&self) -> (u64, u64, Option<String>) {
-        (
-            self.desired_revision,
-            self.observed_revision,
-            self.last_error.clone(),
-        )
     }
 }
 
@@ -723,7 +703,6 @@ mod tests {
         assert!(controller.set_desired(true, new_paths));
         assert!(!controller.apply_setup(old_revision, old_setup));
         assert!(controller.handle.is_none());
-        assert_eq!(controller.observed_revision, 0);
     }
 
     #[test]
@@ -738,24 +717,6 @@ mod tests {
 
         assert!(!controller.set_desired(true, paths));
         assert_eq!(controller.desired_revision, revision);
-    }
-
-    #[test]
-    fn successful_watcher_revision_clears_the_previous_setup_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = WatchPaths {
-            roots: vec![dir.path().to_path_buf()],
-            project_config: None,
-        };
-        let mut controller = AutoReloadController::new(true, paths.clone());
-        assert!(controller.apply_setup(controller.desired_revision, None));
-        assert!(controller.last_error.is_some());
-
-        controller.set_desired(false, paths.clone());
-        controller.set_desired(true, paths.clone());
-        let revision = controller.desired_revision;
-        assert!(controller.apply_setup(revision, spawn(paths)));
-        assert!(controller.last_error.is_none());
     }
 
     #[tokio::test]

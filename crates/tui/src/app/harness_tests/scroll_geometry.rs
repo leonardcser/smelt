@@ -2,7 +2,7 @@
 //! a lot from the store's estimates (diffs render taller, collapsed exec output
 //! renders shorter).
 
-use super::misc::{first_visible_record_index, parse_record_index, wheel_transcript};
+use super::transcript_scroll::{first_visible_record_index, parse_record_index, wheel_transcript};
 use super::*;
 use crossterm::event::{MouseButton, MouseEventKind};
 
@@ -192,7 +192,8 @@ fn mixed_records(count: usize) -> Vec<smelt_core::TranscriptBlockRecord> {
 
 fn resumed(records: Vec<smelt_core::TranscriptBlockRecord>) -> (TestApp, tempfile::TempDir) {
     let count = records.len();
-    let (app, dir) = super::misc::resumed_transcript_app_from_records(records, 120, 20);
+    let (app, dir) =
+        super::transcript_scroll::resumed_transcript_app_from_records(records, 120, 20);
     let loaded = app
         .conversation_probe()
         .transcript()

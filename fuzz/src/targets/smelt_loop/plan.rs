@@ -314,19 +314,6 @@ pub(crate) fn plan(app: &TestApp, op: FuzzOp) -> (Option<SourceEvent>, PostCheck
             });
             (Some(ev), PostCheck::ToolEvaluationRequested)
         }
-        FuzzOp::EngineCoreToolResult {
-            req_id,
-            content,
-            is_error,
-        } => {
-            let ev = SourceEvent::engine(EngineEvent::CoreToolResult {
-                request_id: u64::from(req_id),
-                content,
-                is_error,
-                metadata: None,
-            });
-            (Some(ev), PostCheck::CoreToolResultReceived)
-        }
         FuzzOp::EngineShutdown { reason } => {
             let ev = SourceEvent::engine(EngineEvent::Shutdown { reason });
             (Some(ev), PostCheck::ShutdownReceived)
@@ -334,7 +321,6 @@ pub(crate) fn plan(app: &TestApp, op: FuzzOp) -> (Option<SourceEvent>, PostCheck
         FuzzOp::Cancel
         | FuzzOp::Steer { .. }
         | FuzzOp::Unsteer { .. }
-        | FuzzOp::CallCoreTool { .. }
         | FuzzOp::SetAgentMode { .. }
         | FuzzOp::InstallPromptCursorTrap { .. }
         | FuzzOp::StartCustomCommand { .. }
@@ -577,9 +563,6 @@ pub(crate) fn try_dispatch_side_channel(app: &mut TestApp, op: FuzzOp) -> Result
         }
         FuzzOp::Unsteer { count } => {
             app.commit_steers(usize::from(count));
-        }
-        FuzzOp::CallCoreTool { tool_name, args } => {
-            app.call_core_tool(&tool_name, args.into_map());
         }
         FuzzOp::SetAgentMode { mode } => {
             app.set_agent_mode(mode.into());

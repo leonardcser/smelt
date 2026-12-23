@@ -845,57 +845,6 @@ fn flatten_inline_math(node: EqNode) -> EqNode {
     }
 }
 
-pub fn ends_with_heading(source: &str) -> bool {
-    parse_last_markdown_block_kind(source) == Some(MarkdownTextKind::Heading)
-}
-
-fn parse_last_markdown_block_kind(source: &str) -> Option<MarkdownTextKind> {
-    let mut previous_adjacent: Option<(&str, bool)> = None;
-    let mut adjacent_candidate: Option<(&str, bool)> = None;
-    let mut last_non_empty: Option<(&str, bool)> = None;
-    let mut fence: Option<(char, usize)> = None;
-
-    for line in source.lines() {
-        let body = strip_markdown_indent(smelt_buffer::text::trim_end_whitespace(line));
-        let blank = body.trim().is_empty();
-        let current = if let Some((marker, len)) = fence {
-            if is_closing_fence(body, marker, len) {
-                fence = None;
-            }
-            (!blank).then_some((line, true))
-        } else if let Some(open) = opening_fence(body) {
-            fence = Some(open);
-            Some((line, true))
-        } else {
-            (!blank).then_some((line, false))
-        };
-
-        if let Some(current) = current {
-            previous_adjacent = adjacent_candidate;
-            last_non_empty = Some(current);
-            adjacent_candidate = Some(current);
-        } else {
-            adjacent_candidate = None;
-        }
-    }
-
-    let (line, in_code) = last_non_empty?;
-    if in_code {
-        return Some(MarkdownTextKind::Paragraph);
-    }
-    if is_atx_heading(line) {
-        return Some(MarkdownTextKind::Heading);
-    }
-    if is_setext_underline(line)
-        && previous_adjacent.is_some_and(|(previous, in_code)| {
-            !in_code && !is_thematic_break(previous) && !is_atx_heading(previous)
-        })
-    {
-        return Some(MarkdownTextKind::Heading);
-    }
-    Some(MarkdownTextKind::Paragraph)
-}
-
 fn strip_markdown_indent(line: &str) -> &str {
     let mut end = 0usize;
     for (_, grapheme) in smelt_buffer::cell_width::grapheme_indices(line).take(3) {
@@ -905,24 +854,6 @@ fn strip_markdown_indent(line: &str) -> &str {
         end += grapheme.len();
     }
     &line[end..]
-}
-
-fn opening_fence(line: &str) -> Option<(char, usize)> {
-    let marker = line.as_bytes().first().copied()?;
-    if marker != b'`' && marker != b'~' {
-        return None;
-    }
-    let len = line.bytes().take_while(|b| *b == marker).count();
-    (len >= 3).then_some((marker as char, len))
-}
-
-fn is_closing_fence(line: &str, marker: char, open_len: usize) -> bool {
-    let marker = marker as u8;
-    if line.as_bytes().first().copied() != Some(marker) {
-        return false;
-    }
-    let len = line.bytes().take_while(|b| *b == marker).count();
-    len >= open_len && line[len..].trim().is_empty()
 }
 
 pub(crate) fn is_atx_heading(line: &str) -> bool {
@@ -1158,7 +1089,7 @@ fn markdown_lines<'a>(
     inline_options: &InlineOptions,
 ) -> Vec<MarkdownLine> {
     let ranges = line_ranges(source, range);
-    let inline_lines = crate::content::highlight::inline::lower_inline_event_lines_with_source(
+    let inline_lines = crate::content::highlight::inline::lower_inline_event_lines(
         source,
         events.iter().cloned(),
         &ranges,
@@ -1492,7 +1423,11 @@ mod tests {
     #[test]
     fn math_operators_are_not_markdown_emphasis() {
         for source in [r"\(a*b*c\)", r"$a*b*c$"] {
-            let spans = crate::content::highlight::parse_inline_spans(source, false);
+            let spans = crate::content::highlight::parse_inline_spans(
+                source,
+                false,
+                &InlineOptions::default(),
+            );
             let math: Vec<_> = spans.iter().filter(|span| span.math.is_some()).collect();
             assert_eq!(math.len(), 1, "{source}: {spans:#?}");
             assert_eq!(
@@ -1505,7 +1440,11 @@ mod tests {
 
     #[test]
     fn inline_fraction_fallback_preserves_numerator_and_denominator() {
-        let spans = crate::content::highlight::parse_inline_spans(r"$\frac{a}{b}$", false);
+        let spans = crate::content::highlight::parse_inline_spans(
+            r"$\frac{a}{b}$",
+            false,
+            &InlineOptions::default(),
+        );
         assert_eq!(spans.len(), 1);
         assert!(spans[0].text.contains("(a)/(b)"), "{spans:#?}");
     }
@@ -1657,7 +1596,8 @@ mod tests {
     #[test]
     fn escaped_math_delimiters_and_entities_keep_markdown_text() {
         let source = r"&amp; \\(literal\\) and \(x\)";
-        let spans = crate::content::highlight::parse_inline_spans(source, false);
+        let spans =
+            crate::content::highlight::parse_inline_spans(source, false, &InlineOptions::default());
         let rendered: String = spans.iter().map(|span| span.text.as_str()).collect();
         assert!(rendered.contains('&'), "{rendered:?}");
         assert!(rendered.contains(r"\(literal\)"), "{rendered:?}");
@@ -1765,16 +1705,6 @@ mod tests {
                 "> quoted emphasis",
             ]
         );
-    }
-
-    #[test]
-    fn ends_with_heading_matches_markdown_tail_blocks() {
-        assert!(ends_with_heading("Paragraph\n\n# Tail\n"));
-        assert!(ends_with_heading("Paragraph\n---\n"));
-        assert!(!ends_with_heading("Paragraph\n\n---\n"));
-        assert!(!ends_with_heading("# Not tail\n\nParagraph"));
-        assert!(!ends_with_heading("> # Quoted heading\n"));
-        assert!(!ends_with_heading("```markdown\n# Not heading\n```"));
     }
 
     #[test]

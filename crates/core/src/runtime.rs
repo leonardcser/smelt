@@ -232,7 +232,7 @@ impl Core {
 
     /// The access level of the MCP tool `name`, when one exists.
     pub fn mcp_tool_access(&self, name: &str) -> Option<crate::permissions::Access> {
-        self.mcp.as_ref()?.tool_access(name)
+        Some(self.mcp.as_ref()?.tool(name)?.access())
     }
 
     /// Swap the clipboard sink to match the `system_clipboard` setting. Off

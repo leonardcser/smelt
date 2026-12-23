@@ -8,12 +8,13 @@
 //! single `:remove()` method that frees the binding.
 
 use super::current_shared;
-use crate::lua::parse_keybind;
+use crate::lua::{parse_keybind, ui_ops};
 use lua_doc_derive::LuaAlias;
 use mlua::prelude::*;
 use smelt_core::lua::doc::{record_class, Tier};
 use smelt_core::lua::lua_type::{LuaCallback, LuaClassDecl, LuaClassField, LuaType};
 use smelt_core::lua::module::LuaMod;
+use smelt_core::lua::options::LuaOptions;
 use smelt_core::lua::reg::LuaReg;
 use smelt_core::lua::LuaHandle;
 use std::sync::{Arc, OnceLock};
@@ -159,7 +160,7 @@ impl mlua::UserData for LuaDecoration {
             Ok(format!("Decoration#{}", this.id.0))
         });
         methods.add_method("close", |_, this, ()| -> LuaResult<()> {
-            crate::lua::with_ui_host(|host| host.close_decoration(this.id))
+            crate::lua::with_app(|app| app.close_decoration(this.id))
         });
     }
 }
@@ -180,16 +181,16 @@ impl mlua::UserData for LuaWin {
             if is_builtin_win(this.id) {
                 return Ok(());
             }
-            crate::lua::with_ui_host(|host| host.close_overlay_leaf(this.id))?;
+            crate::lua::with_app(|app| app.close_overlay_leaf(this.id))?;
             Ok(())
         });
 
         methods.add_method("focus", |_, this, ()| -> LuaResult<()> {
-            crate::lua::with_ui_host(|host| host.focus_window(this.id))
+            crate::lua::with_app(|app| app.focus_window_once_mounted(this.id))
         });
 
         methods.add_method("focused", |_, this, ()| -> LuaResult<bool> {
-            crate::lua::with_ui_host(|host| host.is_window_focused(this.id))
+            crate::lua::with_app(|app| app.ui.focus() == Some(this.id))
         });
 
         methods.add_method(
@@ -200,19 +201,19 @@ impl mlua::UserData for LuaWin {
                     "height" => crate::smelt_edit::layout::Axis::Vertical,
                     _ => return Err(LuaError::external("resize axis must be width or height")),
                 };
-                crate::lua::with_ui_host(|host| host.resize_window(this.id, axis, delta))
+                crate::lua::with_app(|app| app.resize_window(this.id, axis, delta))
             },
         );
         methods.add_method("equalize", |_, this, ()| -> LuaResult<bool> {
-            crate::lua::with_ui_host(|host| host.with_ui(|ui| ui.equalize_window(this.id)))
+            crate::lua::with_app(|app| app.ui.equalize_window(this.id))
         });
 
         // ── buf - return the backing Buf handle ────────────────────
         methods.add_method(
             "buf",
             |_, this, ()| -> LuaResult<Option<super::buf::LuaBuf>> {
-                let bid = crate::lua::try_with_ui_host(|host| {
-                    host.with_ui(|ui| ui.win(this.id).map(|window| window.backing_buffer()))
+                let bid = crate::lua::try_with_app(|app| {
+                    app.ui.win(this.id).map(|window| window.backing_buffer())
                 })
                 .flatten();
                 Ok(bid.map(|id| super::buf::LuaBuf { id }))
@@ -233,13 +234,12 @@ impl mlua::UserData for LuaWin {
                         "cannot replace a built-in window's document",
                     ));
                 }
-                crate::lua::with_ui_host(|host| {
-                    host.with_ui(|ui| {
-                        ui.set_window_document(this.id, source.map(|source| source.0));
-                        if let Some(win) = ui.win_mut(this.id) {
-                            win.acknowledge_view();
-                        }
-                    })
+                crate::lua::with_app(|app| {
+                    let ui = &mut app.ui;
+                    ui.set_window_document(this.id, source.map(|source| source.0));
+                    if let Some(win) = ui.win_mut(this.id) {
+                        win.acknowledge_view();
+                    }
                 })?;
                 Ok(this_ud)
             },
@@ -249,15 +249,13 @@ impl mlua::UserData for LuaWin {
             "pan",
             |_, (this_ud, delta): (mlua::AnyUserData, i32)| -> LuaResult<mlua::AnyUserData> {
                 let this = *this_ud.borrow::<LuaWin>()?;
-                crate::lua::with_ui_host(|host| {
-                    host.with_ui(|ui| {
-                        if let Some(win) = ui.win_mut(this.id) {
-                            if !win.wrap() {
-                                let columns = win.viewport.map_or(0, |v| v.content_width);
-                                win.pan_by_columns(delta as isize, columns);
-                            }
+                crate::lua::with_app(|app| {
+                    if let Some(win) = app.ui.win_mut(this.id) {
+                        if !win.wrap() {
+                            let columns = win.viewport.map_or(0, |v| v.content_width);
+                            win.pan_by_columns(delta as isize, columns);
                         }
-                    })
+                    }
                 })?;
                 Ok(this_ud)
             },
@@ -268,12 +266,11 @@ impl mlua::UserData for LuaWin {
         // resize handlers don't observe the previous painted viewport for one
         // frame after a layout change.
         methods.add_method("rect", |lua, this, ()| -> LuaResult<mlua::Value> {
-            let rect = crate::lua::try_with_ui_host(|host| {
-                host.with_ui(|ui| {
-                    let window = ui.win(this.id)?;
-                    ui.paint_rect(this.id.into())
-                        .or_else(|| window.viewport.map(|viewport| viewport.rect))
-                })
+            let rect = crate::lua::try_with_app(|app| {
+                let ui = &mut app.ui;
+                let window = ui.win(this.id)?;
+                ui.paint_rect(this.id.into())
+                    .or_else(|| window.viewport.map(|viewport| viewport.rect))
             })
             .flatten();
             match rect {
@@ -287,10 +284,7 @@ impl mlua::UserData for LuaWin {
         // the current terminal size during the first frame of a resize, before
         // the window viewport has been refreshed by painting.
         methods.add_method("content_width", |_, this, ()| -> LuaResult<mlua::Value> {
-            let w = crate::lua::try_with_ui_host(|host| {
-                host.with_ui(|ui| ui.win_content_width(this.id))
-            })
-            .flatten();
+            let w = crate::lua::try_with_app(|app| app.ui.win_content_width(this.id)).flatten();
             Ok(match w {
                 Some(n) => mlua::Value::Integer(n as i64),
                 None => mlua::Value::Nil,
@@ -301,13 +295,13 @@ impl mlua::UserData for LuaWin {
         methods.add_method(
             "decorate",
             |_, this, opts: mlua::Table| -> LuaResult<LuaDecoration> {
-                let id = crate::lua::with_ui_host(|host| host.open_decoration(this.id, opts))??;
+                let id = crate::lua::with_app(|app| ui_ops::open_decoration(app, this.id, opts))??;
                 smelt_core::lua::reg::RegistrationScope::resource(
                     "decoration",
                     u64::from(id.0),
                     move || {
-                        crate::lua::try_with_ui_host(|host| {
-                            host.close_decoration(id);
+                        crate::lua::try_with_app(|app| {
+                            app.close_decoration(id);
                             true
                         })
                         .unwrap_or(false)
@@ -325,7 +319,7 @@ impl mlua::UserData for LuaWin {
         // ── cursor() / set_cursor(row) ─────────────────────────────
         methods.add_method("cursor", |_, this, ()| -> LuaResult<Option<u64>> {
             Ok(
-                crate::lua::try_with_ui_host(|host| host.cursor_row(this.id))
+                crate::lua::try_with_app(|app| ui_ops::cursor_row(app, this.id))
                     .flatten()
                     .map(|row| row + 1),
             )
@@ -336,8 +330,8 @@ impl mlua::UserData for LuaWin {
             |_, (this_ud, row): (mlua::AnyUserData, u64)| -> LuaResult<mlua::AnyUserData> {
                 let this = *this_ud.borrow::<LuaWin>()?;
                 if this.id != crate::app::PROMPT_WIN {
-                    crate::lua::with_ui_host(|host| {
-                        host.set_cursor_row(this.id, row.saturating_sub(1))
+                    crate::lua::with_app(|app| {
+                        ui_ops::set_cursor_row(app, this.id, row.saturating_sub(1))
                     })?;
                 }
                 Ok(this_ud)
@@ -346,7 +340,7 @@ impl mlua::UserData for LuaWin {
 
         methods.add_method("submit_row", |_, this, ()| {
             if !is_builtin_win(this.id) {
-                crate::lua::with_ui_host(|host| host.submit_row(this.id))?;
+                crate::lua::with_app(|app| ui_ops::submit_row(app, this.id))?;
             }
             Ok(())
         });
@@ -354,7 +348,7 @@ impl mlua::UserData for LuaWin {
         // ── selection: rows of the active Visual selection ─────────
         methods.add_method("selection", |lua, this, ()| -> LuaResult<mlua::Value> {
             let Some((first, last)) =
-                crate::lua::try_with_ui_host(|host| host.visual_rows(this.id)).flatten()
+                crate::lua::try_with_app(|app| ui_ops::visual_rows(app, this.id)).flatten()
             else {
                 return Ok(mlua::Value::Nil);
             };
@@ -370,7 +364,7 @@ impl mlua::UserData for LuaWin {
             |_, (this_ud, delta): (mlua::AnyUserData, i64)| -> LuaResult<mlua::AnyUserData> {
                 let this = *this_ud.borrow::<LuaWin>()?;
                 if this.id != crate::app::PROMPT_WIN {
-                    crate::lua::with_ui_host(|host| host.move_cursor(this.id, delta as isize))?;
+                    crate::lua::with_app(|app| ui_ops::move_cursor(app, this.id, delta as isize))?;
                 }
                 Ok(this_ud)
             },
@@ -383,28 +377,22 @@ impl mlua::UserData for LuaWin {
              (this_ud, row, opts): (mlua::AnyUserData, u64, Option<mlua::Table>)|
              -> LuaResult<mlua::AnyUserData> {
                 let this = *this_ud.borrow::<LuaWin>()?;
-                let top_padding = opts
-                    .as_ref()
-                    .and_then(|t| t.get::<Option<u64>>("top_padding").ok().flatten())
-                    .unwrap_or(0);
-                let bottom_padding = opts
-                    .as_ref()
-                    .and_then(|t| t.get::<Option<u64>>("bottom_padding").ok().flatten())
-                    .unwrap_or(0);
-                let cursor = opts
-                    .as_ref()
-                    .and_then(|t| t.get::<Option<bool>>("cursor").ok().flatten())
-                    .unwrap_or(true);
-                let jump = opts
-                    .as_ref()
-                    .and_then(|t| t.get::<Option<bool>>("jump").ok().flatten())
-                    .unwrap_or(false);
+                let (mut top_padding, mut bottom_padding, mut cursor, mut jump) =
+                    (0, 0, true, false);
+                if let Some(opts) = opts {
+                    let mut opts = LuaOptions::new(opts, "win:reveal");
+                    top_padding = opts.integer("top_padding")?.unwrap_or(top_padding);
+                    bottom_padding = opts.integer("bottom_padding")?.unwrap_or(bottom_padding);
+                    cursor = opts.boolean("cursor")?.unwrap_or(cursor);
+                    jump = opts.boolean("jump")?.unwrap_or(jump);
+                }
                 if this.id != crate::app::PROMPT_WIN {
-                    crate::lua::with_ui_host(|host| {
+                    crate::lua::with_app(|app| {
                         if jump && cursor {
-                            host.record_window_jump(this.id);
+                            app.record_viewer_jump(this.id);
                         }
-                        host.reveal_position(
+                        ui_ops::reveal_position(
+                            app,
                             this.id,
                             row.saturating_sub(1),
                             top_padding,
@@ -422,13 +410,11 @@ impl mlua::UserData for LuaWin {
             "jump",
             |_, (this_ud, opts): (mlua::AnyUserData, mlua::Table)| -> LuaResult<bool> {
                 let this = *this_ud.borrow::<LuaWin>()?;
-                let count = |key: &str| -> LuaResult<Option<usize>> {
-                    Ok(opts
-                        .get::<Option<u64>>(key)?
-                        .map(|count| (count as usize).max(1)))
-                };
-                let previous = opts.get::<Option<bool>>("previous")?.unwrap_or(false);
-                let jump = match (count("older")?, count("newer")?, previous) {
+                let mut opts = LuaOptions::new(opts, "win:jump");
+                let older = opts.integer::<usize>("older")?.map(|count| count.max(1));
+                let newer = opts.integer::<usize>("newer")?.map(|count| count.max(1));
+                let previous = opts.boolean("previous")?.unwrap_or(false);
+                let jump = match (older, newer, previous) {
                     (Some(count), None, false) => crate::smelt_edit::JumpMove::Older(count),
                     (None, Some(count), false) => crate::smelt_edit::JumpMove::Newer(count),
                     (None, None, true) => crate::smelt_edit::JumpMove::Previous,
@@ -441,7 +427,7 @@ impl mlua::UserData for LuaWin {
                 if this.id == crate::app::PROMPT_WIN {
                     return Ok(false);
                 }
-                crate::lua::with_ui_host(|host| host.jump_window(this.id, jump))
+                crate::lua::with_app(|app| app.jump_viewer(this.id, jump))
             },
         );
 
@@ -480,16 +466,15 @@ impl mlua::UserData for LuaWin {
              (this_ud, opts): (mlua::AnyUserData, mlua::Table)|
              -> LuaResult<mlua::AnyUserData> {
                 let this = *this_ud.borrow::<LuaWin>()?;
-                let mut reader = smelt_core::lua::options::LuaOptions::new(opts, "win");
+                let mut reader = LuaOptions::new(opts, "win");
                 let opts = parse_window_opts(lua, &mut reader)?;
                 reader.finish()?;
                 opts.check_configuration()?;
-                crate::lua::with_ui_host(|host| {
-                    host.with_ui(|ui| {
-                        ui.configure_win_for_lua(this.id, |config| opts.patch(config))
-                    });
+                crate::lua::with_app(|app| {
+                    app.ui
+                        .configure_win_for_lua(this.id, |config| opts.patch(config));
                     if let Some(placeholder) = &opts.placeholder {
-                        host.set_placeholder(this.id, placeholder.clone());
+                        app.set_placeholder(this.id, placeholder.clone().unwrap_or_default());
                     }
                 })?;
                 Ok(this_ud)
@@ -504,12 +489,9 @@ impl mlua::UserData for LuaWin {
              -> LuaResult<mlua::AnyUserData> {
                 let this = *this_ud.borrow::<LuaWin>()?;
                 let highlights = parse_row_highlights(lua, &specs)?;
-                crate::lua::with_ui_host(|host| {
-                    host.with_ui(|ui| {
-                        ui.configure_win_for_lua(this.id, |config| {
-                            config.row_highlights = highlights
-                        })
-                    });
+                crate::lua::with_app(|app| {
+                    app.ui
+                        .configure_win_for_lua(this.id, |config| config.row_highlights = highlights)
                 })?;
                 Ok(this_ud)
             },
@@ -542,16 +524,14 @@ impl mlua::UserData for LuaWin {
             "scroll",
             |lua, this, ()| -> LuaResult<Option<mlua::Table>> {
                 let Some(info) =
-                    crate::lua::try_with_ui_host(|host| host.window_scroll_snapshot(this.id))
-                        .flatten()
+                    crate::lua::try_with_app(|app| app.window_scroll_snapshot(this.id)).flatten()
                 else {
                     return Ok(None);
                 };
-                let left = crate::lua::try_with_ui_host(|host| {
-                    host.with_ui(|ui| ui.win(this.id).map(|win| win.scroll_left))
-                })
-                .flatten()
-                .unwrap_or(0);
+                let left =
+                    crate::lua::try_with_app(|app| app.ui.win(this.id).map(|win| win.scroll_left))
+                        .flatten()
+                        .unwrap_or(0);
                 let t = lua.create_table()?;
                 t.set("top", info.top + 1)?;
                 t.set("left", left)?;
@@ -575,15 +555,16 @@ impl mlua::UserData for LuaWin {
                 use crate::app::transcript_scroll::WindowScrollCommand;
                 let window = this_ud.borrow::<LuaWin>()?.id;
                 let duration_ms = if let Some(opts) = opts {
-                    let mut opts = smelt_core::lua::options::LuaOptions::new(opts, "win:scroll_by");
+                    let mut opts = LuaOptions::new(opts, "win:scroll_by");
                     let ms = opts.integer::<u16>("duration_ms")?.unwrap_or_default();
                     opts.finish()?;
                     ms
                 } else {
                     0
                 };
-                crate::lua::with_ui_host(|host| {
-                    host.scroll_window(
+                crate::lua::with_app(|app| {
+                    ui_ops::scroll_window(
+                        app,
                         window,
                         WindowScrollCommand::By {
                             rows: rows as isize,
@@ -599,7 +580,7 @@ impl mlua::UserData for LuaWin {
             "set_scroll",
             |_, (this_ud, top): (mlua::AnyUserData, ScrollTop)| -> LuaResult<mlua::AnyUserData> {
                 let this = *this_ud.borrow::<LuaWin>()?;
-                crate::lua::with_ui_host(|host| host.scroll_window(this.id, top.0))?;
+                crate::lua::with_app(|app| ui_ops::scroll_window(app, this.id, top.0))?;
                 Ok(this_ud)
             },
         );
@@ -615,7 +596,7 @@ impl mlua::UserData for LuaWin {
                 for w in others {
                     ids.push(w.id);
                 }
-                crate::lua::with_ui_host(|host| host.with_ui(|ui| ui.link_scroll(&ids)))?;
+                crate::lua::with_app(|app| app.ui.link_scroll(&ids))?;
                 Ok(this_ud)
             },
         );
@@ -629,9 +610,7 @@ impl mlua::UserData for LuaWin {
                 let this = *this_ud.borrow::<LuaWin>()?;
                 let shared = current_shared(lua)?;
                 if let Some(func) = func {
-                    if !crate::lua::with_ui_host(|host| {
-                        host.with_ui(|ui| ui.win(this.id).is_some())
-                    })? {
+                    if !crate::lua::with_app(|app| app.ui.win(this.id).is_some())? {
                         return Err(LuaError::external("set_renderer requires a live window"));
                     }
                     let handle = LuaHandle::from_func(lua, func)?;
@@ -688,19 +667,18 @@ fn project_rows(id: crate::smelt_edit::WinId, total: u64, draw: mlua::Function) 
             "project_rows requires a custom window and a positive row count",
         ));
     }
-    let Some((buf_id, height, scroll, cursor)) = crate::lua::with_ui_host(|host| {
-        host.with_ui(|ui| {
-            let win = ui.win(id)?;
-            if win.row_source().is_some() || win.buf == crate::app::PROMPT_EDIT_BUF {
-                return None;
-            }
-            let height = ui.paint_rect(id.into()).map_or(1, |r| r.height.max(1));
-            let cursor = win.cursor_abs_row().min(total - 1);
-            // Moving the cursor reveals it; projecting keeps the view where
-            // the user scrolled it.
-            let scroll = clamp_scroll(win.scroll_top(), total, height);
-            Some((win.buf, height, scroll, cursor))
-        })
+    let Some((buf_id, height, scroll, cursor)) = crate::lua::with_app(|app| {
+        let ui = &mut app.ui;
+        let win = ui.win(id)?;
+        if win.row_source().is_some() || win.buf == crate::app::PROMPT_EDIT_BUF {
+            return None;
+        }
+        let height = ui.paint_rect(id.into()).map_or(1, |r| r.height.max(1));
+        let cursor = win.cursor_abs_row().min(total - 1);
+        // Moving the cursor reveals it; projecting keeps the view where
+        // the user scrolled it.
+        let scroll = clamp_scroll(win.scroll_top(), total, height);
+        Some((win.buf, height, scroll, cursor))
     })?
     else {
         return Err(LuaError::external(
@@ -715,32 +693,30 @@ fn project_rows(id: crate::smelt_edit::WinId, total: u64, draw: mlua::Function) 
         materialized_row_range(scroll, total, height, height.div_ceil(2).min(32).into())
     };
     draw.call::<()>((range.start + 1, range.end))?;
-    crate::lua::with_ui_host(|host| {
-        host.with_ui(|ui| {
-            let (Some(win), Some(buf)) = ui.win_and_buf_mut(id, buf_id) else {
-                return Ok(());
-            };
-            if win.buf != buf_id || win.row_source().is_some() {
-                return Ok(());
-            }
-            if buf.line_count() as u64 != range.end - range.start {
-                return Err(LuaError::external(
-                    "project_rows: draw must write one buffer line per requested row",
-                ));
-            }
-            win.pin_scroll(scroll);
-            win.apply_materialized_rows_at_tick(
-                MaterializedRows {
-                    row_base: range.start,
-                    materialized_rows: range.end - range.start,
-                    clamped_scroll: scroll,
-                    total_rows: total,
-                },
-                buf.lines_tick(),
-            );
-            win.jump_to_row(buf, cursor, height);
-            Ok(())
-        })
+    crate::lua::with_app(|app| {
+        let (Some(win), Some(buf)) = app.ui.win_and_buf_mut(id, buf_id) else {
+            return Ok(());
+        };
+        if win.buf != buf_id || win.row_source().is_some() {
+            return Ok(());
+        }
+        if buf.line_count() as u64 != range.end - range.start {
+            return Err(LuaError::external(
+                "project_rows: draw must write one buffer line per requested row",
+            ));
+        }
+        win.pin_scroll(scroll);
+        win.apply_materialized_rows_at_tick(
+            MaterializedRows {
+                row_base: range.start,
+                materialized_rows: range.end - range.start,
+                clamped_scroll: scroll,
+                total_rows: total,
+            },
+            buf.lines_tick(),
+        );
+        win.jump_to_row(buf, cursor, height);
+        Ok(())
     })?
 }
 
@@ -804,7 +780,7 @@ fn parse_row_highlights(
     use crate::lua::parse::LuaStyle;
     let mut highlights = Vec::new();
     for spec in specs.clone().sequence_values::<mlua::Table>() {
-        let mut spec = smelt_core::lua::options::LuaOptions::new(spec?, "win.row_highlight");
+        let mut spec = LuaOptions::new(spec?, "win.row_highlight");
         let style = match spec.get::<mlua::Value>("style")? {
             mlua::Value::Nil => smelt_buffer::theme::intern("CursorLine"),
             value => LuaStyle::from_lua(value, lua)?.group(),
@@ -857,10 +833,11 @@ pub(super) fn register_key(
     key: crate::smelt_edit::KeyBind,
     func: mlua::Function,
 ) -> LuaResult<LuaReg> {
-    crate::lua::with_ui_host(|host| {
+    crate::lua::with_app(|app| {
         let shared = current_shared(lua)?;
         let id = crate::lua::register_callback_handle(&shared, lua, func)?;
-        host.set_window_keymap(
+        ui_ops::set_window_keymap(
+            app,
             window,
             key,
             crate::smelt_edit::Callback::Lua(crate::smelt_edit::LuaHandle(id)),
@@ -885,10 +862,10 @@ pub(super) fn register_event(
     event: crate::smelt_edit::WinEvent,
     func: mlua::Function,
 ) -> LuaResult<LuaReg> {
-    crate::lua::try_with_ui_host(|host| {
+    crate::lua::try_with_app(|app| {
         let shared = current_shared(lua)?;
         let id = crate::lua::register_callback_handle(&shared, lua, func)?;
-        host.register_window_event(
+        app.ui.win_on_event(
             window,
             event,
             crate::smelt_edit::Callback::Lua(crate::smelt_edit::LuaHandle(id)),
@@ -922,9 +899,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "current",
         "Return the window with keyboard focus, or nil if no window is focused.",
         &[],
-        |_, ()| {
-            crate::lua::with_ui_host(|host| host.with_ui(|ui| ui.focus().map(|id| LuaWin { id })))
-        },
+        |_, ()| crate::lua::with_app(|app| app.ui.focus().map(|id| LuaWin { id })),
     )?;
     m.live_only_fn(
         "move_focus",
@@ -941,7 +916,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 "right" => FocusMove::Right,
                 _ => return Err(LuaError::external("win.move_focus: invalid direction")),
             };
-            crate::lua::with_ui_host(|host| host.with_ui(|ui| ui.focus_move(step)))
+            crate::lua::with_app(|app| app.ui.focus_move(step))
         },
     )?;
 
@@ -1044,10 +1019,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         |lua,
          (buf, opts): (super::buf::LuaBuf, Option<mlua::Table>)|
          -> LuaResult<Option<LuaWin>> {
-            let mut reader = smelt_core::lua::options::LuaOptions::new(
-                opts.map_or_else(|| lua.create_table(), Ok)?,
-                "win",
-            );
+            let mut reader = LuaOptions::new(opts.map_or_else(|| lua.create_table(), Ok)?, "win");
             let opts = parse_window_opts(lua, &mut reader)?;
             reader.finish()?;
             let Some(id) = opts.open(buf.id, opts.kind()) else {
@@ -1112,8 +1084,8 @@ impl WindowOptions {
     }
 
     /// The built-in kind `win.new` declares: a list when `kind = "list"`.
-    fn kind(&self) -> Option<crate::lua::ui_ops::LeafKind> {
-        self.list.then(|| crate::lua::ui_ops::LeafKind::List {
+    fn kind(&self) -> Option<ui_ops::LeafKind> {
+        self.list.then(|| ui_ops::LeafKind::List {
             cursor: self.cursor.unwrap_or(1).saturating_sub(1),
         })
     }
@@ -1125,44 +1097,41 @@ impl WindowOptions {
     pub(super) fn open(
         &self,
         buf: crate::smelt_edit::BufId,
-        kind: Option<crate::lua::ui_ops::LeafKind>,
+        kind: Option<ui_ops::LeafKind>,
     ) -> Option<crate::smelt_edit::WinId> {
         let name = smelt_core::lua::reg::RegistrationScope::name(self.name.clone());
         let mut declared = crate::smelt_edit::WindowConfig::lua_default();
         self.patch(&mut declared);
         let placeholder = self.placeholder.clone().flatten();
         // Bootstrap chunks may run before the frontend host is in scope.
-        crate::lua::try_with_ui_host(|host| {
+        crate::lua::try_with_app(|app| {
             if let Some(name) = &name {
-                if let Some(existing) = host.with_ui(|ui| ui.reopen_named_win(name)) {
-                    host.with_ui(|ui| {
-                        ui.win_set_buf(existing, buf);
-                        ui.configure_win_for_lua(existing, |config| *config = declared.clone());
-                    });
-                    host.declare_leaf_kind(existing, kind, false);
-                    host.set_placeholder(existing, placeholder);
+                if let Some(existing) = app.ui.reopen_named_win(name) {
+                    app.ui.win_set_buf(existing, buf);
+                    app.ui
+                        .configure_win_for_lua(existing, |config| *config = declared);
+                    ui_ops::declare_leaf_kind(app, existing, kind, false);
+                    app.set_placeholder(existing, placeholder.unwrap_or_default());
                     return Some(existing);
                 }
             }
-            let window = host.with_ui(|ui| {
-                let id =
-                    ui.win_open_split_owned(buf, declared.clone(), crate::smelt_edit::Owner::Lua)?;
-                if let Some(name) = &name {
-                    ui.name_win(name.clone(), id);
-                }
-                Some(id)
-            });
+            let window = app
+                .ui
+                .win_open_split_owned(buf, declared, crate::smelt_edit::Owner::Lua);
             if let Some(id) = window {
+                if let Some(name) = name {
+                    app.ui.name_win(name, id);
+                }
                 smelt_core::lua::reg::RegistrationScope::resource("window", id.0, move || {
-                    crate::lua::try_with_ui_host(|host| {
-                        host.close_overlay_leaf(id);
+                    crate::lua::try_with_app(|app| {
+                        app.close_overlay_leaf(id);
                         true
                     })
                     .unwrap_or(false)
                 });
-                host.declare_leaf_kind(id, kind, true);
-                if placeholder.is_some() {
-                    host.set_placeholder(id, placeholder);
+                ui_ops::declare_leaf_kind(app, id, kind, true);
+                if let Some(placeholder) = placeholder {
+                    app.set_placeholder(id, placeholder);
                 }
             }
             window
@@ -1171,10 +1140,7 @@ impl WindowOptions {
     }
 }
 
-pub(super) fn parse_window_opts(
-    lua: &Lua,
-    opts: &mut smelt_core::lua::options::LuaOptions,
-) -> LuaResult<WindowOptions> {
+pub(super) fn parse_window_opts(lua: &Lua, opts: &mut LuaOptions) -> LuaResult<WindowOptions> {
     use crate::lua::parse::LuaStyle;
     let mut out = WindowOptions::default();
     for (key, slot) in [
@@ -1259,7 +1225,7 @@ pub(super) fn parse_window_opts(
             ..Default::default()
         })),
         mlua::Value::Table(spec) => {
-            let mut spec = smelt_core::lua::options::LuaOptions::new(spec, "win.prefix");
+            let mut spec = LuaOptions::new(spec, "win.prefix");
             let prefix = crate::smelt_edit::PadPrefix {
                 first: spec.string("first")?.unwrap_or_default(),
                 rest: spec.string("rest")?.unwrap_or_default(),

@@ -27,7 +27,10 @@ which case engine state wins). Multiple plugins can hold tokens \
 concurrently; the most recently pushed label wins for display.",
         &["label"],
         |_, label: String| -> LuaResult<LuaReg> {
-            crate::lua::with_agent_host(|host| host.busy_registration(label))
+            crate::lua::with_app(|app| {
+                let token = app.busy_stack.push_lua_token(label);
+                LuaReg::new(move || token.release())
+            })
         },
     )?;
     m.declaration_fn(
@@ -37,7 +40,7 @@ live. Plugins that need richer state (top label, full stack, retry \
 countdown, archived outcome) subscribe to the reactive `work_*` signals \
 instead.",
         &[],
-        |_, ()| Ok(crate::lua::try_with_agent_host(|host| host.is_busy()).unwrap_or(false)),
+        |_, ()| Ok(crate::lua::try_with_app(|app| app.busy_stack.is_busy()).unwrap_or(false)),
     )?;
     Ok(())
 }

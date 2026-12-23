@@ -78,7 +78,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "cancel",
         "Cancel the in-flight turn or foreground/background work. During an error pause, stops automatic resume and cancels foreground busy work without discarding queued messages. If queued prompt messages are waiting during an active turn, restores them to the prompt instead of cancelling. In-flight `smelt.engine.ask` requests are unaffected and may still fire callbacks unless their guard is dead.",
         &[],
-        |_, ()| -> LuaResult<()> { crate::lua::with_agent_host(|host| host.cancel_engine_work()) },
+        |_, ()| -> LuaResult<()> { crate::lua::with_app(|app| app.cancel_engine_work()) },
     )?;
     // Resumes the paused conversation with its command-scoped overrides,
     // without a user message. False when the token is stale, the session is
@@ -87,18 +87,18 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "__resume_paused",
         &["token"],
         |_, token: u64| -> LuaResult<bool> {
-            crate::lua::with_agent_host(|host| host.resume_paused_turn(token))
+            crate::lua::with_app(|app| app.resume_paused_turn(Some(token)))
         },
     )?;
     m.private_live_only_fn(
         "__prepare_command",
         &["display"],
         |lua, display: String| -> LuaResult<mlua::Function> {
-            let preparation = crate::lua::with_agent_host(|host| host.prepare_command(display))?
+            let preparation = crate::lua::with_app(|app| app.prepare_command(display))?
                 .ok_or_else(|| mlua::Error::external("cannot queue command"))?;
             lua.create_function(move |_, spec: Option<LuaCommandSpec>| {
-                crate::lua::with_agent_host(|host| {
-                    host.finish_command_preparation(&preparation, spec.map(custom_command))
+                crate::lua::with_app(|app| {
+                    app.finish_command_preparation(&preparation, spec.map(custom_command))
                 })
             })
         },
@@ -110,10 +110,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         |_, spec: LuaCommandSpec| -> LuaResult<bool> {
             let continuation_token = spec.continuation_token;
             let command = custom_command(spec);
-            crate::lua::with_agent_host(|host| match continuation_token {
-                Some(token) => host.submit_custom_command_continuation(command, token),
+            crate::lua::with_app(|app| match continuation_token {
+                Some(token) => app.submit_custom_command_continuation(command, token),
                 None => {
-                    host.submit_custom_command(command);
+                    app.submit_custom_command(command);
                     true
                 }
             })

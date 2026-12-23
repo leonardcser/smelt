@@ -3,9 +3,10 @@
 
 use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
-use smelt_core::host::LuaSession as _;
 use smelt_core::lua::doc::Tier;
 use smelt_core::lua::module::LuaMod;
+use smelt_core::lua::LuaJson;
+use std::sync::Arc;
 
 static REWIND_PAGE_READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
@@ -14,10 +15,10 @@ async fn run_rewind_page_read(
     cancel: tokio_util::sync::CancellationToken,
     read: impl FnOnce(
             &tokio_util::sync::CancellationToken,
-        ) -> Result<crate::app::history::RewindPage, String>
+        ) -> Result<crate::app::rewind::RewindPage, String>
         + Send
         + 'static,
-) -> Result<crate::app::history::RewindPage, String> {
+) -> Result<crate::app::rewind::RewindPage, String> {
     let permit = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err("rewind page cancelled".into()),
@@ -298,7 +299,7 @@ enum HistoryRows {
 /// A `smelt.session.messages` or `conversation` read, run off the UI thread
 /// when it needs storage.
 struct HistoryRequest {
-    history: smelt_session::live::HistoryRead,
+    history: smelt_session::history::HistoryRead,
     limit: Option<usize>,
     rows: HistoryRows,
 }
@@ -340,9 +341,18 @@ fn prepare_history(
     opts: Option<mlua::Table>,
 ) -> LuaResult<mlua::Value> {
     let limit = opt_field::<usize>(&opts, "limit")?.map(|limit| limit.max(1));
-    let history = crate::lua::with_session_host(|host| match limit {
-        Some(_) => host.session_history_tail_read(usize::MAX, Some(HISTORY_TAIL_MAX_BYTES)),
-        None => Ok(host.session_history_range_read(0..host.session_history_len())),
+    let history = crate::lua::with_app(|app| match limit {
+        Some(_) => app
+            .conversation
+            .open()
+            .document()
+            .history()
+            .tail_read(usize::MAX, Some(HISTORY_TAIL_MAX_BYTES)),
+        None => Ok(app
+            .conversation
+            .document()
+            .history()
+            .range_read(0..app.session_history_len())),
     })?;
     let request = HistoryRequest {
         history: history.map_err(mlua::Error::RuntimeError)?,
@@ -373,11 +383,11 @@ pub(super) fn register(
         &["title", "opts"],
         |_, (title, opts): (String, Option<SetTitleOpts>)| -> LuaResult<()> {
             let opts = opts.unwrap_or_default();
-            crate::lua::with_session_host(|host| {
+            crate::lua::with_app(|app| {
                 let slug = opts
                     .slug
                     .unwrap_or_else(|| smelt_buffer::text::slugify(&title));
-                host.set_session_title(title, slug, opts.history_count);
+                app.set_session_title(title, slug, opts.history_count);
             })?;
             Ok(())
         },
@@ -391,7 +401,7 @@ pub(super) fn register(
             let json = smelt_core::lua::value::table_to_json(lua, &spec)?;
             let event = serde_json::from_value(json).map_err(LuaError::external)?;
             let note = delivery_note(event, body)?;
-            let result = crate::lua::with_session_host(|host| host.enqueue_delivery(note))?;
+            let result = crate::lua::with_app(|app| app.enqueue_delivery(note))?;
             Ok((result.is_ok(), result.err().map(str::to_owned)))
         },
     )?;
@@ -406,7 +416,7 @@ pub(super) fn register(
                     "smelt.session.context_note: name must be non-empty".into(),
                 ));
             }
-            crate::lua::try_with_session_host(|host| host.set_context_note(name, text));
+            crate::lua::try_with_app(|app| app.set_context_note(name, text));
             Ok(())
         },
     )?;
@@ -414,7 +424,7 @@ pub(super) fn register(
         "__continue_archived",
         &["goal"],
         |_, goal: String| -> LuaResult<()> {
-            crate::lua::with_session_host(|host| host.continue_with_archived_history(goal))?
+            crate::lua::with_app(|app| app.continue_with_archived_history(goal))?
                 .map_err(mlua::Error::external)
         },
     )?;
@@ -424,7 +434,7 @@ pub(super) fn register(
         &["path"],
         |lua, path: String| -> LuaResult<(Option<mlua::Table>, Option<String>)> {
             let path = std::path::PathBuf::from(smelt_buffer::text::trim_whitespace(&path));
-            match crate::lua::with_session_host(|host| host.change_cwd(path))? {
+            match crate::lua::with_app(|app| app.change_cwd(path))? {
                 Ok(cwd) => {
                     let out = lua.create_table()?;
                     out.set("cwd", cwd)?;
@@ -439,7 +449,7 @@ pub(super) fn register(
         "Measure the next-turn prompt inputs without making a model request. Returns ordered `sections` (`kind`, `name`, `bytes`), `tools` (`name`, `bytes`), `system_bytes`, `tool_bytes` (JSON array), `history_bytes` (model-visible message JSON), `message_count`, and `native`. Section kinds are `system`, `skills`, `instructions`, or `plugins`. Includes active Lua and MCP tools filtered for the current mode. Byte counts are not provider token counts; use approximately one token per four bytes. Native backends own additional hidden context not measured here. Explicitly materializes model-visible history, so call on demand rather than in render loops.",
         &[],
         |lua, ()| -> LuaResult<mlua::Value> {
-            let breakdown = crate::lua::with_session_host(|host| host.context_breakdown())?
+            let breakdown = crate::lua::with_app(|app| app.context_breakdown())?
                 .map_err(mlua::Error::runtime)?;
             smelt_core::lua::serde_to_lua(lua, &breakdown)
         },
@@ -450,7 +460,7 @@ pub(super) fn register(
         &[],
         |lua, ()| -> LuaResult<mlua::Table> {
             let out = lua.create_table()?;
-            if let Some(info) = crate::lua::try_with_session_host(|host| host.session_info()) {
+            if let Some(info) = crate::lua::try_with_app(|app| app.session_info()) {
                 let info = info.map_err(mlua::Error::RuntimeError)?;
                 out.set("id", info.id)?;
                 out.set("artifact_dir", info.artifact_dir.display().to_string())?;
@@ -487,7 +497,7 @@ pub(super) fn register(
         "Return the command that reopens this session, such as `{ \"smelt\", \"--resume\", id }`, or `nil` while there is nothing to resume: the session is ephemeral or empty. Resuming restores the session's model, mode and reasoning effort. The program is `smelt` when that name on `PATH` runs this binary, else the binary's path. Quote it for a shell with `smelt.shell.join`.",
         &[],
         |_, ()| {
-            Ok(crate::lua::try_with_session_host(|host| host.session_resume_argv()).flatten())
+            Ok(crate::lua::try_with_app(|app| app.conversation.resume_argv()).flatten())
         },
     )?;
     m.private_live_only_fn(
@@ -500,11 +510,11 @@ pub(super) fn register(
         &["opts"],
         |lua, opts: Option<mlua::Table>| prepare_history(lua, HistoryRows::Conversation, opts),
     )?;
-    let history_sink = shared.core.resume_sink();
+    let history = Arc::clone(&shared.core);
     m.private_live_only_fn(
-        "__start_history",
-        &["task_id", "request"],
-        move |_, (task_id, request): (u64, mlua::Value)| -> LuaResult<()> {
+        "__history",
+        &["request"],
+        move |_, request: mlua::Value| -> LuaResult<u64> {
             let request = request
                 .as_userdata()
                 .ok_or_else(|| mlua::Error::RuntimeError("expected history request".into()))?
@@ -514,23 +524,17 @@ pub(super) fn register(
                 .ok_or_else(|| {
                     mlua::Error::RuntimeError("history request already started".into())
                 })?;
-            history_sink
-                .clone()
-                .spawn_blocking_resolve(task_id, move || match request.read() {
-                    Ok(rows) => serde_json::json!({ "rows": rows }),
-                    Err(err) => serde_json::json!({ "err": err }),
-                });
-            Ok(())
+            Ok(history.start_blocking(move || LuaJson::new(request.read()?)))
         },
     )?;
-    struct RewindPageTask(Option<crate::app::history::RewindPageRequest>);
+    struct RewindPageTask(Option<crate::app::rewind::RewindPageRequest>);
     impl mlua::UserData for RewindPageTask {}
 
     m.private_live_only_fn(
         "__prepare_turns",
         &["before"],
         |lua, before: Option<usize>| -> LuaResult<mlua::Value> {
-            let request = crate::lua::with_session_host(|host| host.rewind_page_request(before))?;
+            let request = crate::lua::with_app(|app| app.rewind_page_request(before))?;
             if request.needs_storage() {
                 Ok(mlua::Value::UserData(
                     lua.create_userdata(RewindPageTask(Some(request)))?,
@@ -541,11 +545,11 @@ pub(super) fn register(
             }
         },
     )?;
-    let rewind_sink = shared.core.resume_sink();
+    let turns = Arc::clone(&shared.core);
     m.private_live_only_fn(
-        "__start_turns",
-        &["task_id", "request"],
-        move |_, (task_id, request): (u64, mlua::Value)| -> LuaResult<()> {
+        "__turns",
+        &["request"],
+        move |_, request: mlua::Value| -> LuaResult<u64> {
             let request = request
                 .as_userdata()
                 .ok_or_else(|| mlua::Error::RuntimeError("expected rewind page request".into()))?
@@ -558,23 +562,13 @@ pub(super) fn register(
             let cancel = smelt_core::lua::current_task_cancel().ok_or_else(|| {
                 mlua::Error::RuntimeError("rewind page requires a Lua task".into())
             })?;
-            let sink = rewind_sink.clone();
-            tokio::spawn(async move {
-                let result = run_rewind_page_read(cancel.clone(), move |cancel| {
+            Ok(turns.start(async move {
+                let page = run_rewind_page_read(cancel, move |cancel| {
                     request.read_cancellable(&|| cancel.is_cancelled())
                 })
-                .await;
-                if !cancel.is_cancelled() {
-                    sink.resolve_json(
-                        task_id,
-                        match result {
-                            Ok(page) => serde_json::json!({ "page": page }),
-                            Err(error) => serde_json::json!({ "err": error }),
-                        },
-                    );
-                }
-            });
-            Ok(())
+                .await?;
+                LuaJson::new(page)
+            }))
         },
     )?;
     m.live_only_fn(
@@ -585,8 +579,8 @@ pub(super) fn register(
             let restore_vim_insert = opts
                 .and_then(|t| t.get::<bool>("restore_vim_insert").ok())
                 .unwrap_or(false);
-            crate::lua::with_session_host(|host| {
-                host.rewind_to_history(history_idx, restore_vim_insert);
+            crate::lua::with_app(|app| {
+                app.rewind_to_history_index(Some(history_idx), restore_vim_insert);
             })?;
             Ok(())
         },
@@ -599,47 +593,40 @@ pub(super) fn register(
             let restore_vim_insert = opts
                 .and_then(|t| t.get::<bool>("restore_vim_insert").ok())
                 .unwrap_or(false);
-            crate::lua::with_session_host(|host| {
-                host.rewind_active_user_turn_if_no_output(restore_vim_insert)
+            crate::lua::with_app(|app| {
+                app.rewind_active_user_turn_if_no_output(restore_vim_insert)
             })
         },
     )?;
-    let list_sink = shared.core.resume_sink();
-    m.private_live_only_fn(
-        "__start_list",
-        &["task_id"],
-        move |_, task_id: u64| -> LuaResult<()> {
-            let (storage, current_id, (cwd, root)) = crate::lua::with_session_host(|host| {
-                (
-                    host.session_storage(),
-                    host.session_id(),
-                    host.worktree_paths(),
-                )
-            })?;
-            list_sink.clone().spawn_blocking_resolve(task_id, move || {
-                match storage.list_all_sessions() {
-                    Ok(sessions) => {
-                        let mut places = smelt_worktree::Placer::new(&cwd, Some(&root));
-                        let entries: Vec<SessionEntry> = sessions
-                            .into_iter()
-                            .filter(|meta| meta.id != current_id)
-                            .map(|meta| SessionEntry::new(meta, &mut places))
-                            .collect();
-                        serde_json::json!({ "entries": entries })
-                    }
-                    Err(error) => serde_json::json!({ "err": error.to_string() }),
-                }
-            });
-            Ok(())
-        },
-    )?;
+    let list = Arc::clone(&shared.core);
+    m.private_live_only_fn("__list", &[], move |_, ()| -> LuaResult<u64> {
+        let (storage, current_id, (cwd, root)) = crate::lua::with_app(|app| {
+            (
+                app.conversation.open().sessions().clone(),
+                app.conversation.session().id.clone(),
+                app.worktree_paths(),
+            )
+        })?;
+        Ok(list.start_blocking(move || {
+            let sessions = storage
+                .list_all_sessions()
+                .map_err(|error| error.to_string())?;
+            let mut places = smelt_worktree::Placer::new(&cwd, Some(&root));
+            let entries: Vec<SessionEntry> = sessions
+                .into_iter()
+                .filter(|meta| meta.id != current_id)
+                .map(|meta| SessionEntry::new(meta, &mut places))
+                .collect();
+            LuaJson::new(entries)
+        }))
+    })?;
     m.live_only_fn(
         "retry_persistence",
         "Retry saving the session after a save failure. Returns true when a save was submitted. No automatic retry timer is used.",
         &[],
         |_, ()| -> LuaResult<bool> {
             Ok(
-                crate::lua::try_with_session_host(|host| host.retry_blocked_persistence())
+                crate::lua::try_with_app(|app| app.retry_blocked_persistence())
                     .unwrap_or(false),
             )
         },
@@ -648,32 +635,33 @@ pub(super) fn register(
         "load",
         "Request a UI switch to saved session `id`. Reads and prepares persisted state in the background, then resets transient state when the destination is ready.",
         &["id"],
-        |_, id: String| -> LuaResult<()> { crate::lua::with_session_host(|host| host.request_session_load(&id)) },
+        |_, id: String| -> LuaResult<()> { crate::lua::with_app(|app| app.request_session_load(&id)) },
     )?;
     m.private_fn("__load_now", &["id"], |_, id: String| -> LuaResult<()> {
-        crate::lua::with_session_host(|host| host.load_session_by_id_now(&id))
+        crate::lua::with_app(|app| {
+            app.load_session_by_id(&id);
+        })
     })?;
     m.fn_(
         "text",
         "Return the searchable conversation text of session `id`: user input, assistant replies and compaction summaries. Tool output, reasoning and status rows are excluded. Returns `nil` when the session is missing.",
         &["id"],
         |_, id: String| -> LuaResult<Option<String>> {
-            crate::lua::with_session_host(|host| host.session_conversation_text(&id))
+            crate::lua::with_app(|app| app.conversation.open().sessions().load_conversation_text(&id).ok())
         },
     )?;
-    let search_sink = shared.core.resume_sink();
+    let search = Arc::clone(&shared.core);
     m.private_live_only_fn(
-        "__start_search",
-        &["task_id", "query"],
-        move |_, (task_id, query): (u64, String)| -> LuaResult<()> {
-            let storage = crate::lua::with_session_host(|host| host.session_storage())?;
-            search_sink
-                .clone()
-                .spawn_blocking_resolve(task_id, move || match storage.search_matches(&query) {
-                    Ok(matches) => serde_json::json!({ "matches": matches }),
-                    Err(error) => serde_json::json!({ "err": error.to_string() }),
-                });
-            Ok(())
+        "__search",
+        &["query"],
+        move |_, query: String| -> LuaResult<u64> {
+            let storage = crate::lua::with_app(|app| app.conversation.open().sessions().clone())?;
+            Ok(search.start_blocking(move || {
+                let matches = storage
+                    .search_matches(&query)
+                    .map_err(|error| error.to_string())?;
+                LuaJson::new(matches)
+            }))
         },
     )?;
     m.live_only_fn(
@@ -681,7 +669,7 @@ pub(super) fn register(
         "Cancel a pending session preview and release the viewport bound by `smelt.session.render_preview_into` on `win`. Does nothing for an unbound window. Set the buffer contents separately to show an empty state.",
         &["win"],
         |_, (win,): (super::win::LuaWin,)| {
-            crate::lua::with_session_host(|host| host.clear_session_preview(win.id))
+            crate::lua::with_app(|app| app.clear_session_preview(win.id))
         },
     )?;
     m.fn_(
@@ -715,10 +703,9 @@ pub(super) fn register(
             if search.is_some() {
                 cache_key.push_str(":match");
             }
-            let outcome = crate::lua::with_session_host(|host| {
+            let outcome = crate::lua::with_app(|app| {
                 let _perf = smelt_perf::perf::begin("session:render_preview_into:app");
-                host.render_session_preview(
-                    crate::app::session_preview::SessionPreviewRender {
+                app.render_session_preview(crate::app::session_preview::SessionPreviewRender {
                         id,
                         cache_key,
                         search,
@@ -726,8 +713,7 @@ pub(super) fn register(
                         height,
                         buffer: buf.id,
                         window: win.map(|win| win.id),
-                    },
-                )
+                    })
             })?;
             let out = lua.create_table()?;
             match outcome {
@@ -759,7 +745,7 @@ pub(super) fn register(
         &["id"],
         |_, id: String| -> LuaResult<(Option<bool>, Option<String>)> {
             Ok(
-                match crate::lua::with_session_host(|host| host.delete_session(&id))? {
+                match crate::lua::with_app(|app| app.delete_session(&id))? {
                     Ok(()) => (Some(true), None),
                     Err(err) => (None, Some(err)),
                 },
@@ -770,7 +756,7 @@ pub(super) fn register(
         "fork",
         "Fork the current session: clone its messages into a new session id and switch to it. Useful for branching off an experiment without losing the original timeline.",
         &[],
-        |_, ()| -> LuaResult<()> { crate::lua::with_session_host(|host| host.fork_session()) },
+        |_, ()| -> LuaResult<()> { crate::lua::with_app(|app| app.fork_session()) },
     )?;
     let fork_sink = shared.core.resume_sink();
     m.private_live_only_fn(
@@ -796,8 +782,8 @@ pub(super) fn register(
                 };
                 sink.resolve_json(task_id, result)
             };
-            let started = crate::lua::with_session_host(|host| {
-                host.fork_session_aside(messages, title, resolve.clone())
+            let started = crate::lua::with_app(|app| {
+                app.fork_session_aside(messages, title, resolve.clone())
             })?;
             if let Err(error) = started {
                 resolve(Err(error));
@@ -815,7 +801,7 @@ pub(super) fn register(
                 "agent_stop",
                 &serde_json::json!({ "reason": "user_cancel_and_clear" }),
             );
-            crate::lua::with_session_host(|host| host.reset_session())?;
+            crate::lua::with_app(|app| app.reset_session())?;
             Ok(())
         },
     )?;
@@ -858,7 +844,7 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while app.eval_lua::<usize>("return parked").unwrap() != 8192 {
             assert!(std::time::Instant::now() < deadline);
-            app.feed_one(crate::event_source::SourceEvent::LuaWakeup);
+            app.feed_one(crate::app::test_harness::SourceEvent::LuaWakeup);
         }
         for key in [
             crossterm::event::KeyCode::Char('x'),
@@ -876,7 +862,7 @@ mod tests {
         let started = std::time::Instant::now();
         app.run_lua_result("smelt.task.resume(external_ids[#external_ids], 'targeted result')")
             .unwrap();
-        app.feed_one(crate::event_source::SourceEvent::LuaWakeup);
+        app.feed_one(crate::app::test_harness::SourceEvent::LuaWakeup);
         assert_eq!(
             app.eval_lua::<String>("return resumed").unwrap(),
             "targeted result"
@@ -969,14 +955,14 @@ mod tests {
         "#,
         )
         .unwrap();
-        app.feed_one(crate::event_source::SourceEvent::LuaWakeup);
+        app.feed_one(crate::app::test_harness::SourceEvent::LuaWakeup);
         tokio::task::yield_now().await;
         app.type_text("draft while pages wait");
         assert_eq!(app.state().prompt_text, "draft while pages wait");
         assert_eq!(app.eval_lua::<usize>("return pages_returned").unwrap(), 0);
         app.run_lua_result("for _, task in ipairs(page_tasks) do task:remove() end")
             .unwrap();
-        app.feed_one(crate::event_source::SourceEvent::LuaWakeup);
+        app.feed_one(crate::app::test_harness::SourceEvent::LuaWakeup);
         drop(reserved);
         app.run_lua_result(
             r#"
@@ -990,7 +976,7 @@ mod tests {
         .unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
             while app.eval_lua::<usize>("return pages_returned").unwrap() == 0 {
-                app.feed_one(crate::event_source::SourceEvent::LuaWakeup);
+                app.feed_one(crate::app::test_harness::SourceEvent::LuaWakeup);
                 tokio::task::yield_now().await;
             }
         })
@@ -1040,7 +1026,7 @@ mod tests {
                 .unwrap()
                 .is_none()
             {
-                app.feed_one(crate::event_source::SourceEvent::LuaWakeup);
+                app.feed_one(crate::app::test_harness::SourceEvent::LuaWakeup);
                 tokio::task::yield_now().await;
             }
         })

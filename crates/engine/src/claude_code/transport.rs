@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::native::stdio::{AgentLauncher, Stdio};
+use crate::external::stdio::{AgentLauncher, Stdio};
 
 /// What an exit without stderr suggests checking.
 const EXIT_HINT: &str = "Check `claude auth status` and the installed CLI version.";
@@ -134,7 +134,7 @@ impl Process {
         }) {
             return Err("Use the native claude.exe executable, not a shell launcher".into());
         }
-        let mut command = crate::native::stdio::command(executable);
+        let mut command = crate::external::stdio::command(executable);
         command
             .args([
                 "-p",

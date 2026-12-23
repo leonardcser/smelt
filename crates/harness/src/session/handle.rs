@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use protocol::{Content, HistoryItem};
+use protocol::{Content, EngineEvent, HistoryItem};
 use smelt_core::messages::MessageKind;
 use tokio::sync::{mpsc, oneshot};
 
@@ -100,9 +100,9 @@ pub use crate::session_host::turn::TurnEnd;
 /// What a session tells its client.
 #[derive(Debug)]
 pub enum SessionEvent {
-    /// Something the running turn did: text, reasoning, tool calls, usage,
-    /// errors, and its completion.
-    Output(super::SessionOutput),
+    /// What the running turn did, or a report about work alongside it. Never
+    /// a request to the host, even in a child agent's output.
+    Output(EngineEvent),
     /// A call that waits until [`SessionHandle::answer`] answers it.
     Approval(ApprovalRequest),
     /// Something to tell the user.

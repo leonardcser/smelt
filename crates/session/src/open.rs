@@ -176,7 +176,7 @@ impl<R: RecordLog> OpenSession<R> {
         if self.is_ephemeral() {
             return Err("cannot fork an ephemeral session".into());
         }
-        if self.document.history_is_empty() {
+        if self.document.history().is_empty() {
             return Err("nothing to fork".into());
         }
         Ok(())
@@ -223,9 +223,8 @@ impl<R: RecordLog> OpenSession<R> {
 
     /// Starts a new, unsaved session in place of the current one.
     pub fn reset(&mut self, session: Session) {
-        self.document.replace_session(session);
-        let store = self.store_address();
-        self.document.set_store(store);
+        let store = self.storage.store_address(&self.sessions, &session);
+        self.document.replace_session(session, store);
         self.set_access(SessionAccess::Owned);
         self.document.mark_session_unpersisted();
         self.save_failure = None;
@@ -234,9 +233,8 @@ impl<R: RecordLog> OpenSession<R> {
     /// Installs a loaded session. The caller installs where its history and
     /// records live.
     pub fn install_loaded(&mut self, session: Session) {
-        self.document.replace_session(session);
-        let store = self.store_address();
-        self.document.set_store(store);
+        let store = self.storage.store_address(&self.sessions, &session);
+        self.document.replace_session(session, store);
         self.save_failure = None;
     }
 

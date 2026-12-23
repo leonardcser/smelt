@@ -897,7 +897,7 @@ fn an_agent_message_shows_its_sender_and_body() {
     app.set_terminal_size(100, 30);
     app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("hi")));
     app.session_append_history(agent_message("worker", "Tests pass on **main**."));
-    app.restore_screen();
+    app.show_history();
     app.render_silent();
     let screen = app.presented_frame().text();
     assert!(screen.contains("← worker"), "{screen}");
@@ -922,7 +922,7 @@ fn agent_messages_that_arrive_together_group_by_sender() {
             "No issues found",
         ),
     ));
-    app.restore_screen();
+    app.show_history();
     app.render_silent();
     let screen = app.presented_frame().text();
     assert!(

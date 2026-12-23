@@ -26,11 +26,11 @@ pub use permission::PermissionContext;
 pub use reg::LuaReg;
 
 pub use command_line::{CommandArgs, CommandSpec, FlagKind, FlagSpec, FlagValue, Operand};
-pub use hooks::{HookEntry, HookRegistry};
+pub use hooks::HookRegistry;
 pub use runtime::{
-    args_summary, autoload_modules, autoload_modules_filtered, ensure_builtins_extracted,
-    init_lua_path, load_bootstrap_chunks, GenerationLoad, LoadSource, LuaLoadFailureLocation,
-    LuaRuntime, PermissionCheck, PermissionTarget, ToolVisibility, OPTIONAL_PLUGINS,
+    args_summary, ensure_builtins_extracted, init_lua_path, load_bootstrap_chunks, GenerationLoad,
+    LoadSource, LuaLoadFailureLocation, LuaRuntime, PermissionCheck, PermissionTarget,
+    ToolVisibility, OPTIONAL_PLUGINS,
 };
 pub use shared::{
     AskCallbacks, CommandBusyBehavior, Hooks, LaunchInputs, LuaResumeSink, LuaShared, LuaWorkGuard,
@@ -41,9 +41,9 @@ pub use shared::{
 pub(crate) use task::step_task_owned;
 pub use task::{
     current_command_queue_target, current_command_sent_at_ms, current_task_cancel,
-    current_task_scope, current_tool_invocation, with_task_cancel, with_task_scope,
-    CommandQueueTarget, LuaTaskRuntime, TaskCompletion, TaskDriveOutput, TaskEvent, TaskScope,
-    ToolEnv, ToolEvaluationRequest, ToolInvocationContext,
+    current_task_scope, current_tool_invocation, with_task_cancel, with_task_scope, LuaTaskRuntime,
+    QueueStage, TaskCompletion, TaskDriveOutput, TaskEvent, TaskScope, ToolEnv,
+    ToolEvaluationRequest, ToolInvocationContext,
 };
 
 /// Identifiers carried together through one plugin tool execution.
@@ -243,6 +243,24 @@ impl Drop for LuaHandle {
 pub fn serde_to_lua<T: serde::Serialize>(lua: &Lua, value: &T) -> LuaResult<mlua::Value> {
     let json = serde_json::to_value(value).map_err(mlua::Error::external)?;
     value::from_json(lua, &json)
+}
+
+/// JSON built off the main thread, for host work whose result Lua receives
+/// with nulls as nil.
+pub struct LuaJson(serde_json::Value);
+
+impl LuaJson {
+    pub fn new(value: impl serde::Serialize) -> Result<Self, String> {
+        serde_json::to_value(value)
+            .map(Self)
+            .map_err(|error| error.to_string())
+    }
+}
+
+impl IntoLua for LuaJson {
+    fn into_lua(self, lua: &Lua) -> LuaResult<mlua::Value> {
+        value::from_json(lua, &self.0)
+    }
 }
 
 /// Serialize protocol data without dropping JSON null fields or array entries.

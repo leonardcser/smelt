@@ -2435,7 +2435,6 @@ name = "smelt-paths"
 version = "0.0.0-dev"
 dependencies = [
  "dirs",
- "smelt-text",
  "tempfile",
 ]
 
@@ -2532,7 +2531,6 @@ dependencies = [
 name = "smelt-tools"
 version = "0.0.0-dev"
 dependencies = [
- "dirs",
  "futures-util",
  "globset",
  "ignore",

@@ -7,6 +7,7 @@ use crate::messages::Notice;
 use smelt_tools::file_rules::FileRules;
 use smelt_transcript::transcript_model::ViewState;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -256,7 +257,7 @@ pub struct LuaShared {
     pub next_registry_token: AtomicU64,
     /// Lives on the shared arc (not `LuaTaskRuntime`) so a coroutine inside `drive_tasks`
     /// can mint an id without re-entering the `tasks` mutex.
-    pub next_external_id: AtomicU64,
+    next_external_id: AtomicU64,
     pub tasks: Mutex<LuaTaskRuntime>,
     work_quota: Mutex<Option<LuaWorkQuota>>,
     /// Resume-events for Lua coroutines; pumped on wakeup/tick.
@@ -264,8 +265,7 @@ pub struct LuaShared {
     /// Cross-thread inbox: other threads push `(external_id, value)`; the
     /// main loop builds each value and resumes its task.
     pub resume_inbox: Arc<Mutex<VecDeque<(u64, ResumeValue)>>>,
-    /// `spawn_blocking_resolve` and `spawn_resolve` jobs whose payload is not
-    /// yet in `resume_inbox`.
+    /// Host work whose payload is not yet in `resume_inbox`.
     jobs_in_flight: Arc<AtomicUsize>,
     /// Wakes the main loop when a coroutine resume payload is queued.
     waker: Waker,
@@ -371,7 +371,7 @@ pub struct AskCallbacks {
 }
 
 /// Every hook-registry surface bundled into one struct. New callback streams
-/// get a field here rather than a fresh `Mutex<Vec<HookEntry>>` on `LuaShared`.
+/// get a field here rather than a fresh `HookRegistry` on `LuaShared`.
 #[derive(Default)]
 pub struct Hooks {
     /// `smelt.engine.on_response(fn)` registry.
@@ -1133,8 +1133,8 @@ impl LuaShared {
                 .is_empty()
     }
 
-    /// Whether a `spawn_blocking_resolve` or `spawn_resolve` job is still
-    /// running. Once this is false, every finished job's payload is visible to
+    /// Whether host work a task waits for is still running. Once this is
+    /// false, every finished job's payload is visible to
     /// `has_pending_task_events`.
     pub fn has_work_in_flight(&self) -> bool {
         self.jobs_in_flight.load(Ordering::Acquire) > 0
@@ -1142,6 +1142,48 @@ impl LuaShared {
 
     pub fn waker(&self) -> &Waker {
         &self.waker
+    }
+
+    /// Run `work` on the async runtime. Returns the ID that `internal.await`
+    /// parks the calling task on until the value or error is ready.
+    pub fn start<T: mlua::IntoLua + Send + 'static>(
+        &self,
+        work: impl Future<Output = Result<T, String>> + Send + 'static,
+    ) -> u64 {
+        let id = self.next_external_id();
+        self.resume_sink()
+            .spawn_with(id, async move { host_result(work.await) });
+        id
+    }
+
+    /// [`Self::start`] for work to drop once the calling task is cancelled.
+    pub fn start_cancellable<T: mlua::IntoLua + Send + 'static>(
+        &self,
+        work: impl Future<Output = Result<T, String>> + Send + 'static,
+    ) -> u64 {
+        let cancel = crate::lua::current_task_cancel().unwrap_or_default();
+        self.start(async move {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err("cancelled".into()),
+                result = work => result,
+            }
+        })
+    }
+
+    /// [`Self::start`] for work that blocks its thread.
+    pub fn start_blocking<T: mlua::IntoLua + Send + 'static>(
+        &self,
+        work: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> u64 {
+        let id = self.next_external_id();
+        self.resume_sink()
+            .spawn_blocking_with(id, move || host_result(work()));
+        id
+    }
+
+    pub(crate) fn next_external_id(&self) -> u64 {
+        self.next_external_id.fetch_add(1, Ordering::Relaxed)
     }
 
     /// `Send`-safe handle for pushing resume payloads from other threads.
@@ -1152,6 +1194,20 @@ impl LuaShared {
             waker: self.waker.clone(),
             jobs_in_flight: Arc::clone(&self.jobs_in_flight),
         }
+    }
+}
+
+/// The `{ value }` or `{ err }` table `internal.await` unpacks.
+fn host_result<T: mlua::IntoLua>(
+    result: Result<T, String>,
+) -> impl FnOnce(&mlua::Lua) -> mlua::Result<mlua::Value> {
+    move |lua| {
+        let table = lua.create_table()?;
+        match result {
+            Ok(value) => table.raw_set("value", value)?,
+            Err(error) => table.raw_set("err", error)?,
+        }
+        Ok(mlua::Value::Table(table))
     }
 }
 
@@ -1194,7 +1250,7 @@ impl Waker {
 }
 
 /// A resume payload from another thread, built into its Lua value on the
-/// main thread. A build error resumes the task with nil.
+/// main thread. A build error raises in the task.
 pub type ResumeValue = Box<dyn FnOnce(&mlua::Lua) -> mlua::Result<mlua::Value> + Send>;
 
 /// `Send`-safe handle for resuming a parked Lua coroutine from a tokio task.
@@ -1271,12 +1327,23 @@ impl LuaResumeSink {
     /// payload it produces.
     pub fn spawn_resolve<F>(self, task_id: u64, work: F)
     where
-        F: std::future::Future<Output = serde_json::Value> + Send + 'static,
+        F: Future<Output = serde_json::Value> + Send + 'static,
+    {
+        self.spawn_with(task_id, async move {
+            let payload = work.await;
+            move |lua: &mlua::Lua| crate::lua::value::from_json(lua, &payload)
+        });
+    }
+
+    /// Run `work` on the async runtime and resolve `task_id` with the value
+    /// its result builds on the main thread.
+    pub fn spawn_with<B>(self, task_id: u64, work: impl Future<Output = B> + Send + 'static)
+    where
+        B: FnOnce(&mlua::Lua) -> mlua::Result<mlua::Value> + Send + 'static,
     {
         let job = Job::start(&self.jobs_in_flight);
         tokio::spawn(async move {
-            let payload = work.await;
-            self.resolve_json(task_id, payload);
+            self.resolve_with(task_id, work.await);
             drop(job);
         });
     }

@@ -574,7 +574,7 @@ impl Agents {
             .map(str::to_owned)
             .collect();
         match matches.len() {
-            0 => Ok(root.claim_call(format!("smelt-mcp-{}", crate::agent::next_request_id()))),
+            0 => Ok(root.claim_call(format!("smelt-mcp-{}", crate::task::next_request_id()))),
             1 => {
                 let id = matches.pop().expect("one matching call");
                 Ok(self.transcript_for_call(&id).unwrap_or(root).claim_call(id))
@@ -723,11 +723,11 @@ pub(super) fn launch_result(content: &str, result: &Value) -> Option<ToolOutcome
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EngineOutput, HostCallbacks};
+    use crate::EngineOutput;
     use serde_json::json;
 
     fn registry() -> (Agents, tokio::sync::mpsc::UnboundedReceiver<EngineOutput>) {
-        let (tx, _, rx) = crate::output_channel(HostCallbacks::Disabled);
+        let (tx, _, rx) = crate::output_channel();
         (Agents::new(tx, "root", "claude-code", true), rx)
     }
 

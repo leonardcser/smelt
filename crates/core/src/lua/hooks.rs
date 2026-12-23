@@ -4,12 +4,6 @@
 //! owning registry; `off()` removes by id, so plugins composing
 //! interleaved registrations never accidentally remove each other's
 //! handlers.
-//!
-//! Hooks are name-scoped: `name = ""` registers a wildcard that fires
-//! for every dispatched event; a non-empty name only fires when the
-//! caller-supplied filter matches exactly. The empty-string convention
-//! keeps the surface flat - there's no separate "global" vs
-//! "per-target" registration; one API does both.
 
 use super::LuaHandle;
 use mlua::prelude::*;
@@ -20,11 +14,10 @@ use std::sync::{Arc, Mutex};
 /// the process, across `/reload`.
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
-/// Single hook entry. `id` is unique in the process. `name = ""` matches any dispatch filter.
-pub struct HookEntry {
-    pub id: u64,
-    pub name: String,
-    pub handle: LuaHandle,
+/// Single hook entry. `id` is unique in the process.
+struct HookEntry {
+    id: u64,
+    handle: LuaHandle,
 }
 
 /// Append-only registry of Lua-callable hooks. Cheap to clone (`Arc`)
@@ -43,22 +36,12 @@ impl HookRegistry {
         Self::default()
     }
 
-    /// Push a Lua function under `name`. Returns the freshly-minted id
-    /// for use with [`Self::reg_for`] or [`Self::remove`].
-    pub fn register(
-        &self,
-        lua: &Lua,
-        func: mlua::Function,
-        name: impl Into<String>,
-    ) -> LuaResult<u64> {
+    /// Push a Lua function. Returns the freshly-minted id for use with [`Self::reg_for`] or [`Self::remove`].
+    pub fn register(&self, lua: &Lua, func: mlua::Function) -> LuaResult<u64> {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let handle = LuaHandle::from_func(lua, func)?;
         if let Ok(mut v) = self.entries.lock() {
-            v.push(HookEntry {
-                id,
-                name: name.into(),
-                handle,
-            });
+            v.push(HookEntry { id, handle });
         }
         Ok(id)
     }
@@ -83,18 +66,16 @@ impl HookRegistry {
         false
     }
 
-    /// Snapshot the Lua functions whose entry name is `""` or equals
-    /// `name`, in registration order. Returns an owned vector so the
+    /// Snapshot the registered Lua functions, in registration order. Returns an owned vector so the
     /// mutex is released before the caller invokes the functions -
     /// preventing re-entrancy deadlocks when a hook reads back from the
     /// same registry. Entries stay registered for the next dispatch.
-    pub fn snapshot_for(&self, lua: &Lua, name: &str) -> Vec<mlua::Function> {
+    pub fn snapshot(&self, lua: &Lua) -> Vec<mlua::Function> {
         let Ok(entries) = self.entries.lock() else {
             return Vec::new();
         };
         entries
             .iter()
-            .filter(|e| e.name.is_empty() || e.name == name)
             .filter_map(|e| lua.registry_value::<mlua::Function>(&e.handle.key).ok())
             .collect()
     }
@@ -121,14 +102,14 @@ impl HookRegistry {
         }
     }
 
-    /// Walk every entry as `(id, name, &handle)`. Test harnesses use
+    /// Walk every entry as `(id, &handle)`. Test harnesses use
     /// this to verify each registered handle still resolves in the
     /// mlua registry after a forced GC - a `Nil` value means the
     /// handle was dropped without going through `remove`.
-    pub fn for_each_entry(&self, mut f: impl FnMut(u64, &str, &LuaHandle)) {
+    pub fn for_each_entry(&self, mut f: impl FnMut(u64, &LuaHandle)) {
         if let Ok(entries) = self.entries.lock() {
             for entry in entries.iter() {
-                f(entry.id, entry.name.as_str(), &entry.handle);
+                f(entry.id, &entry.handle);
             }
         }
     }

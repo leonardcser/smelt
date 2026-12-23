@@ -1,7 +1,7 @@
 //! Shared storybook harness. `story!` emits one `#[test]` per story; body receives `&mut StoryCtx`.
 
 use insta::{assert_snapshot, with_settings};
-use smelt_core::buffer::BufCreateOpts;
+use smelt_core::buffer::{BufCreateOpts, ExtmarkOpts, SpanMeta};
 use smelt_core::clipboard::Clipboard;
 use smelt_core::style::Color;
 use smelt_core::style::Style;
@@ -114,10 +114,10 @@ impl StoryCtx {
         let (win, buf) = self.ui.win_and_buf_mut(focus, buf_id);
         if let (Some(win), Some(buf)) = (win, buf) {
             win.configure(|c| c.vim_enabled = true);
-            // Restore without clobbering any pending vim sub-sequence
-            // (e.g. mid-`dd`, `df<x>`). `set_vim_mode` resets pending state, which would
-            // turn every `press_vim` call into a sequence break.
-            win.restore_vim_mode(self.vim_mode);
+            // `set_vim_mode` drops a pending sequence (mid-`dd`, `df<x>`).
+            if win.vim_mode() != self.vim_mode {
+                win.set_vim_mode(self.vim_mode);
+            }
             win.viewport = Some(viewport);
             let ctx = EventCtx {
                 soft_breaks: &[],
@@ -134,29 +134,25 @@ impl StoryCtx {
     }
 
     fn repaint_visual_selection(&mut self, win: WinId) {
-        let mode = self.vim_mode;
-        if !matches!(mode, VimMode::Visual | VimMode::VisualLine) {
-            return;
-        }
         let buf_id = match self.ui.win(win) {
             Some(w) => w.buf,
             None => return,
         };
-        let _ = mode;
         let range = self
             .ui
             .buf(buf_id)
             .and_then(|buf| self.ui.win(win).and_then(|w| w.selection_range(buf)));
-        let Some((start, end)) = range else {
-            return;
-        };
         let style = Style {
             bg: Some(Color::DarkGrey),
             ..Style::default()
         };
         if let Some(b) = self.ui.buf_mut(buf_id) {
             let line_count = b.line_count();
-            b.clear_highlights(0, line_count);
+            let ns = b.create_namespace("visual_selection");
+            b.clear_namespace(ns, 0, line_count);
+            let Some((start, end)) = range else {
+                return;
+            };
             let mut byte = 0usize;
             for row in 0..line_count {
                 let line = b.get_line(row).unwrap_or("");
@@ -167,7 +163,9 @@ impl StoryCtx {
                 if lo < hi {
                     let cs = (lo - row_start) as u16;
                     let ce = (hi - row_start) as u16;
-                    b.add_highlight(row, cs, ce, style);
+                    let highlight =
+                        ExtmarkOpts::highlight(usize::from(ce), style, SpanMeta::default());
+                    b.set_extmark(ns, row, usize::from(cs), highlight);
                 }
                 byte = row_end + 1;
             }

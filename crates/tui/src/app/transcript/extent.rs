@@ -461,6 +461,7 @@ impl TranscriptExtent {
         self.forget_rows();
     }
 
+    #[cfg(any(test, feature = "harness"))]
     pub(super) fn span_count(&self) -> usize {
         self.spans.len()
     }

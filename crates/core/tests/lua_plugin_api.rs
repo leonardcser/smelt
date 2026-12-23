@@ -37,14 +37,25 @@ fn fresh() -> LuaRuntime {
 fn load_lsp_plugin(rt: &LuaRuntime) {
     let smelt: mlua::Table = rt.lua.globals().get("smelt").expect("smelt table");
     let public_lsp: mlua::Table = smelt.get("lsp").expect("public lsp table");
-    if let Ok(call) = public_lsp.get::<mlua::Function>("__call") {
-        smelt_core::lua::module::internal_api_table(&rt.lua, "smelt.lsp")
-            .expect("internal lsp table")
-            .raw_set("__call", call)
-            .expect("install test lsp backend");
-    }
     let environment = smelt_core::lua::module::bundled_chunk_environment(&rt.lua)
         .expect("bundled chunk environment");
+    // A stub answers the wait `id` with `{ value }`, as host work does.
+    if let Ok(stub) = public_lsp.get::<mlua::Function>("__call") {
+        rt.lua
+            .load(
+                r#"
+                local stub = ...
+                __smelt_internal.lsp.__call = function(operation, args)
+                    local id = __smelt_internal.task.alloc()
+                    stub(id, operation, args)
+                    return id
+                end
+                "#,
+            )
+            .set_environment(environment.clone())
+            .call::<()>(stub)
+            .expect("install test lsp backend");
+    }
     rt.lua
         .load(LSP_PLUGIN_LUA)
         .set_name("smelt/plugins/lsp.lua")
@@ -948,7 +959,7 @@ fn lsp_rename_checks_all_prepared_targets_before_applying() {
                     return
                 end
                 assert(operation == "rename_preview")
-                smelt.task.resume(id, { result = { files = {
+                smelt.task.resume(id, { value = { files = {
                     ["/project/main.rs"] = { edits = {} }, [args.target] = { edits = {} },
                 } } })
             end,
@@ -1009,7 +1020,7 @@ fn lsp_plugin_formats_semantic_results_as_text() {
                 configure = function(_) end,
                 __call = function(id, operation, _)
                     assert(operation == "outline")
-                    smelt.task.resume(id, { result = {
+                    smelt.task.resume(id, { value = {
                         file_path = "/tmp/example.rs",
                         total = 2,
                         shown = 2,
@@ -1262,7 +1273,7 @@ fn lsp_plugin_formats_reference_summaries_as_text() {
                 configure = function(_) end,
                 __call = function(id, operation, _)
                     assert(operation == "references")
-                    smelt.task.resume(id, { result = {
+                    smelt.task.resume(id, { value = {
                         warning = "Results may be incomplete.",
                         symbol = { file_path = "/tmp/example.rs", line = 10, column = 4 },
                         total = 2,
@@ -1366,7 +1377,7 @@ fn lsp_plugin_truncates_large_structured_results() {
                             },
                         }
                     end
-                    smelt.task.resume(id, { result = refs })
+                    smelt.task.resume(id, { value = refs })
                 end,
             }
             for _, name in ipairs({ "glob", "grep", "edit_file" }) do

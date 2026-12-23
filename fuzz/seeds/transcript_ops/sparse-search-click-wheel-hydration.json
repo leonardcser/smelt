@@ -5,15 +5,21 @@
   "height": 255,
   "ops": [
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "DragSelect": {
-        "from_row": 45,
-        "to_row": 45,
+      "Click": {
+        "row": 45,
         "col": 45
+      }
+    },
+    {
+      "Wheel": {
+        "down": false,
+        "row": 0,
+        "ticks": 0
       }
     }
   ]

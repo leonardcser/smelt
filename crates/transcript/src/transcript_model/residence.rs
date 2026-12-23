@@ -255,12 +255,6 @@ impl BlockRun {
         }
     }
 
-    /// Takes which blocks are records from `persisted` again, after changes
-    /// not reported one by one.
-    pub(super) fn recount(&mut self, persisted: impl Fn(BlockId) -> bool) {
-        *self = Self::new(std::mem::take(&mut self.ids), persisted);
-    }
-
     /// Whether the records, the count and any built index match the run as
     /// `persisted` says now.
     pub(super) fn is_consistent(&self, persisted: impl Fn(BlockId) -> bool) -> bool {

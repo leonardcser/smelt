@@ -642,9 +642,12 @@ fn run_true_resume_bench_sample(target_bytes: usize) {
     smelt_perf::perf::clear();
     let tail_alloc_before = smelt_perf::alloc::snapshot();
     let tail_load_start = std::time::Instant::now();
-    let tail_resumed =
-        crate::app::history::load_transcript_tail_from_sqlite_id(&sessions, &session_id, 100, 40)
-            .expect("tail-load benchmark transcript records");
+    let tail_resumed = crate::app::transcript::LoadedTranscript::stored_tail(
+        sessions.address(session_id.clone()),
+        100,
+        40,
+    )
+    .expect("tail-load benchmark transcript records");
     let mut tail_document =
         crate::app::transcript::TranscriptDocument::from_loaded_transcript(tail_resumed);
     let tail_load_ms = elapsed_ms(tail_load_start.elapsed());
@@ -744,7 +747,7 @@ fn run_transcript_bench_sample(workload: TranscriptBenchWorkload) -> TranscriptB
         &mut transcript.history,
         100,
         &theme,
-        ScrollTarget::visible_tail(),
+        ScrollTarget::Tail,
         40,
     );
     let first_ms = elapsed_ms(first_start.elapsed());
@@ -762,7 +765,7 @@ fn run_transcript_bench_sample(workload: TranscriptBenchWorkload) -> TranscriptB
         &mut transcript.history,
         72,
         &theme,
-        ScrollTarget::visible_row(first.clamped_scroll),
+        ScrollTarget::ExactRow(first.clamped_scroll),
         40,
     );
     let resize_ms = elapsed_ms(resize_start.elapsed());
@@ -778,7 +781,7 @@ fn run_transcript_bench_sample(workload: TranscriptBenchWorkload) -> TranscriptB
         &mut transcript.history,
         72,
         &theme,
-        ScrollTarget::visible_row(resized.clamped_scroll),
+        ScrollTarget::ExactRow(resized.clamped_scroll),
         40,
     );
     let theme_ms = elapsed_ms(theme_start.elapsed());
@@ -798,7 +801,7 @@ fn run_transcript_bench_sample(workload: TranscriptBenchWorkload) -> TranscriptB
             &mut transcript.history,
             72,
             &theme,
-            ScrollTarget::visible_row(row),
+            ScrollTarget::ExactRow(row),
             40,
         );
         scroll_materialized_rows = scroll_materialized_rows.saturating_add(rows.materialized_rows);
@@ -849,7 +852,7 @@ fn run_transcript_bench_sample(workload: TranscriptBenchWorkload) -> TranscriptB
         &mut transcript.history,
         100,
         &theme,
-        ScrollTarget::visible_tail(),
+        ScrollTarget::Tail,
         40,
     );
     let no_cache_ms = elapsed_ms(no_cache_start.elapsed());
@@ -867,7 +870,7 @@ fn run_transcript_bench_sample(workload: TranscriptBenchWorkload) -> TranscriptB
         &mut transcript.history,
         72,
         &theme,
-        ScrollTarget::visible_tail(),
+        ScrollTarget::Tail,
         40,
     );
     let append_ms = elapsed_ms(append_start.elapsed());

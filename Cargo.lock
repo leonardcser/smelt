@@ -2600,7 +2600,6 @@ dependencies = [
  "dirs",
  "serial_test",
  "smelt-test-support",
- "smelt-text",
  "tempfile",
 ]
 
@@ -2721,7 +2720,6 @@ dependencies = [
 name = "smelt-tools"
 version = "0.0.0-dev"
 dependencies = [
- "dirs",
  "futures-util",
  "globset",
  "ignore",

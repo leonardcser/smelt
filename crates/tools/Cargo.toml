@@ -9,7 +9,6 @@ publish = false
 name = "smelt_tools"
 
 [dependencies]
-dirs.workspace = true
 futures-util.workspace = true
 globset.workspace = true
 ignore.workspace = true

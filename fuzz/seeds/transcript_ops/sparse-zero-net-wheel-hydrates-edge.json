@@ -12,17 +12,17 @@
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
@@ -34,102 +34,156 @@
       }
     },
     {
-      "MixedWheelBurst": {
+      "WheelBurst": {
         "down": false,
         "row": 0,
-        "ticks": 2
+        "ticks": 1
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 31097
       }
     },
     {
-      "Reveal": {
+      "Search": {
         "record": 42405
-      }
-    },
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    {
-      "Append": {
-        "variant": 147
-      }
-    },
-    {
-      "Append": {
-        "variant": 147
-      }
-    },
-    {
-      "Append": {
-        "variant": 147
-      }
-    },
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    {
-      "MixedWheelBurst": {
-        "down": true,
-        "row": 31,
-        "ticks": 2
-      }
-    },
-    {
-      "MixedWheelBurst": {
-        "down": true,
-        "row": 31,
-        "ticks": 2
-      }
-    },
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    "FollowTail",
-    {
-      "Reveal": {
-        "record": 31097
-      }
-    },
-    {
-      "Reveal": {
-        "record": 31097
-      }
-    },
-    {
-      "Reveal": {
-        "record": 31097
-      }
-    },
-    {
-      "Reveal": {
-        "record": 31097
-      }
-    },
-    {
-      "Reveal": {
-        "record": 31097
       }
     },
     {
       "Resize": {
-        "width": 134,
-        "height": 134
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 147
+      }
+    },
+    {
+      "Reveal": {
+        "record": 37779
+      }
+    },
+    {
+      "Reveal": {
+        "record": 37779
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 31
+      }
+    },
+    {
+      "MixedWheelBurst": {
+        "down": true,
+        "row": 31,
+        "ticks": 2
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Resize": {
+        "width": 165,
+        "height": 165
+      }
+    },
+    {
+      "Search": {
+        "record": 31097
+      }
+    },
+    {
+      "Search": {
+        "record": 31097
+      }
+    },
+    {
+      "Search": {
+        "record": 31097
+      }
+    },
+    {
+      "Search": {
+        "record": 31097
+      }
+    },
+    {
+      "Search": {
+        "record": 31097
+      }
+    },
+    {
+      "Search": {
+        "record": 31110
       }
     },
     {

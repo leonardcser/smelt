@@ -1,197 +1,16 @@
-use crate::app::session_document::ForkPoint;
+use crate::app::session_load::{PreparedSessionLoad, StoredTranscript};
+use crate::app::transcript::LoadedTranscript;
+use crate::app::transcript_mutation::ForkPoint;
+use crate::app::transcript_rebuild::{
+    build_transcript_from_session, checkpoint_suffix_blocks_match, checkpoint_transcript_markers,
+    history_note_to_block, kept_history_items, record_links_match_history_suffix,
+    transcript_record_for_checkpoint, user_history_block, CheckpointMarker,
+};
 use crate::app::TuiApp;
-use smelt_core::{Block, KeptHistoryItem, ToolOutput, ToolState, ToolStatus};
+use smelt_core::Block;
 use smelt_transcript::content::transcript::Transcript;
-use smelt_transcript::transcript_model::BlockHistory;
 
-use protocol::{AgentMode, AssistantStep, Content, HistoryItem};
-use std::collections::{BTreeMap, HashMap};
-use std::time::Duration;
-
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
-pub(crate) struct RewindTurn {
-    pub(crate) history_idx: usize,
-    pub(crate) label: String,
-}
-
-const REWIND_PAGE_SIZE: usize = 128;
-
-pub(crate) struct RewindPageRequest {
-    store: Option<smelt_session::SessionStoreAddress>,
-    stored_end: usize,
-    before: usize,
-    live_turns: Vec<RewindTurn>,
-}
-
-#[derive(serde::Serialize)]
-pub(crate) struct RewindPage {
-    turns: Vec<RewindTurn>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    next_before: Option<usize>,
-}
-
-impl RewindPageRequest {
-    pub(crate) fn needs_storage(&self) -> bool {
-        self.live_turns.len() <= REWIND_PAGE_SIZE
-            && self.store.is_some()
-            && self.before.min(self.stored_end) > 0
-    }
-
-    pub(crate) fn read(self) -> Result<RewindPage, String> {
-        self.read_cancellable(&|| false)
-    }
-
-    pub(crate) fn read_cancellable(
-        self,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<RewindPage, String> {
-        if cancelled() {
-            return Err("rewind page cancelled".into());
-        }
-        let mut turns = self.live_turns;
-        if turns.len() <= REWIND_PAGE_SIZE {
-            if let Some(store) = self.store.filter(|_| self.before.min(self.stored_end) > 0) {
-                let reader = store
-                    .reader()
-                    .map_err(|error| format!("open rewind index: {error}"))?;
-                let end = self.before.min(self.stored_end);
-                let records = reader
-                    .transcript_records_before_kind(
-                        "user",
-                        end as u64,
-                        REWIND_PAGE_SIZE + 1 - turns.len(),
-                    )
-                    .map_err(|error| format!("read rewind index: {error}"))?;
-                turns.extend(records.into_iter().map(|record| {
-                    RewindTurn {
-                        history_idx: record
-                            .profile
-                            .history_idx
-                            .expect("indexed history coordinate")
-                            as usize,
-                        label: smelt_buffer::text::slice(
-                            &record.profile.first_line,
-                            0..smelt_session::live::REWIND_LABEL_BYTES,
-                        )
-                        .to_owned(),
-                    }
-                }));
-            }
-        }
-        let has_more = turns.len() > REWIND_PAGE_SIZE;
-        turns.truncate(REWIND_PAGE_SIZE);
-        turns.reverse();
-        let next_before =
-            has_more.then(|| turns.first().expect("nonempty rewind page").history_idx);
-        Ok(RewindPage { turns, next_before })
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct RewindInput {
-    pub(crate) text: String,
-    pub(crate) images: Vec<(String, String)>,
-    pub(crate) placement: Option<protocol::history::ImagePlacement>,
-}
-
-enum TranscriptRewindTarget {
-    /// The record of a resident block: the records from it on go.
-    LoadedRecord(usize),
-    StoredPrefix(Box<crate::app::transcript::LoadedTranscript>),
-}
-
-struct PreparedRewind {
-    history_idx: usize,
-    user_turn_count: usize,
-    input: RewindInput,
-    transcript: TranscriptRewindTarget,
-    mode: AgentMode,
-}
-
-enum RewindPreparation {
-    Ready(PreparedRewind),
-    Stored(StoredRewindRequest),
-}
-
-struct StoredRewindRequest {
-    store: smelt_session::SessionStoreAddress,
-    history_idx: usize,
-    user_turn_count: Option<usize>,
-    input: Option<RewindInput>,
-    transcript: Option<TranscriptRewindTarget>,
-    mode: smelt_session::live::EffectiveModePlan,
-    width: u16,
-    target_rows: u16,
-}
-
-impl StoredRewindRequest {
-    fn prepare(mut self, cancelled: &dyn Fn() -> bool) -> Result<PreparedRewind, String> {
-        let check = || {
-            if cancelled() {
-                Err("rewind cancelled".to_string())
-            } else {
-                Ok(())
-            }
-        };
-        check()?;
-        let reader = self
-            .store
-            .reader()
-            .map_err(|error| format!("open rewind history: {error}"))?;
-        reader
-            .read_snapshot(|reader| {
-                Ok((|| {
-                    check()?;
-                    let item = if self.input.is_none() {
-                        reader
-                            .history_range(
-                                self.history_idx as u64,
-                                self.history_idx.saturating_add(1) as u64,
-                            )
-                            .map_err(|error| format!("read rewind input: {error}"))?
-                            .into_iter()
-                            .next()
-                    } else {
-                        None
-                    };
-                    check()?;
-                    let transcript = match self.transcript.take() {
-                        Some(transcript) => transcript,
-                        None => stored_transcript_rewind_target(reader, &self)?,
-                    };
-                    check()?;
-                    let input = match self.input {
-                        Some(input) => input,
-                        None => item
-                            .as_ref()
-                            .and_then(rewind_input)
-                            .ok_or_else(|| "cannot rewind to this history item".to_string())?,
-                    };
-                    check()?;
-                    let mode = self.mode.resolve(reader)?;
-                    check()?;
-                    let user_turn_count = match self.user_turn_count {
-                        Some(count) => count,
-                        None => usize::try_from(
-                            reader
-                                .history_user_turn_count_before(self.history_idx as u64)
-                                .map_err(|error| format!("read rewind user count: {error}"))?,
-                        )
-                        .map_err(|_| "rewind user count exceeds platform limits".to_string())?,
-                    };
-                    check()?;
-                    Ok(PreparedRewind {
-                        history_idx: self.history_idx,
-                        user_turn_count,
-                        input,
-                        transcript,
-                        mode: AgentMode::parse(&mode).unwrap_or_else(AgentMode::read),
-                    })
-                })())
-            })
-            .map_err(|error| format!("read rewind snapshot: {error}"))?
-    }
-}
+use protocol::{AgentMode, HistoryItem};
 
 /// Identifies the history a background preparation read. Destructive changes
 /// bump the epoch, appends change the length, and compaction moves the
@@ -201,67 +20,6 @@ pub(super) struct HistoryStamp {
     epoch: u64,
     len: usize,
     checkpoint_start: Option<usize>,
-}
-
-pub(super) struct PendingRewind {
-    stage: RewindStage,
-    history_idx: usize,
-    busy: super::BusyToken,
-    session_id: String,
-    history: HistoryStamp,
-    cancel_generation: u64,
-    prompt_id: smelt_buffer::buffer::BufId,
-    prompt_tick: u64,
-    restore_vim_insert: bool,
-}
-
-/// A stored rewind reads the store's records by index, so it reads only while
-/// they line up with memory.
-enum RewindStage {
-    /// Waits for record shifts in flight to become durable.
-    Settling(Box<StoredRewindRequest>),
-    /// Reads under the stored record layout `layout`.
-    Reading { request_id: u64, layout: u64 },
-}
-
-pub struct RewindWorkerResult {
-    request_id: u64,
-    outcome: Result<PreparedRewind, String>,
-}
-
-impl std::fmt::Debug for RewindWorkerResult {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("RewindWorkerResult")
-            .field("request_id", &self.request_id)
-            .field("outcome", &self.outcome.as_ref().map(|_| "prepared"))
-            .finish()
-    }
-}
-
-fn stored_transcript_rewind_target(
-    reader: &smelt_store::SessionReader,
-    request: &StoredRewindRequest,
-) -> Result<TranscriptRewindTarget, String> {
-    let record_count = reader
-        .transcript_record_index_for_history_idx(request.history_idx as u64)
-        .map_err(|error| format!("find transcript rewind boundary: {error}"))?
-        .ok_or_else(|| "transcript has no record for this history item".to_string())?;
-    let address = request.store.clone();
-    let transcript = if record_count == 0 {
-        crate::app::transcript::LoadedTranscript::empty_from_store(address)
-    } else {
-        let slice = reader
-            .transcript_tail_for_rows_with_total(
-                record_count,
-                request.width.max(1),
-                request.target_rows,
-            )
-            .map_err(|error| format!("read transcript rewind prefix: {error}"))?;
-        crate::app::transcript::LoadedTranscript::from_record_slice(slice, address)
-            .ok_or_else(|| "transcript rewind prefix is empty".to_string())?
-    };
-    Ok(TranscriptRewindTarget::StoredPrefix(Box::new(transcript)))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -302,37 +60,6 @@ impl HistoryDeltaKind {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn live_session_for_test(
-    id: String,
-    history_len: usize,
-) -> smelt_session::live::LiveSession {
-    smelt_session::live::LiveSession::from_parts(
-        id,
-        std::path::PathBuf::new(),
-        None,
-        history_len,
-        0,
-    )
-}
-
-/// A live session whose first `history_len` items are only in the store.
-#[cfg(test)]
-pub(crate) fn store_backed_live_session_for_test(
-    store_address: smelt_session::SessionStoreAddress,
-    history_len: usize,
-) -> smelt_session::live::LiveSession {
-    let user_turn_count = store_address
-        .reader()
-        .and_then(|reader| reader.history_user_turn_count_before(history_len as u64))
-        .expect("count fixture user turns");
-    smelt_session::live::LiveSession::from_store(
-        store_address,
-        history_len,
-        user_turn_count as usize,
-    )
-}
-
 /// The whole saved session, for assertions about what reached the store.
 #[cfg(test)]
 pub(crate) fn load_saved_session(
@@ -340,1071 +67,6 @@ pub(crate) fn load_saved_session(
     id: &str,
 ) -> Option<smelt_session::Session> {
     sessions.load_full(id).ok()
-}
-
-/// A compaction marker positioned where the checkpoint completed. `kept` is
-/// the canonical history range the model still receives verbatim after it.
-struct CheckpointMarker {
-    history_index: usize,
-    kept: std::ops::Range<usize>,
-    summary: String,
-}
-
-fn checkpoint_transcript_markers(
-    session: &smelt_session::Session,
-) -> impl DoubleEndedIterator<Item = CheckpointMarker> + '_ {
-    session
-        .checkpoint_events
-        .iter()
-        .map(|event| CheckpointMarker {
-            history_index: event.completed_at_history_len,
-            kept: event.first_live_index..event.completed_at_history_len,
-            summary: event.summary.to_string(),
-        })
-        .chain(
-            session
-                .checkpoint
-                .iter()
-                .filter(|_| session.checkpoint_events.is_empty())
-                .map(|checkpoint| CheckpointMarker {
-                    history_index: checkpoint.first_live_index,
-                    kept: checkpoint.first_live_index..checkpoint.first_live_index,
-                    summary: checkpoint.summary.to_string(),
-                }),
-        )
-}
-
-fn checkpoint_markers_by_completion_index(
-    session: &smelt_session::Session,
-) -> BTreeMap<usize, Vec<CheckpointMarker>> {
-    let mut markers = BTreeMap::<usize, Vec<CheckpointMarker>>::new();
-    for marker in checkpoint_transcript_markers(session) {
-        markers
-            .entry(marker.history_index)
-            .or_default()
-            .push(marker);
-    }
-    markers
-}
-
-fn insert_checkpoint_markers(
-    transcript: &mut Transcript,
-    markers: &mut BTreeMap<usize, Vec<CheckpointMarker>>,
-    history_index: usize,
-    mut kept_items: impl FnMut(std::ops::Range<usize>) -> Vec<KeptHistoryItem>,
-) {
-    let Some(markers) = markers.remove(&history_index) else {
-        return;
-    };
-    for marker in markers {
-        let block = Block::Compacted {
-            summary: marker.summary,
-            kept: kept_items(marker.kept),
-        };
-        transcript.insert_checkpoint_marker(history_index, block);
-    }
-}
-
-fn kept_history_slice(history: &[HistoryItem], range: std::ops::Range<usize>) -> &[HistoryItem] {
-    let end = range.end.min(history.len());
-    &history[range.start.min(end)..end]
-}
-
-/// Kept entries in transcript order: user prompts, assistant text, and one
-/// row per tool invocation.
-fn kept_history_items(
-    items: &[HistoryItem],
-    lua: &smelt_core::lua::LuaRuntime,
-) -> Vec<KeptHistoryItem> {
-    let mut kept = Vec::new();
-    for item in items {
-        match item {
-            HistoryItem::User {
-                content, display, ..
-            } => {
-                if matches!(
-                    protocol::classify_user_history_content(content),
-                    protocol::UserHistoryContent::Plain
-                ) {
-                    kept.push(KeptHistoryItem::User {
-                        text: display
-                            .clone()
-                            .unwrap_or_else(|| content.text_content().into_owned()),
-                    });
-                }
-            }
-            HistoryItem::Assistant(turn) => {
-                if let Some(content) = &turn.content {
-                    kept.push(KeptHistoryItem::Assistant {
-                        content: content.text_content().into_owned(),
-                    });
-                }
-                for inv in &turn.invocations {
-                    let args: HashMap<String, serde_json::Value> =
-                        serde_json::from_str(&inv.arguments).unwrap_or_default();
-                    kept.push(KeptHistoryItem::Tool {
-                        name: inv.name.clone(),
-                        summary: lua.tool_summary(&inv.name, &args),
-                        status: invocation_status(inv),
-                        presentation: Some(Box::new(
-                            smelt_transcript::tool_presentation::ToolPresentation::from_result(
-                                args,
-                                &inv.result,
-                            ),
-                        )),
-                    });
-                }
-            }
-            HistoryItem::Note(_) | HistoryItem::System { .. } | HistoryItem::Summary { .. } => {}
-        }
-    }
-    kept
-}
-
-pub(crate) fn build_transcript_from_session(
-    lua: &smelt_core::lua::LuaRuntime,
-    session: &smelt_session::Session,
-) -> Transcript {
-    let mut transcript = Transcript::new();
-    append_session_history(&mut transcript, lua, session);
-    transcript
-}
-
-/// The transcript of an agent's session, opening with the task it was given.
-pub(crate) fn build_agent_transcript(
-    lua: &smelt_core::lua::LuaRuntime,
-    task: &str,
-    session: &smelt_session::Session,
-) -> Transcript {
-    let mut transcript = Transcript::new();
-    if !task.is_empty() {
-        transcript.push(Block::user_message(
-            &Content::text(task),
-            None,
-            None,
-            false,
-            None,
-        ));
-    }
-    append_session_history(&mut transcript, lua, session);
-    transcript
-}
-
-fn append_session_history(
-    transcript: &mut Transcript,
-    lua: &smelt_core::lua::LuaRuntime,
-    session: &smelt_session::Session,
-) {
-    let _perf = smelt_perf::perf::begin("transcript:build_from_session");
-    smelt_perf::perf::record_value(
-        "transcript:build_from_session:history_items",
-        session.history.len() as u64,
-    );
-    if session.history.is_empty() {
-        return;
-    }
-
-    let mut checkpoint_markers = checkpoint_markers_by_completion_index(session);
-    for (idx, item) in session.history.iter().enumerate() {
-        insert_checkpoint_markers(transcript, &mut checkpoint_markers, idx, |range| {
-            kept_history_items(kept_history_slice(&session.history, range), lua)
-        });
-        push_history_item(transcript, lua, idx, item);
-    }
-    insert_checkpoint_markers(
-        transcript,
-        &mut checkpoint_markers,
-        session.history.len(),
-        |range| kept_history_items(kept_history_slice(&session.history, range), lua),
-    );
-
-    smelt_perf::perf::record_value(
-        "transcript:build_from_session:blocks",
-        transcript.history.window().len() as u64,
-    );
-}
-
-#[cfg(feature = "transcript-fixture")]
-pub(crate) fn project_session_transcript_records(
-    session: &smelt_session::Session,
-) -> Result<Vec<smelt_store::StoredTranscriptBlock>, smelt_store::StoreError> {
-    let lua = crate::lua::LuaRuntime::new();
-    build_transcript_from_session(&lua, session)
-        .history
-        .stored_rows()
-}
-
-pub(crate) fn load_transcript_tail_from_sqlite(
-    sessions: &smelt_session::SessionStorage,
-    session: &smelt_session::Session,
-    width: u16,
-    viewport_rows: u16,
-) -> Option<crate::app::transcript::LoadedTranscript> {
-    load_transcript_tail_from_sqlite_id(sessions, &session.id, width, viewport_rows)
-}
-
-pub(crate) fn load_transcript_tail_from_sqlite_id(
-    sessions: &smelt_session::SessionStorage,
-    id: &str,
-    width: u16,
-    viewport_rows: u16,
-) -> Option<crate::app::transcript::LoadedTranscript> {
-    crate::app::transcript::LoadedTranscript::tail_from_sqlite(
-        sessions.address(id.to_owned()),
-        width,
-        viewport_rows,
-    )
-}
-
-#[cfg(test)]
-fn transcript_covers_history(transcript: &Transcript, session: &smelt_session::Session) -> bool {
-    block_history_covers_history(&transcript.history, session)
-}
-
-#[cfg(test)]
-fn block_history_covers_history(history: &BlockHistory, session: &smelt_session::Session) -> bool {
-    records_cover_history(history.block_records().iter(), session)
-}
-
-fn block_history_reaches_history_tail(
-    history: &BlockHistory,
-    session: &smelt_session::Session,
-) -> bool {
-    let Some(last_visible) = session
-        .history
-        .iter()
-        .rposition(|item| fallback_history_item_block_count(item) > 0)
-    else {
-        return true;
-    };
-    history.block_records().iter().any(|record| {
-        matches!(record.origin, Some(smelt_core::BlockOrigin::History(origin)) if origin == last_visible)
-    })
-}
-
-#[cfg(test)]
-fn records_cover_history<'a>(
-    records: impl IntoIterator<Item = &'a smelt_core::TranscriptBlockRecord>,
-    session: &smelt_session::Session,
-) -> bool {
-    let records = records.into_iter().collect::<Vec<_>>();
-    session.history.iter().enumerate().all(|(idx, item)| {
-        if fallback_history_item_block_count(item) == 0 {
-            return true;
-        }
-        records
-            .iter()
-            .any(|record| matches!(record.origin, Some(smelt_core::BlockOrigin::History(origin)) if origin == idx))
-    })
-}
-
-fn record_links_match_history_suffix(
-    history: &BlockHistory,
-    first_index: usize,
-    items: &[HistoryItem],
-) -> bool {
-    let Some(block_index) = history.first_block_index_for_history_origin_at_or_after(first_index)
-    else {
-        return true;
-    };
-    history
-        .block_records_from(block_index)
-        .into_iter()
-        .all(|record| {
-            let Some(smelt_core::BlockOrigin::History(history_index)) = record.origin else {
-                return true;
-            };
-            if history_index < first_index {
-                return true;
-            }
-            items.get(history_index - first_index).is_some_and(|item| {
-                protocol::transcript_block_kind_matches_history_item(record.block.kind(), item)
-            })
-        })
-}
-
-/// The record index where the checkpoint marker for history item
-/// `first_live_index` goes.
-fn transcript_record_for_checkpoint(
-    transcript: &BlockHistory,
-    materialized_history: &[HistoryItem],
-    history_len: usize,
-    first_live_index: usize,
-    mut history_range: impl FnMut(std::ops::Range<usize>) -> Result<Vec<HistoryItem>, String>,
-) -> Result<usize, String> {
-    let records = transcript.record_count();
-    if let Some(index) =
-        transcript.first_block_index_for_history_origin_at_or_after(first_live_index)
-    {
-        return Ok(transcript.record_index_for_order_index(index));
-    }
-    if first_live_index >= history_len {
-        return Ok(records);
-    }
-    if materialized_history.len() == history_len {
-        return Ok(fallback_transcript_index_for_history_index(
-            materialized_history,
-            first_live_index,
-        ));
-    }
-    // Advance from the nearest loaded origin across any unoriginated history
-    // blocks, reading canonical history on demand.
-    if let Some((record, history_index)) =
-        transcript
-            .window()
-            .iter()
-            .rev()
-            .find_map(|id| match transcript.block_origin(*id) {
-                Some(smelt_core::BlockOrigin::History(history_index))
-                    if history_index < first_live_index =>
-                {
-                    Some((transcript.record_index(*id)?, history_index))
-                }
-                _ => None,
-            })
-    {
-        let history_start = history_index.saturating_add(1);
-        let history = history_range(history_start..first_live_index)?;
-        if history.len() == first_live_index.saturating_sub(history_start) {
-            let intervening_blocks = history.iter().map(fallback_history_item_block_count).sum();
-            return Ok(record
-                .saturating_add(1)
-                .saturating_add(intervening_blocks)
-                .min(records));
-        }
-    }
-    // A fully unoriginated tail has no forward or backward anchor. Its
-    // canonical retained suffix still gives an exact offset from the end.
-    let retained_history = history_range(first_live_index..history_len)?;
-    if retained_history.len() == history_len.saturating_sub(first_live_index) {
-        let retained_blocks = retained_history
-            .iter()
-            .map(fallback_history_item_block_count)
-            .sum::<usize>();
-        return Ok(records.saturating_sub(retained_blocks));
-    }
-    Ok(fallback_transcript_index_for_history_index(
-        materialized_history,
-        first_live_index,
-    ))
-}
-
-fn fallback_transcript_index_for_history_index(
-    history: &[HistoryItem],
-    history_index: usize,
-) -> usize {
-    history
-        .iter()
-        .take(history_index.min(history.len()))
-        .map(fallback_history_item_block_count)
-        .sum()
-}
-
-fn fallback_history_item_block_count(item: &HistoryItem) -> usize {
-    match item {
-        HistoryItem::User { .. } | HistoryItem::Summary { .. } => 1,
-        HistoryItem::Note(note) => usize::from(note.kind() != protocol::HistoryNoteKind::Context),
-        HistoryItem::System { .. } => 0,
-        HistoryItem::Assistant(turn) => {
-            let reasoning_blocks = turn
-                .reasoning
-                .as_ref()
-                .is_some_and(|s| !s.trim().is_empty());
-            let content_blocks = turn
-                .content
-                .as_ref()
-                .is_some_and(|c| !c.text_content().trim().is_empty());
-            usize::from(reasoning_blocks) + usize::from(content_blocks) + turn.invocations.len()
-        }
-    }
-}
-
-fn checkpoint_suffix_blocks_match(prev: &Block, next: &Block) -> bool {
-    !matches!(prev, Block::ToolCall { .. }) && prev == next
-}
-
-pub(crate) fn history_note_to_block(
-    lua: &smelt_core::lua::LuaRuntime,
-    note: &protocol::HistoryNote,
-) -> Option<Block> {
-    match note.kind() {
-        protocol::HistoryNoteKind::ModeChange => {
-            Some(crate::lua::mode_block(lua, note.mode(), note.text()))
-        }
-        protocol::HistoryNoteKind::Context => None,
-        protocol::HistoryNoteKind::Delivery => delivery_block(note),
-        protocol::HistoryNoteKind::Compaction => Some(Block::Compacted {
-            summary: note.text().to_string(),
-            kept: Vec::new(),
-        }),
-    }
-}
-
-/// The block of `note` when it is a delivery.
-pub(crate) fn delivery_block(note: &protocol::HistoryNote) -> Option<Block> {
-    (note.kind() == protocol::HistoryNoteKind::Delivery).then(|| Block::Delivery {
-        text: note.text().to_string(),
-        event: note.delivery_event().cloned().unwrap_or_default(),
-        body: note.delivery_body().map(Into::into),
-    })
-}
-
-/// Appends the blocks that show `item`, the history item at `index`.
-pub(super) fn push_history_item(
-    transcript: &mut Transcript,
-    lua: &smelt_core::lua::LuaRuntime,
-    index: usize,
-    item: &HistoryItem,
-) {
-    match item {
-        HistoryItem::User { .. } => push_user_block(transcript, lua, index, item),
-        HistoryItem::Summary { summary, .. } => push_summary_block(transcript, index, summary),
-        HistoryItem::Assistant(turn) => push_assistant_blocks(transcript, lua, index, turn),
-        HistoryItem::Note(note) => push_note_block(transcript, lua, index, note),
-        HistoryItem::System { .. } => {}
-    }
-}
-
-fn push_summary_block(transcript: &mut Transcript, index: usize, summary: &str) {
-    transcript.push_with_origin(
-        Block::Compacted {
-            summary: summary.to_owned(),
-            kept: Vec::new(),
-        },
-        smelt_core::BlockOrigin::History(index),
-    );
-}
-
-fn push_note_block(
-    transcript: &mut Transcript,
-    lua: &smelt_core::lua::LuaRuntime,
-    history_index: usize,
-    note: &protocol::HistoryNote,
-) {
-    let Some(block) = history_note_to_block(lua, note) else {
-        return;
-    };
-    transcript.push_with_origin(block, smelt_core::BlockOrigin::History(history_index));
-}
-
-fn rewindable_user(item: &HistoryItem) -> Option<(&Content, Option<&str>)> {
-    let HistoryItem::User {
-        content, display, ..
-    } = item
-    else {
-        return None;
-    };
-    matches!(
-        protocol::classify_user_history_content(content),
-        protocol::UserHistoryContent::Plain
-    )
-    .then_some((content, display.as_deref()))
-}
-
-fn rewind_text<'a>(content: &'a Content, display: Option<&'a str>) -> std::borrow::Cow<'a, str> {
-    display
-        .map(std::borrow::Cow::Borrowed)
-        .unwrap_or_else(|| content.text_content())
-}
-
-pub(super) fn rewind_input(item: &HistoryItem) -> Option<RewindInput> {
-    let (content, display) = rewindable_user(item)?;
-    let images = content
-        .images()
-        .map(|(label, url)| (label.to_owned(), url.to_owned()))
-        .collect();
-    let placement = match item {
-        HistoryItem::User {
-            image_placement, ..
-        } => image_placement.clone(),
-        _ => None,
-    };
-    Some(RewindInput {
-        text: rewind_text(content, display).into_owned(),
-        images,
-        placement,
-    })
-}
-
-fn push_user_block(
-    transcript: &mut Transcript,
-    lua: &smelt_core::lua::LuaRuntime,
-    history_index: usize,
-    item: &HistoryItem,
-) {
-    if let Some(block) = user_history_block(lua, item) {
-        transcript.push_with_origin(block, smelt_core::BlockOrigin::History(history_index));
-    }
-}
-
-/// The block of a user history item, `None` for other items.
-fn user_history_block(lua: &smelt_core::lua::LuaRuntime, item: &HistoryItem) -> Option<Block> {
-    let HistoryItem::User {
-        content,
-        display,
-        command,
-        sent_at_ms,
-        image_placement,
-    } = item
-    else {
-        return None;
-    };
-    Some(match protocol::classify_user_history_content(content) {
-        protocol::UserHistoryContent::CompactionSummary { summary } => Block::Compacted {
-            summary,
-            kept: Vec::new(),
-        },
-        protocol::UserHistoryContent::ModeChange { text } => {
-            crate::lua::mode_block(lua, None, &text)
-        }
-        protocol::UserHistoryContent::Delivery { text } => Block::Delivery {
-            text,
-            event: protocol::DeliveryEvent::Notice,
-            body: None,
-        },
-        protocol::UserHistoryContent::Plain => Block::user_message(
-            content,
-            display.as_deref(),
-            image_placement.as_ref(),
-            *command,
-            *sent_at_ms,
-        ),
-    })
-}
-
-fn invocation_status(inv: &protocol::ToolInvocation) -> ToolStatus {
-    if inv.result.is_denied() {
-        ToolStatus::Denied
-    } else if inv.result.is_error {
-        ToolStatus::Err
-    } else {
-        ToolStatus::Ok
-    }
-}
-
-fn push_assistant_blocks(
-    transcript: &mut Transcript,
-    lua: &smelt_core::lua::LuaRuntime,
-    history_index: usize,
-    turn: &AssistantStep,
-) {
-    if let Some(ref reasoning) = turn.reasoning {
-        if !reasoning.is_empty() {
-            transcript.push_with_origin(
-                Block::Thinking {
-                    title: None,
-                    summary_titles: Vec::new(),
-                    content: reasoning.clone().into(),
-                    kind: protocol::ReasoningKind::Raw,
-                },
-                smelt_core::BlockOrigin::History(history_index),
-            );
-        }
-    }
-    if let Some(ref content) = turn.content {
-        transcript.push_with_origin(
-            Block::Text {
-                content: content.text_content().into_owned().into(),
-            },
-            smelt_core::BlockOrigin::History(history_index),
-        );
-    }
-    for inv in &turn.invocations {
-        let args: HashMap<String, serde_json::Value> =
-            serde_json::from_str(&inv.arguments).unwrap_or_default();
-        let status = invocation_status(inv);
-        let output = ToolOutput::from_display_content(
-            inv.result.content.clone(),
-            inv.result.is_error,
-            inv.result.metadata.clone(),
-            inv.result.display_content.clone(),
-        );
-        let elapsed_ms = inv.elapsed_ms;
-        let name = inv.displayed_name();
-        let summary = lua.tool_summary(&name, &args);
-        transcript.push_tool_call_with_origin(
-            Block::ToolCall {
-                call_id: inv.call_id.clone(),
-                name,
-                summary,
-                args: args.into(),
-            },
-            ToolState {
-                status,
-                elapsed: elapsed_ms.map(Duration::from_millis),
-                called_at_ms: inv.called_at_ms,
-                elapsed_active: false,
-                output: Some(Box::new(output)),
-                user_message: inv.result.denial_reason().map(str::to_owned),
-                preview_output: None,
-                in_background: false,
-                background_outcome: None,
-            },
-            smelt_core::BlockOrigin::History(history_index),
-        );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SESSION_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-
-    #[test]
-    fn history_delta_kinds_define_signal_labels_and_epoch_invalidation() {
-        let cases = [
-            (HistoryDeltaKind::Append, "append", false),
-            (HistoryDeltaKind::Checkpoint, "checkpoint", false),
-            (HistoryDeltaKind::Cleared, "cleared", true),
-            (HistoryDeltaKind::Forked, "forked", true),
-            (HistoryDeltaKind::Loaded, "loaded", true),
-            (HistoryDeltaKind::Request, "request", false),
-            (HistoryDeltaKind::Rewound, "rewound", true),
-            (HistoryDeltaKind::Set, "set", false),
-            (HistoryDeltaKind::SubmitFailed, "submit_failed", true),
-        ];
-
-        for (kind, label, invalidates_history_epoch) in cases {
-            assert_eq!(kind.as_str(), label);
-            assert_eq!(
-                kind.invalidates_history_epoch(),
-                invalidates_history_epoch,
-                "unexpected history epoch policy for {label}"
-            );
-        }
-    }
-
-    fn seed_transcript(
-        root: &std::path::Path,
-        records: Vec<smelt_store::StoredTranscriptBlock>,
-    ) -> crate::app::transcript::TranscriptStoreAddress {
-        crate::app::transcript::seed_test_transcript_rows_for(root, SESSION_ID, records)
-    }
-
-    #[test]
-    fn resumed_mcp_tool_calls_summarize_their_arguments() {
-        let lua = crate::lua::LuaRuntime::new();
-        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
-        session.history.push(HistoryItem::Assistant(
-            protocol::AssistantStep::with_invocations(
-                None,
-                None,
-                Vec::new(),
-                vec![protocol::ToolInvocation {
-                    call_id: "call-1".into(),
-                    name: "mcp_server_echo".into(),
-                    arguments: r#"{"label":"ok"}"#.into(),
-                    result: protocol::ToolOutcome::new("done".into(), false, None),
-                    elapsed_ms: None,
-                    called_at_ms: Some(1_742_573_823_000),
-                    provider: None,
-                }],
-            ),
-        ));
-
-        let transcript = build_transcript_from_session(&lua, &session);
-        let id = transcript.history.window()[0];
-        match transcript.history.block(id) {
-            Some(Block::ToolCall { summary, args, .. }) => {
-                assert_eq!(args.get("label"), Some(&serde_json::json!("ok")));
-                assert_eq!(summary.as_plain_text(), "label ok");
-            }
-            other => panic!("expected tool call, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn rebuilt_transcript_shows_native_compaction_where_it_happened() {
-        let lua = crate::lua::LuaRuntime::new();
-        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
-        session.history = vec![
-            HistoryItem::user(Content::text("before")),
-            HistoryItem::note(protocol::HistoryNote::compaction(Some(27_445), Some(1_192))),
-            HistoryItem::user(Content::text("after")),
-        ];
-
-        let transcript = build_transcript_from_session(&lua, &session);
-
-        let kinds: Vec<_> = transcript
-            .history
-            .window()
-            .iter()
-            .filter_map(|id| transcript.history.block_kind(*id))
-            .collect();
-        assert_eq!(kinds, ["user", "compacted", "user"]);
-    }
-
-    #[test]
-    fn rebuilt_compaction_marker_labels_the_kept_suffix() {
-        let lua = crate::lua::LuaRuntime::new();
-        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
-        session.history = vec![
-            HistoryItem::user(Content::text("old request")),
-            HistoryItem::Assistant(AssistantStep::terminal(
-                Some(Content::text("old reply")),
-                None,
-                Vec::new(),
-            )),
-            HistoryItem::user(Content::text("please fix it")),
-            HistoryItem::note(protocol::HistoryNote::context("hidden context")),
-            HistoryItem::Assistant(AssistantStep::with_invocations(
-                None,
-                None,
-                Vec::new(),
-                vec![protocol::ToolInvocation {
-                    call_id: "call-1".into(),
-                    name: "mcp_server_echo".into(),
-                    arguments: r#"{"label":"ok"}"#.into(),
-                    result: protocol::ToolOutcome::new("done".into(), false, None),
-                    elapsed_ms: None,
-                    called_at_ms: None,
-                    provider: None,
-                }],
-            )),
-            HistoryItem::Assistant(AssistantStep::terminal(
-                Some(Content::text("done")),
-                None,
-                Vec::new(),
-            )),
-        ];
-        assert!(session.install_context_checkpoint_at_history_index(
-            "compaction".into(),
-            "summary".into(),
-            2,
-            None,
-            6,
-        ));
-
-        let transcript = build_transcript_from_session(&lua, &session);
-        let marker = transcript.history.window().last().expect("marker at tail");
-        assert_eq!(
-            transcript.history.block(*marker),
-            Some(&Block::Compacted {
-                summary: "summary".into(),
-                kept: vec![
-                    KeptHistoryItem::User {
-                        text: "please fix it".into(),
-                    },
-                    KeptHistoryItem::Tool {
-                        name: "mcp_server_echo".into(),
-                        summary: smelt_core::lua::args_summary(&HashMap::from([(
-                            "label".to_string(),
-                            serde_json::json!("ok"),
-                        )])),
-                        status: ToolStatus::Ok,
-                        presentation: Some(Box::new(
-                            smelt_transcript::tool_presentation::ToolPresentation::from_result(
-                                HashMap::from([("label".into(), serde_json::json!("ok"))]),
-                                &protocol::ToolOutcome::new("done".into(), false, None),
-                            )
-                        )),
-                    },
-                    KeptHistoryItem::Assistant {
-                        content: "done".into(),
-                    },
-                ],
-            })
-        );
-    }
-
-    #[test]
-    fn rebuilt_blocks_stay_live_until_persisted() {
-        let lua = crate::lua::LuaRuntime::new();
-        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
-        session.history = vec![
-            HistoryItem::user(Content::text("question")),
-            HistoryItem::Assistant(AssistantStep::with_invocations(
-                Some(Content::text("answer")),
-                Some("reasoning".into()),
-                Vec::new(),
-                vec![protocol::ToolInvocation {
-                    call_id: "call-1".into(),
-                    name: "bash".into(),
-                    arguments: r#"{"command":"ls"}"#.into(),
-                    result: protocol::ToolOutcome::new("done".into(), false, None),
-                    elapsed_ms: None,
-                    called_at_ms: None,
-                    provider: None,
-                }],
-            )),
-        ];
-
-        let transcript = build_transcript_from_session(&lua, &session);
-
-        // These records reach disk only with the next save.
-        let history = &transcript.history;
-        assert_eq!(history.window().len(), 4);
-        assert!(history.window().iter().all(|id| history.is_unsaved(*id)));
-    }
-
-    #[test]
-    fn context_notes_do_not_render_in_transcript() {
-        let lua = crate::lua::LuaRuntime::new();
-        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
-        session
-            .history
-            .push(HistoryItem::note(protocol::HistoryNote::context(
-                "Current working directory: /tmp.",
-            )));
-
-        let transcript = build_transcript_from_session(&lua, &session);
-        assert!(transcript.history.window().is_empty());
-    }
-
-    #[cfg(feature = "transcript-fixture")]
-    #[test]
-    fn projected_fixture_rows_use_production_rendering_and_origins() {
-        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
-        session.history = vec![
-            HistoryItem::system("hidden system"),
-            HistoryItem::user(Content::text("visible user")),
-            HistoryItem::note(protocol::HistoryNote::context("hidden context")),
-            HistoryItem::Assistant(protocol::AssistantStep::with_invocations(
-                Some(Content::text("visible assistant")),
-                Some("visible reasoning".into()),
-                Vec::new(),
-                vec![protocol::ToolInvocation {
-                    call_id: "call-1".into(),
-                    name: "demo_tool".into(),
-                    arguments: r#"{"path":"src/main.rs"}"#.into(),
-                    result: protocol::ToolOutcome::new(
-                        "searchable tool output".into(),
-                        false,
-                        Some(serde_json::json!({"note": "metadata"})),
-                    ),
-                    elapsed_ms: Some(42),
-                    called_at_ms: Some(1234),
-                    provider: None,
-                }],
-            )),
-            HistoryItem::note(protocol::HistoryNote::notice("visible process")),
-        ];
-
-        let records = project_session_transcript_records(&session).unwrap();
-        assert_eq!(records.len(), 5);
-        assert_eq!(
-            records
-                .iter()
-                .map(|record| record.history_idx)
-                .collect::<Vec<_>>(),
-            vec![Some(1), Some(3), Some(3), Some(3), Some(4)]
-        );
-        for text in [
-            "visible user",
-            "visible reasoning",
-            "visible assistant",
-            "searchable tool output",
-            "visible process",
-        ] {
-            assert!(
-                records
-                    .iter()
-                    .any(|record| record.indexed_text.contains(text)),
-                "projected transcript omitted {text:?}"
-            );
-        }
-        let tool = records.iter().find(|record| record.kind == "tool").unwrap();
-        assert!(tool.tool_state_json.as_deref().unwrap().contains("1234"));
-    }
-
-    #[test]
-    fn transcript_coverage_requires_rendered_history_origins() {
-        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
-        session
-            .history
-            .push(HistoryItem::user(Content::text("first")));
-        session
-            .history
-            .push(HistoryItem::Assistant(protocol::AssistantStep::terminal(
-                Some(Content::text("answer")),
-                None,
-                Vec::new(),
-            )));
-
-        let mut transcript = Transcript::new();
-        transcript.push_with_origin(
-            Block::Text {
-                content: "answer".into(),
-            },
-            smelt_core::BlockOrigin::History(1),
-        );
-        assert!(!transcript_covers_history(&transcript, &session));
-
-        transcript.push_with_origin(
-            Block::User {
-                text: "first".into(),
-                image_labels: vec![],
-                command: false,
-                sent_at_ms: None,
-            },
-            smelt_core::BlockOrigin::History(0),
-        );
-        assert!(transcript_covers_history(&transcript, &session));
-    }
-
-    #[test]
-    fn transcript_links_require_matching_history_projection() {
-        let mut transcript = Transcript::new();
-        transcript.push_with_origin(
-            Block::User {
-                text: "submitted command".into(),
-                image_labels: vec![],
-                command: true,
-                sent_at_ms: None,
-            },
-            smelt_core::BlockOrigin::History(0),
-        );
-        let user = vec![HistoryItem::user(Content::text("submitted command"))];
-        assert!(record_links_match_history_suffix(
-            &transcript.history,
-            0,
-            &user
-        ));
-
-        let assistant = vec![HistoryItem::Assistant(protocol::AssistantStep::terminal(
-            Some(Content::text("replacement")),
-            None,
-            Vec::new(),
-        ))];
-        assert!(!record_links_match_history_suffix(
-            &transcript.history,
-            0,
-            &assistant
-        ));
-    }
-
-    #[test]
-    fn sparse_checkpoint_boundary_counts_back_from_unoriginated_tail() {
-        let mut transcript = Transcript::new();
-        transcript.push(Block::Text {
-            content: "compacted prefix".into(),
-        });
-        transcript.push(Block::Text {
-            content: "retained assistant".into(),
-        });
-        let history = [
-            HistoryItem::Assistant(protocol::AssistantStep::terminal(
-                Some(Content::text("compacted prefix")),
-                None,
-                Vec::new(),
-            )),
-            HistoryItem::Assistant(protocol::AssistantStep::terminal(
-                Some(Content::text("retained assistant")),
-                None,
-                Vec::new(),
-            )),
-        ];
-
-        let index =
-            transcript_record_for_checkpoint(&transcript.history, &[], history.len(), 1, |range| {
-                Ok(history[range].to_vec())
-            })
-            .unwrap();
-
-        assert_eq!(index, 1);
-    }
-
-    #[test]
-    fn transcript_coverage_ignores_unrendered_context_notes() {
-        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
-        session
-            .history
-            .push(HistoryItem::note(protocol::HistoryNote::context(
-                "Current working directory: /tmp.",
-            )));
-        assert!(transcript_covers_history(&Transcript::new(), &session));
-    }
-
-    #[test]
-    fn display_only_load_reads_bounded_tail_records() {
-        let dir = tempfile::tempdir().unwrap();
-        let records = (0..200)
-            .map(|idx| test_record_record(idx, &format!("block {idx}")))
-            .collect::<Vec<_>>();
-        let store = seed_transcript(dir.path(), records);
-
-        let loaded = crate::app::transcript::LoadedTranscript::tail_from_sqlite(store, 10, 1)
-            .expect("tail transcript");
-        let record_window = loaded.record_window.expect("record window");
-        assert_eq!(record_window.start.get(), 160);
-        assert_eq!(record_window.end().get(), 200);
-        assert_eq!(record_window.total_count, 200);
-        assert!(loaded.transcript.history.window().is_empty());
-        assert_eq!(record_window.records.len(), 40);
-        assert_eq!(record_window.records[0].block_id.get(), 160);
-        assert_eq!(
-            record_window.records[0].record.origin,
-            Some(smelt_core::BlockOrigin::History(160))
-        );
-        assert_eq!(record_window.records[39].block_id.get(), 199);
-        assert_eq!(
-            record_window.records[39].record.origin,
-            Some(smelt_core::BlockOrigin::History(199))
-        );
-    }
-
-    #[test]
-    fn display_only_load_counts_non_dense_record_rows() {
-        let dir = tempfile::tempdir().unwrap();
-        let records = vec![
-            test_record_record(70, "visible old tail"),
-            test_record_record(235, "visible newest tail"),
-        ];
-        let store = seed_transcript(dir.path(), records);
-
-        let loaded = crate::app::transcript::LoadedTranscript::tail_from_sqlite(store, 80, 12)
-            .expect("tail transcript");
-        let record_window = loaded.record_window.expect("record window");
-        assert_eq!(record_window.start.get(), 0);
-        assert_eq!(record_window.end().get(), 2);
-        assert_eq!(record_window.total_count, 2);
-        assert_eq!(record_window.records[0].block_id.get(), 70);
-        assert_eq!(record_window.records[1].block_id.get(), 235);
-    }
-
-    fn test_record_record(block_idx: u64, content: &str) -> smelt_store::StoredTranscriptBlock {
-        let block = Block::Text {
-            content: content.to_string().into(),
-        };
-        let record = smelt_core::TranscriptBlockRecord {
-            content_hash: block.content_hash(),
-            block,
-            origin: Some(smelt_core::BlockOrigin::History(block_idx as usize)),
-            tool_state: None,
-            tool_render_revision: 0,
-        };
-        smelt_transcript::transcript_model::transcript_block_row_with_block_idx(
-            block_idx as usize,
-            block_idx,
-            &record,
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn registered_lua_tool_can_intentionally_use_empty_summary() {
-        let lua = crate::lua::LuaRuntime::new();
-        lua.lua
-            .load(
-                r#"
-                smelt.tools.register({
-                  name = "quiet_tool",
-                  description = "",
-                  parameters = { type = "object", properties = {} },
-                  summary = function(args) return "" end,
-                  execute = function(args) return "" end,
-                })
-                "#,
-            )
-            .exec()
-            .unwrap();
-        let mut args = HashMap::new();
-        args.insert("label".into(), serde_json::json!("ok"));
-
-        let summary = lua.tool_summary("quiet_tool", &args);
-        assert!(summary.is_empty());
-    }
 }
 
 impl TuiApp {
@@ -1422,7 +84,9 @@ impl TuiApp {
         self.conversation.finish_stream_reveal();
         let applied_items: Vec<HistoryItem> = self
             .conversation
-            .pending_history_appends()
+            .runtime
+            .pending
+            .appends()
             .iter()
             .filter_map(|pending| {
                 history
@@ -1433,10 +97,11 @@ impl TuiApp {
             .collect();
         let final_len = first_index.saturating_add(history.len());
         let identity = self.active_context_token_identity();
-        let splice = match self
-            .conversation
-            .replace_history_from(first_index, history, identity)
-        {
+        let splice = match self.conversation.document_mut().replace_history_from(
+            first_index,
+            history,
+            identity,
+        ) {
             Ok(splice) => splice,
             Err(error) => {
                 self.notify_session_error_sticky(format!(
@@ -1445,9 +110,6 @@ impl TuiApp {
                 return;
             }
         };
-        if splice.changed {
-            self.sync_task_label_from_session();
-        }
         let dirty_from = splice.first_changed;
         let history_changed = splice.changed;
         debug_assert_eq!(self.session_history_len(), final_len);
@@ -1560,7 +222,7 @@ impl TuiApp {
 
         for item in &items {
             self.commit_pending_history_append(item);
-            self.conversation.release_held_native_note(item);
+            self.conversation.runtime.pending.release(item);
         }
         self.sync_session_snapshot();
         self.publish_history_delta(HistoryDeltaKind::Append);
@@ -1575,7 +237,9 @@ impl TuiApp {
         };
         let staged = self
             .conversation
-            .pending_history_appends()
+            .runtime
+            .pending
+            .appends()
             .iter()
             .any(|append| append.matches_history_item(item));
         if staged {
@@ -1639,18 +303,15 @@ impl TuiApp {
         if self.block_read_only_mutation("append to read-only session history") {
             return protocol::HistoryAppendResult::Unchanged;
         }
+        let identity = self.active_context_token_identity();
         let append_result = self
             .conversation
-            .apply_history_append(append, self.active_context_token_identity());
+            .document_mut()
+            .apply_history_append(append, identity);
         match append_result {
-            Ok(result) => {
-                if result == protocol::HistoryAppendResult::RemovedLast {
-                    self.sync_task_label_from_session();
-                }
-                result
-            }
+            Ok(result) => result,
             Err(err) => {
-                smelt_perf::perf::record_value("live_session:history_append_plan_error", 1);
+                smelt_perf::perf::record_value("session:history:append_plan_error", 1);
                 self.notify_session_error_sticky(format!(
                     "failed to update session history: {err}"
                 ));
@@ -1726,24 +387,12 @@ impl TuiApp {
             return;
         }
         self.conversation
-            .set_title(title, slug.clone(), snapshot_history_len);
-        self.set_task_label(slug);
+            .set_title(title, slug, snapshot_history_len);
         self.save_session();
     }
 
-    pub(crate) fn restore_session_metadata_after_rewind(&mut self, hist_idx: usize) {
-        self.conversation.restore_metadata_after_rewind(hist_idx);
-        self.sync_task_label_from_session();
-    }
-
-    fn sync_task_label_from_session(&mut self) {
-        let slug = self.conversation.session().slug.clone().unwrap_or_default();
-        self.set_task_label(slug);
-    }
-
-    fn apply_rewindable_session_state(&mut self, turn_meta: Option<protocol::TurnMeta>) {
+    pub(super) fn apply_rewindable_session_state(&mut self, turn_meta: Option<protocol::TurnMeta>) {
         self.core.session_control.reset();
-        self.sync_task_label_from_session();
         if let Some(meta) = turn_meta {
             self.working.restore_from_turn_meta(&meta);
         } else {
@@ -1751,52 +400,10 @@ impl TuiApp {
         }
     }
 
-    pub(crate) fn rewind_session_history_to(
-        &mut self,
-        hist_idx: usize,
-        user_turn_count: usize,
-        keep_checkpoint_at_boundary: bool,
-    ) {
-        let identity = self.active_context_token_identity();
-        let turn_meta = self.conversation.rewind_history_with_count(
-            hist_idx,
-            user_turn_count,
-            keep_checkpoint_at_boundary,
-            identity,
-        );
-        self.apply_rewindable_session_state(turn_meta);
-    }
-
-    /// Stops the background jobs the removed turns wait for, such as a test
-    /// run, since no turn is left to take their result. Jobs that do not
-    /// notify, such as servers, keep running.
-    fn stop_rewound_background_jobs(&mut self, hist_idx: usize) {
-        let stopped = self.core.jobs.dismiss_awaited_after(hist_idx);
-        self.notify_rewind_stopped(stopped);
-    }
-
-    pub(super) fn notify_rewind_stopped(&mut self, stopped: usize) {
-        if stopped > 0 {
-            let tasks = if stopped == 1 { "task" } else { "tasks" };
-            self.notify(format!("rewind stopped {stopped} background {tasks}"));
-        }
-    }
-
-    fn prune_rewindable_session_state(&mut self, hist_idx: usize) {
-        let identity = self.active_context_token_identity();
-        let turn_meta = self.conversation.prune_rewindable_state(hist_idx, identity);
-        self.apply_rewindable_session_state(turn_meta);
-    }
-
     pub(super) fn quiesce_session_bound_work(&mut self) {
         self.cancel_pending_rewind();
         self.cancel_live_search(false);
-        if self.conversation.is_active() {
-            self.cancel_agent();
-            self.conversation.clear_active();
-        } else if self.turn_submission_is_pending() {
-            self.discard_turn(crate::app::TurnEnd::Cancelled);
-        }
+        self.abandon_turn();
         self.cancel_native_session();
         self.lua.cancel_session_tasks();
     }
@@ -1896,7 +503,6 @@ impl TuiApp {
         }
         self.core.reset_session_access();
         self.prompt.clear_queue();
-        self.task_label = None;
         self.working.clear();
         if let Some(w) = self.ui.win_mut(crate::app::PROMPT_WIN) {
             w.pin_scroll(0);
@@ -1905,7 +511,7 @@ impl TuiApp {
         self.clear_transcript();
         self.app_focus = crate::app::AppFocus::Prompt;
         let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
-        self.prompt.clear(&mut pctx);
+        self.prompt.input.clear(&mut pctx);
         let old_id = self
             .conversation
             .reset(self.core.env.pid(), self.core.env.cwd());
@@ -1925,7 +531,6 @@ impl TuiApp {
 
     fn install_loaded_session(&mut self, loaded: smelt_session::Session) {
         let session_cwd = self.conversation.install_loaded_session(loaded);
-        self.sync_task_label_from_session();
         if self.restore_session_cwd(session_cwd.as_deref())
             == crate::app::cwd::SessionCwdRestore::Unavailable
         {
@@ -1970,166 +575,37 @@ impl TuiApp {
         }
     }
 
-    fn build_current_transcript(&mut self) -> Transcript {
-        let history_len = self.conversation.session().history.len();
-        let mut checkpoint_markers =
-            checkpoint_markers_by_completion_index(self.conversation.session());
-
-        let mut transcript = Transcript::new();
-        let lua = self.lua.execution();
-        for history_index in 0..history_len {
-            insert_checkpoint_markers(
-                &mut transcript,
-                &mut checkpoint_markers,
-                history_index,
-                |range| self.current_kept_history_items(&lua, range),
-            );
-            let Some(item) = self
-                .conversation
-                .session()
-                .history
-                .get(history_index)
-                .cloned()
-            else {
-                break;
-            };
-            crate::lua::scope_app(self, || {
-                push_history_item(&mut transcript, &lua, history_index, &item)
-            });
-        }
-        insert_checkpoint_markers(
-            &mut transcript,
-            &mut checkpoint_markers,
-            history_len,
-            |range| self.current_kept_history_items(&lua, range),
-        );
-        transcript
-    }
-
-    fn current_kept_history_items(
+    /// Saves and closes the current session, then adopts `prepared`. False
+    /// when the current session could not close in time.
+    pub(super) fn replace_session(
         &mut self,
-        lua: &smelt_core::lua::LuaRuntime,
-        range: std::ops::Range<usize>,
-    ) -> Vec<KeptHistoryItem> {
-        let items = kept_history_slice(&self.conversation.session().history, range).to_vec();
-        crate::lua::scope_app(self, || kept_history_items(&items, lua))
-    }
-
-    pub fn load_session(&mut self, loaded: smelt_session::Session) {
-        let lua = self.lua.execution();
-        let transcript = crate::lua::scope_app(self, || {
-            crate::app::transcript::LoadedTranscript::full(build_transcript_from_session(
-                &lua, &loaded,
-            ))
-        });
-        let document = crate::app::session_document::FullSessionDocument::new(loaded, transcript);
-        self.load_full_session_document(document);
-    }
-
-    fn load_full_session_document(
-        &mut self,
-        document: crate::app::session_document::FullSessionDocument,
-    ) {
-        let crate::app::session_document::FullSessionDocument {
-            session: loaded,
-            transcript,
-        } = document;
-        // Loading a session is a hard boundary for engine and Lua work tied to
-        // the previous session.
-        let old_id = self.conversation.session().id.clone();
-        if !self.begin_session_replacement() {
-            return;
-        }
-        self.conversation.clear_live_session();
-
-        if self.core.startup_overrides.mode.is_none() {
-            if let Some(mode) = loaded.mode.as_deref().and_then(AgentMode::parse) {
-                self.set_mode(mode, false);
-            }
-        }
-        // Only restore model/API settings if not overridden by CLI.
-        if !self.core.startup_overrides.fixes_model_selection() {
-            if let Some(ref model_key) = loaded.model {
-                self.restore_session_model(&loaded.id, model_key);
-            }
-        }
-        if self.core.startup_overrides.reasoning_effort.is_none() {
-            if let Some(effort) = loaded.reasoning_effort.clone() {
-                self.set_reasoning_effort(effort, false)
-                    .expect("restored reasoning reconciliation cannot fail");
-            }
-        }
-
-        self.install_loaded_session(loaded);
-        let session_id = &self.conversation.session().id;
-        let store_head = self
-            .conversation
-            .open()
-            .sessions()
-            .reader(session_id)
-            .ok()
-            .and_then(|reader| reader.head().ok())
-            .unwrap_or_default();
-        self.conversation
-            .install_loaded_full_session(transcript, store_head);
-        self.claim_writer_access_for_current_session();
-        self.bump_epoch("session_epoch");
-        // Drop snapshots beyond the restored history length.
-        let hist_len = self.conversation.session().history.len();
-        self.prune_rewindable_session_state(hist_len);
-        self.core.reset_session_access();
-        self.prompt.clear_queue();
-        let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
-        self.prompt.clear(&mut pctx);
-        self.conversation.clear_stream_parser();
-        self.sync_session_snapshot();
-        self.core
-            .signals
-            .emit_dyn("session_ended", std::rc::Rc::new(old_id));
-        self.core.signals.emit_dyn(
-            "session_started",
-            std::rc::Rc::new(self.conversation.session().id.clone()),
-        );
-        self.publish_history_delta(HistoryDeltaKind::Loaded);
-        // Drain stale engine events so old snapshots don't overwrite
-        // the loaded session's state.
-        while self.core.engine.try_recv().is_ok() {}
-    }
-
-    pub(crate) fn load_store_backed_session(
-        &mut self,
-        document: crate::app::session_document::StoreBackedSessionDocument,
-    ) -> bool {
-        self.load_store_backed_session_with_writer(document, None)
-    }
-
-    pub(super) fn load_store_backed_session_with_writer(
-        &mut self,
-        document: crate::app::session_document::StoreBackedSessionDocument,
+        prepared: PreparedSessionLoad,
         writer: Option<smelt_store::SessionWriter>,
     ) -> bool {
         if !self.begin_session_replacement() {
             return false;
         }
-        self.adopt_store_backed_session(document, writer);
+        self.adopt_session(prepared, writer);
         true
     }
 
-    pub(super) fn adopt_store_backed_session(
+    /// Makes `prepared` the open session. The previous one is saved and closed.
+    pub(super) fn adopt_session(
         &mut self,
-        document: crate::app::session_document::StoreBackedSessionDocument,
+        prepared: PreparedSessionLoad,
         writer: Option<smelt_store::SessionWriter>,
     ) {
         debug_assert!(
             !self.conversation.open().has_saver(),
             "source writer must be released before adoption"
         );
-        let crate::app::session_document::StoreBackedSessionDocument {
+        let PreparedSessionLoad {
             session: loaded,
             transcript,
-            live_session,
-            store_head,
-        } = document;
+            history,
+            head: store_head,
+            ..
+        } = prepared;
         let old_id = self.conversation.session().id.clone();
         let preserve_prompt = old_id == loaded.id && self.session_is_read_only();
 
@@ -2150,6 +626,12 @@ impl TuiApp {
             }
         }
 
+        let (transcript, unrecorded) = match transcript {
+            StoredTranscript::Records(transcript) => (*transcript, None),
+            StoredTranscript::History(session) => {
+                (LoadedTranscript::full(Transcript::new()), Some(session))
+            }
+        };
         let record_window_len = transcript
             .record_window
             .as_ref()
@@ -2159,28 +641,21 @@ impl TuiApp {
             "transcript:record_window:active_records",
             record_window_len as u64,
         );
-        smelt_perf::perf::record_value(
-            "live_session:suffix_items",
-            live_session.live_suffix_len() as u64,
-        );
         self.install_loaded_session(loaded);
-        debug_assert!(
-            self.conversation.session().history.is_empty(),
-            "store-backed TUI sessions must not retain materialized history"
-        );
         self.bump_epoch("session_epoch");
         self.core.reset_session_access();
         if !preserve_prompt {
             self.prompt.clear_queue();
             let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
-            self.prompt.clear(&mut pctx);
+            self.prompt.input.clear(&mut pctx);
         }
         self.clear_transcript();
         self.conversation
-            .install_loaded_store_session(transcript, live_session, store_head);
-        // A frontend without a transcript saved this history.
-        if store_head.transcript_record_count.get() == 0 && store_head.history_len.get() > 0 {
-            self.rebuild_transcript_from_history();
+            .install_loaded_store_session(transcript, history, store_head);
+        if let Some(session) = unrecorded {
+            let transcript = self.build_transcript(&session);
+            self.conversation
+                .replace_transcript_from_history(transcript);
         }
         if let Err(cause) = self.conversation.open_mut().claim_writer_access(writer) {
             self.notify_writer_startup_failure(&cause);
@@ -2197,15 +672,22 @@ impl TuiApp {
         while self.core.engine.try_recv().is_ok() {}
     }
 
+    /// The transcript of `session`, with the app lent to the Lua that words
+    /// its tool calls.
+    pub(super) fn build_transcript(&mut self, session: &smelt_session::Session) -> Transcript {
+        let lua = self.lua.execution();
+        crate::lua::scope_app(self, || build_transcript_from_session(&lua, session))
+    }
+
     /// Rebuilds the transcript from the whole history. Its records are
     /// written again with the next save.
-    fn rebuild_transcript_from_history(&mut self) {
+    pub(crate) fn rebuild_transcript_from_history(&mut self) {
         let len = self.session_history_len();
         match self.session_history_range(0..len) {
             Ok(items) if items.len() == len => {
                 let mut session = self.conversation.session().clone();
                 session.history = items;
-                let transcript = build_transcript_from_session(&self.lua, &session);
+                let transcript = self.build_transcript(&session);
                 self.conversation
                     .replace_transcript_from_history(transcript);
             }
@@ -2221,52 +703,14 @@ impl TuiApp {
     }
 
     pub(crate) fn session_is_empty(&self) -> bool {
-        self.conversation.history_is_empty()
+        self.conversation.document().history().is_empty()
     }
 
     pub(crate) fn session_history_range(
         &self,
         range: std::ops::Range<usize>,
     ) -> Result<Vec<HistoryItem>, String> {
-        self.conversation.history_range(range)
-    }
-
-    pub(crate) fn rewind_page_request(&self, before: Option<usize>) -> RewindPageRequest {
-        let before = before
-            .unwrap_or(self.session_history_len())
-            .min(self.session_history_len());
-        let live_turns = self
-            .conversation
-            .history_navigation()
-            .user_turns_before(before, REWIND_PAGE_SIZE + 1)
-            .map(|turn| RewindTurn {
-                history_idx: turn.history_idx,
-                label: turn.label.clone(),
-            })
-            .collect();
-        let (store, stored_end) = self.conversation.live_session().map_or((None, 0), |live| {
-            (live.store_address.clone(), live.live_start)
-        });
-        RewindPageRequest {
-            store,
-            stored_end,
-            before,
-            live_turns,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn rewind_turns(&self) -> Result<Vec<RewindTurn>, String> {
-        let mut turns = Vec::new();
-        let mut before = None;
-        loop {
-            let page = self.rewind_page_request(before).read()?;
-            turns.splice(0..0, page.turns);
-            match page.next_before {
-                Some(cursor) => before = Some(cursor),
-                None => return Ok(turns),
-            }
-        }
+        self.conversation.document().history_range(range)
     }
 
     pub(crate) fn session_append_history(&mut self, item: HistoryItem) -> usize {
@@ -2284,7 +728,6 @@ impl TuiApp {
     pub(crate) fn session_truncate_from(&mut self, index: usize) -> Result<(), String> {
         self.conversation
             .truncate_history(index, self.active_context_token_identity())?;
-        self.sync_task_label_from_session();
         Ok(())
     }
 
@@ -2296,41 +739,6 @@ impl TuiApp {
     }
 
     // ── History / session ────────────────────────────────────────────────
-
-    pub(crate) fn restore_screen(&mut self) {
-        self.rebuild_screen_from_history();
-    }
-
-    fn rebuild_screen_from_history(&mut self) {
-        self.clear_transcript();
-        self.prune_rewindable_session_state(self.conversation.session().history.len());
-        let width = self.transcript_width() as u16;
-        let viewport_rows = self.viewport_rows_estimate();
-        let (loaded_transcript, records_persisted) = match load_transcript_tail_from_sqlite(
-            self.conversation.open().sessions(),
-            self.conversation.session(),
-            width,
-            viewport_rows,
-        ) {
-            Some(loaded_transcript)
-                if block_history_reaches_history_tail(
-                    &loaded_transcript.transcript.history,
-                    self.conversation.session(),
-                ) =>
-            {
-                (loaded_transcript, true)
-            }
-            Some(_) | None => {
-                smelt_perf::perf::record_value("session:rebuild_transcript_full_fallback", 1);
-                (
-                    crate::app::transcript::LoadedTranscript::full(self.build_current_transcript()),
-                    false,
-                )
-            }
-        };
-        self.conversation
-            .install_materialized_transcript(loaded_transcript, records_persisted);
-    }
 
     pub(crate) fn schedule_session_save(&mut self) {
         self.pending_session_save = true;
@@ -2510,7 +918,7 @@ impl TuiApp {
         else {
             return;
         };
-        let kept_items = match self.conversation.history_range(kept) {
+        let kept_items = match self.conversation.document().history_range(kept) {
             Ok(items) => items,
             Err(err) => {
                 self.notify_session_error_sticky(format!(
@@ -2523,10 +931,8 @@ impl TuiApp {
         let kept = crate::lua::scope_app(self, || kept_history_items(&kept_items, &lua));
         let record = match transcript_record_for_checkpoint(
             self.conversation.transcript().history(),
-            &self.conversation.session().history,
-            self.conversation.history_len(),
+            self.conversation.document().history(),
             history_index,
-            |range| self.conversation.history_range(range),
         ) {
             Ok(record) => record,
             Err(err) => {
@@ -2551,7 +957,7 @@ impl TuiApp {
         first_live_message_index: usize,
         tokens_before: Option<u32>,
     ) -> bool {
-        let installed = match self.conversation.install_context_checkpoint(
+        let installed = match self.conversation.document_mut().install_context_checkpoint(
             kind,
             summary,
             first_live_message_index,
@@ -2584,11 +990,11 @@ impl TuiApp {
     /// The history the model sees: the checkpoint summary, then the history since it.
     #[cfg(any(test, feature = "harness"))]
     pub(crate) fn model_history_source(&self) -> Result<protocol::ModelHistorySource, String> {
-        self.conversation.model_history_read().read()
+        self.conversation.document().model_history_read().read()
     }
 
     pub(crate) fn model_history_messages(&self) -> Result<Vec<protocol::Message>, String> {
-        self.conversation.model_messages()
+        self.conversation.document().model_messages()
     }
 
     #[cfg(any(test, feature = "harness"))]
@@ -2596,209 +1002,6 @@ impl TuiApp {
         self.model_history_source()
             .expect("read model history")
             .items
-    }
-
-    /// The record of the resident block that starts history item
-    /// `history_idx`, when the records before it are resident too.
-    fn loaded_transcript_rewind_record(&self, history_idx: usize) -> Option<usize> {
-        let transcript = self.conversation.transcript().history();
-        transcript
-            .first_block_index_for_history_origin_at_or_after(history_idx)
-            .filter(|block_idx| {
-                transcript.block_origin_at(*block_idx)
-                    == Some(smelt_core::BlockOrigin::History(history_idx))
-                    && !self
-                        .conversation
-                        .transcript()
-                        .has_unloaded_records_before_block(*block_idx)
-            })
-            .map(|block_idx| transcript.record_index_for_order_index(block_idx))
-    }
-
-    fn prepare_rewind(&self, history_idx: usize) -> Result<RewindPreparation, String> {
-        if history_idx >= self.session_history_len() {
-            return Err("cannot rewind to this history item".into());
-        }
-        let fallback = self
-            .conversation
-            .session()
-            .mode
-            .as_deref()
-            .unwrap_or("read");
-        let (store, input, mode, user_turn_count) =
-            if let Some(live) = self.conversation.live_session() {
-                let input = if history_idx >= live.live_start {
-                    Some(
-                        live.live_history()
-                            .get(history_idx - live.live_start)
-                            .and_then(rewind_input)
-                            .ok_or_else(|| "cannot rewind to this history item".to_string())?,
-                    )
-                } else {
-                    None
-                };
-                (
-                    live.store_address.clone(),
-                    input,
-                    live.effective_mode_plan(history_idx, fallback),
-                    live.local_user_turn_count_before(history_idx),
-                )
-            } else {
-                let input = self
-                    .conversation
-                    .session()
-                    .history
-                    .get(history_idx)
-                    .and_then(rewind_input)
-                    .ok_or_else(|| "cannot rewind to this history item".to_string())?;
-                (
-                    None,
-                    Some(input),
-                    self.conversation.history_navigation().effective_mode_plan(
-                        history_idx,
-                        0,
-                        fallback,
-                    ),
-                    Some(
-                        self.conversation
-                            .history_navigation()
-                            .user_turn_count_before(history_idx),
-                    ),
-                )
-            };
-        // Stored targets rebuild the prefix, independent of the current loaded window.
-        let transcript = input
-            .as_ref()
-            .and_then(|_| self.loaded_transcript_rewind_record(history_idx))
-            .map(TranscriptRewindTarget::LoadedRecord);
-        match (input, transcript, mode, user_turn_count) {
-            (
-                Some(input),
-                Some(transcript),
-                smelt_session::live::EffectiveModePlan::Ready(mode),
-                Some(user_turn_count),
-            ) => Ok(RewindPreparation::Ready(PreparedRewind {
-                history_idx,
-                user_turn_count,
-                input,
-                transcript,
-                mode: AgentMode::parse(&mode).unwrap_or_else(AgentMode::read),
-            })),
-            (input, transcript, mode, user_turn_count) => {
-                Ok(RewindPreparation::Stored(StoredRewindRequest {
-                    store: store.ok_or_else(|| {
-                        "transcript has no block for this history item".to_string()
-                    })?,
-                    history_idx,
-                    user_turn_count,
-                    input,
-                    transcript,
-                    mode,
-                    width: self.last_width,
-                    target_rows: crate::app::transcript::record_tail_target_rows(self.last_height),
-                }))
-            }
-        }
-    }
-
-    pub(super) fn cancel_pending_rewind(&mut self) {
-        self.rewind_operations.cancel();
-        if let Some(pending) = self.pending_rewind.take() {
-            pending.busy.release();
-        }
-    }
-
-    pub(super) fn request_rewind(&mut self, history_idx: usize, restore_vim_insert: bool) {
-        let request = match self.prepare_rewind(history_idx) {
-            Ok(RewindPreparation::Ready(prepared)) => {
-                let input = self.apply_prepared_rewind(prepared);
-                self.restore_rewind_input(input, restore_vim_insert);
-                return;
-            }
-            Ok(RewindPreparation::Stored(request)) => request,
-            Err(error) => {
-                self.notify_session_error_sticky(format!("cannot rewind session: {error}"));
-                return;
-            }
-        };
-        self.cancel_pending_rewind();
-        let busy = self.busy_stack.push_token("preparing rewind".into());
-        self.pending_rewind = Some(PendingRewind {
-            stage: RewindStage::Settling(Box::new(request)),
-            history_idx,
-            busy,
-            session_id: self.conversation.session().id.clone(),
-            history: self.history_stamp(),
-            cancel_generation: self.conversation.cancel_generation(),
-            prompt_id: self.prompt_buf().id(),
-            prompt_tick: self.prompt_buf().source_tick(),
-            restore_vim_insert,
-        });
-        self.poll_pending_rewind();
-        self.request_urgent_render();
-    }
-
-    /// Starts the read of a settling rewind once the store's records line up
-    /// with memory.
-    pub(super) fn poll_pending_rewind(&mut self) {
-        let Some(pending) = self
-            .pending_rewind
-            .as_ref()
-            .filter(|pending| matches!(pending.stage, RewindStage::Settling(_)))
-        else {
-            return;
-        };
-        if !self.pending_rewind_is_current(pending) {
-            self.cancel_pending_rewind();
-            return;
-        }
-        if self.conversation.open().automatic_save_blocked() {
-            self.cancel_pending_rewind();
-            self.notify_session_error_sticky(
-                "cannot rewind session: transcript changes failed to save".into(),
-            );
-            return;
-        }
-        let Some(layout) = self.conversation.transcript().history().stored_layout() else {
-            return;
-        };
-        let mut pending = self.pending_rewind.take().expect("settling rewind");
-        let RewindStage::Settling(request) = pending.stage else {
-            unreachable!("only a settling rewind starts its read");
-        };
-        let events = self.platform.app_event_sender();
-        let started = self.rewind_operations.request(move |token| {
-            let outcome = request.prepare(&|| token.cancelled());
-            if token.cancelled() {
-                return;
-            }
-            let _ = events.send(super::AppEvent::RewindPrepared(Box::new(
-                RewindWorkerResult {
-                    request_id: token.generation,
-                    outcome,
-                },
-            )));
-        });
-        match started {
-            Ok(request_id) => {
-                pending.stage = RewindStage::Reading { request_id, layout };
-                self.pending_rewind = Some(pending);
-            }
-            Err(error) => {
-                pending.busy.release();
-                self.notify_session_error_sticky(error);
-            }
-        }
-    }
-
-    fn pending_rewind_is_current(&self, pending: &PendingRewind) -> bool {
-        pending.busy.is_active()
-            && pending.session_id == self.conversation.session().id
-            && pending.history == self.history_stamp()
-            && pending.cancel_generation == self.conversation.cancel_generation()
-            && pending.prompt_id == self.prompt_buf().id()
-            && pending.prompt_tick == self.prompt_buf().source_tick()
-            && !self.turn_lifecycle_is_active()
     }
 
     pub(super) fn history_stamp(&self) -> HistoryStamp {
@@ -2818,113 +1021,13 @@ impl TuiApp {
         }
     }
 
-    pub(super) fn handle_rewind_worker_result(&mut self, result: RewindWorkerResult) {
-        let layout = match self.pending_rewind.as_ref().map(|pending| &pending.stage) {
-            Some(RewindStage::Reading { request_id, layout })
-                if *request_id == result.request_id =>
-            {
-                *layout
-            }
-            _ => return,
-        };
-        let pending = self.pending_rewind.take().expect("matching rewind request");
-        let current = self.pending_rewind_is_current(&pending);
-        pending.busy.release();
-        self.request_urgent_render();
-        if !current {
-            return;
-        }
-        // Records moved while the store was read: read again.
-        if self.conversation.transcript().history().stored_layout() != Some(layout) {
-            self.request_rewind(pending.history_idx, pending.restore_vim_insert);
-            return;
-        }
-        match result.outcome {
-            Ok(prepared) => {
-                let input = self.apply_prepared_rewind(prepared);
-                self.restore_rewind_input(input, pending.restore_vim_insert);
-            }
-            Err(error) => {
-                self.notify_session_error_sticky(format!("cannot rewind session: {error}"))
-            }
-        }
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn rewind_to_history(
-        &mut self,
-        history_idx: usize,
-    ) -> Option<(String, Vec<(String, String)>)> {
-        self.rewind_to_history_with_placement(history_idx)
-            .map(|input| (input.text, input.images))
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn rewind_to_history_with_placement(
-        &mut self,
-        history_idx: usize,
-    ) -> Option<RewindInput> {
-        let prepared = self
-            .prepare_rewind(history_idx)
-            .and_then(|preparation| match preparation {
-                RewindPreparation::Ready(prepared) => Ok(prepared),
-                RewindPreparation::Stored(request) => request.prepare(&|| false),
-            });
-        match prepared {
-            Ok(prepared) => Some(self.apply_prepared_rewind(prepared)),
-            Err(error) => {
-                self.notify_session_error_sticky(format!("cannot rewind session: {error}"));
-                None
-            }
-        }
-    }
-
-    fn apply_prepared_rewind(&mut self, prepared: PreparedRewind) -> RewindInput {
-        let PreparedRewind {
-            history_idx,
-            user_turn_count,
-            input,
-            transcript,
-            mode,
-        } = prepared;
-        let keep_checkpoint_at_boundary = self.conversation.runtime.keep_checkpoint_at(history_idx);
-        self.rewind_session_history_to(history_idx, user_turn_count, keep_checkpoint_at_boundary);
-        self.stop_rewound_background_jobs(history_idx);
-        match transcript {
-            TranscriptRewindTarget::LoadedRecord(record) => {
-                self.truncate_transcript_records(record)
-            }
-            TranscriptRewindTarget::StoredPrefix(transcript) => {
-                self.conversation.install_rewind_prefix(*transcript)
-            }
-        }
-        // Output still streaming, such as a reply Claude Code started on its
-        // own, belongs to the discarded tail.
-        self.conversation.clear_stream_parser();
-        self.restore_mode_after_rewind(mode);
-        self.sync_session_snapshot();
-        self.publish_history_delta(HistoryDeltaKind::Rewound);
-
-        input
-    }
-
-    pub(crate) fn rewind_to_start(&mut self) {
-        self.rewind_session_history_to(0, 0, false);
-        self.stop_rewound_background_jobs(0);
-        self.task_label = None;
-        self.working.clear();
-        self.clear_transcript();
-        self.sync_session_snapshot();
-        self.publish_history_delta(HistoryDeltaKind::Rewound);
-    }
-
     pub(crate) fn stage_request_history_item(
         &mut self,
         item: HistoryItem,
         block: Option<Block>,
-    ) -> smelt_session::live::ModelHistoryRead {
+    ) -> smelt_session::history::ModelHistoryRead {
         let _perf = smelt_perf::perf::begin("agent:stage_request_history");
-        let history = self.conversation.model_history_read();
+        let history = self.conversation.document().model_history_read();
         self.commit_request_history_item_to_document(item, block);
         self.sync_session_snapshot();
         self.publish_history_delta(HistoryDeltaKind::Request);
@@ -2946,7 +1049,7 @@ impl TuiApp {
     #[cfg(test)]
     pub(crate) fn show_user_message(&mut self, input: &str) {
         self.push_block(Block::user_message(
-            &Content::text(input),
+            &protocol::Content::text(input),
             None,
             None,
             false,
@@ -2956,12 +1059,36 @@ impl TuiApp {
 }
 
 #[cfg(test)]
-mod checkpoint_tests {
+pub(crate) mod tests {
     use super::*;
     use protocol::Content;
     use smelt_session::ContextCheckpoint;
 
-    fn session_reader(
+    #[test]
+    fn history_delta_kinds_define_signal_labels_and_epoch_invalidation() {
+        let cases = [
+            (HistoryDeltaKind::Append, "append", false),
+            (HistoryDeltaKind::Checkpoint, "checkpoint", false),
+            (HistoryDeltaKind::Cleared, "cleared", true),
+            (HistoryDeltaKind::Forked, "forked", true),
+            (HistoryDeltaKind::Loaded, "loaded", true),
+            (HistoryDeltaKind::Request, "request", false),
+            (HistoryDeltaKind::Rewound, "rewound", true),
+            (HistoryDeltaKind::Set, "set", false),
+            (HistoryDeltaKind::SubmitFailed, "submit_failed", true),
+        ];
+
+        for (kind, label, invalidates_history_epoch) in cases {
+            assert_eq!(kind.as_str(), label);
+            assert_eq!(
+                kind.invalidates_history_epoch(),
+                invalidates_history_epoch,
+                "unexpected history epoch policy for {label}"
+            );
+        }
+    }
+
+    pub(crate) fn session_reader(
         app: &crate::app::test_harness::TestApp,
         session_id: &str,
     ) -> smelt_store::SessionReader {
@@ -2972,14 +1099,16 @@ mod checkpoint_tests {
             .expect("open stored session")
     }
 
-    fn stored_history(reader: &smelt_store::SessionReader) -> Vec<protocol::HistoryItem> {
+    pub(crate) fn stored_history(
+        reader: &smelt_store::SessionReader,
+    ) -> Vec<protocol::HistoryItem> {
         let state = reader.state().expect("read session state");
         reader
             .history_range(0, state.head.history_len.get())
             .expect("read canonical history")
     }
 
-    fn stored_transcript(
+    pub(crate) fn stored_transcript(
         reader: &smelt_store::SessionReader,
     ) -> Vec<smelt_store::StoredTranscriptBlock> {
         let state = reader.state().expect("read session state");
@@ -3057,7 +1186,7 @@ mod checkpoint_tests {
             .unwrap_or(0)
     }
 
-    fn assert_perf_value_absent(label: &str) {
+    pub(crate) fn assert_perf_value_absent(label: &str) {
         let value = perf_value_max(label);
         assert_eq!(value, 0, "{label} recorded {value}, expected no samples");
     }
@@ -3086,21 +1215,20 @@ mod checkpoint_tests {
         }
     }
 
-    fn large_saved_session_app(history_len: usize) -> crate::app::test_harness::TestApp {
+    pub(crate) fn large_saved_session_app(history_len: usize) -> crate::app::test_harness::TestApp {
         saved_session_app(history_len, false)
     }
 
     /// A saved session whose whole history precedes a compaction checkpoint, so
     /// a resume keeps none of it in memory.
-    fn compacted_saved_session_app(history_len: usize) -> crate::app::test_harness::TestApp {
+    pub(crate) fn compacted_saved_session_app(
+        history_len: usize,
+    ) -> crate::app::test_harness::TestApp {
         saved_session_app(history_len, true)
     }
 
-    fn saved_session_app(history_len: usize, compacted: bool) -> crate::app::test_harness::TestApp {
-        let mut app = crate::app::test_harness::TestApp::builder().build();
-        let mut session = app.new_session();
-        session.first_user_message = Some("old user 0".into());
-        session.history = (0..history_len)
+    fn numbered_history(len: usize) -> Vec<HistoryItem> {
+        (0..len)
             .map(|idx| {
                 if idx.is_multiple_of(2) {
                     user(&format!("old user {idx}"))
@@ -3108,7 +1236,26 @@ mod checkpoint_tests {
                     assistant(&format!("old assistant {idx}"))
                 }
             })
-            .collect();
+            .collect()
+    }
+
+    /// A saved session that this process wrote itself, so its whole history
+    /// is still in memory.
+    fn in_memory_session_app(history: Vec<HistoryItem>) -> crate::app::test_harness::TestApp {
+        let mut app = crate::app::test_harness::TestApp::builder().build();
+        for item in history {
+            app.session_append_history(item);
+        }
+        app.show_history();
+        app.tui.save_session_and_flush();
+        app
+    }
+
+    fn saved_session_app(history_len: usize, compacted: bool) -> crate::app::test_harness::TestApp {
+        let mut app = crate::app::test_harness::TestApp::builder().build();
+        let mut session = app.new_session();
+        session.first_user_message = Some("old user 0".into());
+        session.history = numbered_history(history_len);
         if compacted {
             session.checkpoint = Some(ContextCheckpoint {
                 kind: "compaction".to_string(),
@@ -3128,27 +1275,14 @@ mod checkpoint_tests {
             target_id,
             "large fixture was not adopted, close_deadline_notice={close_deadline_notice}"
         );
-        app.restore_screen();
-        app.save_session();
-        // Fixture publication is a correctness barrier, not a latency assertion.
-        let outcome = app
-            .tui
-            .flush_persist_until(std::time::Instant::now() + std::time::Duration::from_secs(30));
-        assert!(
-            matches!(
-                outcome,
-                smelt_session::writer::PersistenceFlushOutcome::Durable
-            ),
-            "large fixture initial publication did not become durable: {outcome:?}"
-        );
         app
     }
 
-    fn user(text: &str) -> HistoryItem {
+    pub(crate) fn user(text: &str) -> HistoryItem {
         HistoryItem::user(Content::text(text))
     }
 
-    fn assistant(text: &str) -> HistoryItem {
+    pub(crate) fn assistant(text: &str) -> HistoryItem {
         HistoryItem::Assistant(protocol::AssistantStep::terminal(
             Some(Content::text(text)),
             None,
@@ -3157,7 +1291,7 @@ mod checkpoint_tests {
     }
 
     #[test]
-    fn full_session_load_installs_document_transcript() {
+    fn session_load_replaces_the_transcript() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.tui.show_user_message("stale visible block");
         // Keep fixture persistence outside the interactive close deadline.
@@ -3191,7 +1325,7 @@ mod checkpoint_tests {
     }
 
     #[test]
-    fn full_session_load_close_deadline_preserves_source_and_allows_retry() {
+    fn session_load_close_deadline_preserves_source_and_allows_retry() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.ensure_writer_ready();
         let source_id = app.session_id();
@@ -3202,7 +1336,8 @@ mod checkpoint_tests {
         session.history = vec![user("loaded user"), assistant("loaded assistant")];
         let target_id = session.id.clone();
 
-        app.tui.load_session(session.clone());
+        app.store_session(&session);
+        assert!(!app.tui.load_session_by_id(&target_id));
         let retained_id = app.session_id();
         let retained_text = app.render_to_frame().text();
         let close_deadline_notice = app
@@ -3224,7 +1359,7 @@ mod checkpoint_tests {
             smelt_session::writer::PersistenceFlushOutcome::Durable
         ));
 
-        app.load_session(session);
+        assert!(app.load_session_by_id(&target_id));
         assert_eq!(app.tui.conversation.session().id, target_id);
         let loaded_text = app.render_to_frame().text();
         assert!(loaded_text.contains("loaded user"));
@@ -3237,7 +1372,7 @@ mod checkpoint_tests {
     }
 
     #[test]
-    fn full_session_load_saves_the_source_before_adopting_the_target() {
+    fn session_load_saves_the_source_before_adopting_the_target() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.ensure_writer_ready();
         app.tui.show_user_message("first source message");
@@ -3248,12 +1383,13 @@ mod checkpoint_tests {
         let mut target = app.new_session();
         target.history = vec![user("replacement user")];
         let target_id = target.id.clone();
+        app.store_session(&target);
 
         let release_thread = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(20));
             release.send(()).unwrap();
         });
-        app.tui.load_session(target);
+        assert!(app.tui.load_session_by_id(&target_id));
         release_thread.join().unwrap();
 
         assert_eq!(app.session_snapshot().id, target_id);
@@ -3269,25 +1405,18 @@ mod checkpoint_tests {
     }
 
     #[test]
-    fn full_session_load_replaces_same_length_stored_history() {
+    fn saving_replaces_stored_history_of_the_same_length() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         let mut initial = app.new_session();
         initial.history = vec![user("initial user"), assistant("initial assistant")];
         let id = initial.id.clone();
+        app.load_session(initial);
 
-        app.load_session(initial.clone());
-        app.restore_screen();
-        app.tui.save_session_and_flush();
-
-        let mut replacement = app
-            .tui
-            .core
-            .sessions
-            .load_full(&id)
-            .expect("load stored session");
-        replacement.history = vec![user("replacement user"), assistant("replacement assistant")];
-        app.load_session(replacement);
-        app.restore_screen();
+        app.tui
+            .session_truncate_from(0)
+            .expect("drop the stored history");
+        app.session_append_history(user("replacement user"));
+        app.session_append_history(assistant("replacement assistant"));
         app.tui.save_session_and_flush();
 
         let reader = session_reader(&app, &id);
@@ -3299,7 +1428,14 @@ mod checkpoint_tests {
     }
 
     fn is_compaction_summary_item(item: &HistoryItem) -> bool {
-        smelt_session::is_context_checkpoint_summary(item)
+        matches!(
+            item,
+            HistoryItem::User { content, .. }
+                if matches!(
+                    protocol::classify_user_history_content(content),
+                    protocol::UserHistoryContent::CompactionSummary { .. }
+                )
+        )
     }
 
     async fn add_background_process(app: &mut crate::app::test_harness::TestApp) -> String {
@@ -3317,45 +1453,6 @@ mod checkpoint_tests {
     }
 
     #[test]
-    fn tui_full_session_materialization_is_centralized() {
-        fn visit(dir: &std::path::Path, offenders: &mut Vec<String>) {
-            for entry in std::fs::read_dir(dir).expect("read source dir") {
-                let entry = entry.expect("read source entry");
-                let path = entry.path();
-                if path.is_dir() {
-                    visit(&path, offenders);
-                    continue;
-                }
-                if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
-                    continue;
-                }
-                let source = std::fs::read_to_string(&path).expect("read rust source");
-                let direct_core = ["smelt_session::", "load_full("].concat();
-                let direct_imported = ["smelt_session::", "load_full("].concat();
-                let wrapper_call = ["smelt_session::", "load_full(id)"].concat();
-                for (line_idx, line) in source.lines().enumerate() {
-                    let is_direct = line.contains(&direct_core) || line.contains(&direct_imported);
-                    let is_wrapper =
-                        path.ends_with("app/history.rs") && line.trim() == wrapper_call;
-                    if is_direct && !is_wrapper {
-                        offenders.push(format!("{}:{}:{line}", path.display(), line_idx + 1));
-                    }
-                }
-            }
-        }
-
-        let mut offenders = Vec::new();
-        visit(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-            &mut offenders,
-        );
-        assert!(
-            offenders.is_empty(),
-            "TUI full session materialization must use materialize_full_session with an explicit reason:\n{}",
-            offenders.join("\n")
-        );
-    }
-    #[test]
     fn display_only_request_append_preserves_persisted_history_prefix() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         let mut session = app.new_session();
@@ -3363,34 +1460,7 @@ mod checkpoint_tests {
         session.history = vec![user("old user"), assistant("old assistant")];
 
         app.load_session(session);
-        app.restore_screen();
-        app.tui
-            .shutdown_persist()
-            .expect("persist and close loaded fixture actor");
-
         let id = app.session_id();
-        let loaded_transcript =
-            load_transcript_tail_from_sqlite_id(&app.tui.core.sessions, &id, 80, 24)
-                .expect("display-only transcript tail should load");
-        let resume = app
-            .tui
-            .core
-            .sessions
-            .load_resume(&id, 80, 24)
-            .expect("stored session resume should load");
-        let live = smelt_session::live::LiveSession::from_store(
-            resume.address,
-            resume.head.history_len.as_usize(),
-            resume.user_turn_count,
-        );
-        app.load_store_backed_session(
-            crate::app::session_document::StoreBackedSessionDocument::new(
-                resume.session,
-                loaded_transcript,
-                live,
-                resume.head,
-            ),
-        );
 
         let source = app.commit_request_history_item(
             user("new user"),
@@ -3403,13 +1473,7 @@ mod checkpoint_tests {
         );
 
         assert_eq!(source.items.len(), 2, "the context precedes the new item");
-        assert_eq!(
-            app.tui
-                .conversation
-                .live_session()
-                .map(|live| live.history_len()),
-            Some(3)
-        );
+        assert_eq!(app.tui.conversation.document().history_len(), 3);
         assert!(
             app.toast().is_none(),
             "display-only append should persist without error: {:?}",
@@ -3432,13 +1496,7 @@ mod checkpoint_tests {
 
     #[test]
     fn normal_request_append_preserves_persisted_history_prefix() {
-        let mut app = crate::app::test_harness::TestApp::builder().build();
-        let mut session = app.new_session();
-        session.first_user_message = Some("old user".into());
-        session.history = vec![user("old user"), assistant("old assistant")];
-
-        app.load_session(session);
-        app.restore_screen();
+        let mut app = in_memory_session_app(vec![user("old user"), assistant("old assistant")]);
         app.tui
             .shutdown_persist()
             .expect("persist and close loaded fixture actor");
@@ -3455,7 +1513,7 @@ mod checkpoint_tests {
         );
 
         assert_eq!(source.items.len(), 2, "the context precedes the new item");
-        assert_eq!(app.tui.conversation.session().history.len(), 3);
+        assert_eq!(app.tui.session_history_len(), 3);
 
         let reader = session_reader(&app, &id);
         let rows = stored_history(&reader);
@@ -3474,10 +1532,8 @@ mod checkpoint_tests {
     #[test]
     fn normal_request_append_persists_one_canonical_item() {
         const OLD_HISTORY_LEN: usize = 256;
-        let mut app = large_saved_session_app(OLD_HISTORY_LEN);
+        let mut app = in_memory_session_app(numbered_history(OLD_HISTORY_LEN));
         let id = app.session_id();
-
-        app.restore_screen();
 
         smelt_perf::perf::clear();
         smelt_perf::perf::set_enabled(true);
@@ -3497,10 +1553,7 @@ mod checkpoint_tests {
             OLD_HISTORY_LEN,
             "the context precedes the new item"
         );
-        assert_eq!(
-            app.tui.conversation.session().history.len(),
-            OLD_HISTORY_LEN + 1
-        );
+        assert_eq!(app.tui.session_history_len(), OLD_HISTORY_LEN + 1);
         assert_no_full_store_reads();
 
         let reader = session_reader(&app, &id);
@@ -3521,246 +1574,6 @@ mod checkpoint_tests {
     }
 
     #[test]
-    fn sparse_live_rewind_page_visits_only_indexed_users() {
-        let mut app = crate::app::test_harness::TestApp::builder().build();
-        let mut history = vec![user(&"α".repeat(4_096))];
-        history.extend((0..16_384).map(|_| assistant("tool and assistant history")));
-        history.push(user("last user"));
-        app.tui.conversation.replace_history_for_harness(history);
-        smelt_perf::perf::clear();
-        smelt_perf::perf::set_enabled(true);
-        let request = app.tui.rewind_page_request(None);
-        assert!(!request.needs_storage());
-        let page = request.read().unwrap();
-        smelt_perf::perf::set_enabled(false);
-        assert_eq!(page.turns.len(), 2);
-        assert_eq!(page.turns[1].history_idx, 16_385);
-        assert!(page.turns[0].label.len() <= smelt_session::live::REWIND_LABEL_BYTES);
-        assert_eq!(
-            smelt_perf::perf::snapshot()
-                .values
-                .into_iter()
-                .find(|row| row.label == "session:navigation:user_rows")
-                .unwrap()
-                .total,
-            2
-        );
-    }
-
-    #[test]
-    fn full_live_rewind_page_does_not_read_the_stored_prefix() {
-        let mut app = large_saved_session_app(128);
-        let id = app.session_id();
-        assert!(app.load_session_by_id(&id));
-        app.ensure_writer_ready();
-        for index in 0..=REWIND_PAGE_SIZE {
-            app.session_append_history(user(&format!("live user {index}")));
-            app.session_append_history(assistant("live assistant"));
-        }
-        let request = app.tui.rewind_page_request(None);
-        assert!(!request.needs_storage());
-        let page = request.read().unwrap();
-        assert_eq!(page.turns.len(), REWIND_PAGE_SIZE);
-        assert_eq!(page.turns[0].label, "live user 1");
-        assert_eq!(page.next_before, Some(130));
-        let request = app.tui.rewind_page_request(Some(0));
-        assert!(!request.needs_storage());
-        assert!(request.read().unwrap().turns.is_empty());
-    }
-
-    #[test]
-    fn stalled_rewind_keeps_spinner_and_debug_panels_responsive() {
-        let mut app = compacted_saved_session_app(128);
-        let id = app.session_id();
-        assert!(app.load_session_by_id(&id));
-        // The harness freezes animation for snapshots. Animate against the virtual
-        // wall clock for this frame-progress assertion.
-        app.animate_with_virtual_clock();
-        let mut releases = Vec::new();
-        for _ in 0..2 {
-            let (started, start) = std::sync::mpsc::channel();
-            let (release, wait) = std::sync::mpsc::channel();
-            app.tui
-                .rewind_operations
-                .request(move |_| {
-                    let _ = started.send(());
-                    let _ = wait.recv_timeout(Duration::from_secs(10));
-                })
-                .unwrap();
-            start.recv_timeout(Duration::from_secs(5)).unwrap();
-            releases.push(release);
-        }
-        app.apply_lua_command("rewind");
-        app.wait_for_lua_dialog();
-        app.press(crossterm::event::KeyCode::Up);
-        app.press(crossterm::event::KeyCode::Enter);
-        app.drive_lua_tasks();
-        assert!(app.tui.pending_rewind.is_some());
-        let mut dots = std::collections::HashSet::new();
-        let mut last_frame = String::new();
-        for _ in 0..8 {
-            let frame_started = std::time::Instant::now();
-            let rendered = app.advance_animation(150);
-            let frame = rendered.text();
-            let dot = app
-                .working_dot_style(&rendered)
-                .expect("styled working dot");
-            assert!(frame.contains('●'), "{frame}");
-            dots.insert(dot);
-            assert!(frame_started.elapsed() < Duration::from_millis(250));
-            last_frame = frame;
-        }
-        assert!(last_frame.contains("preparing rewind"), "{last_frame}");
-        assert!(
-            dots.len() >= 4,
-            "the coal must keep breathing while preparation waits"
-        );
-        for key in [
-            crossterm::event::KeyCode::F(12),
-            crossterm::event::KeyCode::Tab,
-        ] {
-            let started = std::time::Instant::now();
-            app.press(key);
-            assert!(app
-                .render_unsettled_silent()
-                .text()
-                .contains("─ inspector  session  timing"));
-            assert!(started.elapsed() < Duration::from_millis(250));
-        }
-        app.press(crossterm::event::KeyCode::F(12));
-        assert!(app.tui.pending_rewind.is_some());
-        assert_eq!(app.prompt_source(), "");
-        for release in releases {
-            release.send(()).unwrap();
-        }
-        app.wait_for_rewind();
-        assert_eq!(app.prompt_source(), "old user 126");
-    }
-
-    #[test]
-    fn live_rewind_with_stored_dependencies_prepares_off_ui() {
-        let mut app = compacted_saved_session_app(128);
-        let id = app.session_id();
-        assert!(app.load_session_by_id(&id));
-        app.tui.stage_request_history_item(
-            user("live user"),
-            Some(Block::User {
-                text: "live user".into(),
-                image_labels: vec![],
-                command: false,
-                sent_at_ms: None,
-            }),
-        );
-        app.apply_lua_command("rewind");
-        app.wait_for_lua_dialog();
-        app.press(crossterm::event::KeyCode::Up);
-        app.press(crossterm::event::KeyCode::Enter);
-        app.drive_lua_tasks();
-        assert_eq!(
-            app.prompt_source(),
-            "",
-            "stored dependencies must prepare off UI"
-        );
-        assert!(app.tui.pending_rewind.is_some());
-        app.wait_for_rewind();
-        assert_eq!(app.prompt_source(), "live user");
-        assert_eq!(app.session_message_count(), 128);
-    }
-
-    #[test]
-    fn stored_rewind_installs_prepared_counts_without_ui_history_reads() {
-        let mut app = large_saved_session_app(128);
-        let id = app.session_id();
-        assert!(app.load_session_by_id(&id));
-        app.ensure_writer_ready();
-        let prepared = match app.tui.prepare_rewind(64).unwrap() {
-            RewindPreparation::Stored(request) => request.prepare(&|| false).unwrap(),
-            RewindPreparation::Ready(_) => panic!("stored target requires worker preparation"),
-        };
-        assert_eq!(prepared.user_turn_count, 32);
-        let enabled = smelt_perf::perf::enabled();
-        smelt_perf::perf::clear();
-        smelt_perf::perf::set_enabled(true);
-        let started = std::time::Instant::now();
-        let input = app.tui.apply_prepared_rewind(prepared);
-        assert_eq!(input.text, "old user 64");
-        for _ in 0..8 {
-            assert_eq!(
-                app.eval_lua::<usize>("return smelt.session.info().turn_count")
-                    .unwrap(),
-                32
-            );
-        }
-        assert!(started.elapsed() < Duration::from_millis(250));
-        let opens = smelt_perf::perf::snapshot()
-            .durations
-            .iter()
-            .filter(|row| row.label == "session:live_store:open")
-            .map(|row| row.count)
-            .sum::<usize>();
-        smelt_perf::perf::set_enabled(enabled);
-        assert_eq!(opens, 0);
-        app.save_session_and_flush();
-        assert_eq!(
-            app.eval_lua::<usize>("return smelt.session.info().turn_count")
-                .unwrap(),
-            32
-        );
-        assert!(app.load_session_by_id(&id));
-        assert_eq!(
-            app.eval_lua::<usize>("return smelt.session.info().turn_count")
-                .unwrap(),
-            32
-        );
-    }
-
-    #[test]
-    fn rewind_before_checkpoint_preserves_stored_model_context() {
-        let mut app = compacted_saved_session_app(128);
-        let id = app.session_id();
-        assert!(app.load_session_by_id(&id));
-        app.ensure_writer_ready();
-        let prepared = match app.tui.prepare_rewind(64).unwrap() {
-            RewindPreparation::Stored(request) => request.prepare(&|| false).unwrap(),
-            RewindPreparation::Ready(_) => panic!("stored target requires worker preparation"),
-        };
-        app.tui.apply_prepared_rewind(prepared);
-        let read = app.tui.conversation.model_history_read();
-        assert!(read.needs_storage(smelt_session::live::TurnHistoryForm::Items));
-        let identity = read.identity().unwrap();
-        let history = read.read().unwrap().items;
-        assert_eq!(history.len(), 64);
-        assert_eq!(identity, protocol::HistoryIdentity::of(&history));
-        assert_eq!(history[0], user("old user 0"));
-        assert_eq!(
-            app.tui
-                .conversation
-                .live_session()
-                .unwrap()
-                .live_suffix_len(),
-            0
-        );
-    }
-
-    #[test]
-    fn failed_stored_count_preparation_leaves_history_and_navigation_unchanged() {
-        let mut app = compacted_saved_session_app(128);
-        let id = app.session_id();
-        assert!(app.load_session_by_id(&id));
-        app.ensure_writer_ready();
-        let mut live = app.tui.conversation.live_session().unwrap().clone();
-        live.store_address.as_mut().unwrap().session_id = "0".repeat(64);
-        app.tui.conversation.install_live_session_for_harness(live);
-        assert!(app.tui.session_truncate_from(64).is_err());
-        assert_eq!(app.session_message_count(), 128);
-        assert_eq!(
-            app.eval_lua::<usize>("return smelt.session.info().turn_count")
-                .unwrap(),
-            64
-        );
-    }
-
-    #[test]
     fn session_info_counts_materialized_history_without_scanning_or_building_messages() {
         let mut app = crate::app::test_harness::TestApp::builder()
             .with_ephemeral(true)
@@ -3769,7 +1582,7 @@ mod checkpoint_tests {
             app.session_append_history(user("user"));
             app.session_append_history(assistant("assistant"));
         }
-        assert!(!app.tui.conversation.has_live_session());
+        assert!(!app.tui.conversation.document().is_stored());
         smelt_perf::perf::clear();
         smelt_perf::perf::set_enabled(true);
         let counts: (usize, usize) = app
@@ -3796,490 +1609,12 @@ mod checkpoint_tests {
     }
 
     #[test]
-    fn rewind_pages_preserve_history_coordinates_without_decoding_assistant_output() {
-        const HISTORY_LEN: usize = 1_024;
-        let mut app = large_saved_session_app(HISTORY_LEN);
-        let id = app.session_id();
-        assert!(app.load_session_by_id(&id));
-        app.session_append_history(user("live user"));
-        app.ensure_writer_ready();
-        smelt_perf::perf::clear();
-        smelt_perf::perf::set_enabled(true);
-        let mut before = None;
-        let mut indices = Vec::new();
-        loop {
-            let page = app.tui.rewind_page_request(before).read().unwrap();
-            assert!(page.turns.len() <= REWIND_PAGE_SIZE);
-            assert!(page
-                .turns
-                .windows(2)
-                .all(|pair| pair[0].history_idx < pair[1].history_idx));
-            if before.is_none() {
-                assert_eq!(page.turns.last().unwrap().label, "live user");
-                assert_eq!(page.turns.last().unwrap().history_idx, HISTORY_LEN);
-            }
-            indices.extend(page.turns.iter().rev().map(|turn| turn.history_idx));
-            match page.next_before {
-                Some(cursor) => {
-                    assert!(before.is_none_or(|previous| cursor < previous));
-                    before = Some(cursor);
-                }
-                None => break,
-            }
-        }
-        smelt_perf::perf::set_enabled(false);
-        assert_perf_value_absent("store:history:decoded_rows");
-        assert_eq!(
-            indices,
-            (0..=HISTORY_LEN)
-                .rev()
-                .filter(|index| index % 2 == 0)
-                .collect::<Vec<_>>()
-        );
-        assert!(app.tui.conversation.session().history.is_empty());
-    }
-
-    #[test]
-    fn resumed_session_keeps_every_user_turn_rewindable() {
-        const HISTORY_LEN: usize = 1_024;
-        let mut app = large_saved_session_app(HISTORY_LEN);
-        let id = app.session_id();
-
-        assert!(app.load_session_by_id(&id));
-        assert!(app.tui.conversation.has_live_session());
-        assert!(app.tui.conversation.session().history.is_empty());
-
-        let turns = app.tui.rewind_turns().unwrap();
-        assert_eq!(turns.len(), HISTORY_LEN / 2);
-        assert_eq!(
-            turns.first(),
-            Some(&RewindTurn {
-                history_idx: 0,
-                label: "old user 0".into(),
-            })
-        );
-        assert_eq!(turns.last().map(|turn| turn.history_idx), Some(1_022));
-
-        app.rewind_to_history_index(Some(0), false);
-        app.wait_for_rewind();
-        assert_eq!(app.prompt_source(), "old user 0");
-        app.flush_persist();
-
-        let snapshot = session_reader(&app, &id)
-            .state()
-            .expect("read rewound session");
-        assert_eq!(snapshot.head.history_len.get(), 0);
-        assert_eq!(snapshot.head.transcript_record_count.get(), 0);
-
-        assert!(app.load_session_by_id(&id));
-        assert_eq!(app.session_message_count(), 0);
-        assert!(app.model_history().is_empty());
-        assert!(app.tui.rewind_turns().unwrap().is_empty());
-    }
-
-    #[test]
-    fn stored_rewind_selection_keeps_input_responsive_and_preserves_a_new_draft() {
-        let mut app = compacted_saved_session_app(128);
-        let session_id = app.session_id();
-        assert!(app.load_session_by_id(&session_id));
-        app.apply_lua_command("rewind");
-        app.wait_for_lua_dialog();
-        app.press(crossterm::event::KeyCode::Up);
-        app.press(crossterm::event::KeyCode::Enter);
-        app.drive_lua_tasks();
-        assert!(app.state().active_modal.is_none());
-        assert_eq!(app.prompt_source(), "", "stored rewind must prepare off UI");
-        app.type_text("new draft");
-        assert_eq!(app.prompt_source(), "new draft");
-        app.wait_for_rewind();
-        assert_eq!(app.prompt_source(), "new draft");
-        assert_eq!(app.session_message_count(), 128);
-        assert!(!app.tui.busy_stack.is_busy());
-    }
-
-    #[test]
-    fn stored_rewind_reads_once_record_shifts_are_durable() {
-        let mut app = compacted_saved_session_app(128);
-        let id = app.session_id();
-        assert!(app.load_session_by_id(&id));
-        app.ensure_writer_ready();
-        let release = app.pause_persistence();
-        let records = app.tui.conversation.transcript().history().record_count();
-        app.tui.truncate_transcript_records(records - 1);
-        app.save_session();
-        assert_eq!(
-            app.tui.conversation.transcript().history().stored_layout(),
-            None
-        );
-
-        app.rewind_to_history_index(Some(50), false);
-        assert!(matches!(
-            app.tui
-                .pending_rewind
-                .as_ref()
-                .map(|pending| &pending.stage),
-            Some(RewindStage::Settling(_))
-        ));
-        app.tui.drain_persist_reports();
-        assert!(matches!(
-            app.tui
-                .pending_rewind
-                .as_ref()
-                .map(|pending| &pending.stage),
-            Some(RewindStage::Settling(_))
-        ));
-
-        release.send(()).unwrap();
-        app.wait_for_rewind();
-        assert_eq!(app.session_message_count(), 50);
-        assert_eq!(app.prompt_source(), "old user 50");
-        assert!(!app.tui.busy_stack.is_busy());
-    }
-
-    fn take_rewind_result(app: &mut crate::app::test_harness::TestApp) -> RewindWorkerResult {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            if let Some(event) = app.tui.platform.try_recv_app_event() {
-                match event {
-                    super::super::AppEvent::RewindPrepared(result) => return *result,
-                    event => app.handle_app_event(event),
-                }
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "rewind worker timed out"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
-
-    #[test]
-    fn double_escape_cancels_stored_rewind_without_applying_a_late_result() {
-        let mut app = compacted_saved_session_app(128);
-        let id = app.session_id();
-        assert!(app.load_session_by_id(&id));
-        app.rewind_to_history_index(Some(100), false);
-        let result = take_rewind_result(&mut app);
-        app.press(crossterm::event::KeyCode::Esc);
-        app.press(crossterm::event::KeyCode::Esc);
-        app.drive_lua_tasks();
-        assert!(app.tui.pending_rewind.is_none());
-        app.tui.handle_rewind_worker_result(result);
-        assert_eq!(app.session_message_count(), 128);
-        assert_eq!(app.prompt_source(), "");
-        assert!(!app.tui.busy_stack.is_busy());
-    }
-
-    #[test]
-    fn stored_rewind_result_cannot_replace_a_newer_selection() {
-        let mut app = compacted_saved_session_app(128);
-        let id = app.session_id();
-        assert!(app.load_session_by_id(&id));
-        app.rewind_to_history_index(Some(100), false);
-        let result = take_rewind_result(&mut app);
-        app.rewind_to_history_index(Some(50), false);
-        app.tui.handle_rewind_worker_result(result);
-        assert!(app.tui.pending_rewind.is_some());
-        assert_eq!(app.session_message_count(), 128);
-        app.wait_for_rewind();
-        assert_eq!(app.session_message_count(), 50);
-        assert_eq!(app.prompt_source(), "old user 50");
-        assert!(!app.tui.busy_stack.is_busy());
-    }
-
-    #[test]
-    fn session_replacement_rejects_a_late_stored_rewind_result() {
-        let mut app = compacted_saved_session_app(128);
-        let id = app.session_id();
-        assert!(app.load_session_by_id(&id));
-        app.rewind_to_history_index(Some(100), false);
-        let result = take_rewind_result(&mut app);
-        app.apply_lua_command("clear");
-        assert_ne!(app.tui.conversation.session().id, id);
-        app.tui.handle_rewind_worker_result(result);
-        assert_eq!(app.session_message_count(), 0);
-        assert_eq!(app.prompt_source(), "");
-        assert!(!app.tui.busy_stack.is_busy());
-    }
-
-    #[test]
-    fn repeated_rewind_dialog_keeps_older_sparse_turn_rewindable() {
-        const HISTORY_LEN: usize = 128;
-        const TARGET_HISTORY_INDEX: usize = 100;
-        const PREVIOUS_USER_INDEX: usize = TARGET_HISTORY_INDEX - 2;
-        let mut app = large_saved_session_app(HISTORY_LEN);
-        let session_id = app.session_id();
-
-        assert!(app.load_session_by_id(&session_id));
-        let slice = session_reader(&app, &session_id)
-            .transcript_record_slice_with_total(
-                smelt_store::TranscriptRecordRange::from(
-                    TARGET_HISTORY_INDEX..TARGET_HISTORY_INDEX + 12,
-                ),
-                HISTORY_LEN,
-            )
-            .expect("load deterministic sparse window");
-        let address = {
-            let store = app
-                .tui
-                .conversation
-                .live_session()
-                .and_then(|live| live.store_address.as_ref())
-                .expect("loaded session store address");
-            store.clone()
-        };
-        let loaded = crate::app::transcript::LoadedTranscript::from_record_slice(slice, address)
-            .expect("install deterministic sparse window");
-        app.tui
-            .conversation
-            .replace_loaded_transcript_for_harness(loaded);
-        assert_eq!(
-            app.tui
-                .conversation
-                .transcript()
-                .history()
-                .block_origin_at(0),
-            Some(smelt_core::BlockOrigin::History(TARGET_HISTORY_INDEX))
-        );
-
-        app.apply_lua_command("rewind");
-        app.wait_for_lua_dialog();
-        assert!(app.state().active_modal.is_some());
-        for _ in 0..HISTORY_LEN / 2 - TARGET_HISTORY_INDEX / 2 {
-            app.press(crossterm::event::KeyCode::Up);
-        }
-        app.press(crossterm::event::KeyCode::Enter);
-        app.drive_lua_tasks();
-        app.wait_for_rewind();
-        assert_eq!(
-            app.prompt_source(),
-            format!("old user {TARGET_HISTORY_INDEX}")
-        );
-        let retained_origins = {
-            let transcript = app.tui.conversation.transcript().history();
-            transcript
-                .window()
-                .iter()
-                .filter_map(|id| transcript.block_origin(*id))
-                .collect::<Vec<_>>()
-        };
-        assert!(!retained_origins.is_empty());
-        assert!(retained_origins.iter().all(|origin| {
-            !matches!(origin, smelt_core::BlockOrigin::History(index) if *index >= TARGET_HISTORY_INDEX)
-        }));
-        app.flush_persist();
-        let rewound = session_reader(&app, &session_id)
-            .state()
-            .expect("read first rewind");
-        assert_eq!(
-            rewound.head.history_len.get() as usize,
-            TARGET_HISTORY_INDEX
-        );
-        assert_eq!(
-            rewound.head.transcript_record_count.get() as usize,
-            TARGET_HISTORY_INDEX
-        );
-
-        app.apply_lua_command("rewind");
-        app.wait_for_lua_dialog();
-        assert!(app.state().active_modal.is_some());
-        app.press(crossterm::event::KeyCode::Up);
-        app.press(crossterm::event::KeyCode::Enter);
-        app.drive_lua_tasks();
-        app.wait_for_rewind();
-
-        assert_eq!(
-            app.prompt_source(),
-            format!("old user {PREVIOUS_USER_INDEX}\nold user {TARGET_HISTORY_INDEX}"),
-            "the second rewind keeps the first rewound prompt below"
-        );
-        assert!(
-            app.toast().is_none(),
-            "repeated rewind should not report an error: {:?}",
-            app.toast()
-        );
-    }
-
-    #[test]
-    fn rewind_turn_enumeration_reports_store_failure_without_partial_results() {
-        let mut app = compacted_saved_session_app(1_024);
-        let id = app.session_id();
-        assert!(app.load_session_by_id(&id));
-        std::fs::remove_file(app.tui.core.sessions.store().database_path())
-            .expect("remove session database");
-
-        app.run_lua_result(
-            r#"
-            smelt.spawn(function()
-                local page, err = smelt.session.turns()
-                turns_read = { page == nil, err or "" }
-            end)
-            "#,
-        )
-        .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while app
-            .eval_lua::<Option<mlua::Table>>("return turns_read")
-            .unwrap()
-            .is_none()
-        {
-            app.advance_lua(deadline, "turn enumeration");
-        }
-        let (no_page, error): (bool, String) =
-            app.eval_lua("return turns_read[1], turns_read[2]").unwrap();
-
-        assert!(no_page, "turn enumeration must fail as one operation");
-        assert!(error.contains("open rewind index"), "{error}");
-    }
-
-    #[test]
-    fn sparse_resumed_rewind_persists_replacement_history_and_transcript_suffix() {
-        const HISTORY_LEN: usize = 1_024;
-        const INITIAL_HISTORY_INDEX: usize = 100;
-        const TARGET_HISTORY_INDEX: usize = 98;
-        let mut app = large_saved_session_app(HISTORY_LEN);
-        let id = app.session_id();
-        let expected_record_prefix = stored_transcript(&session_reader(&app, &id))
-            .into_iter()
-            .take(TARGET_HISTORY_INDEX)
-            .collect::<Vec<_>>();
-
-        assert!(app.load_session_by_id(&id));
-        assert!(app.tui.conversation.session().history.is_empty());
-        assert_eq!(
-            app.rewind_to_history(INITIAL_HISTORY_INDEX),
-            Some(("old user 100".into(), Vec::new()))
-        );
-        assert!(app
-            .tui
-            .conversation
-            .transcript()
-            .history()
-            .window()
-            .iter()
-            .any(|id| {
-                app.tui
-                    .conversation
-                    .transcript()
-                    .history()
-                    .block_origin(*id)
-                    == Some(smelt_core::BlockOrigin::History(TARGET_HISTORY_INDEX))
-            }));
-        assert_eq!(
-            app.rewind_to_history(TARGET_HISTORY_INDEX),
-            Some(("old user 98".into(), Vec::new()))
-        );
-
-        let replacement_user_idx = app.tui.conversation.commit_request_history_item(
-            user("replacement user"),
-            Some(Block::User {
-                text: "replacement user".into(),
-                image_labels: Vec::new(),
-                command: false,
-                sent_at_ms: None,
-            }),
-        );
-        let replacement_assistant_idx = app.tui.conversation.commit_request_history_item(
-            assistant("replacement assistant"),
-            Some(Block::Text {
-                content: "replacement assistant".into(),
-            }),
-        );
-        assert_eq!(replacement_user_idx, TARGET_HISTORY_INDEX);
-        assert_eq!(replacement_assistant_idx, TARGET_HISTORY_INDEX + 1);
-        app.tui.sync_session_snapshot();
-        app.tui.save_session_and_flush();
-
-        let reader = session_reader(&app, &id);
-        let snapshot = reader.state().expect("read replaced session");
-        assert_eq!(
-            snapshot.head.history_len.get() as usize,
-            TARGET_HISTORY_INDEX + 2
-        );
-        assert_eq!(
-            snapshot.head.transcript_record_count.get() as usize,
-            TARGET_HISTORY_INDEX + 2
-        );
-        let records = stored_transcript(&reader);
-        assert_eq!(
-            &records[..TARGET_HISTORY_INDEX],
-            expected_record_prefix.as_slice()
-        );
-        assert_eq!(
-            records[TARGET_HISTORY_INDEX].history_idx,
-            Some(TARGET_HISTORY_INDEX as u64)
-        );
-        assert_eq!(
-            records[TARGET_HISTORY_INDEX].preview_text(),
-            "replacement user"
-        );
-        assert_eq!(
-            records[TARGET_HISTORY_INDEX + 1].history_idx,
-            Some(TARGET_HISTORY_INDEX as u64 + 1)
-        );
-        assert_eq!(
-            records[TARGET_HISTORY_INDEX + 1].preview_text(),
-            "replacement assistant"
-        );
-
-        assert!(app.load_session_by_id(&id));
-        assert_eq!(
-            app.tui
-                .session_history_range(TARGET_HISTORY_INDEX..TARGET_HISTORY_INDEX + 2)
-                .unwrap(),
-            vec![user("replacement user"), assistant("replacement assistant")]
-        );
-    }
-
-    #[test]
-    fn rewind_turns_use_history_identity_and_restore_original_user_input() {
-        let mut app = crate::app::test_harness::TestApp::builder().build();
-        let mut session = app.tui.conversation.session().clone();
-        session.history = vec![
-            HistoryItem::user(protocol::compaction_summary_content("compacted context")),
-            HistoryItem::User {
-                content: Content::Parts(vec![
-                    protocol::ContentPart::Text {
-                        text: "expanded command".into(),
-                    },
-                    protocol::ContentPart::ImageUrl {
-                        url: "data:image/png;base64,AAAA".into(),
-                        label: Some("diagram".into()),
-                    },
-                ]),
-                display: Some("/inspect".into()),
-                command: true,
-                sent_at_ms: None,
-                image_placement: None,
-            },
-            assistant("done"),
-        ];
-        app.tui.conversation.install_session_for_harness(session);
-        app.restore_screen();
-
-        assert_eq!(
-            app.tui.rewind_turns().unwrap(),
-            vec![RewindTurn {
-                history_idx: 1,
-                label: "/inspect [diagram]".into(),
-            }]
-        );
-        assert_eq!(
-            app.rewind_to_history(1),
-            Some((
-                "/inspect".into(),
-                vec![("diagram".into(), "data:image/png;base64,AAAA".into())],
-            ))
-        );
-    }
-
-    #[test]
-    fn live_session_checkpoint_uses_store_history_coordinates() {
+    fn checkpoint_uses_store_history_coordinates() {
         let mut app = large_saved_session_app(32);
         let id = app.session_id();
         app.load_session_by_id(&id);
-        assert!(app.tui.conversation.has_live_session());
-        assert!(app.tui.conversation.session().history.is_empty());
+        assert!(app.tui.conversation.document().is_stored());
+        assert!(app.tui.conversation.document().history().items().is_empty());
 
         let installed = app.tui.install_context_checkpoint(
             "compaction".into(),
@@ -4289,7 +1624,7 @@ mod checkpoint_tests {
         );
 
         assert!(installed);
-        assert_eq!(app.tui.conversation.session().history.len(), 0);
+        assert_eq!(app.tui.conversation.document().history().items().len(), 0);
         let checkpoint = app.tui.conversation.session().checkpoint.as_ref().unwrap();
         assert_eq!(checkpoint.first_live_index, 4);
         let source = app.tui.model_history_source().unwrap();
@@ -4307,14 +1642,14 @@ mod checkpoint_tests {
         let mut app = large_saved_session_app(OLD_HISTORY_LEN);
         let old_id = app.session_id();
         assert!(app.load_session_by_id(&old_id));
-        assert!(app.tui.conversation.has_live_session());
+        assert!(app.tui.conversation.document().is_stored());
         assert_eq!(app.session_message_count(), OLD_HISTORY_LEN);
 
         app.type_text("/clear");
         app.press(crossterm::event::KeyCode::Enter);
 
         assert_ne!(app.tui.conversation.session().id, old_id);
-        assert!(!app.tui.conversation.has_live_session());
+        assert!(!app.tui.conversation.document().is_stored());
         assert_eq!(app.session_message_count(), 0);
 
         app.type_text("fresh user");
@@ -4368,13 +1703,13 @@ mod checkpoint_tests {
     }
 
     #[test]
-    fn live_session_save_persists_one_canonical_item() {
+    fn save_after_resume_persists_one_canonical_item() {
         const OLD_HISTORY_LEN: usize = 256;
         let mut app = large_saved_session_app(OLD_HISTORY_LEN);
         let id = app.session_id();
         app.load_session_by_id(&id);
-        assert!(app.tui.conversation.has_live_session());
-        assert!(app.tui.conversation.session().history.is_empty());
+        assert!(app.tui.conversation.document().is_stored());
+        assert!(app.tui.conversation.document().history().items().is_empty());
 
         smelt_perf::perf::clear();
         smelt_perf::perf::set_enabled(true);
@@ -4385,7 +1720,7 @@ mod checkpoint_tests {
         smelt_perf::perf::set_enabled(false);
 
         assert_eq!(app.session_message_count(), OLD_HISTORY_LEN + 1);
-        assert!(app.tui.conversation.session().history.is_empty());
+        assert!(app.tui.conversation.document().history().items().is_empty());
         assert_no_full_store_reads();
 
         let reader = session_reader(&app, &id);
@@ -4450,10 +1785,7 @@ mod checkpoint_tests {
         app.flush_persist();
         smelt_perf::perf::set_enabled(false);
 
-        assert_eq!(
-            app.tui.conversation.session().history.len(),
-            OLD_HISTORY_LEN + 1
-        );
+        assert_eq!(app.tui.session_history_len(), OLD_HISTORY_LEN + 1);
         assert_no_full_store_reads();
 
         let reader = session_reader(&app, &id);
@@ -4520,32 +1852,6 @@ mod checkpoint_tests {
     }
 
     #[test]
-    fn rewind_to_start_persists_empty_history_and_record_delete() {
-        let mut app = crate::app::test_harness::TestApp::builder().build();
-        let mut session = app.new_session();
-        session.first_user_message = Some("old user".into());
-        session.history = vec![user("old user"), assistant("old assistant")];
-
-        app.load_session(session);
-        app.restore_screen();
-        app.tui
-            .shutdown_persist()
-            .expect("persist and close loaded fixture actor");
-
-        let id = app.session_id();
-        app.rewind_to_start();
-        app.save_session();
-        app.flush_persist();
-
-        let reader = session_reader(&app, &id);
-        let state = reader.state().expect("read rewound state");
-        assert!(stored_history(&reader).is_empty());
-        assert!(stored_transcript(&reader).is_empty());
-        assert_eq!(state.head.history_len.get(), 0);
-        assert_eq!(state.head.transcript_record_count.get(), 0);
-    }
-
-    #[test]
     fn compaction_preview_rewrites_and_clears_one_block() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
 
@@ -4592,96 +1898,6 @@ mod checkpoint_tests {
     }
 
     #[test]
-    fn restore_screen_preserves_command_display_and_semantics() {
-        let mut app = crate::app::test_harness::TestApp::builder().build();
-        app.tui
-            .conversation
-            .replace_history_for_harness(vec![HistoryItem::User {
-                content: Content::text("expanded command body"),
-                display: Some("/reflect".into()),
-                command: true,
-                sent_at_ms: None,
-                image_placement: None,
-            }]);
-
-        app.restore_screen();
-
-        let history = app.tui.conversation.transcript().history();
-        let id = history.window()[0];
-        assert!(matches!(
-            history.block(id),
-            Some(Block::User {
-                text,
-                command: true,
-                ..
-            }) if text == "/reflect"
-        ));
-    }
-
-    #[test]
-    fn restore_screen_rebuilds_delivery_notes_as_delivery_blocks() {
-        let mut app = crate::app::test_harness::TestApp::builder().build();
-        let note = "background process 123 completed successfully";
-        app.tui
-            .conversation
-            .replace_history_for_harness(vec![user(&protocol::delivery_note(
-                protocol::DeliveryChannel::Process,
-                note,
-                "",
-            ))]);
-
-        app.restore_screen();
-
-        let history = app.tui.conversation.transcript().history();
-        let id = history.window()[0];
-        assert!(matches!(
-            history.block(id),
-            Some(Block::Delivery { text, .. }) if text == note
-        ));
-    }
-
-    #[test]
-    fn restore_screen_rebuilds_mode_notes_as_mode_blocks() {
-        let mut app = crate::app::test_harness::TestApp::builder().build();
-        let note = protocol::mode_change_note("now in write mode");
-        app.tui
-            .conversation
-            .replace_history_for_harness(vec![user(&note)]);
-
-        app.restore_screen();
-
-        let history = app.tui.conversation.transcript().history();
-        let id = history.window()[0];
-        assert!(matches!(history.block(id), Some(Block::Mode { .. })));
-    }
-
-    #[test]
-    fn restore_screen_rejects_sqlite_tail_behind_in_memory_history() {
-        let mut app = crate::app::test_harness::TestApp::builder().build();
-        app.tui
-            .conversation
-            .replace_history_for_harness(vec![user("hello")]);
-        app.restore_screen();
-        app.tui.save_session_and_flush();
-
-        app.tui.conversation.replace_history_for_harness(vec![
-            user("hello"),
-            HistoryItem::note(protocol::HistoryNote::mode_change_for_transition(
-                "read",
-                "write",
-                "now in write mode",
-            )),
-        ]);
-        app.restore_screen();
-
-        let history = app.tui.conversation.transcript().history();
-        assert!(history
-            .window()
-            .iter()
-            .any(|id| matches!(history.block(*id), Some(Block::Mode { text, .. }) if text == "now in write mode")));
-    }
-
-    #[test]
     fn resumed_mode_removal_executes_the_shared_append_plan() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.tui.conversation.replace_history_for_harness(vec![
@@ -4697,11 +1913,11 @@ mod checkpoint_tests {
                 "yolo mode",
             )),
         ]);
-        app.restore_screen();
+        app.show_history();
         app.tui.save_session_and_flush();
         let session_id = app.session_id();
         app.resume_session(&session_id);
-        assert!(app.tui.conversation.has_live_session());
+        assert!(app.tui.conversation.document().is_stored());
 
         let result =
             app.tui
@@ -4731,7 +1947,7 @@ mod checkpoint_tests {
             user("recent"),
             assistant("recent reply"),
         ]);
-        app.restore_screen();
+        app.show_history();
         let before = app
             .tui
             .conversation
@@ -4788,7 +2004,7 @@ mod checkpoint_tests {
             tokens_after_estimate: None,
             ..Default::default()
         }));
-        app.restore_screen();
+        app.show_history();
 
         let installed = app.tui.install_context_checkpoint(
             "compaction".into(),
@@ -4872,11 +2088,9 @@ mod checkpoint_tests {
             },
             smelt_core::BlockOrigin::History(1),
         );
-        app.tui
-            .conversation
-            .replace_transcript_document_for_harness(
-                crate::app::transcript::TranscriptDocument::from_transcript(transcript),
-            );
+        app.replace_transcript_document_for_harness(
+            crate::app::transcript::TranscriptDocument::from_transcript(transcript),
+        );
 
         let index = app.tui.suppress_duplicate_carried_tail_before(2);
 
@@ -4897,7 +2111,7 @@ mod checkpoint_tests {
         app.tui
             .conversation
             .replace_history_for_harness(vec![user("restored"), assistant("restored reply")]);
-        app.restore_screen();
+        app.show_history();
         for item in [
             user("live old"),
             assistant("live old reply"),
@@ -4964,7 +2178,7 @@ mod checkpoint_tests {
             tokens_after_estimate: None,
             ..Default::default()
         }));
-        app.restore_screen();
+        app.show_history();
 
         let installed = app.tui.install_context_checkpoint(
             "compaction".into(),
@@ -5087,70 +2301,6 @@ mod checkpoint_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn rewind_stops_awaited_jobs_of_removed_turns_and_keeps_servers() {
-        let mut app = crate::app::test_harness::TestApp::builder().build();
-        let mut session = app.new_session();
-        session.history = vec![user("one"), assistant("a1"), user("two"), assistant("a2")];
-        app.load_session(session);
-        app.restore_screen();
-        let spawn = |app: &crate::app::test_harness::TestApp, notify: bool| {
-            let jobs = app.tui.core.jobs.clone();
-            let cwd = app.tui.core.env.cwd().to_path_buf();
-            async move {
-                jobs.spawn_background_with_notification(
-                    "sleep 30",
-                    &smelt_tools::process::ShellSpec::default(),
-                    &cwd,
-                    std::time::Instant::now(),
-                    notify,
-                )
-                .await
-                .expect("spawn background job")
-            }
-        };
-        spawn(&app, true).await;
-        let server = spawn(&app, false).await;
-
-        app.rewind_to_history(2).expect("rewind to second turn");
-
-        let running: Vec<String> = app.tui.core.jobs.list().into_iter().map(|j| j.id).collect();
-        assert_eq!(running, vec![server]);
-        assert_eq!(
-            app.toast().map(|n| n.summary).as_deref(),
-            Some("rewind stopped 1 background task")
-        );
-        app.tui.stop_shell_jobs();
-    }
-
-    #[test]
-    fn rewind_reports_native_background_work_it_stops() {
-        let mut app = crate::app::test_harness::TestApp::builder().build();
-        let mut session = app.new_session();
-        session.history = vec![user("one"), assistant("a1"), user("two"), assistant("a2")];
-        app.load_session(session);
-        app.restore_screen();
-        app.tui.core.native_session = Some(app.session_id());
-        app.tui
-            .core
-            .set_native_processes(vec![protocol::NativeProcess {
-                id: "claude-code:task".into(),
-                command: "npm run dev".into(),
-                started_at_ms: 0,
-                background: true,
-                agent_id: None,
-                call_id: Some("bash-1".into()),
-                output: String::new(),
-            }]);
-
-        app.rewind_to_history_index(Some(2), false);
-
-        assert_eq!(
-            app.toast().map(|n| n.summary).as_deref(),
-            Some("rewind stopped 1 background task")
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn quit_cleanup_stops_background_processes() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         add_background_process(&mut app).await;
@@ -5200,449 +2350,13 @@ mod checkpoint_tests {
             tokens_after_estimate: None,
             ..Default::default()
         });
-        let model = session.model_history();
+        let document =
+            smelt_session::SessionDocument::new(session, smelt_session::NoRecords::default(), None);
+        let model = document.model_history_read().read().unwrap().items;
         assert_eq!(model.len(), 3); // summary + user("2") + assistant("2a")
         assert!(
             matches!(&model[0], HistoryItem::User { content, .. } if content.text_content().contains("s"))
         );
         assert_eq!(model[1..], vec![user("2"), assistant("2a")]);
-    }
-
-    #[test]
-    fn rewind_restores_context_snapshot_without_rewinding_cumulative_spend() {
-        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
-        session.history = vec![user("a"), assistant("b")];
-        session.session_usage.prompt_tokens = Some(10);
-        session.session_usage.completion_tokens = Some(1);
-        session.context_tokens = Some(50);
-        session.context_tokens_history_len = Some(2);
-        session.session_cost_usd = 0.5;
-        session.snapshot_context();
-
-        session.history.extend([user("c"), assistant("d")]);
-        session.session_usage.prompt_tokens = Some(30);
-        session.session_usage.completion_tokens = Some(3);
-        session.context_tokens = Some(100);
-        session.context_tokens_history_len = Some(4);
-        session.session_cost_usd = 1.0;
-        session.snapshot_context();
-
-        let hist_idx = 2;
-        session.history.truncate(hist_idx);
-        session.restore_context_after_rewind(hist_idx, false);
-
-        assert_eq!(session.history.len(), 2);
-        assert_eq!(session.session_usage.prompt_tokens, Some(30));
-        assert_eq!(session.session_usage.completion_tokens, Some(3));
-        assert_eq!(session.context_tokens, Some(50));
-        assert_eq!(session.context_tokens_history_len, Some(2));
-        assert_eq!(session.session_cost_usd, 1.0);
-    }
-
-    #[test]
-    fn sparse_rewind_race_rejects_stale_window_and_persists_new_tail() {
-        const TARGET_HISTORY_INDEX: usize = 13;
-        const FAR_HISTORY_INDEX: usize = 1_000;
-        let expected = "exact first line\nexact second line\nexact final line";
-        let mut app = crate::app::test_harness::TestApp::builder().build();
-        app.tui.conversation.replace_history_for_harness(
-            (0usize..1_200)
-                .map(|index| {
-                    if index == TARGET_HISTORY_INDEX || index.is_multiple_of(2) {
-                        user(if index == TARGET_HISTORY_INDEX {
-                            expected
-                        } else {
-                            "ordinary user turn"
-                        })
-                    } else {
-                        assistant("ordinary assistant turn")
-                    }
-                })
-                .collect(),
-        );
-        app.restore_screen();
-        let target_id = app
-            .tui
-            .conversation
-            .transcript()
-            .history()
-            .window()
-            .iter()
-            .copied()
-            .find(|id| {
-                app.tui
-                    .conversation
-                    .transcript()
-                    .history()
-                    .block_origin(*id)
-                    == Some(smelt_core::BlockOrigin::History(TARGET_HISTORY_INDEX))
-                    && app.tui.conversation.transcript().history().block_kind(*id) == Some("user")
-            })
-            .expect("rewind target block");
-        let far_id = app
-            .tui
-            .conversation
-            .transcript()
-            .history()
-            .window()
-            .iter()
-            .copied()
-            .find(|id| {
-                app.tui
-                    .conversation
-                    .transcript()
-                    .history()
-                    .block_origin(*id)
-                    == Some(smelt_core::BlockOrigin::History(FAR_HISTORY_INDEX))
-            })
-            .expect("far sparse block");
-        app.save_session_and_flush();
-
-        let session_id = app.session_id();
-        let expected_record_prefix = stored_transcript(&session_reader(&app, &session_id))
-            .into_iter()
-            .take(TARGET_HISTORY_INDEX)
-            .collect::<Vec<_>>();
-        assert_eq!(expected_record_prefix.len(), TARGET_HISTORY_INDEX);
-        let loaded =
-            load_transcript_tail_from_sqlite_id(&app.tui.core.sessions, &session_id, 100, 32)
-                .expect("load sparse transcript");
-        app.clear_transcript();
-        app.tui
-            .conversation
-            .replace_loaded_transcript_for_harness(loaded);
-        assert!(!app
-            .tui
-            .conversation
-            .activate_transcript_search_record_window(100, target_id.get(), 32));
-        assert!(app
-            .tui
-            .conversation
-            .service_pending_transcript_window_load_for_test());
-        assert!(app
-            .tui
-            .conversation
-            .transcript()
-            .history()
-            .contains(target_id));
-        let release_commit = app.pause_persistence();
-        app.rewind_to_history_index(Some(TARGET_HISTORY_INDEX), false);
-        app.wait_for_rewind();
-        app.render_silent();
-        assert_eq!(app.prompt_source(), expected);
-        let remaining_origins = app
-            .tui
-            .conversation
-            .transcript()
-            .history()
-            .window()
-            .iter()
-            .filter_map(|id| {
-                app.tui
-                    .conversation
-                    .transcript()
-                    .history()
-                    .block_origin(*id)
-            })
-            .collect::<Vec<_>>();
-        assert!(
-            remaining_origins.iter().all(|origin| {
-                !matches!(origin, smelt_core::BlockOrigin::History(index) if *index >= TARGET_HISTORY_INDEX)
-            }),
-            "rewind retained stale transcript origins: {remaining_origins:?}"
-        );
-
-        assert!(!app
-            .tui
-            .conversation
-            .activate_transcript_search_record_window(100, far_id.get(), 32));
-        app.push_transcript_block(Block::Thinking {
-            title: None,
-            summary_titles: Vec::new(),
-            kind: protocol::ReasoningKind::Raw,
-            content: "newer generation while truncation is in flight".into(),
-        });
-        app.save_session();
-        release_commit.send(()).expect("release truncating save");
-        let outcome = app.flush_persist();
-        assert!(
-            matches!(
-                outcome,
-                smelt_session::writer::PersistenceFlushOutcome::Durable
-            ),
-            "newer save should converge after truncation: {outcome:?}"
-        );
-        assert!(
-            app.toast().is_none(),
-            "save race should not surface a persistence failure: {:?}",
-            app.toast()
-        );
-        let reader = session_reader(&app, &session_id);
-        let state = reader.state().expect("read rewound session state");
-        assert_eq!(state.head.history_len.get() as usize, TARGET_HISTORY_INDEX);
-        assert_eq!(
-            state.head.transcript_record_count.get() as usize,
-            TARGET_HISTORY_INDEX + 1
-        );
-        let records = stored_transcript(&reader);
-        assert_eq!(records.len(), TARGET_HISTORY_INDEX + 1);
-        assert_eq!(
-            &records[..TARGET_HISTORY_INDEX],
-            expected_record_prefix.as_slice()
-        );
-        let tail = records.last().expect("new transcript tail");
-        assert_eq!(tail.history_idx, None);
-        assert!(
-            tail.preview_text()
-                .contains("newer generation while truncation is in flight"),
-            "unexpected transcript tail: {tail:#?}"
-        );
-    }
-
-    #[test]
-    fn app_rewind_marks_context_tokens_stale_for_different_model() {
-        let mut app = crate::app::test_harness::TestApp::builder().build();
-        let old_identity = smelt_session::ContextTokenIdentity {
-            model: Some("old-model".into()),
-            api_base: Some("https://old.example".into()),
-            provider_type: Some("old-provider".into()),
-        };
-        let mut session = app.tui.conversation.session().clone();
-        session.history = vec![user("a"), assistant("b")];
-        session.context_tokens = Some(50);
-        session.context_tokens_history_len = Some(2);
-        session.context_token_identity = Some(old_identity.clone());
-        session.display_context_tokens = Some(50);
-        session.display_context_token_identity = Some(old_identity);
-        session.snapshot_context();
-        session.history.extend([user("c"), assistant("d")]);
-        app.tui.conversation.install_session_for_harness(session);
-        app.restore_screen();
-
-        let restored = app.rewind_to_history(2).expect("second user turn");
-
-        assert_eq!(restored.0, "c");
-        assert_eq!(
-            app.tui.conversation.session().display_context_tokens(),
-            Some(50)
-        );
-        assert!(app
-            .tui
-            .conversation
-            .session()
-            .display_context_tokens_stale(&app.active_context_token_identity()));
-        assert!(app.tui.conversation.session().context_tokens.is_none());
-    }
-
-    #[test]
-    fn app_rewind_restores_turn_tps_snapshot() {
-        let mut app = crate::app::test_harness::TestApp::builder().build();
-        let mut session = app.tui.conversation.session().clone();
-        session.history = vec![user("a"), assistant("b")];
-        session.turn_metas.push((
-            2,
-            protocol::TurnMeta {
-                elapsed_ms: 10,
-                avg_tps: Some(20.0),
-                display_tps: Some(20.0),
-                interrupted: false,
-            },
-        ));
-        session.history.extend([user("c"), assistant("d")]);
-        session.turn_metas.push((
-            4,
-            protocol::TurnMeta {
-                elapsed_ms: 20,
-                avg_tps: Some(50.0),
-                display_tps: Some(50.0),
-                interrupted: false,
-            },
-        ));
-        app.tui.conversation.install_session_for_harness(session);
-        app.restore_screen();
-        assert_eq!(app.tui.working.display_tps(), Some(50.0));
-
-        let restored = app.rewind_to_history(2).expect("second user turn");
-
-        assert_eq!(restored.0, "c");
-        assert_eq!(app.tui.conversation.session().history.len(), 2);
-        assert_eq!(app.tui.conversation.session().turn_metas.len(), 1);
-        assert_eq!(app.tui.working.display_tps(), Some(20.0));
-    }
-
-    #[test]
-    fn app_rewind_restores_carried_tps_snapshot_without_turn_samples() {
-        let mut app = crate::app::test_harness::TestApp::builder().build();
-        let mut session = app.tui.conversation.session().clone();
-        session.history = vec![user("a"), assistant("b")];
-        session.turn_metas.push((
-            2,
-            protocol::TurnMeta {
-                elapsed_ms: 10,
-                avg_tps: Some(20.0),
-                display_tps: Some(20.0),
-                interrupted: false,
-            },
-        ));
-        session.history.extend([user("c"), assistant("d")]);
-        session.turn_metas.push((
-            4,
-            protocol::TurnMeta {
-                elapsed_ms: 20,
-                avg_tps: None,
-                display_tps: Some(20.0),
-                interrupted: false,
-            },
-        ));
-        session.history.extend([user("e"), assistant("f")]);
-        session.turn_metas.push((
-            6,
-            protocol::TurnMeta {
-                elapsed_ms: 30,
-                avg_tps: Some(50.0),
-                display_tps: Some(50.0),
-                interrupted: false,
-            },
-        ));
-        app.tui.conversation.install_session_for_harness(session);
-        app.restore_screen();
-        assert_eq!(app.tui.working.display_tps(), Some(50.0));
-
-        let restored = app.rewind_to_history(4).expect("third user turn");
-
-        assert_eq!(restored.0, "e");
-        assert_eq!(app.tui.conversation.session().history.len(), 4);
-        assert_eq!(app.tui.conversation.session().turn_metas.len(), 2);
-        assert_eq!(app.tui.working.turn_meta().unwrap().avg_tps, None);
-        assert_eq!(app.tui.working.display_tps(), Some(20.0));
-    }
-
-    #[test]
-    fn rewind_past_all_context_snapshots_clears_context_not_cumulative_usage() {
-        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
-        session.history = vec![user("a"), assistant("b")];
-        session.session_usage.prompt_tokens = Some(10);
-        session.context_tokens = Some(50);
-        session.context_tokens_history_len = Some(2);
-        session.snapshot_context();
-
-        session.history.clear();
-        session.restore_context_after_rewind(0, false);
-
-        assert_eq!(session.session_usage.prompt_tokens, Some(10));
-        assert!(session.context_tokens.is_none());
-        assert!(session.context_tokens_history_len.is_none());
-    }
-
-    #[test]
-    fn rewind_past_checkpoint_restores_pre_checkpoint_snapshot() {
-        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
-        session.history = vec![user("old"), assistant("old reply")];
-        session.session_usage.prompt_tokens = Some(10);
-        session.context_tokens = Some(50);
-        session.context_tokens_history_len = Some(2);
-        session.snapshot_context();
-
-        session
-            .history
-            .extend([user("recent"), assistant("recent reply")]);
-        session.context_tokens = Some(100);
-        session.context_tokens_history_len = Some(4);
-        session.checkpoint = Some(ContextCheckpoint {
-            kind: "compaction".to_string(),
-            summary: "summary".into(),
-            first_live_index: 2,
-            created_at_ms: 7,
-            tokens_before: Some(100),
-            tokens_after_estimate: None,
-            tokens_after_estimate_history_len: None,
-            pre_checkpoint_context_tokens: Some(100),
-            pre_checkpoint_context_history_len: Some(4),
-        });
-        session.clear_context_tokens_baseline();
-        session.snapshot_context();
-        session.context_tokens = Some(80);
-        session.context_tokens_history_len = Some(4);
-        session.snapshot_context();
-
-        let hist_idx = 2;
-        session.history.truncate(hist_idx);
-        session.restore_context_after_rewind(hist_idx, false);
-
-        assert!(session.checkpoint.is_none());
-        assert_eq!(session.session_usage.prompt_tokens, Some(10));
-        assert_eq!(session.context_tokens, Some(50));
-        assert_eq!(session.context_tokens_history_len, Some(2));
-    }
-
-    #[test]
-    fn rewind_past_checkpoint_without_snapshot_clears_context_tokens() {
-        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
-        session.history = vec![
-            user("old"),
-            assistant("old reply"),
-            user("recent"),
-            assistant("recent reply"),
-        ];
-        session.session_usage.prompt_tokens = Some(30);
-        session.session_cost_usd = 1.0;
-        session.context_tokens = None;
-        session.context_tokens_history_len = None;
-        session.checkpoint = Some(ContextCheckpoint {
-            kind: "compaction".to_string(),
-            summary: "summary".into(),
-            first_live_index: 2,
-            created_at_ms: 7,
-            tokens_before: Some(100),
-            tokens_after_estimate: None,
-            tokens_after_estimate_history_len: None,
-            pre_checkpoint_context_tokens: Some(100),
-            pre_checkpoint_context_history_len: Some(4),
-        });
-
-        let hist_idx = 2;
-        session.history.truncate(hist_idx);
-        session.restore_context_after_rewind(hist_idx, false);
-
-        assert!(session.checkpoint.is_none());
-        assert!(session.context_snapshots.is_empty());
-        assert_eq!(session.session_usage.prompt_tokens, Some(30));
-        assert_eq!(session.session_cost_usd, 1.0);
-        assert!(session.context_tokens.is_none());
-        assert!(session.context_tokens_history_len.is_none());
-    }
-
-    #[test]
-    fn rewind_keeps_checkpoint_clears_incompatible_context_snapshot() {
-        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
-        session.history = vec![
-            user("old"),
-            assistant("old reply"),
-            user("recent"),
-            assistant("recent reply"),
-            user("newest"),
-        ];
-        session.checkpoint = Some(ContextCheckpoint {
-            kind: "compaction".to_string(),
-            summary: "summary".into(),
-            first_live_index: 2,
-            created_at_ms: 7,
-            tokens_before: Some(100),
-            tokens_after_estimate: None,
-            tokens_after_estimate_history_len: None,
-            pre_checkpoint_context_tokens: Some(100),
-            pre_checkpoint_context_history_len: Some(4),
-        });
-        session.context_tokens = Some(80);
-        session.context_tokens_history_len = Some(5);
-        session.snapshot_context();
-
-        let hist_idx = 2;
-        session.history.truncate(hist_idx);
-        session.restore_context_after_rewind(hist_idx, true);
-
-        assert!(session.checkpoint.is_some());
-        assert!(session.context_tokens.is_none());
-        assert!(session.context_tokens_history_len.is_none());
     }
 }
