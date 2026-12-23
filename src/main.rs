@@ -567,9 +567,20 @@ async fn async_main(
                     signal(SignalKind::interrupt()).expect("failed to install SIGINT handler");
                 let mut sigterm =
                     signal(SignalKind::terminate()).expect("failed to install SIGTERM handler");
+                // The terminal closed. Without a UI, smelt runs on under nohup.
+                let mut sighup = (!is_headless).then(|| {
+                    signal(SignalKind::hangup()).expect("failed to install SIGHUP handler")
+                });
+                let hangup = async {
+                    match &mut sighup {
+                        Some(sighup) => sighup.recv().await,
+                        None => std::future::pending().await,
+                    }
+                };
                 tokio::select! {
                     _ = sigint.recv() => {}
                     _ = sigterm.recv() => {}
+                    _ = hangup => {}
                 }
             }
             #[cfg(not(unix))]

@@ -2436,11 +2436,24 @@ smelt.provider.register("local", {
     ))
     .unwrap();
     let panes = [
-        ("a", "YWFh", "YQ==", "test-pty-token-0123456789", true),
-        ("b", "YmJi", "Yg==", "test-pty-token-9876543210", false),
+        ("a", "YWFh", "YQ==", "test-pty-token-0123456789", None),
+        (
+            "b",
+            "YmJi",
+            "Yg==",
+            "test-pty-token-9876543210",
+            Some(libc::SIGTERM),
+        ),
+        (
+            "c",
+            "Y2Nj",
+            "Yw==",
+            "test-pty-token-5678901234",
+            Some(libc::SIGHUP),
+        ),
     ]
     .map(
-        |(hex_digit, encoded_triplet, encoded_tail, token, user_quit)| {
+        |(hex_digit, encoded_triplet, encoded_tail, token, signal)| {
             session.id = hex_digit.repeat(64);
             commit_session_fixture(&state.join("smelt"), &session, records.clone());
             let mut command = Command::new(env!("CARGO_BIN_EXE_smelt"));
@@ -2460,40 +2473,37 @@ smelt.provider.register("local", {
                 "c21lbHQ=,LS1yZXN1bWU=,{}{encoded_tail}",
                 encoded_triplet.repeat(21)
             );
-            (master, process, expected_argv, token, user_quit)
+            (master, process, expected_argv, token, signal)
         },
     );
 
-    let panes = panes.map(
-        |(mut master, mut process, expected_argv, token, user_quit)| {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            let mut output = Vec::new();
-            loop {
-                drain_pty(&mut master, &mut output);
-                let text = String::from_utf8_lossy(&output);
-                if text
-                    .split_once(OSC)
-                    .is_some_and(|(_, after)| after.contains("\x1b\\"))
-                {
-                    break;
-                }
-                assert!(process.child.try_wait().unwrap().is_none(), "{text}");
-                assert!(
-                    Instant::now() < deadline,
-                    "no program resume report: {text}"
-                );
-                std::thread::sleep(Duration::from_millis(10));
+    let panes = panes.map(|(mut master, mut process, expected_argv, token, signal)| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut output = Vec::new();
+        loop {
+            drain_pty(&mut master, &mut output);
+            let text = String::from_utf8_lossy(&output);
+            if text
+                .split_once(OSC)
+                .is_some_and(|(_, after)| after.contains("\x1b\\"))
+            {
+                break;
             }
-            (master, process, output, expected_argv, token, user_quit)
-        },
-    );
+            assert!(process.child.try_wait().unwrap().is_none(), "{text}");
+            assert!(
+                Instant::now() < deadline,
+                "no program resume report: {text}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        (master, process, output, expected_argv, token, signal)
+    });
 
-    for (mut master, mut process, mut output, expected_argv, token, user_quit) in panes {
+    for (mut master, mut process, mut output, expected_argv, token, signal) in panes {
         let pid = process.child.id();
-        if user_quit {
-            master.write_all(b"/quit\r").unwrap();
-        } else {
-            assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGTERM) }, 0);
+        match signal {
+            None => master.write_all(b"/quit\r").unwrap(),
+            Some(signal) => assert_eq!(unsafe { libc::kill(pid as i32, signal) }, 0),
         }
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -2522,9 +2532,9 @@ smelt.provider.register("local", {
                 body
             })
             .collect();
-        assert_eq!(reports.len(), if user_quit { 2 } else { 1 });
+        assert_eq!(reports.len(), if signal.is_none() { 2 } else { 1 });
         assert!(reports[0].contains(&format!(":argv={expected_argv}:cwd=")));
-        if user_quit {
+        if signal.is_none() {
             assert!(reports[1].ends_with(":clear=1"));
         }
     }
