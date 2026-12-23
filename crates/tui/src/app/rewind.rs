@@ -1444,6 +1444,7 @@ mod tests {
             }]);
 
         app.rewind_to_history_index(Some(2), false);
+        app.wait_for_rewind();
 
         assert_eq!(
             app.toast().map(|n| n.summary).as_deref(),

@@ -259,6 +259,17 @@ pub struct TestApp {
     _runtime_dir: Option<tempfile::TempDir>,
 }
 
+/// Like a quit, a dropped app waits until its session is saved and released, so
+/// the next app of the test can open it.
+impl Drop for TestApp {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let open = self.tui.conversation.open_mut();
+            let _ = open.close_until(wait_deadline());
+        }
+    }
+}
+
 /// The `early.lua` that declares the harness's test model.
 const TEST_PROVIDER_EARLY_LUA: &str = r#"smelt.provider.register("test", {
   type = "openai-compatible",

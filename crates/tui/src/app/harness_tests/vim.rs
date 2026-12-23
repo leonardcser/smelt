@@ -240,6 +240,7 @@ fn vim_insert_double_esc_rewinds_active_user_turn_before_output() {
     assert_eq!(app.state().vim_mode, VimMode::Normal);
 
     app.press(KeyCode::Esc);
+    app.wait_for_rewind();
     app.render_silent();
     let after_second = app.state();
     assert!(
@@ -266,6 +267,7 @@ fn vim_insert_double_esc_rewinds_active_command_by_history_index() {
 
     app.press(KeyCode::Esc);
     app.press(KeyCode::Esc);
+    app.wait_for_rewind();
     app.render_silent();
 
     let after_second = app.state();
@@ -294,6 +296,7 @@ fn empty_reasoning_does_not_count_as_assistant_output() {
 
     app.press(KeyCode::Esc);
     app.press(KeyCode::Esc);
+    app.wait_for_rewind();
     app.render_silent();
 
     let after_second = app.state();
@@ -685,6 +688,7 @@ fn rewind_keeps_the_draft_below_the_rewound_prompt() {
 
     app.press(KeyCode::Esc);
     app.press(KeyCode::Esc);
+    app.wait_for_rewind();
     app.render_silent();
 
     assert!(!app.agent_running());

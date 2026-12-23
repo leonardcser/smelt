@@ -595,6 +595,7 @@ fn forced_queued_submission_starts_while_the_writer_is_paused() {
     app.press(KeyCode::Enter);
     app.press(KeyCode::Enter);
     app.press(KeyCode::Enter);
+    app.wait_for_turn_dispatch();
     let frame = app.render_to_frame().text();
     let history = app.tui.conversation.transcript().history();
     let visible = history.window().iter().filter_map(|id| history.block(*id)).any(|block| {
@@ -646,6 +647,7 @@ fn large_response_starts_follow_up_while_the_writer_is_paused() {
     assert!(!app.working_probe().is_animating());
     app.type_text("follow-up request");
     app.press(KeyCode::Enter);
+    app.wait_for_turn_dispatch();
     let started = app.agent_running();
     release.send(()).unwrap();
     assert!(started);
@@ -674,6 +676,7 @@ fn completion_dispatches_queued_work_while_the_writer_is_busy() {
         let release = app.pause_persistence();
         app.clear_actions();
         assert!(app.finish_turn());
+        app.wait_for_turn_dispatch();
         app.render_silent();
         assert_eq!(app.agent_running(), queued);
         assert!(app.state().queued_inputs.is_empty());

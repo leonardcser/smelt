@@ -9817,7 +9817,8 @@ mod tests {
 
     #[test]
     fn fold_preserves_transcript_document_anchors() {
-        let mut app = TestApp::builder().build().tui;
+        let mut app = TestApp::builder().build();
+        let app = &mut app.tui;
         app.push_block(smelt_core::Block::Thinking {
             title: None,
             summary_titles: Vec::new(),
@@ -9904,7 +9905,8 @@ mod tests {
 
     #[test]
     fn fold_preserves_transcript_tail_follow() {
-        let mut app = TestApp::builder().build().tui;
+        let mut app = TestApp::builder().build();
+        let app = &mut app.tui;
         for i in 0..40 {
             app.push_block(smelt_core::Block::Text {
                 content: format!("tail line {i}").into(),

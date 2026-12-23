@@ -1225,6 +1225,7 @@ fn engine_append_keeps_staged_user_row_and_links_each_new_user() {
             if text == "/review"
     ));
     app.rewind_to_history_index(Some(initial_history_len + 1), false);
+    app.wait_for_rewind();
     assert_eq!(app.state().prompt_text, "second follow-up");
     assert_eq!(app.session_message_count(), initial_history_len + 1);
     assert_eq!(app.transcript_block_count(), initial_block_count + 1);

@@ -743,6 +743,8 @@ fn rewind_command_resubmits_edited_prompt_before_preserved_queue() {
         )));
         app.type_text("/rewind-first");
         app.press(KeyCode::Enter);
+        app.drive_lua_tasks();
+        app.wait_for_rewind();
         assert_eq!(app.state().prompt_text, "first request");
         let preserved = if steering {
             vec!["queued steering", "queued follow-up"]

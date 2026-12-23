@@ -2148,6 +2148,7 @@ fn session_approval_survives_cancel_and_rewind() {
 
     app.cancel();
     app.rewind_to_history_index(Some(history_idx), false);
+    app.wait_for_rewind();
 
     let before = app.actions().len();
     app.start_submitted_turn("run tests");
