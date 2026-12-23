@@ -3040,22 +3040,11 @@ fn resume_recovery_contention_does_not_block_the_ui() {
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
     let blocker = rusqlite::Connection::open(path).unwrap();
     blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let elapsed = std::thread::scope(|scope| {
-        scope.spawn(move || {
-            std::thread::sleep(Duration::from_millis(500));
-            blocker.execute_batch("ROLLBACK").unwrap();
-        });
-        let started = std::time::Instant::now();
-        assert!(resumed.tui.load_session_by_id(&source_id));
-        let elapsed = started.elapsed();
-        assert!(resumed.tui.conversation.open().writer_is_opening());
-        assert!(resumed.session_is_read_only());
-        elapsed
-    });
-    assert!(
-        elapsed < Duration::from_millis(200),
-        "resume blocked the UI for {elapsed:?}"
-    );
+    // The database stays locked until the load returned.
+    assert!(resumed.tui.load_session_by_id(&source_id));
+    assert!(resumed.tui.conversation.open().writer_is_opening());
+    assert!(resumed.session_is_read_only());
+    blocker.execute_batch("ROLLBACK").unwrap();
     resumed.wait_for_session_lifecycle();
     assert!(!resumed.session_is_read_only());
     assert_eq!(
@@ -3074,19 +3063,10 @@ fn fork_storage_contention_does_not_block_the_ui() {
     let path = app.core_probe().sessions.store().database_path();
     let conn = rusqlite::Connection::open(path).unwrap();
     conn.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let elapsed = std::thread::scope(|scope| {
-        scope.spawn(move || {
-            std::thread::sleep(Duration::from_millis(500));
-            conn.execute_batch("ROLLBACK").unwrap();
-        });
-        let start = std::time::Instant::now();
-        assert!(app.run_lua("smelt.session.fork()"));
-        start.elapsed()
-    });
-    assert!(
-        elapsed < Duration::from_millis(200),
-        "fork blocked the UI for {elapsed:?}"
-    );
+    // The database stays locked until the fork call returned.
+    assert!(app.run_lua("smelt.session.fork()"));
+    assert_eq!(app.session_snapshot().id, source_id);
+    conn.execute_batch("ROLLBACK").unwrap();
     wait_for_fork(&mut app, &source_id);
     assert!(!app.session_is_read_only());
 }
