@@ -129,7 +129,6 @@ fn predicted_agent(mut info: AgentInfo, effect: Option<Effect>) -> AgentInfo {
         Some(Effect::Stop) => {
             info.status = AgentStatus::Cancelled;
             info.capabilities.stop = false;
-            info.activity.clear();
         }
         None => {}
     }

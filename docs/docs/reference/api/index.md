@@ -9,7 +9,7 @@ description: "Reference for every namespace of the smelt Lua API: commands, keym
 
 Reference for every namespace exposed under the global `smelt` table. Rust-registered signatures come from the closure's argument and return types; bundled Lua signatures come from LuaCATS annotations beside the implementation.
 
-**Coverage:** 80 namespace(s), 455 function(s), 261 class(es), 45 alias(es).
+**Coverage:** 80 namespace(s), 456 function(s), 261 class(es), 45 alias(es).
 
 Namespaces marked *UI only* need the terminal UI and raise in headless mode. Functions marked *Effect* raise in a module body: call them from a hook or a callback. For a guided introduction, see [Extend smelt](../../extend/index.md).
 

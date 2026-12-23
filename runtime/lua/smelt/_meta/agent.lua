@@ -11,7 +11,11 @@ local agent = {}
 ---@type fun(text: string): smelt.Reg
 agent.add_system_prompt = nil
 
---- List observed agents for a parent session. Records expose owner, parent_agent_id, typed status, supported controls and the child transcript session_id. Observation does not enable smelt-owned delegation.
+--- Return the last `limit` tool calls of a running agent, oldest first, as `{ name, summary }` records. `agent` is the `session_id` of its run, or the ID of the tool call that launched it. `summary` is the first line of what the call does, as plain text. Returns nil when no such agent runs.
+---@type fun(agent: string, limit: integer): table[]?
+agent.recent_calls = nil
+
+--- List observed agents for a parent session. Records expose owner, parent_agent_id, typed status, supported controls, `elapsed_ms` while running and the child transcript session_id. Observation does not enable smelt-owned delegation.
 ---@type fun(parent_id: string): any
 agent.runs = nil
 

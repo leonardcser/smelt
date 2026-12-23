@@ -21,13 +21,21 @@ Types: [`smelt.Reg`](types.md#smeltreg)
 
 Append concise guidance to the system prompt while this Lua runtime is active. Intended for plugins that register tools needing extra usage policy. Returns a `Reg` whose `:remove()` removes the fragment.
 
+## `smelt.agent.recent_calls`
+
+```lua
+fun(agent: string, limit: integer): table[]?
+```
+
+Return the last `limit` tool calls of a running agent, oldest first, as `{ name, summary }` records. `agent` is the `session_id` of its run, or the ID of the tool call that launched it. `summary` is the first line of what the call does, as plain text. Returns nil when no such agent runs.
+
 ## `smelt.agent.runs`
 
 ```lua
 fun(parent_id: string): any
 ```
 
-List observed agents for a parent session. Records expose owner, parent_agent_id, typed status, supported controls and the child transcript session_id. Observation does not enable smelt-owned delegation.
+List observed agents for a parent session. Records expose owner, parent_agent_id, typed status, supported controls, `elapsed_ms` while running and the child transcript session_id. Observation does not enable smelt-owned delegation.
 
 ## `smelt.agent.stop`
 

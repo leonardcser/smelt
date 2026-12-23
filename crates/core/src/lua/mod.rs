@@ -37,6 +37,7 @@ pub use reg::LuaReg;
 
 pub use command_line::{CommandArgs, CommandSpec, FlagKind, FlagSpec, FlagValue, Operand};
 pub use hooks::HookRegistry;
+pub(crate) use runtime::tool_summary;
 pub use runtime::{
     args_summary, ensure_builtins_extracted, init_lua_path, load_bootstrap_chunks, GenerationLoad,
     Invocation, LoadSource, LuaLoadFailureLocation, LuaRuntime, PermissionCheck, PermissionTarget,

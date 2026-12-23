@@ -16,7 +16,6 @@ fn observed(app: &mut TestApp, status: protocol::AgentStatus) -> String {
             status,
             background: false,
             call_id: None,
-            activity: "Reviewing".into(),
             result: None,
             error: None,
             capabilities: protocol::AgentCapabilities {
@@ -54,7 +53,6 @@ fn agent_observation_viewer_shows_nested_tree_tokens_and_agent_errors() {
                 status: protocol::AgentStatus::Running,
                 background: false,
                 call_id: None,
-                activity: String::new(),
                 result: None,
                 error: (id == "z").then(|| "Stop refused".into()),
                 capabilities: protocol::AgentCapabilities {
@@ -102,7 +100,7 @@ fn agent_observation_viewer_shows_nested_tree_tokens_and_agent_errors() {
         buf.get_line(0)
             .unwrap()
             .trim_end()
-            .ends_with("7.3k  running"),
+            .ends_with("7.3k       0s"),
         "{frame}"
     );
     assert!(frame.contains("3 running ─"), "{frame}");
@@ -147,7 +145,6 @@ fn agent(
             status,
             background: false,
             call_id: None,
-            activity: String::new(),
             result: None,
             error: None,
             capabilities: protocol::AgentCapabilities {
@@ -1383,6 +1380,73 @@ fn background_agent_approvals_open_one_at_a_time_and_outlive_the_turn() {
     assert_eq!(decisions, [(7, true), (9, true)]);
     assert!(app.state().active_modal.is_none());
     app.assert_invariants();
+}
+
+#[test]
+fn a_running_agent_shows_the_tool_calls_it_makes() {
+    let mut app = TestApp::builder().build();
+    app.animate_with_virtual_clock();
+    app.set_terminal_size(110, 30);
+    app.start_turn(1);
+    let parent = app.session_snapshot().id;
+    let started = |id: u64, name: &str, args: serde_json::Value| {
+        EngineEvent::Turn(TurnEvent::ToolStarted {
+            invocation_id: protocol::InvocationId::new(id),
+            call_id: format!("call-{id}"),
+            tool_name: name.into(),
+            args: serde_json::from_value(args).unwrap(),
+            called_at_ms: 0,
+        })
+    };
+    app.feed_one(SourceEvent::engine(started(
+        1,
+        "claude-code/Agent",
+        serde_json::json!({"description": "Fix the build", "prompt": "Fix it"}),
+    )));
+    let mut update = agent(
+        &parent,
+        "a",
+        None,
+        "Fix the build",
+        protocol::AgentStatus::Running,
+    );
+    if let EngineEvent::AgentUpdated { agent, .. } = &mut update {
+        agent.call_id = Some("call-1".into());
+    }
+    app.feed_one(SourceEvent::engine(update));
+    let commands = ["cargo check", "cargo build", "cargo test"];
+    for (id, command) in (2..).zip(commands) {
+        agent_event(
+            &mut app,
+            &parent,
+            "a",
+            started(id, "bash", serde_json::json!({ "command": command })),
+        );
+        let frame = app.advance_animation(1000).text();
+        let rows: Vec<_> = frame.lines().map(str::trim).collect();
+        let header = rows
+            .iter()
+            .position(|row| row.contains("claude-code/Agent Fix the build"))
+            .unwrap_or_else(|| panic!("{frame}"));
+        assert_eq!(rows[header + 1], format!("bash {command}"), "{frame}");
+        assert_eq!(rows[header + 2], "", "{frame}");
+    }
+
+    app.run_lua_result("smelt.transcript.fold({ kind = 'tool' }, 'open')")
+        .unwrap();
+    let frame = app.advance_animation(1000).text();
+    for command in commands {
+        assert!(frame.contains(&format!("  bash {command}")), "{frame}");
+    }
+
+    app.run_lua_result("require('smelt.plugins.subagents').open()")
+        .unwrap();
+    drive_lua_tasks(&mut app);
+    let frame = app.render_to_frame().text();
+    let row = frame.lines().find(|row| row.contains('●')).unwrap();
+    assert!(row.contains("Fix the build"), "{frame}");
+    assert!(row.contains("bash cargo test"), "{frame}");
+    assert!(row.trim_end().ends_with("4s"), "{frame}");
 }
 
 #[test]

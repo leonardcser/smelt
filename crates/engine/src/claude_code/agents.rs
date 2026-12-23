@@ -25,6 +25,8 @@ struct Child {
     /// The latest run Claude Code named. A resumed task keeps its ID and
     /// gets a newer run.
     run: Option<String>,
+    /// What Claude Code last said the agent works on.
+    progress: String,
     /// Whether the stop of the current run was reported to its owner.
     reported: bool,
 }
@@ -268,6 +270,7 @@ impl Agents {
                 info,
                 transcript,
                 run: run.map(str::to_owned),
+                progress: String::new(),
                 reported: false,
             },
         );
@@ -309,7 +312,6 @@ impl Agents {
             // Claude Code registers a task in the background unless it says otherwise.
             background: frame["is_backgrounded"] != false,
             call_id: launch_id.map(str::to_owned),
-            activity: String::new(),
             result: None,
             error: None,
             capabilities: AgentCapabilities {
@@ -431,7 +433,6 @@ impl Agents {
             if status.is_terminal() && !child.info.status.is_terminal() {
                 child.transcript.finish();
                 child.info.capabilities = AgentCapabilities::default();
-                child.info.activity.clear();
                 if status != AgentStatus::Failed {
                     child.info.error = None;
                 }
@@ -454,14 +455,14 @@ impl Agents {
             if let Some(call_id) = launch_id.clone().filter(|_| {
                 frame["subtype"] == "task_progress"
                     && !child.info.background
-                    && child.info.activity != description
+                    && child.progress != description
             }) {
                 deliveries.push(Delivery::Activity {
                     call_id,
                     line: description.to_owned(),
                 });
             }
-            child.info.activity = description.into();
+            child.progress = description.into();
         }
         if let Some(tokens) = frame["usage"]["total_tokens"].as_u64() {
             child.info.total_tokens = Some(tokens);

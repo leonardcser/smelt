@@ -73,7 +73,7 @@ pub fn register_host_api(
     let cache_root = &paths.cache_root;
     crate::lua::option_class::register(lua, &crate::lua::module::internal_api_root(lua)?)?;
     crate::lua::reg::register_class_doc();
-    agent::register(lua, smelt)?;
+    agent::register(lua, smelt, shared)?;
     engine::register(lua, smelt, shared)?;
     session::register(lua, smelt, shared)?;
     auth::register(lua, smelt, shared)?;

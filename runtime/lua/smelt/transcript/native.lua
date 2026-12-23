@@ -145,22 +145,38 @@ local function running(block)
   return block.status == "pending" or block.status == "confirm" or block.status == "drafting"
 end
 
---- What the agent works on, as Claude Code reports it, in its last `rows` rows.
-local function agent_progress(block, ctx, rows)
-  if not has_output(block.output) then return nil end
-  return defaults.render_tool_output_tail(block.output, ctx, { rows = rows })
+-- How often a running agent's calls are read again.
+local AGENT_REFRESH_MS = 500
+
+--- Whether the agent the call launched still works, waited for or not.
+local function agent_works(block)
+  return block.status == "pending" or block.background_state == "running"
 end
 
---- The agent's instructions, then its progress while it runs or its report
---- once it ends, in full.
+--- The last `rows` tool calls of the agent that works on the call, one per row.
+local function agent_calls(block, rows)
+  local items = {}
+  for _, call in ipairs(block.call_id and smelt.agent.recent_calls(block.call_id, rows) or {}) do
+    local spans = defaults.header_label({ block = call })
+    if call.summary ~= "" then spans[#spans + 1] = dim(" " .. call.summary) end
+    items[#items + 1] = layout.runs({ spans }, { max_rows = 1 })
+  end
+  -- Read again even without calls, as the agent may not have started.
+  return layout.refresh(layout.vbox(items), { after_ms = AGENT_REFRESH_MS }), #items > 0
+end
+
+--- The agent's instructions, then its latest calls while it works or its
+--- report once it ends, in full.
 local function agent_body(block, ctx)
   local items = {}
   local prompt = markdown_arg(block, "prompt")
   if prompt then items[#items + 1] = prompt end
   local output = block.output
   local rest
-  if running(block) then
-    rest = agent_progress(block, ctx, 4)
+  if agent_works(block) then
+    local calls, any = agent_calls(block, 4)
+    if prompt and any then items[#items + 1] = layout.line({}) end
+    items[#items + 1] = calls
   elseif has_output(output) then
     local report = not output.is_error and output.content_fields and output.content_fields.report
     if report then
@@ -179,8 +195,8 @@ local function agent_body(block, ctx)
   return layout.vbox(items)
 end
 
-local function agent_compact(block, ctx)
-  if block.status == "pending" then return agent_progress(block, ctx, 1) end
+local function agent_compact(block)
+  if agent_works(block) then return (agent_calls(block, 1)) end
   if block.status ~= "ok" then return nil end
   return agent_usage(block)
 end

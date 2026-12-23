@@ -5,10 +5,13 @@ mod archive;
 use protocol::TurnEvent;
 use protocol::{AgentInfo, EngineEvent};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::time::Instant;
 
 pub struct Agent {
     pub info: AgentInfo,
+    /// When the current assignment was first seen. `None` for a restored agent.
+    pub started_at: Option<Instant>,
     pub parent_session_id: String,
     pub session: smelt_session::Session,
     pub streaming_text: String,
@@ -62,6 +65,7 @@ impl Agents {
                             .entry((parent.into(), saved.info.id.clone()))
                             .or_insert(Agent {
                                 info: saved.info,
+                                started_at: None,
                                 parent_session_id: saved.parent_session_id,
                                 session,
                                 streaming_text: String::new(),
@@ -112,7 +116,21 @@ impl Agents {
             .find(|agent| agent.session.id == session_id)
     }
 
-    pub fn observe(&mut self, event: &EngineEvent, cwd: &std::path::Path, pid: u32) -> bool {
+    /// The running agent whose own session, or launching tool call, is `id`.
+    pub fn running(&self, id: &str) -> Option<&Agent> {
+        self.children.values().find(|agent| {
+            !agent.info.status.is_terminal()
+                && (agent.session.id == id || agent.info.call_id.as_deref() == Some(id))
+        })
+    }
+
+    pub fn observe(
+        &mut self,
+        event: &EngineEvent,
+        cwd: &std::path::Path,
+        pid: u32,
+        now: Instant,
+    ) -> bool {
         match event {
             EngineEvent::AgentUpdated {
                 session_id,
@@ -131,6 +149,7 @@ impl Agents {
                     session.title = Some(info.title.clone());
                     Agent {
                         info: *info.clone(),
+                        started_at: Some(now),
                         parent_session_id: session_id.clone(),
                         session,
                         streaming_text: String::new(),
@@ -146,6 +165,9 @@ impl Agents {
                         && !info.status.is_terminal())
                 {
                     return true;
+                }
+                if info.generation > agent.info.generation {
+                    agent.started_at = Some(now);
                 }
                 agent.info = *info.clone();
                 agent.session.title = Some(info.title.clone());
@@ -174,6 +196,33 @@ impl Agents {
 }
 
 impl Agent {
+    /// The last `limit` tool calls the agent made, oldest first, each as the
+    /// name it is shown under and its arguments.
+    pub fn recent_calls(&self, limit: usize) -> Vec<(String, HashMap<String, serde_json::Value>)> {
+        let live = self
+            .live_tools
+            .iter()
+            .rev()
+            .map(|tool| (tool.name.clone(), tool.args.clone()));
+        let recorded = self
+            .session
+            .history
+            .iter()
+            .rev()
+            .filter_map(|item| match item {
+                protocol::HistoryItem::Assistant(step) => Some(step.invocations.iter().rev()),
+                _ => None,
+            })
+            .flatten()
+            .map(|call| {
+                let args = serde_json::from_str(&call.arguments).unwrap_or_default();
+                (call.displayed_name(), args)
+            });
+        let mut calls: Vec<_> = live.chain(recorded).take(limit).collect();
+        calls.reverse();
+        calls
+    }
+
     fn output(&mut self, event: &EngineEvent) {
         use smelt_transcript::transcript_model::{ToolOutput, ToolState, ToolStatus};
         self.revision = self.revision.wrapping_add(1);
@@ -271,7 +320,11 @@ impl Agent {
 
 impl crate::Core {
     pub fn observe_agent_event(&mut self, event: &EngineEvent) -> bool {
-        if !self.agents.observe(event, &self.env.cwd(), self.env.pid()) {
+        let now = self.clock.instant_now();
+        if !self
+            .agents
+            .observe(event, &self.env.cwd(), self.env.pid(), now)
+        {
             return false;
         }
         let key = match event {
@@ -332,7 +385,6 @@ mod tests {
             status,
             background: false,
             call_id: None,
-            activity: String::new(),
             result: None,
             error: None,
             capabilities: Default::default(),
@@ -356,6 +408,7 @@ mod tests {
             },
             root.path(),
             1,
+            Instant::now(),
         );
         let child = agents.runs(&parent).next().unwrap();
         let archive = archive::Archive::new(storage.clone());
@@ -386,6 +439,7 @@ mod tests {
                 },
                 cwd,
                 1,
+                Instant::now(),
             );
         }
         assert_ne!(
@@ -399,6 +453,7 @@ mod tests {
             },
             cwd,
             1,
+            Instant::now(),
         );
         agents.observe(
             &EngineEvent::AgentUpdated {
@@ -407,6 +462,7 @@ mod tests {
             },
             cwd,
             1,
+            Instant::now(),
         );
         assert_eq!(
             agents.runs("parent").next().unwrap().info.status,
@@ -419,6 +475,7 @@ mod tests {
             },
             cwd,
             1,
+            Instant::now(),
         );
         for (generation, text) in [(1, "stale"), (2, "current")] {
             agents.observe(
@@ -432,6 +489,7 @@ mod tests {
                 },
                 cwd,
                 1,
+                Instant::now(),
             );
         }
         assert_eq!(

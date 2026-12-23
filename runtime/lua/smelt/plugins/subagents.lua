@@ -102,16 +102,23 @@ local function state(run)
   return entry[1], entry[2]
 end
 
+-- The tool call `run` works on, or its task until it makes one. Nil once it ends.
+local function activity(run)
+  if not ACTIVE[run.status] then return nil end
+  local call = (smelt.agent.recent_calls(run.session_id, 1) or {})[1]
+  if not call then return run.task end
+  return call.summary == "" and call.name or (call.name .. " " .. call.summary)
+end
+
 local function render(run, width)
   local kind, time = state(run)
   local glyph, gstyle = glyphs.status(kind)
-  local detail = run.activity ~= "" and run.activity or run.task or ""
   local tokens = run.total_tokens and smelt.text.format_tokens(run.total_tokens) or ""
   return { cells = {
     { name = "tree", text = run.tree_prefix, style = { fg = "Comment" } },
     { name = "icon", text = glyph, style = gstyle, nogap = true },
     { name = "title", text = run.title or run.id, flex = true, style = { fg = false, bold = kind == "running" } },
-    { name = "activity", text = detail, w = math.floor(width * 0.35), min = 90, style = { fg = "Comment" } },
+    { name = "activity", text = activity(run) or "", w = math.floor(width * 0.35), min = 90, style = { fg = "Comment" } },
     { name = "tokens", text = tokens, w = 6, align = "right", min = 50, style = { fg = "Comment" } },
     { name = "status", text = time, w = 7, align = "right", style = { fg = kind == "failed" and "ErrorMsg" or "Comment" } },
   } }

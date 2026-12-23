@@ -213,6 +213,91 @@ impl BootstrapMode {
 
 pub use protocol::ToolVisibility;
 
+/// [`LuaRuntime::tool_summary`] for a caller that holds only the Lua state.
+pub(crate) fn tool_summary(
+    lua: &Lua,
+    shared: &LuaShared,
+    tool_name: &str,
+    args: &HashMap<String, serde_json::Value>,
+    final_args: bool,
+) -> protocol::StyledLines {
+    let checked = tool_name
+        .split_once('/')
+        .filter(|(provider, _)| {
+            shared.agent_of_provider(provider) == Some(smelt_llm::AgentKind::ClaudeCode)
+        })
+        .and_then(|(_, native)| engine::claude_code::checked_as(native, args));
+    if let Some((tool, args)) = checked {
+        let summary = summary_hook(lua, shared, tool, &args, final_args);
+        if !summary.is_empty() {
+            return summary;
+        }
+    }
+    let summary = summary_hook(lua, shared, tool_name, args, final_args);
+    if !summary.is_empty() || lock(&shared.tools).contains(tool_name) {
+        return summary;
+    }
+    args_summary(args)
+}
+
+/// The summary from the tool's own hook, or else from its presentation's.
+fn summary_hook(
+    lua: &Lua,
+    shared: &LuaShared,
+    tool_name: &str,
+    args: &HashMap<String, serde_json::Value>,
+    final_args: bool,
+) -> protocol::StyledLines {
+    let own = lock(&shared.tools).get(tool_name).map(|tool| {
+        tool.summary
+            .as_ref()
+            .map(|summary| lua.registry_value::<mlua::Function>(&summary.key))
+            .transpose()
+    });
+    let hook = match own {
+        Some(own) => own,
+        None => presentation_summary(lua, tool_name).map(Some),
+    };
+    let Ok(hook) = hook else {
+        return protocol::StyledLines::empty();
+    };
+    let result = (|| {
+        let args_table = args_to_lua_table(lua, args)
+            .map_err(|error| format!("tool summary: build args: {error}"))?;
+        let ctx_table = lua
+            .create_table()
+            .map_err(|error| format!("tool summary: build context: {error}"))?;
+        ctx_table
+            .set("final", final_args)
+            .map_err(|error| format!("tool summary: build context: {error}"))?;
+        let _perf = smelt_perf::perf::begin("lua:tool");
+        let Some(hook) = hook else {
+            let summary = super::api::tools::default_summary(shared, &args_table);
+            return Ok(protocol::StyledLines::from_plain(summary));
+        };
+        hook.call::<mlua::Value>((args_table, ctx_table))
+            .and_then(crate::lua::styled::styled_lines)
+            .map_err(|error| format!("tool summary `{tool_name}`: {error}"))
+    })();
+    match result {
+        Ok(lines) => lines,
+        Err(error) => {
+            LuaRuntime::record_error_with(lua, shared, error);
+            protocol::StyledLines::empty()
+        }
+    }
+}
+
+/// The `summary` of the transcript presentation registered for `tool_name`.
+fn presentation_summary(lua: &Lua, tool_name: &str) -> LuaResult<mlua::Function> {
+    let transcript: mlua::Table = lua
+        .globals()
+        .get::<mlua::Table>("smelt")?
+        .get("transcript")?;
+    let get: mlua::Function = transcript.get("get_tool_presentation")?;
+    get.call::<mlua::Table>(tool_name)?.get("summary")
+}
+
 /// The summary of a call to a tool without one of its own: each argument as
 /// a dimmed name and its value, in name order. A string reads as its words on
 /// one line, and any other value as compact JSON.
@@ -2120,83 +2205,7 @@ impl LuaRuntime {
         args: &HashMap<String, serde_json::Value>,
         final_args: bool,
     ) -> protocol::StyledLines {
-        let checked = tool_name
-            .split_once('/')
-            .filter(|(provider, _)| {
-                self.shared.agent_of_provider(provider) == Some(smelt_llm::AgentKind::ClaudeCode)
-            })
-            .and_then(|(_, native)| engine::claude_code::checked_as(native, args));
-        if let Some((tool, args)) = checked {
-            let summary = self.summary_hook(tool, &args, final_args);
-            if !summary.is_empty() {
-                return summary;
-            }
-        }
-        let summary = self.summary_hook(tool_name, args, final_args);
-        if !summary.is_empty() || self.has_tool(tool_name) {
-            return summary;
-        }
-        args_summary(args)
-    }
-
-    /// The summary from the tool's own hook, or else from its presentation's.
-    fn summary_hook(
-        &self,
-        tool_name: &str,
-        args: &HashMap<String, serde_json::Value>,
-        final_args: bool,
-    ) -> protocol::StyledLines {
-        let own = lock(&self.shared.tools).get(tool_name).map(|tool| {
-            tool.summary
-                .as_ref()
-                .map(|summary| self.lua.registry_value::<mlua::Function>(&summary.key))
-                .transpose()
-        });
-        let hook = match own {
-            Some(own) => own,
-            None => self.presentation_summary(tool_name).map(Some),
-        };
-        let Ok(hook) = hook else {
-            return protocol::StyledLines::empty();
-        };
-        let result = (|| {
-            let args_table = self
-                .args_to_lua_table(args)
-                .map_err(|error| format!("tool summary: build args: {error}"))?;
-            let ctx_table = self
-                .lua
-                .create_table()
-                .map_err(|error| format!("tool summary: build context: {error}"))?;
-            ctx_table
-                .set("final", final_args)
-                .map_err(|error| format!("tool summary: build context: {error}"))?;
-            let _perf = smelt_perf::perf::begin("lua:tool");
-            let Some(hook) = hook else {
-                let summary = super::api::tools::default_summary(&self.shared, &args_table);
-                return Ok(protocol::StyledLines::from_plain(summary));
-            };
-            hook.call::<mlua::Value>((args_table, ctx_table))
-                .and_then(crate::lua::styled::styled_lines)
-                .map_err(|error| format!("tool summary `{tool_name}`: {error}"))
-        })();
-        match result {
-            Ok(lines) => lines,
-            Err(error) => {
-                self.record_error(error);
-                protocol::StyledLines::empty()
-            }
-        }
-    }
-
-    /// The `summary` of the transcript presentation registered for `tool_name`.
-    fn presentation_summary(&self, tool_name: &str) -> LuaResult<mlua::Function> {
-        let transcript: mlua::Table = self
-            .lua
-            .globals()
-            .get::<mlua::Table>("smelt")?
-            .get("transcript")?;
-        let get: mlua::Function = transcript.get("get_tool_presentation")?;
-        get.call::<mlua::Table>(tool_name)?.get("summary")
+        tool_summary(&self.lua, &self.shared, tool_name, args, final_args)
     }
 
     /// Run preparation and validation as a turn-scoped coroutine. `None` means

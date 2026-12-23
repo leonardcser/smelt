@@ -128,7 +128,6 @@ fn running_agent(session_id: String, id: &str, title: &str) -> EngineEvent {
             status: protocol::AgentStatus::Running,
             background: true,
             call_id: None,
-            activity: "Working".into(),
             result: None,
             error: None,
             capabilities: protocol::AgentCapabilities {

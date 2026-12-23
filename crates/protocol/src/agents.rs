@@ -66,7 +66,6 @@ pub struct AgentInfo {
     /// launched it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_id: Option<String>,
-    pub activity: String,
     pub result: Option<String>,
     pub error: Option<String>,
     pub capabilities: AgentCapabilities,

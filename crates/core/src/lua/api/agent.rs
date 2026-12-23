@@ -3,11 +3,13 @@
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
 use crate::lua::reg::LuaReg;
+use crate::lua::LuaShared;
 use mlua::prelude::*;
+use std::sync::Arc;
 
 pub(super) const SYSTEM_PROMPT_FRAGMENTS_REGISTRY: &str = "__smelt_agent_system_prompt_fragments";
 
-pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
+pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
     let m = LuaMod::public(
         lua,
         smelt,
@@ -50,19 +52,50 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
 
     m.fn_(
         "runs",
-        "List observed agents for a parent session. Records expose owner, parent_agent_id, typed status, supported controls and the child transcript session_id. Observation does not enable smelt-owned delegation.",
+        "List observed agents for a parent session. Records expose owner, parent_agent_id, typed status, supported controls, `elapsed_ms` while running and the child transcript session_id. Observation does not enable smelt-owned delegation.",
         &["parent_id"],
         |lua, parent_id: String| -> LuaResult<mlua::Value> {
             let records = crate::host::try_with_core(|core| {
                 core.agents.restore(&core.sessions, &parent_id)?;
+                let now = core.clock.instant_now();
                 Ok::<_, String>(core.agents.runs(&parent_id).map(|agent| {
                     let mut record = serde_json::to_value(core.agent_view(agent)).expect("agent record serializes");
                     record["session_id"] = serde_json::json!(agent.session.id);
+                    record["elapsed_ms"] = serde_json::json!(agent
+                        .started_at
+                        .filter(|_| core.agent_runs(agent))
+                        .map(|at| now.saturating_duration_since(at).as_millis() as u64));
                     record["persistence_error"] = serde_json::json!(core.agents.archive_error(&parent_id, &agent.info.id));
                     record
                 }).collect::<Vec<_>>())
             }).unwrap_or_else(|| Ok(Vec::new())).map_err(LuaError::external)?;
             crate::lua::serde_to_lua(lua, &records)
+        },
+    )?;
+    let summaries = Arc::downgrade(shared);
+    m.fn_(
+        "recent_calls",
+        "Return the last `limit` tool calls of a running agent, oldest first, as `{ name, summary }` records. `agent` is the `session_id` of its run, or the ID of the tool call that launched it. `summary` is the first line of what the call does, as plain text. Returns nil when no such agent runs.",
+        &["agent", "limit"],
+        move |lua, (agent, limit): (String, usize)| -> LuaResult<Option<Vec<mlua::Table>>> {
+            let calls = crate::host::try_with_core(|core| {
+                core.agents.running(&agent).map(|agent| agent.recent_calls(limit))
+            })
+            .flatten();
+            let (Some(calls), Some(shared)) = (calls, summaries.upgrade()) else {
+                return Ok(None);
+            };
+            calls
+                .into_iter()
+                .map(|(name, args)| {
+                    let summary = crate::lua::tool_summary(lua, &shared, &name, &args, true);
+                    let call = lua.create_table()?;
+                    call.set("name", name)?;
+                    call.set("summary", summary.title_text().lines().next().unwrap_or_default())?;
+                    Ok(call)
+                })
+                .collect::<LuaResult<Vec<_>>>()
+                .map(Some)
         },
     )?;
     m.live_only_fn(

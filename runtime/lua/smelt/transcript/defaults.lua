@@ -187,7 +187,8 @@ end
 ---@type fun(block: smelt.transcript.Block, ctx: smelt.transcript.Context, presentation?: smelt.transcript.ToolPresentation): smelt.layout.Node
 function M.render_tool_summary(block, ctx, presentation)
   presentation = tool_presentation(block, presentation)
-  if M.in_background(block) then return render_tool_header(block, ctx, presentation) end
+  -- The launch note of background work stays with the model.
+  if M.in_background(block) then block = setmetatable({ output = false }, { __index = block }) end
   if block.status == "denied" then
     return layout.vbox({ render_tool_header(block, ctx, presentation), denial(block, presentation) })
   end
