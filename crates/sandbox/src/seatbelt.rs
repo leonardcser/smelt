@@ -6,7 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::Command;
 
-use crate::Policy;
+use crate::{Policy, Reach};
 
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
@@ -50,34 +50,11 @@ impl Seatbelt {
     pub(crate) fn command(&self, program: &OsStr, policy: &Policy) -> Command {
         let mut profile = Profile::default();
         profile.text.push_str(BASE_PROFILE);
-        // More specific rules win. At the same depth restrict writes after
-        // restoring visibility, and hide paths last.
-        let mut paths = Vec::new();
-        if let Some(writable) = &policy.writable {
+        if !policy.write_elsewhere {
             profile.text.push_str(WRITE_PROFILE);
-            for path in writable {
-                paths.push((path, "allow file-write*"));
-            }
         }
-        for path in &policy.visible {
-            paths.push((path, "allow file-read*"));
-            if policy
-                .writable
-                .as_ref()
-                .is_none_or(|dirs| dirs.iter().any(|dir| path.starts_with(dir)))
-            {
-                paths.push((path, "allow file-write*"));
-            }
-        }
-        for path in &policy.readonly {
-            paths.push((path, "deny file-write*"));
-        }
-        for path in &policy.hidden {
-            paths.push((path, "deny file-read* file-write*"));
-        }
-        paths.sort_by_key(|(path, _)| path.components().count());
-        for (path, action) in paths {
-            profile.rule(action, path);
+        for (path, reach) in policy.changes() {
+            profile.rule(path, reach);
         }
         let mut command = Command::new(SANDBOX_EXEC);
         for define in profile.defines {
@@ -96,12 +73,18 @@ struct Profile {
 }
 
 impl Profile {
-    /// Append `(<action> (subpath|literal (param …)))` for `path`.
-    fn rule(&mut self, action: &str, path: &Path) {
+    /// Append the rules that give `path` and what it holds `reach`.
+    fn rule(&mut self, path: &Path, reach: Reach) {
         let name = format!("PATH_{}", self.defines.len());
-        let filter = if path.is_dir() { "subpath" } else { "literal" };
-        self.text
-            .push_str(&format!("({action} ({filter} (param \"{name}\")))\n"));
+        let kind = if path.is_dir() { "subpath" } else { "literal" };
+        let filter = format!("({kind} (param \"{name}\"))");
+        self.text.push_str(&match reach {
+            Reach::Hidden => format!("(deny file-read* file-write* {filter})\n"),
+            Reach::Read => {
+                format!("(allow file-read* {filter})\n(deny file-write* {filter})\n")
+            }
+            Reach::Write => format!("(allow file-read* file-write* {filter})\n"),
+        });
         let mut define = OsString::from(format!("{name}="));
         define.push(path.as_os_str());
         self.defines.push(define);

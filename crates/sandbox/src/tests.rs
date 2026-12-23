@@ -1,19 +1,23 @@
 use super::*;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Output;
 
 /// Runs `script` with `sh -c` inside a sandbox that may write only `writable`.
 /// `None` when this machine has no backend, so the test has nothing to check.
 fn run(writable: &[&Path], script: &str) -> Option<Output> {
-    let policy = Policy {
-        writable: Some(paths(writable)),
-        ..Policy::default()
-    };
-    run_with(&policy, script)
+    let writable: Vec<_> = writable.iter().map(|path| (*path, Reach::Write)).collect();
+    run_with(&policy(&writable), script)
 }
 
-fn paths(paths: &[&Path]) -> Vec<PathBuf> {
-    paths.iter().map(|path| path.to_path_buf()).collect()
+/// A policy that makes every other path read-only.
+fn policy(paths: &[(&Path, Reach)]) -> Policy {
+    Policy {
+        paths: paths
+            .iter()
+            .map(|(path, reach)| (path.to_path_buf(), *reach))
+            .collect(),
+        ..Policy::default()
+    }
 }
 
 fn run_with(policy: &Policy, script: &str) -> Option<Output> {
@@ -134,8 +138,8 @@ fn hidden_paths_can_be_neither_read_nor_written() {
     std::fs::write(secrets.join("key"), "secret").unwrap();
     std::fs::write(open.join("notes"), "visible").unwrap();
     let policy = Policy {
-        hidden: vec![secrets.clone()],
-        ..Policy::default()
+        write_elsewhere: true,
+        ..policy(&[(&secrets, Reach::Hidden)])
     };
     let read_secret = format!("cat {}", secrets.join("key").display());
     let Some(output) = run_with(&policy, &read_secret) else {
@@ -162,19 +166,17 @@ fn hidden_paths_can_be_neither_read_nor_written() {
 }
 
 #[test]
-fn visible_paths_stay_readable_inside_hidden_ones() {
+fn readable_paths_inside_hidden_ones_stay_readable() {
     let home = tempfile::tempdir().unwrap();
     let ssh = home.path().join("ssh");
     std::fs::create_dir(&ssh).unwrap();
     std::fs::write(ssh.join("id"), "secret").unwrap();
     std::fs::write(ssh.join("known_hosts"), "hosts").unwrap();
-    let policy = Policy {
-        writable: Some(vec![home.path().to_owned()]),
-        readonly: vec![ssh.join("known_hosts")],
-        hidden: vec![ssh.clone()],
-        visible: vec![ssh.join("known_hosts")],
-        ..Policy::default()
-    };
+    let policy = policy(&[
+        (home.path(), Reach::Write),
+        (&ssh, Reach::Hidden),
+        (&ssh.join("known_hosts"), Reach::Read),
+    ]);
     let Some(output) = run_with(
         &policy,
         &format!("cat {}", ssh.join("known_hosts").display()),
@@ -196,11 +198,11 @@ fn hidden_paths_inside_writable_ones_stay_hidden_without_blocking_new_entries() 
     std::fs::create_dir(ws.join("secrets")).unwrap();
     std::fs::write(ws.join("secrets/key"), "secret").unwrap();
     std::fs::write(ws.join(".env"), "KEY=secret").unwrap();
-    let policy = Policy {
-        writable: Some(vec![ws.to_path_buf()]),
-        hidden: vec![ws.join("secrets"), ws.join(".env")],
-        ..Policy::default()
-    };
+    let policy = policy(&[
+        (ws, Reach::Write),
+        (&ws.join("secrets"), Reach::Hidden),
+        (&ws.join(".env"), Reach::Hidden),
+    ]);
     let script = format!(
         "echo x > {0}/new && mkdir {0}/target && grep -r KEY {0}",
         ws.display()
@@ -250,11 +252,7 @@ fn readonly_paths_inside_writable_ones_cannot_change() {
     let project = temp.path().join("project");
     std::fs::create_dir(&project).unwrap();
     std::fs::write(project.join("file"), "kept").unwrap();
-    let policy = Policy {
-        writable: Some(vec![temp.path().to_path_buf()]),
-        readonly: vec![project.clone()],
-        ..Policy::default()
-    };
+    let policy = policy(&[(temp.path(), Reach::Write), (&project, Reach::Read)]);
     let script = format!(
         "echo x > {0}/other && ! echo x > {1}/file && ! echo x > {1}/new && ! rm {1}/file && cat {1}/file",
         temp.path().display(),
@@ -270,4 +268,29 @@ fn readonly_paths_inside_writable_ones_cannot_change() {
     );
     assert!(temp.path().join("other").exists());
     assert!(!project.join("new").exists());
+}
+
+#[test]
+fn only_entries_that_change_what_they_inherit_are_enforced() {
+    let policy = policy(&[
+        (Path::new("/tmp"), Reach::Write),
+        (Path::new("/tmp/ws"), Reach::Write),
+        (Path::new("/tmp-other"), Reach::Read),
+        (Path::new("/home/u/ws"), Reach::Write),
+        (Path::new("/home/u/ws/.env"), Reach::Hidden),
+        (Path::new("/home/u/.ssh"), Reach::Hidden),
+        (Path::new("/home/u/.ssh/id"), Reach::Hidden),
+        (Path::new("/home/u/.ssh/known_hosts"), Reach::Read),
+    ]);
+    let changes: Vec<_> = policy.changes().collect();
+    assert_eq!(
+        changes,
+        [
+            (Path::new("/home/u/.ssh"), Reach::Hidden),
+            (Path::new("/home/u/.ssh/known_hosts"), Reach::Read),
+            (Path::new("/home/u/ws"), Reach::Write),
+            (Path::new("/home/u/ws/.env"), Reach::Hidden),
+            (Path::new("/tmp"), Reach::Write),
+        ]
+    );
 }

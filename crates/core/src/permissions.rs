@@ -11,6 +11,7 @@
 //! A path with no rule may be read; writing it needs `full`. The rule that
 //! names the closest ancestor of a path (or the path itself) wins.
 
+use smelt_sandbox::Reach;
 use smelt_tools::file_rules::{FileRules, RootedRules};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -476,7 +477,8 @@ impl PathRules {
     ///
     /// - `read` may write the temp directories, except a workspace inside one.
     /// - `write` may also write the workspace, `allow` paths and directories
-    ///   approved at `write` or more.
+    ///   approved at `write` or more. An `ask` path approved at `read` stays
+    ///   read-only.
     /// - `full` may write anywhere.
     ///
     /// The paths a call at `access` may not read are hidden: `deny` paths,
@@ -484,174 +486,144 @@ impl PathRules {
     /// files they match in the project when the command starts.
     pub fn sandbox(&self, access: Access) -> Option<smelt_sandbox::Policy> {
         let mut policy = smelt_sandbox::Policy {
-            writable: match access {
-                Access::Read => Some(temp_dirs()),
-                Access::Write => Some(self.writable()),
-                Access::Full => None,
-            },
-            // A workspace inside a temp directory stays read-only at `read`.
-            readonly: match access {
-                Access::Read => self.roots.clone(),
-                Access::Write | Access::Full => Vec::new(),
-            },
+            write_elsewhere: access == Access::Full,
             ..Default::default()
         };
-        for rule in &self.rules {
-            let Pattern::Path(path) = &rule.pattern else {
-                continue;
-            };
-            if self.closest(path).map(|(_, rule)| rule) != Some(rule.rule) {
-                continue;
-            }
-            if self.hides(rule.rule, path, access) {
-                policy.hidden.push(path.clone());
-            } else if matches!(rule.rule, Rule::Allow | Rule::Read) {
-                policy.visible.push(path.clone());
-                if rule.rule == Rule::Read && access < Access::Full {
-                    policy.readonly.push(path.clone());
-                }
+        // Reach changes only at a path that a rule or an approval names, so
+        // these entries decide it for every path.
+        let named = self.rules.iter().filter_map(|rule| match &rule.pattern {
+            Pattern::Path(path) => Some(path),
+            Pattern::Glob(_) => None,
+        });
+        for path in named.chain(self.approved.iter().map(|(dir, _)| dir)) {
+            policy.restrict(path.clone(), self.reach(path, access));
+        }
+        for path in self.glob_matches(access) {
+            let reach = self.reach(&path, access);
+            // An entry for a link applies to its target, so a link can only
+            // hide it.
+            if reach == Reach::Hidden || !path.is_symlink() {
+                policy.restrict(real_path(&path), reach);
             }
         }
-        self.apply_globs(access, &mut policy);
-        policy
-            .visible
-            .extend(self.approved().map(|(dir, _)| dir.clone()));
-        // Only carve-outs from hidden paths matter.
-        let hidden = policy.hidden.clone();
-        policy
-            .visible
-            .retain(|path| hidden.iter().any(|hidden| path.starts_with(hidden)));
-        (access < Access::Full || !policy.hidden.is_empty()).then_some(policy)
+        let confines = access < Access::Full || policy.paths.values().any(|r| *r == Reach::Hidden);
+        confines.then_some(policy)
     }
 
-    /// Whether `rule` at `path` keeps a call at `access` from reading it.
-    fn hides(&self, rule: Rule, path: &Path, access: Access) -> bool {
-        match rule {
-            Rule::Deny => true,
-            Rule::Ask => {
-                access < Access::Full && !self.approved().any(|(dir, _)| path.starts_with(dir))
-            }
-            Rule::Allow | Rule::Read => false,
+    /// What a command at `access` may do with the real path `path`.
+    fn reach(&self, path: &Path, access: Access) -> Reach {
+        let rule = self.closest(path).map(|(_, rule)| rule);
+        let approved = self
+            .approved
+            .iter()
+            .filter(|(dir, _)| path.starts_with(dir))
+            .map(|(_, level)| *level)
+            .max();
+        let readable = rule != Some(Rule::Ask) || approved.is_some();
+        let writable = rule == Some(Rule::Allow) || approved >= Some(Access::Write);
+        match access {
+            // An approval never opens a `deny` path.
+            _ if rule == Some(Rule::Deny) => Reach::Hidden,
+            Access::Full => Reach::Write,
+            _ if !readable => Reach::Hidden,
+            Access::Write if writable => Reach::Write,
+            Access::Read if writable && self.is_scratch(path) => Reach::Write,
+            _ => Reach::Read,
         }
     }
 
-    /// The files and directories under the scan root that glob rules hide
-    /// from a call at `access`. Folders that git ignores are skipped, but
-    /// ignored files in the other folders (such as `.env`) are found. The
-    /// home directory and `/` are too big to search, so nothing is found
-    /// there.
-    fn apply_globs(&self, access: Access, policy: &mut smelt_sandbox::Policy) {
-        let mut hidden = globset::GlobSetBuilder::new();
+    /// Whether `path` is in a temp directory and not in a workspace inside it.
+    fn is_scratch(&self, path: &Path) -> bool {
+        let depth = |dirs: &[PathBuf]| {
+            dirs.iter()
+                .filter(|dir| path.starts_with(dir))
+                .map(|dir| dir.components().count())
+                .max()
+        };
+        let temp: Vec<PathBuf> = temp_dirs().iter().map(|dir| real_path(dir)).collect();
+        depth(&temp) > depth(&self.roots)
+    }
+
+    /// The files and directories under the scan roots that match a glob rule
+    /// which restricts a call at `access`. Folders that git ignores are
+    /// skipped, but ignored files in the other folders (such as `.env`) are
+    /// found. The home directory and `/` are too big to search, so nothing is
+    /// found there.
+    fn glob_matches(&self, access: Access) -> Vec<PathBuf> {
+        let mut restricting = globset::GlobSetBuilder::new();
         for rule in &self.rules {
             match (&rule.pattern, rule.rule) {
                 (Pattern::Glob(glob), Rule::Deny) => {
-                    hidden.add(glob.glob().clone());
+                    restricting.add(glob.glob().clone());
                 }
                 (Pattern::Glob(glob), Rule::Ask | Rule::Read) if access < Access::Full => {
-                    hidden.add(glob.glob().clone());
+                    restricting.add(glob.glob().clone());
                 }
                 _ => {}
             }
         }
-        let Ok(globs) = hidden.build() else {
-            return;
-        };
-        if globs.is_empty() {
-            return;
-        }
-        for root in &self.scan_roots {
-            if !smelt_paths::is_broad_root(root) {
-                self.scan_globs(root, &globs, access, policy);
-            }
+        match restricting.build() {
+            Ok(globs) if !globs.is_empty() => self
+                .scan_roots
+                .iter()
+                .filter(|root| !smelt_paths::is_broad_root(root))
+                .flat_map(|root| scan_globs(root, &globs))
+                .collect(),
+            _ => Vec::new(),
         }
     }
+}
 
-    fn scan_globs(
-        &self,
-        root: &Path,
-        globs: &globset::GlobSet,
-        access: Access,
-        policy: &mut smelt_sandbox::Policy,
-    ) {
-        // `ignore` skips ignored files, so read each walked directory again
-        // to find ignored files such as `.env`. The walk runs on every core.
-        // What the user hides from searches is still scanned.
-        let version_control = RootedRules::new(root, Arc::new(FileRules::version_control()));
-        let matches = std::sync::Mutex::new(Vec::new());
-        ignore::WalkBuilder::new(root)
-            .hidden(false)
-            .require_git(false)
-            // Ignore rules above the root may ignore the root itself.
-            .parents(false)
-            .filter_entry(move |entry| {
-                let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
-                version_control.admits(entry.path(), is_dir)
+/// The files and directories at or under `root` that match `globs`.
+fn scan_globs(root: &Path, globs: &globset::GlobSet) -> Vec<PathBuf> {
+    // `ignore` skips ignored files, so read each walked directory again
+    // to find ignored files such as `.env`. The walk runs on every core.
+    // What the user hides from searches is still scanned.
+    let version_control = RootedRules::new(root, Arc::new(FileRules::version_control()));
+    let matches: Vec<PathBuf> = globs
+        .is_match(root)
+        .then(|| root.to_path_buf())
+        .into_iter()
+        .collect();
+    let matches = std::sync::Mutex::new(matches);
+    ignore::WalkBuilder::new(root)
+        .hidden(false)
+        .require_git(false)
+        // Ignore rules above the root may ignore the root itself.
+        .parents(false)
+        .filter_entry(move |entry| {
+            let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+            version_control.admits(entry.path(), is_dir)
+        })
+        .build_parallel()
+        .run(|| {
+            Box::new(|entry| {
+                let Ok(entry) = entry else {
+                    return ignore::WalkState::Continue;
+                };
+                if !entry.file_type().is_some_and(|kind| kind.is_dir()) {
+                    return ignore::WalkState::Continue;
+                }
+                let Ok(children) = std::fs::read_dir(entry.path()) else {
+                    return ignore::WalkState::Continue;
+                };
+                let found: Vec<PathBuf> = children
+                    .flatten()
+                    .map(|child| child.path())
+                    .filter(|path| globs.is_match(path))
+                    .collect();
+                if !found.is_empty() {
+                    matches
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .extend(found);
+                }
+                ignore::WalkState::Continue
             })
-            .build_parallel()
-            .run(|| {
-                Box::new(|entry| {
-                    let Ok(entry) = entry else {
-                        return ignore::WalkState::Continue;
-                    };
-                    if !entry.file_type().is_some_and(|kind| kind.is_dir()) {
-                        return ignore::WalkState::Continue;
-                    }
-                    let Ok(children) = std::fs::read_dir(entry.path()) else {
-                        return ignore::WalkState::Continue;
-                    };
-                    let found: Vec<PathBuf> = children
-                        .flatten()
-                        .map(|child| child.path())
-                        .filter(|path| globs.is_match(path))
-                        .collect();
-                    if !found.is_empty() {
-                        matches
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner())
-                            .extend(found);
-                    }
-                    ignore::WalkState::Continue
-                })
-            });
-        let mut matches = matches
-            .into_inner()
-            .unwrap_or_else(|error| error.into_inner());
-        matches.sort();
-        for path in matches {
-            let Some((_, rule)) = self.closest(&path) else {
-                continue;
-            };
-            if rule == Rule::Read && access < Access::Full && !path.is_symlink() {
-                policy.readonly.push(path.clone());
-                policy.visible.push(path);
-            } else if self.hides(rule, &path, access) {
-                policy.hidden.push(path);
-            }
-        }
-    }
-
-    /// The directories approved this session, except those a `deny` rule
-    /// covers: an approval never opens a `deny` path.
-    fn approved(&self) -> impl Iterator<Item = &(PathBuf, Access)> {
-        self.approved
-            .iter()
-            .filter(|(dir, _)| !matches!(self.closest(dir), Some((_, Rule::Deny))))
-    }
-
-    /// Every directory a `write` command may change: the `allow` paths
-    /// (which include the workspace and the temp directories) and the
-    /// directories approved at `write` or more.
-    fn writable(&self) -> Vec<PathBuf> {
-        let allowed = self.rules.iter().filter_map(|rule| match &rule.pattern {
-            Pattern::Path(path) if rule.rule == Rule::Allow => Some(path.clone()),
-            _ => None,
         });
-        let approved = self
-            .approved()
-            .filter(|(_, level)| *level >= Access::Write)
-            .map(|(dir, _)| dir.clone());
-        allowed.chain(approved).collect()
-    }
+    matches
+        .into_inner()
+        .unwrap_or_else(|error| error.into_inner())
 }
 
 /// Scratch directories that every sandboxed command may write, even at
@@ -839,9 +811,9 @@ mod tests {
         assert!(!rules.may_read(&ws.join("private/key"), Access::Write));
         for access in [Access::Read, Access::Write] {
             let policy = rules.sandbox(access).unwrap();
-            assert!(policy.visible.contains(&config));
-            assert!(policy.readonly.contains(&config));
-            assert!(policy.readonly.contains(&ws.join("example.lock")));
+            assert_eq!(policy.reach(&ws.join("private/key")), Reach::Hidden);
+            assert_eq!(policy.reach(&config), Reach::Read);
+            assert_eq!(policy.reach(&ws.join("example.lock")), Reach::Read);
         }
         assert!(rules.sandbox(Access::Full).is_none());
     }
@@ -949,17 +921,15 @@ mod tests {
         ];
         let rules = rules(&ws, &explicit);
 
-        let read = rules.sandbox(Access::Read).unwrap();
-        assert_eq!(read.writable, Some(temp_dirs()));
-        assert_eq!(read.readonly, vec![ws.clone()]);
-        assert_eq!(read.hidden, vec![aws.clone(), ssh.clone()]);
-
-        let write = rules.sandbox(Access::Write).unwrap();
-        assert!(write.writable.unwrap().contains(&ws));
-
-        let full = rules.sandbox(Access::Full).unwrap();
-        assert_eq!(full.hidden, vec![ssh.clone()]);
-        assert!(full.writable.is_none());
+        let temp = real_path(&std::env::temp_dir());
+        let reach = |access| {
+            let policy = rules.sandbox(access).unwrap();
+            [&aws, &ssh, &ws, &temp, Path::new("/elsewhere")].map(|path| policy.reach(path))
+        };
+        use Reach::{Hidden, Read, Write};
+        assert_eq!(reach(Access::Read), [Hidden, Hidden, Read, Write, Read]);
+        assert_eq!(reach(Access::Write), [Hidden, Hidden, Write, Write, Read]);
+        assert_eq!(reach(Access::Full), [Write, Hidden, Write, Write, Write]);
 
         assert!(self::rules(&ws, &[]).sandbox(Access::Full).is_none());
     }
@@ -990,9 +960,9 @@ mod tests {
         let rules = permissions.rules(vec![parse(&aws, Rule::Ask), parse(&ssh, Rule::Deny)]);
 
         let write = rules.sandbox(Access::Write).unwrap();
-        assert_eq!(write.hidden, vec![ssh]);
-        assert!(!write.visible.contains(&keys));
-        assert!(!write.writable.unwrap().contains(&keys));
+        assert_eq!(write.reach(&aws), Reach::Write);
+        assert_eq!(write.reach(&ssh), Reach::Hidden);
+        assert_eq!(write.reach(&keys), Reach::Hidden);
         assert!(!rules.may_read(&keys.join("id"), Access::Full));
     }
 
@@ -1021,8 +991,13 @@ mod tests {
             parse("**/.env.example", Rule::Allow),
         ]);
 
-        let mut hidden = rules.sandbox(Access::Write).unwrap().hidden;
-        hidden.sort();
+        let policy = rules.sandbox(Access::Write).unwrap();
+        let hidden: Vec<_> = policy
+            .paths
+            .iter()
+            .filter(|(_, reach)| **reach == Reach::Hidden)
+            .map(|(path, _)| path.clone())
+            .collect();
         assert_eq!(hidden, vec![ws.join(".env"), ws.join("app/.env")]);
         assert!(rules.sandbox(Access::Full).is_none());
     }

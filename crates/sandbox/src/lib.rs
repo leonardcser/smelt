@@ -1,11 +1,10 @@
 //! Run commands so they can write only inside chosen directories and cannot
 //! see hidden paths.
 //!
-//! The network and other processes stay reachable. Writes are allowed only
-//! beneath [`Policy::writable`]. Paths in [`Policy::hidden`] can be neither
-//! read nor written, except the [`Policy::visible`] paths inside them. The
-//! kernel enforces the policy, and every child process inherits it. The
-//! [`Policy::hidden_env`] variables are removed from the environment.
+//! The network and other processes stay reachable. [`Policy::reach`] says what
+//! the command may do with a path. The kernel enforces the policy, and every
+//! child process inherits it. The [`Policy::hidden_env`] variables are removed
+//! from the environment.
 //!
 //! Engines:
 //! - Linux: bubblewrap (`bwrap`), which mounts the file system read-only,
@@ -16,9 +15,10 @@
 //! Without an engine, [`backend`] reports why, and [`command`] fails.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[cfg(target_os = "linux")]
@@ -47,22 +47,65 @@ impl Backend {
     }
 }
 
-/// What a sandboxed command may touch. Paths that do not exist are ignored.
+/// What a sandboxed command may do with a path, strictest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Reach {
+    /// Neither read nor write.
+    Hidden,
+    Read,
+    /// Read, and create, change and delete entries.
+    Write,
+}
+
+/// What a sandboxed command may touch.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Policy {
-    /// Directories (or files) the command may create, change and delete
-    /// entries beneath. `None` leaves writes unrestricted.
-    pub writable: Option<Vec<PathBuf>>,
-    /// Paths beneath `writable` ones that stay read-only, such as a project
-    /// inside a temp directory.
-    pub readonly: Vec<PathBuf>,
-    /// Paths the command can neither read nor write.
-    pub hidden: Vec<PathBuf>,
-    /// Paths beneath `hidden` ones that stay readable, and writable when
-    /// they are also beneath `writable`.
-    pub visible: Vec<PathBuf>,
+    /// What the command may do beneath each path. The deepest entry that
+    /// holds a path decides. Paths that do not exist are ignored.
+    pub paths: BTreeMap<PathBuf, Reach>,
+    /// Whether paths that no entry holds can be written. They can always be
+    /// read.
+    pub write_elsewhere: bool,
     /// Environment variables the command does not get, such as API keys.
     pub hidden_env: Vec<String>,
+}
+
+impl Policy {
+    /// What the command may do with `path`.
+    pub fn reach(&self, path: &Path) -> Reach {
+        self.reach_beneath(path.ancestors())
+    }
+
+    /// What the deepest entry among `holders`, deepest first, allows.
+    fn reach_beneath<'a>(&self, mut holders: impl Iterator<Item = &'a Path>) -> Reach {
+        holders
+            .find_map(|holder| self.paths.get(holder))
+            .copied()
+            .unwrap_or(if self.write_elsewhere {
+                Reach::Write
+            } else {
+                Reach::Read
+            })
+    }
+
+    /// Lets the command do at most `reach` beneath `path`.
+    pub fn restrict(&mut self, path: PathBuf, reach: Reach) {
+        self.paths
+            .entry(path)
+            .and_modify(|current| *current = reach.min(*current))
+            .or_insert(reach);
+    }
+
+    /// The entries that change what their path inherits, each after the ones
+    /// that hold it.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn changes(&self) -> impl Iterator<Item = (&Path, Reach)> {
+        // Paths sort by component, so a directory comes before its content.
+        self.paths
+            .iter()
+            .map(|(path, reach)| (path.as_path(), *reach))
+            .filter(|(path, reach)| self.reach_beneath(path.ancestors().skip(1)) != *reach)
+    }
 }
 
 /// The engine on this machine, or why there is none. The probe runs once
@@ -97,20 +140,16 @@ fn engine() -> Result<&'static Engine, String> {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn command(program: impl AsRef<OsStr>, policy: &Policy) -> io::Result<Command> {
     let engine = engine().map_err(io::Error::other)?;
-    let canonical = |paths: &[PathBuf]| -> Vec<PathBuf> {
-        paths
-            .iter()
-            .filter_map(|path| path.canonicalize().ok())
-            .collect()
+    let mut canonical = Policy {
+        write_elsewhere: policy.write_elsewhere,
+        ..Policy::default()
     };
-    let canonical_policy = Policy {
-        writable: policy.writable.as_deref().map(canonical),
-        readonly: canonical(&policy.readonly),
-        hidden: canonical(&policy.hidden),
-        visible: canonical(&policy.visible),
-        hidden_env: Vec::new(),
-    };
-    let mut command = engine.command(program.as_ref(), &canonical_policy);
+    for (path, reach) in &policy.paths {
+        if let Ok(path) = path.canonicalize() {
+            canonical.restrict(path, *reach);
+        }
+    }
+    let mut command = engine.command(program.as_ref(), &canonical);
     for name in &policy.hidden_env {
         command.env_remove(name);
     }
