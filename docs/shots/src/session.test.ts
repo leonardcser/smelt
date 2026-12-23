@@ -13,8 +13,8 @@ test("screen waits accept existing matches and follow finder transitions", async
     { type: "/files" },
     { key: "Enter" },
     { wait: /find files\s+6 files/, timeout: 5000 },
-    { type: "pricing" },
-    { wait: /pricing\s+1 of 6/, timeout: 5000 },
+    { type: "format" },
+    { wait: /format\s+1 of 6/, timeout: 5000 },
   ], options);
 }, 30_000);
 

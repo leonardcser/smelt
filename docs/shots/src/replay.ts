@@ -19,11 +19,14 @@ export const plain = (ansi: string) => ansi.replace(/\x1b\[[0-9;:]*m/g, "");
 const KEY_LINGER_MS = 1400;
 const KEY_MAX = 8;
 
+/** What the mouse does, which its pointer shows. */
+const MOUSE = /^(drag|glide|scroll|hover \d+)$/;
+
 /** The keycaps to show at a time. Text typed into the prompt, and anything pressed in vim's insert
  * mode, is plain typing, so only commands show; Esc leaves insert mode. */
 export function keycaps(keylog: KeyEvent[], frames: Frame[]) {
   const inserting = (at: number) => /INSERT/.test(plain(frames.findLast((f) => f.at <= at)?.ansi ?? ""));
-  const shown = keylog.filter((k) => !k.typed && (k.label === "esc" || !inserting(k.at)));
+  const shown = keylog.filter((k) => !k.typed && !MOUSE.test(k.label) && (k.label === "esc" || !inserting(k.at)));
   return (at: number) => shown.filter((k) => k.at <= at && k.at > at - KEY_LINGER_MS).slice(-KEY_MAX).map((k) => k.label);
 }
 

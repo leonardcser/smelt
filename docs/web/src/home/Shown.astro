@@ -12,14 +12,21 @@ interface Props {
   href: string;
   /** What the buttons are for. */
   label: string;
-  /** `id` names a recording in `sessions/`, all of the same size. */
+  /** `id` names a recording in `docs/docs/assets/replays/home`, all of the same size. */
   takes: { id: string; name: string; says: string }[];
 }
 const { takes, label, ...section } = Astro.props;
-const recordings = import.meta.glob<string>("./sessions/*.json", { query: "?url", import: "default", eager: true });
-const played = takes.map((take) => ({ ...take, recording: recordings[`./sessions/${take.id}.json`] }));
+const recordings = import.meta.glob<string>("../../../docs/assets/replays/home/*.json", {
+  query: "?url",
+  import: "default",
+  eager: true,
+});
+const played = takes.map((take) => ({
+  ...take,
+  recording: recordings[`../../../docs/assets/replays/home/${take.id}.json`],
+}));
 const [first] = played;
-const size = room(join(process.cwd(), `src/home/sessions/${first.id}.json`));
+const size = room(join(process.cwd(), `../docs/assets/replays/home/${first.id}.json`));
 ---
 
 <div class="shown" data-session>

@@ -44,8 +44,7 @@ normal docs builds do not need Bun or Chromium.
 ## Plugin gallery
 
 The gallery page (`docs/docs/gallery/index.md`) shows the plugins in `gallery/`, each recorded in
-its own smelt at 60x26, in the default theme, over the same scripted exchange: the lamp fix and a
-thanks. `src/gallery.ts` lists them, with their section and how each is set off (a command, the
+its own smelt at 60x26, in the default theme, over the same small scripted fix. `src/gallery.ts` lists them, with their section and how each is set off (a command, the
 mouse, the terminal losing focus), and writes `replays/gallery/<slug>.json`, every card's poster in
 `replays/gallery/stills.json` and the cards in `assets/gallery.json`.
 
@@ -59,10 +58,11 @@ bun run gallery -- --index       # only the posters and the cards
 
 ## Homepage
 
-`bun src/home.ts` records the homepage's sessions into `../web/src/home/sessions/`. In "Make it
-yours", someone asks smelt to change itself, and it writes the Lua, reloads and changes. In "Move
-around like in an editor", someone jumps, searches and opens a file in the conversation. Name sessions to
-record only those, and give each run its own `SHOTS_SLOT` to record several at once.
+`bun src/home.ts` records the homepage's sessions into `replays/home/`, and the docs use some of
+them too. Each one opens on what it shows and lasts under 10 s. The camera zooms in only where
+someone types or moves the cursor. Name sessions to record only those, and give each run its own
+`SHOTS_SLOT` to record several at once. Record `window`, `demo` and `queue` without one: they show the
+project's path, which a slot changes.
 
 Requirements: `bun`, `tmux`, `ffmpeg`, a Rust toolchain. The `files` scene also needs `nvim`.
 
@@ -71,10 +71,11 @@ Requirements: `bun`, `tmux`, `ffmpeg`, a Rust toolchain. The `files` scene also 
 - Live scenes reuse your `smelt auth` login for `codex`. They run in yolo mode with medium
   reasoning effort and pin the model, against a throwaway state dir, so nothing
   lands in your session history or remembered state.
-- The project is a throwaway fixture at `/tmp/acme-app` with a real
-  Rust crate with one deliberate bug, so `cargo test` compiles and streams for real.
+- The project is a throwaway fixture at `/tmp/shots/timer`: a real
+  Rust crate, a countdown timer that shows 65 seconds as `1:5`, so `cargo test` compiles and streams for real.
   It needs a Rust toolchain.
-  A scene's `projectFiles` copies more files in from `fixtures/`, like the `graphics` scene's screenshot.
+  A scene's `projectFiles` copies more files in from `fixtures/`, like the `graphics` scene's plot.
+  `bun src/plot.ts` draws that plot.
 - The build identity is blanked in captures. Clocks are pinned to a fixed time by the generated `init.lua`.
 - To add a still, append a `{ shot: "name", rows: N }` step to `stills` in `src/scenes.ts`.
   To embed any replay in a page:
@@ -86,14 +87,13 @@ Requirements: `bun`, `tmux`, `ffmpeg`, a Rust toolchain. The `files` scene also 
   Unlike `until`, it does not approve dialogs. `pause` sets viewing time, not readiness.
 - `vim: true` enables vim mode.
 - Besides keys, a scene can `paste` text (bracketed paste), `drag` a screen line with the left button
-  held (the prompt's top bar, a dialog's top bar, or text to select) and turn the mouse `wheel`.
+  held (a window's title, a divider, or text to select), `glide` the pointer there first, and turn the mouse `wheel`.
 - Every scene overlays the commands it presses as keycaps in the frame below the terminal
   (`keys: false` turns it off). Text typed into the prompt and anything pressed in vim's insert
   mode is left out. The gallery and the README GIF hide the overlay.
 - `kitty: true` (the `graphics` scene) attaches a client to the tmux session, as Ghostty,
   that answers smelt's Kitty graphics probes through passthrough and keeps the images smelt sends. The replay stores
   them under `img`, and `replay.js` draws them over their Unicode placeholder cells.
-  The light scheme inverts them like text, except a photo: a `{ photos: true }` step marks the images that follow
-  as photos, which keep their colors.
+  The light scheme inverts them like text, so give a plot a transparent background.
 - Each scene is recorded once in the dark scheme; the player derives the light one by flipping
   the lightness of every color.

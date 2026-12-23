@@ -20,17 +20,17 @@ export type Step =
   | { paste: string }
   /** Tell smelt the terminal window gained (`true`) or lost (`false`) focus, as a terminal reports it. */
   | { focus: boolean }
-  /** Hold the left button on the last screen line matching `grab` (at `col`) and drag it `dy` rows (negative is up). */
-  | { drag: { grab: RegExp; dy: number; col?: number; over?: number } }
+  /** Hold the left button on the last screen line matching `grab` (at `col`) and drag it `dy` rows and `dx` columns (negative is up and left). */
+  | { drag: { grab: RegExp; dy?: number; dx?: number; col?: number; over?: number } }
   /** Turn the mouse wheel `lines` notches (negative is up) over the last screen line matching `at`. */
   | { wheel: { at: RegExp; lines: number; gap?: number } }
   /** Move the mouse with no button held for `hover` ms, along `hoverAt`'s path. */
   | { hover: number }
-  /** Glide the mouse over `over` ms onto the first text matching `to`, then hold it there `hold` ms. */
-  | { glide: { to: RegExp; over?: number; hold?: number } }
+  /** Glide the mouse over `over` ms onto the first text matching `to` (at `col`), then hold it there `hold` ms. It comes `from` a cell, or from where it was. */
+  | { glide: { to: RegExp; col?: number; from?: [x: number, y: number]; over?: number; hold?: number } }
   | { pause: number }
-  /** From here on, images smelt shows are photos, kept in their own colors in the light scheme, not flipped like math. */
-  | { photos: boolean }
+  /** The recording opens here, without what came before. */
+  | { start: true }
   /** From here on, play the recording this many times faster (1 is real time). */
   | { speed: number }
   /** Wait for a screen match, including one already visible, without approving dialogs. */
@@ -55,7 +55,7 @@ export type KeyEvent = { at: number; label: string; typed?: boolean };
 export type Capture = { name: string; rows: number; ansi: string };
 
 /** A Kitty graphics image smelt placed with Unicode placeholders, `cols` by `rows` cells. */
-export type KittyImage = { png: string; cols: number; rows: number; photo?: true };
+export type KittyImage = { png: string; cols: number; rows: number };
 
 export type RunOptions = {
   scheme: Scheme;
@@ -108,13 +108,14 @@ function smeltBinary() {
   return found;
 }
 
+/** A countdown timer with one bug: 65 seconds shows as `1:5`. */
 const fixture: Record<string, string> = {
   ".gitignore": "target/\nCargo.lock\n",
-  "Cargo.toml": `[package]\nname = "acme-app"\nversion = "0.1.0"\nedition = "2021"\n`,
-  "src/lib.rs": `pub mod cart;\npub mod pricing;\n`,
-  "src/pricing.rs": `/// Price in cents after taking \`percent\` percent off.\npub fn apply_discount(price_cents: u32, percent: u32) -> u32 {\n    price_cents - price_cents * percent / 10\n}\n`,
-  "src/cart.rs": `use crate::pricing::apply_discount;\n\npub struct Item {\n    pub name: String,\n    pub price_cents: u32,\n    pub discount_percent: u32,\n}\n\n#[derive(Default)]\npub struct Cart {\n    pub items: Vec<Item>,\n}\n\nimpl Cart {\n    /// Total in cents after per-item discounts.\n    pub fn total(&self) -> u32 {\n        self.items\n            .iter()\n            .map(|i| apply_discount(i.price_cents, i.discount_percent))\n            .sum()\n    }\n}\n`,
-  "tests/cart.rs": `use acme_app::cart::{Cart, Item};\n\nfn cart_with(price_cents: u32, discount_percent: u32) -> Cart {\n    Cart {\n        items: vec![Item { name: "lamp".into(), price_cents, discount_percent }],\n    }\n}\n\n#[test]\nfn empty_cart_is_free() {\n    assert_eq!(Cart::default().total(), 0);\n}\n\n#[test]\nfn no_discount_keeps_price() {\n    assert_eq!(cart_with(5000, 0).total(), 5000);\n}\n\n#[test]\nfn discount_applies_to_total() {\n    assert_eq!(cart_with(5000, 10).total(), 4500);\n}\n\n#[test]\nfn full_discount_is_free() {\n    assert_eq!(cart_with(5000, 100).total(), 0);\n}\n`,
+  "Cargo.toml": `[package]\nname = "timer"\nversion = "0.1.0"\nedition = "2021"\n`,
+  "src/lib.rs": `pub mod countdown;\npub mod format;\n`,
+  "src/format.rs": `/// Minutes and seconds, like 1:05.\npub fn format_time(secs: u32) -> String {\n    format!("{}:{}", secs / 60, secs % 60)\n}\n`,
+  "src/countdown.rs": `use crate::format::format_time;\n\npub struct Countdown {\n    pub name: String,\n    pub left: u32,\n}\n\nimpl Countdown {\n    pub fn tick(&mut self) {\n        self.left = self.left.saturating_sub(1);\n    }\n\n    /// The line on the screen, like "tea 1:05".\n    pub fn show(&self) -> String {\n        format!("{} {}", self.name, format_time(self.left))\n    }\n}\n`,
+  "tests/countdown.rs": `use timer::countdown::Countdown;\n\nfn tea(left: u32) -> Countdown {\n    Countdown {\n        name: "tea".into(),\n        left,\n    }\n}\n\n#[test]\nfn shows_the_time_left() {\n    assert_eq!(tea(754).show(), "tea 12:34");\n}\n\n#[test]\nfn seconds_have_two_digits() {\n    assert_eq!(tea(65).show(), "tea 1:05");\n}\n\n#[test]\nfn tick_takes_a_second_off() {\n    let mut tea = tea(60);\n    tea.tick();\n    assert_eq!(tea.left, 59);\n}\n\n#[test]\nfn stops_at_zero() {\n    let mut tea = tea(0);\n    tea.tick();\n    assert_eq!(tea.left, 0);\n}\n`,
 };
 
 /** The config dir under the throwaway home. */
@@ -141,6 +142,11 @@ async function prepare(port: number | null, opts: RunOptions) {
   const config = configDir(opts);
   await rm(home, { recursive: true, force: true });
   for (const d of [`${config}/smelt`, "state", "data", "cache"]) await mkdir(path.join(home, d), { recursive: true });
+  if (opts.home) {
+    // What a shell opened in smelt reads.
+    await writeFile(path.join(home, ".bashrc"), "PS1='$ '\n");
+    await writeFile(path.join(home, ".gitconfig"), "[user]\n  name = smelt\n  email = docs@smelt.invalid\n");
+  }
   const provider =
     port === null
       ? ""
@@ -285,7 +291,7 @@ const screen = async () => (await snapshot()).ansi;
  * Attaches to the session as the outer terminal smelt sees through tmux passthrough: it answers
  * the Kitty graphics probe and the cell size query, and keeps every image smelt transmits.
  */
-function attachKitty(images: Record<number, KittyImage>, photos: () => boolean) {
+function attachKitty(images: Record<number, KittyImage>) {
   const decoder = new TextDecoder();
   let pending = "";
   let current: number | undefined;
@@ -309,7 +315,7 @@ function attachKitty(images: Record<number, KittyImage>, photos: () => boolean) 
           if (keys.a === "q") term.write(`\x1b_Gi=${keys.i};OK\x1b\\`);
           else if (keys.a === "T") {
             current = Number(keys.i);
-            images[current] = { png: m[2], cols: Number(keys.c), rows: Number(keys.r), ...(images[current]?.photo || photos() ? { photo: true as const } : {}) };
+            images[current] = { png: m[2], cols: Number(keys.c), rows: Number(keys.r) };
           } else if (keys.a === undefined && current !== undefined) images[current].png += m[2];
           if (keys.m === "0" || (keys.a === "T" && keys.m !== "1")) current = undefined;
         }
@@ -326,6 +332,7 @@ export async function run(
   steps: Step[],
   opts: RunOptions,
 ): Promise<{ captures: Capture[]; frames: Frame[]; keylog: KeyEvent[]; marks: SpeedMark[]; pointer: PointerEvent[]; images: Record<number, KittyImage> }> {
+  let start = 0;
   const mock = opts.live ? null : startMock(opts.wordDelay);
   const home = await prepare(mock?.port ?? null, opts);
   // Live runs get a throwaway state dir holding a copy of the real codex login, so sessions and
@@ -344,7 +351,7 @@ export async function run(
     `XDG_CONFIG_HOME=${home}/${configDir(opts)}`,
     // Cargo and rustup find their toolchains through $HOME unless told where they are.
     ...(opts.home
-      ? [`HOME=${home}`, `CARGO_HOME=${process.env.CARGO_HOME ?? `${process.env.HOME}/.cargo`}`, `RUSTUP_HOME=${process.env.RUSTUP_HOME ?? `${process.env.HOME}/.rustup`}`]
+      ? [`HOME=${home}`, "SHELL=/bin/bash", `CARGO_HOME=${process.env.CARGO_HOME ?? `${process.env.HOME}/.cargo`}`, `RUSTUP_HOME=${process.env.RUSTUP_HOME ?? `${process.env.HOME}/.rustup`}`]
       : []),
     // A scripted run never finds the host's Claude Code, so its models never join the list.
     ...(opts.live ? [] : ["SMELT_CLAUDE_CODE_EXECUTABLE=/nonexistent/claude"]),
@@ -356,6 +363,8 @@ export async function run(
     "COLORTERM=truecolor",
   ].join(" ");
   await tmux("kill-server").nothrow();
+  // A server that is still exiting would take the new session with it.
+  while (!/no server running|No such file/.test((await tmux("list-sessions").nothrow()).stderr.toString())) await Bun.sleep(50);
   await tmux(
     "new-session", "-d", "-s", tmuxName, "-x", opts.cols, "-y", opts.rows,
     `${opts.kitty ? "tmux wait-for smelt-kitty; " : ""}cd ${project} && env ${unset} ${env} ${smeltBinary()}${opts.live ? ` --model codex/${MODEL} --mode yolo --reasoning-effort medium` : ""}${(opts.args ?? []).map((a) => ` ${a}`).join("")}; sleep 3`,
@@ -365,8 +374,7 @@ export async function run(
   await tmux("set-option", "-t", tmuxName, "window-size", "manual");
 
   const images: Record<number, KittyImage> = {};
-  let photos = false;
-  const kitty = opts.kitty ? attachKitty(images, () => photos) : null;
+  const kitty = opts.kitty ? attachKitty(images) : null;
   if (kitty) {
     await tmux("set-option", "-t", tmuxName, "allow-passthrough", "on");
     while (!(await $`tmux ${server} list-clients -t ${tmuxName}`.quiet().text()).trim()) await Bun.sleep(50);
@@ -430,19 +438,20 @@ export async function run(
       } else if ("drag" in step) {
         const row = (await screen()).split("\n").findLastIndex((l) => step.drag.grab.test(plain(l)));
         if (row < 0) throw new Error(`nothing to grab for ${step.drag.grab}\n${await screen()}`);
-        const col = step.drag.col ?? 4;
-        const send = (code: number, y: number, release = false) => {
-          point(col, y);
-          return tmux("send-keys", "-t", tmuxName, "-l", mouse(code, col, y, release));
+        const { col = 4, dx = 0, dy = 0, over = 900 } = step.drag;
+        const send = (code: number, k: number, release = false) => {
+          const x = col + Math.round(dx * k), y = row + Math.round(dy * k);
+          point(x, y);
+          return tmux("send-keys", "-t", tmuxName, "-l", mouse(code, x, y, release));
         };
         log("drag");
-        await send(0, row);
-        const n = Math.max(1, Math.abs(step.drag.dy));
+        await send(0, 0);
+        const n = Math.max(1, Math.abs(dx), Math.abs(dy));
         for (let i = 1; i <= n; i++) {
-          await Bun.sleep((step.drag.over ?? 900) / n);
-          await send(32, row + Math.round((step.drag.dy * i) / n));
+          await Bun.sleep(over / n);
+          await send(32, i / n);
         }
-        await send(0, row + step.drag.dy, true);
+        await send(0, 1, true);
       } else if ("wheel" in step) {
         const row = (await screen()).split("\n").findLastIndex((l) => step.wheel.at.test(plain(l)));
         if (row < 0) throw new Error(`nothing to scroll for ${step.wheel.at}\n${await screen()}`);
@@ -465,8 +474,9 @@ export async function run(
         const lines = plain(await screen()).split("\n");
         const row = lines.findIndex((l) => step.glide.to.test(l));
         if (row < 0) throw new Error(`nothing to glide to for ${step.glide.to}\n${lines.join("\n")}`);
-        const col = lines[row].search(step.glide.to) + 1;
-        const from = pointer.at(-1) ?? { x: col, y: row };
+        const col = step.glide.col ?? lines[row].search(step.glide.to) + 1;
+        const [x0, y0] = step.glide.from ?? [col, row];
+        const from = pointer.at(-1) ?? { x: x0, y: y0 };
         log("glide");
         const over = step.glide.over ?? 700;
         for (let t = 0; t <= over; t += 33) {
@@ -490,12 +500,12 @@ export async function run(
           await tmux("resize-window", "-t", tmuxName, "-x", x, "-y", y);
           await Bun.sleep(80);
         }
+      } else if ("start" in step) {
+        start = Date.now() - t0;
       } else if ("speed" in step) {
         marks.push({ at: Date.now() - t0, speed: step.speed });
       } else if ("pause" in step) {
         await Bun.sleep(step.pause);
-      } else if ("photos" in step) {
-        photos = step.photos;
       } else if ("steer" in step) {
         // Steer once per tick, when the head has moved.
         let dir = "Right";
@@ -518,7 +528,8 @@ export async function run(
         let started = !step.until.test(plain(await screen()));
         for (let i = 0; i < 1200; i++) {
           const text = plain(await screen());
-          started ||= /working|compacting|summariz/i.test(text);
+          // The word types itself in, as `wor…`, so a short turn may never show all of it.
+          started ||= /working|compacting|summariz|─ ● \w*…/i.test(text);
           if (started && step.until.test(text)) {
             break;
           } else if (/1\. allow once/.test(text)) {
@@ -549,5 +560,5 @@ export async function run(
       if (after && !before.equals(after)) await copyFile(tempAuth, realAuth);
     }
   }
-  return { captures, frames, keylog, marks, pointer, images };
+  return { captures, frames: frames.filter((f) => f.at >= start), keylog, marks, pointer, images };
 }

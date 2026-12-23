@@ -6,5 +6,5 @@ const slot = process.env.SHOTS_SLOT;
 
 export const CACHE = path.resolve(import.meta.dir, "..", slot ? `.cache-${slot}` : ".cache");
 /** The project smelt opens, and the agent's tools point into. */
-export const PROJECT = slot ? `/tmp/shots-${slot}/acme-app` : "/tmp/acme-app";
+export const PROJECT = `/tmp/shots${slot ? `-${slot}` : ""}/timer`;
 export const TMUX = slot ? `smelt-shots-${slot}` : "smelt-shots";

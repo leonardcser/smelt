@@ -39,6 +39,8 @@ Images, PDFs and other binary files open in your system's default application.
 
 ## View and edit
 
+<figure class="term term--keys" style="--cols: 84; --rows: 26" data-replay="../../assets/replays/home/edit.json" aria-label="Opening a file with /edit, adding a line, pinning it next to the conversation and dragging the divider" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
+
 | To...                                         | In the viewer | In the editor              |
 | --------------------------------------------- | ------------- | -------------------------- |
 | Edit the file                                 | `i`           |                            |
@@ -49,6 +51,7 @@ Images, PDFs and other binary files open in your system's default application.
 | Pin it next to the conversation, or expand it | `p`           | `Alt+P`                    |
 | Open it in your own editor                    | `o`           |                            |
 
+- Drag the divider of a pinned file to resize it.
 - In Vim, `:wq` saves and closes, and `:e!` loads the file from disk again.
 - When the agent changes an open file, the viewer shows it. If you have unsaved changes,
   saving fails, so you never overwrite the agent's work. Copy your changes, then reload.

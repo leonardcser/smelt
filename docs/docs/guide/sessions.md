@@ -113,6 +113,18 @@ share. It costs no request and adds nothing to the conversation.
 Numbers marked `~` are estimates: bytes divided by four. Your provider may count
 differently. Agents with their own context, such as Claude Code, show `partial`.
 
+### Keep the details in view
+
+`F12` opens the inspector, a small window that updates while you work. Drag its title to move
+it, and press `Tab` for the next tab:
+
+| Tab         | Shows                                                     |
+| ----------- | --------------------------------------------------------- |
+| **session** | Model, context, tokens, cost, compactions and directory   |
+| **timing**  | How long smelt takes to draw, and what takes the longest  |
+
+`F12` again or `Esc` closes it.
+
 ## Goals and auto-continue
 
 A goal keeps the agent working over several turns until the task is done. It is opt-in, in

@@ -12,8 +12,8 @@
   const models = [
     { name: "ChatGPT", icon: openai },
     { name: "Claude Code", icon: claude },
-    { name: "GitHub Copilot", icon: copilot },
     { name: "Gemini", icon: gemini },
+    { name: "GitHub Copilot", icon: copilot },
     { name: "Kimi Code", icon: kimi },
     { name: "OpenRouter", icon: openrouter },
     { name: "Ollama", icon: ollama },

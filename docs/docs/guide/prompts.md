@@ -49,10 +49,10 @@ or `Tab` puts the whole prompt back for editing, and `Esc` keeps your draft.
 
 ## Images, math and diagrams
 
-The agent can show you an image file, such as a screenshot or a chart. LaTeX
+The agent can show you an image file, such as a plot or a screenshot. LaTeX
 math in answers renders as images too:
 
-<figure class="term term--keys" style="--cols: 80; --rows: 24" data-replay="../../assets/replays/graphics.json" aria-label="An answer with the gradient descent and Adam update equations rendered as images, then the agent showing a plot of the lamp discount inline" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
+<figure class="term term--keys" style="--cols: 80; --rows: 24" data-replay="../../assets/replays/graphics.json" aria-label="The agent showing a plot of training and validation loss, then an answer with an equation rendered as an image" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
 
 Both need a terminal with Kitty graphics, such as kitty or Ghostty. Elsewhere,
 images show as colored blocks and math as text
@@ -85,7 +85,9 @@ becomes part of the conversation.
 
 To keep the output out of the conversation, use `/shell git log`, or `:!git log` in vim
 normal mode. The command opens on a page of its own with a real terminal, so `vim`, `less`
-or `sudo` work too, and the agent keeps working behind it. `/shell` alone opens your shell.
+or `sudo` work too, and the agent keeps working behind it. `/shell` alone opens your shell:
+
+<figure class="term term--keys" style="--cols: 84; --rows: 26" data-replay="../../assets/replays/home/shell.json" aria-label="Opening a shell with /shell and committing a change in it" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
 
 The command gets every key, `Ctrl+C` included. To scroll, search or copy its output, press
 `Ctrl+\ Ctrl+N`, then `i` to type again. Once the command ended, `Esc` closes the page. This

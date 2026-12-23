@@ -11,9 +11,12 @@ figure.term {
   background: var(--term-bg);
   color: var(--term-fg);
 }
-.term__screen {
+.term__scene {
+  position: relative;
   transform-origin: 0 0;
   transition: transform 0.7s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.term__screen {
   height: calc(var(--rows) * round(100cqw / var(--cols) * 13 / 6, 1px));
   margin: 0;
   overflow: hidden;

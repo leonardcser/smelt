@@ -39,7 +39,7 @@ type Moment = { ansi: string; cols: number; rows: number; keys: string[]; ms: nu
 const framesFile = (name: string) => path.join(import.meta.dir, `../.cache/frames/${name}.json`);
 
 async function record(scene: Scene): Promise<Recording> {
-  const opts: RunOptions = { ...base, scheme: scene.scheme ?? "dark", cols: scene.cols ?? cols, rows: scene.rows ?? 30, typeDelay: 55, live: !scene.mock, wordDelay: 25, vim: scene.vim ?? false, plugins: scene.plugins, projectFiles: scene.projectFiles, tps: true, recordEvery: 100, kitty: scene.kitty };
+  const opts: RunOptions = { ...base, scheme: scene.scheme ?? "dark", cols: scene.cols ?? cols, rows: scene.rows ?? 30, typeDelay: 55, live: !scene.mock, wordDelay: 25, vim: scene.vim ?? false, plugins: scene.plugins, projectFiles: scene.projectFiles, tps: !scene.mock, recordEvery: 100, kitty: scene.kitty };
   const { frames, keylog, marks, images } = await run(scene.steps, opts);
   return { frames, keylog, marks, images };
 }
@@ -65,7 +65,7 @@ function timeline(rec: Recording, scene: Scene): Moment[] {
   const moments: Moment[] = [];
   for (const [i, f] of frames.entries()) {
     const last = i === frames.length - 1;
-    const marked = marks.findLast((k) => k.at <= f.at)?.speed ?? 1;
+    const marked = marks.findLast((k) => k.at <= f.at)?.speed ?? scene.speed ?? 1;
     const speed = scene.realtime ? marked : idleAt(f.at) ? IDLE_SPEEDUP : 1;
     const ms = last ? END_HOLD_MS : (frames[i + 1].at - f.at) / speed;
     const keys = keysAt(f.at);
@@ -81,8 +81,8 @@ function timeline(rec: Recording, scene: Scene): Moment[] {
  * The site plays these in the browser as real text (see docs/web/src/scripts/replay.js).
  * Each frame lists its screen lines, with `null` for a line unchanged since the previous frame.
  * `k` is the keys to overlay, when the scene shows them, and `c` the cell the cursor went to, when
- * it follows the cursor. `img` holds the Kitty graphics images the screens place, by id; a `photo`
- * keeps its colors in the light scheme. `scheme: "light"` marks a recording made on a light terminal.
+ * it follows the cursor. `img` holds the Kitty graphics images the screens place, by id.
+ * `scheme: "light"` marks a recording made on a light terminal.
  */
 async function writeReplay(name: string, size: { cols: number; rows: number; scheme?: Scheme }, moments: Moment[], images: Record<number, KittyImage> = {}, cursor = false) {
   const file = path.join(replaysDir, `${name}.json`);

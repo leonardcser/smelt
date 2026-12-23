@@ -2,11 +2,11 @@ import type { Scheme, Step } from "./session";
 
 /** Still screens embedded in the docs: a one-frame replay per `shot`. */
 export const stills: Step[] = [
-  { type: "explain how @src/pricing.rs applies a discount" },
+  { type: "explain how @src/format.rs shows the time" },
   { key: "Enter" },
   { until: /─ ● done/ },
   { shot: "prompt", rows: 11 },
-  { type: "move the discount rules into src/discount.rs" },
+  { type: "add a stopwatch in src/stopwatch.rs" },
   { key: "Enter" },
   { until: /allow write_file for this session/ },
   { shot: "approval", rows: 20 },
@@ -29,6 +29,8 @@ export type Scene = {
   kitty?: boolean;
   /** Play in real time. Otherwise stretches with no typing nearby are sped up. */
   realtime?: boolean;
+  /** Play a `realtime` scene this many times faster, 1 unless set. */
+  speed?: number;
   /** Have the camera follow the cursor, for a scene about moving it. */
   cursor?: boolean;
   /** Open on the first prompt just after it is sent, past the startup logo. */
@@ -80,7 +82,7 @@ const themes = (scheme: "dark" | "light", list: string[]): Scene => ({
   plugins: { theme_cycle: themeCycle(list) },
   steps: [
     { pause: 1200 },
-    { type: "how should apply_discount handle the rounding?" },
+    { type: "how do I fix the missing zero?" },
     { pause: 400 },
     { key: "Enter" },
     { until: /─ ● done/ },
@@ -101,7 +103,7 @@ const busyTurn = (plugins: Record<string, string> = {}): Scene => ({
   },
   steps: [
     { pause: 1200 },
-    { type: "the lamp discount is wrong, fix it and clamp the percent" },
+    { type: "the timer shows 1:5 instead of 1:05. fix it and add a test" },
     { pause: 400 },
     { key: "Enter" },
     { until: /─ ● done/ },
@@ -135,11 +137,11 @@ export const scenes: Record<string, Scene> = {
       { key: "Enter" },
       { wait: /find files\s+6 files/ },
       { pause: 1200 },
-      { type: "pricing" },
-      { wait: /pricing\s+1 of 6/ },
+      { type: "format" },
+      { wait: /format\s+1 of 6/ },
       { pause: 1800 },
       { key: "Enter" },
-      { wait: /src\/pricing\.rs\s+1,1\s+All/ },
+      { wait: /src\/format\.rs\s+1,1\s+All/ },
       { pause: 2500 },
       { type: ":q" },
       { key: "Enter" },
@@ -161,12 +163,12 @@ export const scenes: Record<string, Scene> = {
       { type: "/search" },
       { key: "Enter" },
       { pause: 1500 },
-      { type: "discount" },
+      { type: "countdown" },
       { pause: 1800 },
       { press: ["Up", "Up", "Up", "Up"], gap: 800 },
       { pause: 1800 },
       { key: "Enter" },
-      { wait: /All/ },
+      { wait: /countdown\.rs\s+\d+,\d+/ },
       { pause: 2000 },
       { type: ":q" },
       { key: "Enter" },
@@ -187,7 +189,7 @@ export const scenes: Record<string, Scene> = {
     ],
   },
 
-  /** Math in an answer and an image the agent shows, both drawn as images by a Kitty graphics terminal. */
+  /** A plot the agent shows and math in an answer, both drawn as images by a Kitty graphics terminal. */
   graphics: {
     mock: true,
     fromSubmit: true,
@@ -196,16 +198,15 @@ export const scenes: Record<string, Scene> = {
     kitty: true,
     cols: 80,
     rows: 24,
-    projectFiles: { "plots/lamp.png": "lamp.png" },
+    projectFiles: { "plots/loss.png": "loss.png" },
     steps: [
       { pause: 1200 },
-      { type: "what are the equations for gradient descent and adam? keep it brief" },
+      { type: "is the model still learning? show me the loss" },
       { pause: 400 },
       { key: "Enter" },
       { until: /─ ● done/ },
-      { pause: 1500 },
-      { photos: true },
-      { type: "show me the plot of the lamp discount" },
+      { pause: 3500 },
+      { type: "how would weight decay help?" },
       { pause: 400 },
       { key: "Enter" },
       { until: /─ ● done/ },
@@ -219,15 +220,16 @@ export const scenes: Record<string, Scene> = {
   /** Bundled light themes, played in the light scheme. */
   "themes-light": themes("light", ["catppuccin-latte", "gruvbox-light", "solarized-light", "one-half-light", "github", "coldark-cold"]),
 
-  /** Find a failing test, fix it, and confirm. */
+  /** Find a bug, fix it, and run the tests. */
   demo: {
     fromSubmit: true,
     promptMs: 150,
     readme: true,
     realtime: true,
+    speed: 1.6,
     steps: [
       { pause: 1200 },
-      { type: "the cart tests are failing, can you find the bug and fix it? run them again after" },
+      { type: "the timer shows 1:5 instead of 1:05. find the bug, fix it and run the tests" },
       { pause: 500 },
       { key: "Enter" },
       { until: /─ ● done/ },
@@ -242,7 +244,7 @@ export const scenes: Record<string, Scene> = {
     steps: [
       { speed: 4 },
       { pause: 1200 },
-      { type: "add a doc comment to Cart::total explaining how discounts are applied" },
+      { type: "add a doc comment to Countdown::tick that says what happens at zero" },
       { pause: 400 },
       { key: "Enter" },
       { until: /─ ● done/ },
@@ -274,7 +276,7 @@ export const scenes: Record<string, Scene> = {
       { key: "Enter" },
       { until: /─ ● done/ },
       { pause: 1500 },
-      { type: "which function applies the" },
+      { type: "who calls" },
       { pause: 700 },
       { press: ["Escape"], gap: 700 },
       // Jump into the transcript, up to the top, down a paragraph at a time, then search for the word.
@@ -285,7 +287,7 @@ export const scenes: Record<string, Scene> = {
       { press: ["}", "}"], gap: 800 },
       { pause: 600 },
       { press: ["/"], gap: 400 },
-      { type: "apply_discount" },
+      { type: "format_time" },
       { pause: 500 },
       { key: "Enter" },
       { pause: 1000 },
@@ -315,7 +317,7 @@ export const scenes: Record<string, Scene> = {
     plugins: { hello: helloPlugin },
     steps: [
       { pause: 1200 },
-      { type: "explain how apply_discount works" },
+      { type: "explain how format_time works" },
       { pause: 400 },
       { key: "Enter" },
       { until: /─ ● done/ },
@@ -340,17 +342,17 @@ export const scenes: Record<string, Scene> = {
     rows: 30,
     steps: [
       { pause: 1200 },
-      { type: "explain how apply_discount works" },
+      { type: "explain how format_time works" },
       { pause: 400 },
       { key: "Enter" },
       { until: /─ ● done/ },
       { pause: 800 },
-      { type: "how should it handle the rounding?" },
+      { type: "where is it used?" },
       { pause: 400 },
       { key: "Enter" },
       { until: /─ ● done/ },
       { pause: 800 },
-      { type: "now update the docs" },
+      { type: "how do I fix the missing zero?" },
       { pause: 400 },
       { key: "Enter" },
       { until: /─ ● done/ },
@@ -374,7 +376,7 @@ export const scenes: Record<string, Scene> = {
       { key: "Enter" },
       { until: /working/ },
       { pause: 2500 },
-      { type: "after that, check the pricing module for edge cases" },
+      { type: "after that, check src/format.rs for edge cases" },
       { pause: 300 },
       { key: "Enter" },
       { pause: 1500 },

@@ -38,6 +38,10 @@ smelt.overlay.new({
 })
 ```
 
+With `draggable = true`, people can move it by its title, as they can smelt's inspector:
+
+<figure class="term term--keys" style="--cols: 84; --rows: 26" data-replay="../../assets/replays/home/window.json" aria-label="Opening the inspector with F12 and dragging it across the conversation" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
+
 **Anchor** decides where the overlay lives:
 
 | Anchor                                | Placement                                                                            |

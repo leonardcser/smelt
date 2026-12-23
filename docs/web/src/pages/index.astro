@@ -1,7 +1,6 @@
 ---
 // The homepage. One thing at a time, held apart by space.
 import Blocks from "../benchmarks/Blocks.svelte";
-import Growth from "../benchmarks/Growth.svelte";
 import Actions from "../home/Actions.svelte";
 import Demo from "../home/Demo.astro";
 import Footer from "../home/Footer.svelte";
@@ -11,7 +10,7 @@ import Sdk from "../home/Sdk.svelte";
 import Section from "../home/Section.svelte";
 import Shown from "../home/Shown.astro";
 import Statusline from "../home/Statusline.svelte";
-import { light, lua, move, moves, requests, scale, sdk, what } from "../home/copy";
+import { light, looks, lua, move, moves, open, sdk, what, windows } from "../home/copy";
 import Base from "../layouts/Base.astro";
 import { links } from "../site";
 ---
@@ -24,7 +23,7 @@ import { links } from "../site";
       <Actions />
       <Install client:load />
     </section>
-    <section class="wrap demo" data-slug="fix-the-cart" data-mode="write">
+    <section class="wrap demo" data-slug="fix-the-timer" data-mode="write">
       <Demo />
     </section>
     <section class="strip">
@@ -36,15 +35,14 @@ import { links } from "../site";
       <Section {...light} href={links.benchmarks} />
       <Blocks />
     </section>
-    <section class="wrap figure" data-slug="keep-going" data-mode="read">
-      <Section {...scale} href={`${links.benchmarks}#method`} />
-      <Growth client:visible />
-    </section>
     <section class="wrap figure" data-slug="move-around" data-mode="read">
       <Shown {...move} href={links.keys} label="Ways to move through the conversation" takes={moves} />
     </section>
+    <section class="wrap figure" data-slug="open-anything" data-mode="write">
+      <Shown {...open} href={links.commands} label="Things to open next to the chat" takes={windows} />
+    </section>
     <section class="wrap figure" data-slug="make-it-yours" data-mode="write">
-      <Shown {...lua} href={links.plugins} label="Requests to smelt" takes={requests} />
+      <Shown {...lua} href={links.plugins} label="Ways to change smelt" takes={looks} />
     </section>
     <section class="wrap split" data-slug="build-on-it" data-mode="plan">
       <Section {...sdk} href={links.sdk} />

@@ -1,7 +1,5 @@
 // Scripted OpenAI-compatible chat server so the static screenshots never depend on a real provider.
-import { readFileSync } from "node:fs";
-import path from "node:path";
-import { CACHE, PROJECT } from "./paths";
+import { PROJECT } from "./paths";
 
 export const MODEL = "gpt-6-luna";
 
@@ -53,33 +51,35 @@ const bash = (content: string, command: string, description: string) =>
   calls(content, [{ name: "bash", args: { command, description } }]);
 
 /** A file too long for the confirm dialog to show at its default height. */
-const discountModule = `//! Discount rules, split out of \`pricing\`.
+const stopwatchModule = `//! Counts up from zero, with laps.
+use crate::format::format_time;
 
-/// How a discount is taken off a price.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Rule {
-    /// A percentage off the price.
-    Percent(u32),
-    /// A fixed amount off, in cents.
-    Fixed(u32),
+#[derive(Debug, Default)]
+pub struct Stopwatch {
+    secs: u32,
+    laps: Vec<u32>,
 }
 
-impl Rule {
-    /// Price in cents after the rule is applied. Never goes below zero.
-    pub fn apply(self, price_cents: u32) -> u32 {
-        match self {
-            Rule::Percent(percent) => {
-                let percent = percent.min(100);
-                price_cents - price_cents * percent / 100
-            }
-            Rule::Fixed(cents) => price_cents.saturating_sub(cents),
-        }
+impl Stopwatch {
+    /// Counts up one second.
+    pub fn tick(&mut self) {
+        self.secs += 1;
+    }
+
+    /// Notes the time and keeps counting.
+    pub fn lap(&mut self) {
+        self.laps.push(self.secs);
+    }
+
+    /// The line on the screen, like "1:05".
+    pub fn show(&self) -> String {
+        format_time(self.secs)
     }
 }
 `;
 
-/** A turn with many tool calls to compare transcript presets: reads the code, fixes the divisor,
- * clamps the percent, adds a test, then builds, tests and checks the diff, thinking between the
+/** A turn with many tool calls to compare transcript presets: reads the code, fixes the
+ * format, adds a test, then builds, tests and checks the diff, thinking between the
  * commands. `results` counts the tool results so far, so a step with several calls answers them all
  * before the next one starts. */
 function busyTurn(results: number): Chunk[] {
@@ -92,27 +92,27 @@ function busyTurn(results: number): Chunk[] {
   type Step = { thought?: string; say?: string; calls: { name: string; args: Record<string, unknown> }[] };
   const steps: Step[] = [
     {
-      thought: "The discount math lives in pricing.rs; the cart and its tests call it.",
+      thought: "The time is put together in format.rs; the countdown and its tests call it.",
       calls: [
-        { name: "read_file", args: { file_path: file("src/pricing.rs") } },
-        { name: "read_file", args: { file_path: file("src/cart.rs") } },
-        { name: "read_file", args: { file_path: file("tests/cart.rs") } },
-        { name: "grep", args: { pattern: "apply_discount", path: file("src") } },
+        { name: "read_file", args: { file_path: file("src/format.rs") } },
+        { name: "read_file", args: { file_path: file("src/countdown.rs") } },
+        { name: "read_file", args: { file_path: file("tests/countdown.rs") } },
+        { name: "grep", args: { pattern: "format_time", path: file("src") } },
       ],
     },
     {
-      say: "It divides by `10`, not `100`, and nothing caps the percent.",
+      say: "The seconds have no leading zero.",
       calls: [
-        edit("src/pricing.rs", "    price_cents - price_cents * percent / 10\n", "    let percent = percent.min(100);\n    price_cents - price_cents * percent / 100\n"),
+        edit("src/format.rs", '"{}:{}"', '"{}:{:02}"'),
       ],
     },
     {
-      thought: "A test for a percent over 100 keeps the clamp in place.",
+      thought: "A test for the last few seconds keeps the zero in place.",
       calls: [
         edit(
-          "tests/cart.rs",
-          "fn full_discount_is_free() {\n    assert_eq!(cart_with(5000, 100).total(), 0);\n}\n",
-          "fn full_discount_is_free() {\n    assert_eq!(cart_with(5000, 100).total(), 0);\n}\n\n#[test]\nfn discount_over_100_is_free() {\n    assert_eq!(cart_with(5000, 150).total(), 0);\n}\n",
+          "tests/countdown.rs",
+          'fn seconds_have_two_digits() {\n    assert_eq!(tea(65).show(), "tea 1:05");\n}\n',
+          'fn seconds_have_two_digits() {\n    assert_eq!(tea(65).show(), "tea 1:05");\n}\n\n#[test]\nfn last_seconds_have_two_digits() {\n    assert_eq!(tea(9).show(), "tea 0:09");\n}\n',
         ),
       ],
     },
@@ -128,7 +128,7 @@ function busyTurn(results: number): Chunk[] {
     }
     answered += step.calls.length;
   }
-  return text("Fixed: 10% off a $50 lamp is now $45, and a percent over 100 is held at 100. All 5 tests pass.");
+  return text("Fixed. It now shows 1:05, and a new test keeps it that way. All 5 tests pass.");
 }
 
 /** How long a model takes before it answers, where that is to be seen. */
@@ -148,120 +148,73 @@ function written(say: string, name: string, args: Record<string, unknown>): Chun
   ];
 }
 
-/** The homepage's: smelt changes itself as its customize skill says to. It writes the plugin or the
- * setting into its config, then reloads. */
-function customize(user: string, step: number): Chunk[] | null {
-  const config = path.join(CACHE, "home/.config/smelt");
-  const load = (say: string, line: string) =>
-    written(say, "bash", { command: `echo '${line}' >> ~/.config/smelt/init.lua`, description: "Add it to your config" });
-  const done = (say: string) => [{ wait: THINK_MS }, ...text(say)];
-  const plugin = (name: string, say: string, end: string) => {
-    const content = readFileSync(path.join(import.meta.dir, "../gallery", `${name}.lua`), "utf8");
-    const file = { file_path: `${config}/lua/${name}.lua`, content };
-    return [written(say, "write_file", file), load("", `require("${name}")`), written("", "smelt_reload", {}), done(end)][step];
-  };
-  if (/windows 95/i.test(user)) return plugin("win95", "I'll write that as a plugin: a theme, a title bar, a menu and a taskbar.", "Done. The menu and the close button work.");
-  if (/changed in a sidebar/i.test(user)) return plugin("sidebar", "I'll write that as a plugin.", "Done. Enter opens a file as a diff.");
-  if (/less of each tool call/i.test(user))
-    return [
-      load("There is a setting for that.", `smelt.settings.transcript.preset = "condensed"`),
-      written("", "smelt_reload", {}),
-      done("Done. Tool calls are now one line each."),
-    ][step];
-  return null;
-}
+/** What a step of the scripted turns below edits. */
+const FORMAT = `${PROJECT}/src/format.rs`;
+const PAD = { file_path: FORMAT, old_string: '"{}:{}"', new_string: '"{}:{:02}"' };
 
-/** The gallery's exchanges, a step for each tool result since the user's message: the lamp fix reads
- * the pricing, fixes the divisor, runs the tests and reports; the cents question asks another model;
- * a thanks gets a word back. */
-function gallery(user: string, step: number): Chunk[] | null {
-  if (/^\W*thanks!\W*$/i.test(user)) return text("Anytime.");
-  if (/how does the discount math work\?/i.test(user))
-    return text(
-      "`apply_discount` takes a price in cents and a percent off. It works out the cut as `price * percent / 100`, " +
-        "then takes that from the price, so 10% off a $50 lamp leaves $45.\n\n" +
-        "Everything stays in whole cents, so no float rounding creeps in, and a percent over 100 is held at 100 " +
-        "so a price never goes below zero. A fixed amount off goes through `Rule::Fixed`, which saturates the same way.",
-    );
-  if (/equations for gradient descent and adam/i.test(user))
-    return text(
-      "Gradient descent\n\n$$\\theta_{t+1} = \\theta_t - \\eta\\,\\nabla L(\\theta_t)$$\n\nAdam\n\n" +
-        "$$m_t = \\beta_1 m_{t-1} + (1-\\beta_1)\\,g_t,\\qquad v_t = \\beta_2 v_{t-1} + (1-\\beta_2)\\,g_t^2$$\n\n" +
-        "$$\\theta_{t+1} = \\theta_t - \\eta\\,\\frac{\\hat m_t}{\\sqrt{\\hat v_t}+\\epsilon}$$\n\nOperations on $g_t$ are elementwise.",
-    );
-  if (/diagram of how a price is discounted/i.test(user))
-    return text(
-      "Here is the flow:\n\n```mermaid\nflowchart LR\n  A{Over 100%?} -- yes --> B[Cap at 100%]\n  A -- no --> C[Take % off]\n  B --> C\n  C --> D[New price]\n```\n\n" +
-        "A percent over 100% is capped at 100%, so a price never goes below zero.",
-    );
-  if (/what does apply_discount do\?/i.test(user)) return text("Takes a price in cents and a percent, and returns the price after the discount.");
-  if (/percent over 100 as 100/i.test(user)) {
-    if (step === 0) return calls("", [{ name: "read_file", args: { file_path: `${PROJECT}/src/pricing.rs` } }]);
-    if (step > 1) return text("Done. A percent over 100 now counts as 100.");
-    return written("", "edit_file", { file_path: `${PROJECT}/src/pricing.rs`, old_string: "    price_cents -", new_string: "    let percent = percent.min(100);\n    price_cents -" });
+/** The turns that use tools, a step for each tool result since the user's message. */
+function turn(user: string, step: number): Chunk[] | null {
+  if (/still learning/i.test(user)) {
+    if (step === 0) return calls("", [{ name: "show_image", args: { file_path: `${PROJECT}/plots/loss.png` } }]);
+    return text("Not since epoch 12. Validation loss climbs from there, so it is learning the training data by heart. Stop there.");
+  }
+  if (/when time is up/i.test(user)) {
+    if (step === 0) return calls("", [{ name: "read_file", args: { file_path: FORMAT } }]);
+    if (step > 1) return text('Done. At zero it now says "done".');
+    return written("", "edit_file", { file_path: FORMAT, old_string: "    format!(", new_string: '    if secs == 0 {\n        return "done".into();\n    }\n    format!(' });
   }
   if (/tests fail after your change/i.test(user)) {
-    if (step > 0) return text("Fixed. It divided by 10, not 100.");
-    return written("10% off takes the whole price. That bug was there before.", "edit_file", { file_path: `${PROJECT}/src/pricing.rs`, old_string: "percent / 10\n", new_string: "percent / 100\n" });
+    if (step > 0) return text("Fixed. It now shows 1:05.");
+    return written("65 seconds shows as 1:5. That bug was there before.", "edit_file", PAD);
   }
-  if (/what does this chart show\?/i.test(user)) {
-    return text("10% off takes the whole $50: `apply_discount` divides by `10`, not `100`.");
-  }
-  if (/plot of the lamp discount/i.test(user)) {
-    if (step === 0) return calls("", [{ name: "show_image", args: { file_path: `${PROJECT}/plots/lamp.png` } }]);
-    return text("The `/ 10` bug charges nothing for a 10% discount on a $50 lamp.");
-  }
-  if (/run the checkout tests/i.test(user)) {
-    if (step === 0) return bash("", "cargo test -q --test checkout", "Run the checkout tests");
-    return text("There is no `checkout` test target. The cart tests live in `tests/cart.rs`.");
-  }
-  if (/clamp the percent/i.test(user)) return busyTurn(step);
-  if (!/lamp free/i.test(user)) return null;
-  if (step === 0) return calls("", [{ name: "read_file", args: { file_path: `${PROJECT}/src/pricing.rs` } }]);
-  if (step === 1) {
-    return calls("It divides by `10`, not `100`.", [
-      { name: "edit_file", args: { file_path: `${PROJECT}/src/pricing.rs`, old_string: "price_cents * percent / 10\n", new_string: "price_cents * percent / 100\n" } },
-    ]);
-  }
-  if (step === 2) return bash("", "cargo test -q --test cart", "Run the tests");
-  return text("Fixed: 10% off a $50 lamp is now $45. All 4 tests pass.");
+  if (/add a test/i.test(user)) return busyTurn(step);
+  if (!/1:5 instead of 1:05/i.test(user)) return null;
+  if (step === 0) return calls("", [{ name: "read_file", args: { file_path: FORMAT } }]);
+  if (step === 1) return calls("The seconds have no leading zero.", [{ name: "edit_file", args: PAD }]);
+  if (step === 2) return bash("", "cargo test -q --test countdown", "Run the tests");
+  return text("Fixed. It now shows 1:05. All 4 tests pass.");
 }
 
 type Message = { role: string; content?: unknown };
 
 const asText = (content: unknown) => (typeof content === "string" ? content : JSON.stringify(content ?? ""));
 
-/** Scripted answers for the stills (a plain question, an approval, a goal), the theme replays and the vim demo's long answer. */
+/** The scripted answer to the last message. */
 function reply(messages: Message[]): Chunk[] {
   const lastUser = messages.findLastIndex((m) => m.role === "user");
   const user = asText(messages[lastUser]?.content);
   const system = asText(messages.find((m) => m.role === "system")?.content);
 
-  if (/title/i.test(system) && messages.length <= 3) return text("Fix failing cart tests");
+  if (/title/i.test(system) && messages.length <= 3) return text("Fix the timer display");
   const step = messages.slice(lastUser + 1).filter((m) => m.role === "tool").length;
-  const scripted = customize(user, step) ?? gallery(user, step);
+  const scripted = turn(user, step);
   if (scripted) return scripted;
-  if (/discount\.rs/i.test(user)) {
-    return calls("I'll move the discount rules into their own file.", [
-      { name: "write_file", args: { file_path: `${PROJECT}/src/discount.rs`, content: discountModule } },
+  if (/^\W*thanks!\W*$/i.test(user)) return text("Anytime.");
+  if (/weight decay/i.test(user)) {
+    return text(
+      "It adds the size of the weights to the loss:\n\n$$L' = L + \\lambda \\sum_i \\theta_i^2$$\n\n" +
+        "Large weights now cost something, so the model finds it harder to learn the data by heart. A bigger $\\lambda$ holds it back more.",
+    );
+  }
+  if (/what does format_time do\?/i.test(user)) return text("Takes a number of seconds and returns minutes and seconds, like `1:05`.");
+  if (/where is it used\?/i.test(user)) return text("In one place: `Countdown::show` in `src/countdown.rs` puts it after the timer's name.");
+  if (/stopwatch\.rs/i.test(user)) {
+    return calls("I'll give the stopwatch its own file.", [
+      { name: "write_file", args: { file_path: `${PROJECT}/src/stopwatch.rs`, content: stopwatchModule } },
     ]);
   }
-  if (/run the tests/i.test(user)) return bash("I'll run the test suite first.", "cargo test", "Run the test suite");
-  if (/rounding/i.test(user)) {
+  if (/missing zero/i.test(user)) {
     return text(
-      "## The fix\n\n`apply_discount` divides by `10` instead of `100`, so a 10% discount takes off the whole price:\n\n```rust\npub fn apply_discount(price_cents: u32, percent: u32) -> u32 {\n    let percent = percent.min(100); // never more than the price\n    price_cents - price_cents * percent / 100\n}\n```\n\n- **Clamp** the percentage so a discount above 100% cannot underflow\n- **Divide by 100**, which makes `discount_applies_to_total` pass\n- Run `cargo test` to confirm\n",
+      "## The fix\n\n`format_time` prints the seconds as they are, so 65 seconds shows as `1:5`:\n\n```rust\npub fn format_time(secs: u32) -> String {\n    // Always two digits for the seconds.\n    format!(\"{}:{:02}\", secs / 60, secs % 60)\n}\n```\n\n- **Pad the seconds** with `{:02}`, so 5 becomes `05`\n- **Leave the minutes** as they are, which keeps `1:05` short\n- Run `cargo test` to confirm\n",
     );
   }
   if (/quick tour/i.test(user)) {
     return text(
-      "## Project tour\n\n`acme-app` is a small Rust crate that prices a shopping cart.\n\n### Source\n\n- `src/lib.rs` declares the two public modules, `cart` and `pricing`.\n- `src/pricing.rs` holds `apply_discount`, which takes a price in cents and a percentage and returns the discounted price.\n- `src/cart.rs` defines `Item` and `Cart`. `Cart::total` calls `apply_discount` for every line item and sums the results.\n\n### Tests\n\n- `tests/cart.rs` covers an empty cart, a cart with no discount, a 10% discount and a 100% discount.\n\n### How the pieces fit\n\nA `Cart` owns a list of `Item`s. Each item carries its own `discount_percent`, so the discount is applied per item before the totals are summed. Rounding happens in integer cents inside `apply_discount`, the only place the discount math lives.\n\n### Things to watch\n\n- The percentage is not clamped, so a discount above 100% underflows.\n- `apply_discount` divides by 10 instead of 100.\n- Nothing tests rounding at the edges.\n",
+      "## Project tour\n\n`timer` is a small Rust crate that counts down.\n\n### Source\n\n- `src/lib.rs` declares the two public modules, `countdown` and `format`.\n- `src/format.rs` holds `format_time`, which turns seconds into minutes and seconds.\n- `src/countdown.rs` defines `Countdown`. `tick` takes a second off, and `show` returns the line on the screen.\n\n### Tests\n\n- `tests/countdown.rs` covers the time left, the leading zero, a tick and stopping at zero.\n\n### How the pieces fit\n\nA `Countdown` holds a name and the seconds left. Something outside calls `tick` once a second, then draws what `show` returns. `show` leaves the time itself to `format_time`, the only place that knows how it looks.\n\n### Things to watch\n\n- 65 seconds shows as `1:5`, not `1:05`.\n- Nothing shows hours, so 90 minutes reads as `90:0`.\n- Nothing happens when the seconds run out.\n",
     );
   }
-  if (/goal/i.test(user)) {
-    return text("Starting on the migration. First I'll list every package that still uses the old config format.");
-  }
   return text(
-    "`apply_discount` in `src/pricing.rs` takes a price in cents and a percentage and returns the discounted price in cents. `Cart::total` in `src/cart.rs` calls it for every line item and sums the results.",
+    "`format_time` in `src/format.rs` turns seconds into minutes and seconds. `Countdown::show` in `src/countdown.rs` calls it and puts the timer's name in front.",
   );
 }
 

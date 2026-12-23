@@ -404,7 +404,11 @@
     this.window = document.createElement("div");
     this.window.className = "term__window";
     this.screen.replaceWith(this.window);
-    this.window.appendChild(this.screen);
+    // What the camera moves: the screen, and the pointer over it.
+    this.scene = document.createElement("div");
+    this.scene.className = "term__scene";
+    this.scene.appendChild(this.screen);
+    this.window.appendChild(this.scene);
     // Keys pressed in the frame, shown like a key-capture app below the window.
     this.keys = document.createElement("div");
     this.keys.className = "term__keys";
@@ -418,7 +422,7 @@
     this.pointer.innerHTML =
       '<path d="M1 1v15l3.6-3.4 2.6 5.9 2.4-1-2.6-5.8H12z" fill="#111" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/>';
     this.pointer.setAttribute("hidden", "");
-    this.window.appendChild(this.pointer);
+    this.scene.appendChild(this.pointer);
     this.at = null;
     // Where the camera looks: the left and top edge of its view, in pixels of the zoomed screen.
     this.view = [0, 0];
@@ -572,25 +576,27 @@
 
   // While a recording that says where smelt's cursor is plays, the camera zooms in and follows it.
   // It moves only when the cursor nears the edge of the view, and shows everything once it stops.
+  // It never zooms in on the mouse, which moves things across the screen, but on a phone it follows it.
   Replay.prototype.film = function () {
     if (!this.frames || !this.cell) return;
     var n = this.index;
     while (n && this.frames[n].c === undefined) n--;
     var cursor = this.frames[n].c;
-    if (cursor === undefined) return;
-    var zoom = this.playing ? ZOOM : 1;
+    if (cursor === undefined && !this.at) return;
+    var zoom = this.playing && !this.at ? ZOOM : 1;
+    var on = this.at || cursor;
     var size = [this.cell * this.cols, this.row * this.rows];
     // On a phone the figure is wider than the box it scrolls in, and the camera fills that box.
     var box = this.el.parentElement;
     var left = this.playing ? box.scrollLeft : 0;
     var seen = this.playing ? [Math.min(size[0], box.clientWidth), size[1]] : size;
-    var at = cursor && [(cursor[0] + 0.5) * this.cell * zoom, (cursor[1] + 0.5) * this.row * zoom];
+    var at = on && [(on[0] + 0.5) * this.cell * zoom, (on[1] + 0.5) * this.row * zoom];
     this.view = this.view.map(function (from, i) {
       if (at) from = Math.min(Math.max(from, at[i] - seen[i] * (1 - MARGIN)), at[i] - seen[i] * MARGIN);
       return Math.min(Math.max(from, 0), size[i] * zoom - seen[i]);
     });
     var x = left - this.view[0];
-    this.screen.style.transform = "translate(" + x + "px," + -this.view[1] + "px) scale(" + zoom + ")";
+    this.scene.style.transform = "translate(" + x + "px," + -this.view[1] + "px) scale(" + zoom + ")";
     this.keys.style.transform = "translateX(" + (left + seen[0] - size[0]) + "px)";
   };
 

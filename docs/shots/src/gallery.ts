@@ -1,6 +1,6 @@
 // Records the plugin gallery (docs/docs/gallery/index.md): every plugin in its own smelt, the same size,
-// in the default theme on a dark terminal, over the same exchange (the lamp fix and a thanks), so
-// from one card to the next only the plugin changes. Writes each recording to
+// in the default theme on a dark terminal, over the same small fix, so from one card to
+// the next only the plugin changes. Writes each recording to
 // docs/docs/assets/replays/gallery/<slug>.json, every card's poster to stills.json there, and the
 // cards to docs/docs/assets/gallery.json.
 //
@@ -25,7 +25,7 @@ const COLS = 60;
 const ROWS = 26;
 const RECORD_EVERY_MS = 100;
 
-const LAMP = "10% off a $50 lamp makes the lamp free. fix it";
+const FIX = "the timer shows 1:5 instead of 1:05. fix it";
 // The prompt bar once a turn is done; a working indicator of a plugin's own may leave out the dot.
 const DONE = /─ (● )?done/;
 
@@ -41,10 +41,10 @@ interface Plugin {
   bundled?: boolean;
   /** The card's line, where the plugin's own comment does not read well as one. */
   summary?: string;
-  /** Typed once the exchange is done, or before it for a `live` one: `repeat` times, a moment apart. */
+  /** Runs once the exchange is done: `repeat` times, a moment apart. */
   cmd?: string;
   repeat?: number;
-  /** Reacts to smelt at work, so the recording starts at the question, the answer streaming slowly. */
+  /** Reacts to smelt at work, so the recording starts once the question is sent, the answer streaming slowly. */
   live?: boolean;
   /** The screen smelt is ready on, for a plugin that hides the statusline's mode. */
   ready?: RegExp;
@@ -53,13 +53,10 @@ interface Plugin {
   /** Where the card's poster is taken, to show the effect: how far into the recording, from 0 to
    * 1, or the frame where this global pattern matches most. The frame with the most text otherwise. */
   poster?: number | RegExp;
-  /** Asks this instead of the lamp fix. */
+  /** Asks this instead of the fix. */
   ask?: string;
   /** The screen the exchange is over on, when a plugin goes on after the turn. */
   until?: RegExp;
-  /** Runs the whole exchange this many times, for an effect `cmd` sets off by clearing it away. The
-   * lamp is fixed once, so these `ask` something else. */
-  again?: number;
   /** What happens once the exchange is done: the mouse moving, the terminal losing focus, the snake
    * played, or steps of its own; seven seconds of waiting otherwise. */
   then?: "hover" | "blur" | { steer: number } | { steps: Step[] };
@@ -74,9 +71,9 @@ const SECTIONS: { name: Category; blurb: string }[] = [
 /** Notes typed into the scratch buffer, closed, and opened again to find them kept. */
 const SCRATCH: Step[] = [
   { pause: 600 },
-  { type: "- check rounding at 0% and 100%" },
+  { type: "- add a pause key" },
   { key: "Enter" },
-  { type: "- ask about the lamp's shipping fee" },
+  { type: "- play a sound at 0:00" },
   { pause: 2000 },
   { key: "Escape" },
   { pause: 900 },
@@ -88,14 +85,14 @@ const SCRATCH: Step[] = [
 
 /** Every plugin, by section, in the order the gallery shows them. */
 const PLUGINS: Plugin[] = [
-  { slug: "sidebar", category: "Everyday", title: "Changed files", ask: "the lamp discount is wrong, fix it and clamp the percent", poster: 0.6, live: true, then: { steps: [
+  { slug: "sidebar", category: "Everyday", title: "Changed files", ask: "the timer shows 1:5 instead of 1:05. fix it and add a test", poster: 0.45, live: true, then: { steps: [
     { pause: 1500 }, { type: "/sidebar" }, { key: "Enter" }, { pause: 700 }, { key: "Down" }, { pause: 350 }, { key: "Down" }, { pause: 700 }, { key: "Enter" }, { pause: 1200 }, { key: "Enter" }, { pause: 2500 },
   ] } },
-  { slug: "autotest", category: "Everyday", title: "Auto-test", live: true, ask: "count a percent over 100 as 100", until: /cargo test -q passed/, then: { steps: [{ pause: 3000 }] } },
-  { slug: "autoformat", category: "Everyday", title: "Auto-format" },
+  { slug: "autotest", category: "Everyday", title: "Auto-test", live: true, ask: 'say "done" when time is up', until: /cargo test -q passed/, then: { steps: [{ pause: 3000 }] } },
+  { slug: "autoformat", category: "Everyday", title: "Auto-format", live: true, poster: /formatted/g },
   { slug: "scratch", category: "Everyday", title: "Scratch notes", poster: 1, cmd: "scratch", then: { steps: SCRATCH } },
   { slug: "lualine", category: "Everyday" },
-  { slug: "away", category: "Everyday", poster: 0.57, then: "blur" },
+  { slug: "away", category: "Everyday", poster: 0.22, then: "blur" },
 
   { slug: "win95", category: "Looks", title: "Windows 95", live: true },
   { slug: "c64", category: "Looks", title: "Commodore 64", live: true },
@@ -107,8 +104,8 @@ const PLUGINS: Plugin[] = [
 
   { slug: "weather", category: "Fun", poster: 0.71, cmd: "weather rain", then: { steps: ["snow", "autumn", "spring"].flatMap((kind): Step[] => [{ pause: 4500 }, { type: `/weather ${kind}`, instant: true }, { pause: 300 }, { key: "Enter" }]).concat([{ pause: 4500 }]) } },
   { slug: "snake", category: "Fun", poster: 0.6, file: "runtime/lua/smelt/plugins/snake.lua", bundled: true, cmd: "snake", then: { steer: 9000 }, summary: "Snake in a floating window while the agent works. Steer with hjkl or the arrows." },
-  { slug: "flip", category: "Fun", poster: 0.25, cmd: "flip", repeat: 4 },
-  { slug: "flashlight", category: "Fun", poster: 0.71, cmd: "flashlight", then: "hover" },
+  { slug: "flip", category: "Fun", poster: 0.15, cmd: "flip", repeat: 4 },
+  { slug: "flashlight", category: "Fun", poster: 0.56, cmd: "flashlight", then: "hover" },
 ];
 
 const sourceOf = (p: Plugin) => p.file ?? `docs/shots/gallery/${p.slug}.lua`;
@@ -117,7 +114,7 @@ const sourceOf = (p: Plugin) => p.file ?? `docs/shots/gallery/${p.slug}.lua`;
 const init = (port: number | null) => `smelt.provider.register("ollama", {
   type = "openai-compatible",
   api_base = "http://127.0.0.1:${port}/v1",
-  models = { { name = "qwen3.8:27b", context_window = 32768 } },
+  models = { { name = "qwen4:35b-a3b", context_window = 32768 } },
 })
 smelt.settings.show_cost = false
 `;
@@ -128,13 +125,14 @@ function say(text: string): Step[] {
 }
 
 function steps(p: Plugin): Step[] {
+  const start: Step[] = [{ start: true }];
+  // A command opens the recording, typed and about to run.
   const command: Step[] = p.cmd
-    ? Array.from({ length: p.repeat ?? 1 }, (_, i): Step[] => [{ pause: i ? 1500 : 400 }, { type: `/${p.cmd}` }, { key: "Enter" }]).flat()
+    ? Array.from({ length: p.repeat ?? 1 }, (_, i): Step[] => [{ pause: i ? 1500 : 400 }, { type: `/${p.cmd}`, instant: true }, { pause: 300 }, ...(i ? [] : start), { pause: 500 }, { key: "Enter" }]).flat()
     : [];
-  const done = p.done ?? DONE;
-  const exchange: Step[] = p.ask
-    ? [...say(p.ask), { until: p.until ?? done }]
-    : [...say(LAMP), { until: done }, { pause: 900 }, ...say("thanks!"), { until: /Anytime\./ }];
+  // A thanks shows how a plugin draws the next message, where nothing else follows.
+  const thanks: Step[] = p.ask || p.cmd || p.then ? [] : [{ pause: 900 }, ...say("thanks!"), { until: /Anytime\./ }];
+  const exchange: Step[] = [...say(p.ask ?? FIX), ...(p.live ? start : []), { until: p.until ?? p.done ?? DONE }, ...(p.live || p.cmd ? [] : start), ...thanks];
   const then: Step[] =
     p.then === "hover"
       ? [{ pause: 500 }, { hover: 7000 }]
@@ -147,8 +145,8 @@ function steps(p: Plugin): Step[] {
             : [{ pause: 7000 }];
   return [
     { pause: 300 },
-    ...(p.live ? command : []),
-    ...Array.from({ length: p.again ?? 1 }, (_, i): Step[] => [...(i ? [{ pause: 500 }] : []), ...exchange, ...(p.live ? [] : command)]).flat(),
+    ...exchange,
+    ...command,
     ...then,
   ];
 }
@@ -158,13 +156,10 @@ async function record(p: Plugin): Promise<Replay> {
   const plugins: Record<string, string> = p.bundled ? {} : { [p.slug]: source };
   const opts: RunOptions = {
     scheme: "dark", cols: COLS, rows: ROWS, typeDelay: 55, wordDelay: p.live ? 45 : 10, live: false, vim: false, tps: false,
-    recordEvery: RECORD_EVERY_MS, ready: p.ready, args: ["--mode", "yolo", "--model", "ollama/qwen3.8:27b"], init, home: true, plugins,
+    recordEvery: RECORD_EVERY_MS, ready: p.ready, args: ["--mode", "yolo", "--model", "ollama/qwen4:35b-a3b"], init, home: true, plugins,
   };
   const { frames, pointer } = await run(steps(p), opts);
-  // A live one opens on smelt's first screen; the rest once the lamp is fixed.
-  const first = p.live ? frames.findIndex((f) => plain(f.ansi).trim() !== "") : frames.findIndex((f) => (p.done ?? DONE).test(plain(f.ansi)));
-  const kept = frames.slice(Math.max(0, first));
-  return pack(kept, { cols: COLS, rows: ROWS, pointer });
+  return pack(frames, { cols: COLS, rows: ROWS, pointer });
 }
 
 /** The frame `p.poster` of the way into the recording, or else the one showing the most text, so a

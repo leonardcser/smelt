@@ -11,7 +11,8 @@ const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 // directive, and the small scripts in src/scripts, run in the browser.
 export default defineConfig({
   site: SITE,
-  trailingSlash: "always",
+  // Pages end in a slash and files do not. "always" would refuse the recordings in dev.
+  trailingSlash: "ignore",
   // A page starts to load when someone points at its link.
   prefetch: { prefetchAll: true, defaultStrategy: "hover" },
   devToolbar: { enabled: false },
