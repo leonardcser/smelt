@@ -92,17 +92,9 @@ fn require_compatible(conn: &Connection) -> Result<()> {
     if found == SCHEMA_VERSION {
         return Ok(());
     }
-    // The first databases of schema 4 have no such table.
-    let recorded = conn
-        .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'compatibility'")?
-        .exists([])?;
-    let oldest = if recorded {
-        conn.query_row("SELECT oldest_schema FROM compatibility", [], |row| {
-            row.get(0)
-        })?
-    } else {
-        found
-    };
+    let oldest: i32 = conn.query_row("SELECT oldest_schema FROM compatibility", [], |row| {
+        row.get(0)
+    })?;
     if oldest <= SCHEMA_VERSION {
         return Ok(());
     }
@@ -406,7 +398,9 @@ mod tests {
         for setup in [
             "PRAGMA user_version = 3; CREATE TABLE sessions (id TEXT);",
             "CREATE TABLE notes (body TEXT);",
-            "PRAGMA application_id = 1936551028; PRAGMA user_version = 99;",
+            "PRAGMA application_id = 1936551028; PRAGMA user_version = 99;
+             CREATE TABLE compatibility (oldest_schema INTEGER NOT NULL);
+             INSERT INTO compatibility VALUES (99);",
         ] {
             let dir = tempfile::tempdir().unwrap();
             let store = Store::new(dir.path());
