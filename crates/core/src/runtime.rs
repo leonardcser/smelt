@@ -100,8 +100,6 @@ pub struct Core {
     pub clock: Arc<dyn protocol::clock::Clock>,
     /// When this runtime started, on `clock`. [`Core::monotonic_ms`] counts from here.
     started_at: std::time::Instant,
-    /// When this runtime started, in Unix milliseconds.
-    started_at_ms: u64,
     /// Recent user choices rooted in this runtime's application state path.
     pub recent: crate::state::RecentStore,
     /// Canonical session storage and its derived catalog, rooted in the runtime state path.
@@ -235,7 +233,6 @@ impl Core {
             permissions,
             mcp,
             started_at: clock.instant_now(),
-            started_at_ms: protocol::clock::unix_time_ms(clock.as_ref()),
             clock,
             recent,
             sessions,
@@ -273,10 +270,10 @@ impl Core {
         self.files = smelt_tools::fs::FileStateCache::new();
     }
 
-    /// Whether something that started at `at_ms`, in Unix milliseconds, started
-    /// while this runtime ran.
-    pub fn started_since_launch(&self, at_ms: u64) -> bool {
-        at_ms >= self.started_at_ms
+    /// The past moment `at` in Unix milliseconds.
+    pub fn unix_ms_at(&self, at: std::time::Instant) -> u64 {
+        let ago = self.clock.instant_now().saturating_duration_since(at);
+        protocol::clock::unix_time_ms(self.clock.as_ref()).saturating_sub(ago.as_millis() as u64)
     }
 
     /// Milliseconds since this runtime started, on the monotonic `clock`. The

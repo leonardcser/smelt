@@ -17,7 +17,6 @@ use tokio::io::BufReader;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
-static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_FOLLOWER_ID: AtomicU64 = AtomicU64::new(1);
 
 const MAX_RUNNING_JOBS: usize = 64;
@@ -124,23 +123,14 @@ impl Default for ShellSpec {
     }
 }
 
-const JOB_ID_PREFIX: &str = "proc_";
-
-fn next_job_id() -> String {
-    format!(
-        "{JOB_ID_PREFIX}{}",
-        NEXT_JOB_ID.fetch_add(1, Ordering::Relaxed)
-    )
-}
-
-/// Keeps new jobs from taking `id`.
-fn reserve_job_id(id: &str) {
-    if let Some(sequence) = id
-        .strip_prefix(JOB_ID_PREFIX)
-        .and_then(|sequence| sequence.parse::<u64>().ok())
-    {
-        NEXT_JOB_ID.fetch_max(sequence.saturating_add(1), Ordering::Relaxed);
-    }
+/// An ID no other job has, not even one of an earlier process, which a saved
+/// session may still name.
+fn new_job_id() -> String {
+    let suffix: String = std::iter::repeat_with(|| fastrand::char('0'..='z'))
+        .filter(|c| c.is_ascii_digit() || c.is_ascii_lowercase())
+        .take(6)
+        .collect();
+    format!("proc_{suffix}")
 }
 
 struct ForegroundFollower {
@@ -214,8 +204,6 @@ struct Job {
     command: String,
     /// How to run the job again, if it is unattended.
     unattended: Option<UnattendedJob>,
-    /// Whether the job ran in the process this one took over from.
-    again: bool,
     started_at: Instant,
     /// The session position when the job started. See
     /// [`JobSupervisor::set_position`].
@@ -886,13 +874,6 @@ impl JobSupervisor {
             .map(drop)
     }
 
-    /// Whether job `id` ran in the process this one took over from and runs
-    /// again here.
-    pub fn runs_again(&self, id: &str) -> bool {
-        let jobs = self.0.jobs.lock().unwrap();
-        jobs.get(id).is_some_and(|job| job.again)
-    }
-
     pub fn has_pending_continuation(&self) -> bool {
         let pending_job = self.0.jobs.lock().unwrap().values().any(|job| {
             matches!(
@@ -989,14 +970,12 @@ impl JobSupervisor {
                     format!("shell job limit reached ({MAX_RUNNING_JOBS})"),
                 )
             })?;
-        let again = matches!(start, JobStart::Again { .. });
         let (id, log, background, waiting_call) = match start {
-            JobStart::Foreground { waiting_call } => (next_job_id(), None, None, waiting_call),
+            JobStart::Foreground { waiting_call } => (new_job_id(), None, None, waiting_call),
             JobStart::Background { notify } => {
-                (next_job_id(), Some(OutputLog::new()?), Some(notify), None)
+                (new_job_id(), Some(OutputLog::new()?), Some(notify), None)
             }
             JobStart::Again { id, output_path } => {
-                reserve_job_id(&id);
                 let log = match output_path.map(|path| OutputLog::at(&path)) {
                     Some(Ok(log)) => log,
                     _ => OutputLog::new()?,
@@ -1097,7 +1076,6 @@ impl JobSupervisor {
             waiting_call,
             command: limit_text_tail_with_max_bytes(command, DEFAULT_MAX_BYTES),
             unattended,
-            again,
             started_at,
             position: self.0.position.load(Ordering::Relaxed),
             finished_rx,
@@ -1238,7 +1216,7 @@ impl JobSupervisor {
                 finished_at,
             } => BackgroundJobState::Ended(
                 protocol::BackgroundOutcome::of_process(termination, exit_code),
-                Some(finished_at.saturating_duration_since(job.started_at)),
+                Some(finished_at),
             ),
         })
     }
@@ -1255,13 +1233,14 @@ impl JobSupervisor {
             .count()
     }
 
-    /// The running jobs, by ID.
+    /// The running jobs, oldest first.
     pub fn list(&self) -> Vec<JobInfo> {
         self.snapshot_jobs(false).0
     }
 
     /// Read both groups under one lock so a job finishing during refresh
-    /// cannot appear twice. Finished background jobs are newest first.
+    /// cannot appear twice. Running jobs are oldest first, finished background
+    /// jobs newest first.
     pub fn snapshot_jobs(&self, include_finished: bool) -> (Vec<JobInfo>, Vec<JobInfo>) {
         let jobs = self.0.jobs.lock().unwrap();
         let mut running = Vec::new();
@@ -1271,16 +1250,19 @@ impl JobSupervisor {
                 continue;
             }
             if !job.is_finished() {
-                running.push(job.info(id));
+                running.push((job.started_at, job.info(id)));
             } else if include_finished && matches!(job.visibility, JobVisibility::Background { .. })
             {
                 finished.push((job.finished_at(), job.info(id)));
             }
         }
         drop(jobs);
-        running.sort_by(|a, b| a.id.cmp(&b.id));
-        finished.sort_by_key(|(time, _)| std::cmp::Reverse(*time));
-        (running, finished.into_iter().map(|(_, job)| job).collect())
+        running.sort_by_key(|(started_at, _)| *started_at);
+        finished.sort_by_key(|(finished_at, _)| std::cmp::Reverse(*finished_at));
+        (
+            running.into_iter().map(|(_, job)| job).collect(),
+            finished.into_iter().map(|(_, job)| job).collect(),
+        )
     }
 
     pub fn clear(&self) {
@@ -1576,7 +1558,8 @@ fn acknowledge_job_completion(supervisor: &JobSupervisorInner, id: &str) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BackgroundJobState {
     Running,
-    Ended(protocol::BackgroundOutcome, Option<std::time::Duration>),
+    /// How it ended, and when if that is known.
+    Ended(protocol::BackgroundOutcome, Option<Instant>),
     /// Nothing runs it anymore and nothing reported how it ended, such as a
     /// job of a session that ended.
     Gone,
@@ -1637,7 +1620,6 @@ mod tests {
             waiting_call: None,
             command: "cmd".into(),
             unattended: None,
-            again: false,
             started_at,
             position: 0,
             finished_rx: finished_rx(),
@@ -2699,8 +2681,8 @@ mod tests {
 
     #[test]
     fn job_ids_are_unique() {
-        let id1 = next_job_id();
-        let id2 = next_job_id();
+        let id1 = new_job_id();
+        let id2 = new_job_id();
         assert!(id1.starts_with("proc_"));
         assert!(id2.starts_with("proc_"));
         assert_ne!(id1, id2);
@@ -2737,7 +2719,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(next.unattended(), jobs);
-        assert!(next.runs_again(&jobs[0].id));
         assert!(!next.list()[0].awaited);
         next.clear_and_wait().await;
     }
@@ -2843,21 +2824,23 @@ mod tests {
     }
 
     #[test]
-    fn job_info_lists_running_jobs_in_id_order() {
+    fn running_jobs_are_listed_oldest_first() {
         // Insert synthetic entries directly via the lock so we don't spawn real children.
         let r = supervisor();
         {
             let mut map = r.0.jobs.lock().unwrap();
-            for i in ["proc_b", "proc_a", "proc_c"] {
+            let now = Instant::now();
+            for (id, age) in [("proc_a", 2), ("proc_b", 3), ("proc_c", 1)] {
+                let started_at = now - Duration::from_secs(age);
                 map.insert(
-                    i.into(),
-                    job_fixture(Vec::new(), false, None, Instant::now(), None),
+                    id.into(),
+                    job_fixture(Vec::new(), false, None, started_at, None),
                 );
             }
         }
         let infos = r.list();
         let ids: Vec<&str> = infos.iter().map(|i| i.id.as_str()).collect();
-        assert_eq!(ids, vec!["proc_a", "proc_b", "proc_c"]);
+        assert_eq!(ids, vec!["proc_b", "proc_a", "proc_c"]);
         assert_eq!(r.running_count(), 3);
     }
 

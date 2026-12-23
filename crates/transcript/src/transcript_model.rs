@@ -285,7 +285,6 @@ pub struct ToolState {
 pub struct RunningBackgroundJob {
     pub block_id: BlockId,
     pub job_id: String,
-    pub called_at_ms: Option<u64>,
 }
 
 /// Where the work a tool call left running in the background stands.
@@ -3140,7 +3139,6 @@ impl BlockHistory {
                 Some(RunningBackgroundJob {
                     block_id: *id,
                     job_id: state.background_id()?.to_owned(),
-                    called_at_ms: state.called_at_ms,
                 })
             })
             .collect();
@@ -6560,7 +6558,6 @@ mod tests {
             [RunningBackgroundJob {
                 block_id: id,
                 job_id: "proc_1".into(),
-                called_at_ms: Some(1_000),
             }]
         );
 

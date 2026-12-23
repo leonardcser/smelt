@@ -2868,6 +2868,7 @@ dependencies = [
 name = "smelt-tools"
 version = "0.0.0-dev"
 dependencies = [
+ "fastrand",
  "futures-util",
  "globset",
  "ignore",

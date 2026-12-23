@@ -2757,7 +2757,11 @@ impl TuiApp {
         drop(platform_startup);
 
         let lua_launch_startup = smelt_perf::perf::begin("startup:lua_launch");
-        self.finish_lua_launch(true);
+        let launch_failure = self.launch_lua();
+        if let Some(handoff) = handoff {
+            self.take_over(handoff).await;
+        }
+        self.finish_lua_launch(launch_failure.as_ref());
         drop(lua_launch_startup);
 
         let mut pre_first_frame_startup = smelt_perf::perf::begin("startup:pre_first_frame");
@@ -2782,9 +2786,6 @@ impl TuiApp {
             }
             self.warn_if_api_base_normalized();
             self.notify_unavailable_cwd();
-            if let Some(handoff) = handoff {
-                self.take_over(handoff).await;
-            }
 
             self.core.signals.emit_dyn(
                 "session_started",

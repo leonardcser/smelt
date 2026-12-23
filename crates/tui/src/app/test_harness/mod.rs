@@ -671,8 +671,10 @@ impl TestAppBuilder {
         // purpose: it is reserved for interactive decoration that storybook
         // snapshots should not include. A subcommand opens its view there, so
         // it fires.
-        let fire_ready = self.cli_command.is_some();
-        let failure = app.finish_lua_launch(fire_ready);
+        let failure = app.launch_lua();
+        if self.cli_command.is_some() {
+            app.finish_lua_launch(failure.as_ref());
+        }
         if let Some(error) = failure.filter(|_| !self.lua_launch_may_fail) {
             panic!("test app Lua launch failed: {error}");
         }

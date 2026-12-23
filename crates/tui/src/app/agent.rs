@@ -1495,9 +1495,11 @@ impl TuiApp {
         }
     }
 
-    /// Ends the calls whose background work no longer runs. A call launched
-    /// before this runtime started gets no end time: its work ended unseen.
+    /// Ends the calls whose background work no longer runs. Work that ended
+    /// unseen, such as before this process started, gets no end time.
     pub(crate) fn sync_background_calls(&mut self) {
+        use smelt_tools::process::BackgroundJobState;
+
         let jobs = self
             .conversation
             .transcript()
@@ -1508,29 +1510,12 @@ impl TuiApp {
         }
         let session = self.conversation.session().id.clone();
         for job in jobs {
-            let since_launch = job
-                .called_at_ms
-                .is_none_or(|at| self.core.started_since_launch(at));
-            // Other processes gave their jobs the same IDs, from proc_1 on.
-            let state = if !since_launch && !self.core.jobs.runs_again(&job.job_id) {
-                smelt_tools::process::BackgroundJobState::Gone
-            } else {
-                self.core.background_job_state(&session, &job.job_id)
+            let (outcome, ended_at) = match self.core.background_job_state(&session, &job.job_id) {
+                BackgroundJobState::Running => continue,
+                BackgroundJobState::Ended(outcome, ended_at) => (outcome, ended_at),
+                BackgroundJobState::Gone => (protocol::BackgroundOutcome::Stopped, None),
             };
-            let (outcome, elapsed) = match state {
-                smelt_tools::process::BackgroundJobState::Running => continue,
-                smelt_tools::process::BackgroundJobState::Ended(outcome, elapsed) => {
-                    (outcome, elapsed)
-                }
-                smelt_tools::process::BackgroundJobState::Gone => {
-                    (protocol::BackgroundOutcome::Stopped, None)
-                }
-            };
-            let ended_at_ms = job
-                .called_at_ms
-                .filter(|_| since_launch)
-                .zip(elapsed)
-                .map(|(start, duration)| start.saturating_add(duration.as_millis() as u64));
+            let ended_at_ms = ended_at.map(|at| self.core.unix_ms_at(at));
             self.conversation
                 .end_background_job(job.block_id, outcome, ended_at_ms);
         }

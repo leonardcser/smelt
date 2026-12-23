@@ -2266,6 +2266,11 @@ local function starts() return select(2, (smelt.fs.read("starts") or ""):gsub("\
 local function wait_for_starts(n)
   while starts() < n do smelt.sleep(10) end
 end
+local at_ready
+smelt.events.on("ready", function()
+  local jobs = smelt.process.list()
+  at_ready = table.concat({ #jobs, jobs[1] and jobs[1].id or "", smelt.prompt.text() }, ":")
+end)
 smelt.events.on("session_started", function()
   smelt.spawn(function()
     if not smelt.fs.read("starts") then
@@ -2279,11 +2284,9 @@ smelt.events.on("session_started", function()
       return
     end
     wait_for_starts(2)
-    local jobs = smelt.process.list()
-    local draft = smelt.prompt.text()
     smelt.prompt.set_text("")
     smelt.prompt.unstash()
-    smelt.fs.write("after", table.concat({ #jobs, jobs[1].id, draft, smelt.prompt.text() }, ":"))
+    smelt.fs.write("after", at_ready .. ":" .. smelt.prompt.text())
     smelt.quit()
   end)
 end)

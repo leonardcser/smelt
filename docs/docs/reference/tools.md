@@ -195,7 +195,7 @@ the next call.
 - `foreground` waits for the command's result. With `background_on_timeout=true`
   (default), a command that reaches `timeout_ms` keeps running as the same
   supervised background job and its result is delivered on exit
-- `background` returns a job ID such as `proc_123` without waiting for exit.
+- `background` returns a job ID such as `proc_k3f9x2` without waiting for exit.
   smelt delivers the result to the agent on exit and starts a follow-up turn if
   needed. Use this for long builds or tests
 - `background_no_followup` also returns a job ID, but the job does not make
@@ -229,9 +229,9 @@ verify the exact target PID before stopping it.
 
 Stops a running background bash process and returns its buffered output.
 
-| Parameter | Description                                                |
-| --------- | ---------------------------------------------------------- |
-| `id`      | Opaque background job ID, e.g. `proc_123` (required)       |
+| Parameter | Description                                             |
+| --------- | ------------------------------------------------------- |
+| `id`      | Opaque background job ID, e.g. `proc_k3f9x2` (required) |
 
 ## Workspace and runtime
 

@@ -9,6 +9,7 @@ publish = false
 name = "smelt_tools"
 
 [dependencies]
+fastrand = "2.5.0"
 futures-util.workspace = true
 globset.workspace = true
 ignore.workspace = true

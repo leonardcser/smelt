@@ -292,11 +292,10 @@ struct BringUp {
     /// fails to resolve keeps the startup runtime instead of failing the
     /// generation, as nothing else could run.
     replaces_running: bool,
-    fire_ready: bool,
 }
 
 impl BringUp {
-    fn launch(target: std::path::PathBuf, fire_ready: bool) -> Self {
+    fn launch(target: std::path::PathBuf) -> Self {
         Self {
             kind: BringUpKind::Launch,
             reload: None,
@@ -305,7 +304,6 @@ impl BringUp {
             source: LoadSource::Config,
             startup_runtime: true,
             replaces_running: false,
-            fire_ready,
         }
     }
 
@@ -522,7 +520,6 @@ impl TuiApp {
             source: LoadSource::Config,
             startup_runtime: false,
             replaces_running: true,
-            fire_ready: true,
         }
     }
 
@@ -589,9 +586,10 @@ impl TuiApp {
             Err(bring_up_error("reload", None, reason))
         } else {
             match prepared {
-                Ok(prepared) => self
-                    .bring_up_lua(plan, prepared)
-                    .and_then(|unresolved| unresolved.map_or(Ok(()), Err)),
+                Ok(prepared) => self.bring_up_lua(plan, prepared).and_then(|unresolved| {
+                    self.fire_lua_ready(plan.kind);
+                    unresolved.map_or(Ok(()), Err)
+                }),
                 Err(error) => Err(bring_up_error("prepare", None, error)),
             }
         };
@@ -670,9 +668,10 @@ impl TuiApp {
     /// early-phase VM. When the config fails to load or activate, a
     /// generation with only the bundled runtime commits instead. When its
     /// declarations fail to resolve, it commits with the startup runtime.
-    /// Either failure is recorded like a failed reload. Returns the failure.
-    pub(crate) fn finish_lua_launch(&mut self, fire_ready: bool) -> Option<LuaBringUpError> {
-        let mut plan = BringUp::launch(self.core.env.cwd(), fire_ready);
+    /// Either failure is recorded like a failed reload. Returns the failure,
+    /// for [`Self::finish_lua_launch`].
+    pub(crate) fn launch_lua(&mut self) -> Option<LuaBringUpError> {
+        let mut plan = BringUp::launch(self.core.env.cwd());
         let failure = match self.bring_up_lua(&plan, self.launch_lua_inputs()) {
             Ok(unresolved) => unresolved,
             Err(error) => {
@@ -690,11 +689,15 @@ impl TuiApp {
             }
         };
         self.record_lua_outcome(&plan, failure.as_ref());
-        if fire_ready {
-            let reason = failure.as_ref().map(ToString::to_string);
-            self.require_standalone_view(reason.as_deref());
-        }
         failure
+    }
+
+    /// Fire the launched generation's `ready` event, once the state it may ask
+    /// for is in place.
+    pub(crate) fn finish_lua_launch(&mut self, failure: Option<&LuaBringUpError>) {
+        self.fire_lua_ready(BringUpKind::Launch);
+        let reason = failure.map(ToString::to_string);
+        self.require_standalone_view(reason.as_deref());
     }
 
     /// Settings from the user's own config, loaded as a launch loads it but
@@ -762,8 +765,8 @@ impl TuiApp {
     /// happened early. Once the candidate validated, the retiring generation
     /// fires its `unload` event against its own state and saves its persistent
     /// state, which the candidate reads again; then it retires, the candidate
-    /// goes live with its staged TUI state and declarations, effects run in a
-    /// fixed order, and only then does `ready` fire.
+    /// goes live with its staged TUI state and declarations, and effects run in
+    /// a fixed order. The caller fires `ready` after that.
     ///
     /// Returns `Ok(Some(error))` when the generation committed but its
     /// declarations failed to resolve, which only happens without a running
@@ -887,14 +890,6 @@ impl TuiApp {
         } else if plan.refresh_agent_inputs() {
             self.publish_agent_project_context();
         }
-
-        // Make layout geometry current before `ready` handlers open overlays
-        // or query `Win:rect()`.
-        self.refresh_main_layout();
-        if plan.fire_ready {
-            let _perf = smelt_perf::perf::begin("lua:ready");
-            self.fire_lua_ready(plan.kind);
-        }
         Ok(unresolved)
     }
 
@@ -1011,6 +1006,9 @@ impl TuiApp {
 
     /// Fire the committed generation's `ready` event.
     fn fire_lua_ready(&mut self, kind: BringUpKind) {
+        let _perf = smelt_perf::perf::begin("lua:ready");
+        // Handlers may open overlays or query `Win:rect()`.
+        self.refresh_main_layout();
         let errors = self.emit_generation_event(
             "ready",
             GenerationEvent {
@@ -1039,7 +1037,6 @@ impl TuiApp {
     /// holds back.
     #[cfg(any(test, feature = "harness"))]
     pub(crate) fn fire_launch_ready_for_harness(&mut self) {
-        self.refresh_main_layout();
         self.fire_lua_ready(BringUpKind::Launch);
     }
 
