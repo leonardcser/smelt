@@ -119,6 +119,12 @@ impl Agent {
         TurnRequest::new(self.clone(), input.into())
     }
 
+    /// Start a turn that goes on with `history` without new input, such as after
+    /// a failed or cancelled turn.
+    pub fn resume<'a>(&self, history: Vec<HistoryItem>) -> TurnRequest<'a> {
+        self.turn("").history(history)
+    }
+
     /// Ask about `history` without offering tools or changing it.
     pub fn ask(&self, history: &[HistoryItem], question: impl Into<String>) -> Inference {
         let mut messages = protocol::history_to_messages(history);

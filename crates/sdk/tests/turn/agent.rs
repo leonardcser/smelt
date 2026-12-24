@@ -788,7 +788,7 @@ async fn cancelled_and_hook_finished_turns_never_return_a_previous_answer() {
         .run()
         .await;
     let agent = Client::from(client(&script)).agent(&model()).hooks(Finish);
-    let finished = agent.turn("").history(first.history).run().await;
+    let finished = agent.resume(first.history).run().await;
     assert_eq!(finished.result, Ok(Completion::Finished));
     assert!(finished.final_text().is_err());
     let cancel = CancellationToken::new();
@@ -962,4 +962,19 @@ async fn response_hooks_compose_before_the_answer_is_committed() {
         .run()
         .await;
     assert_eq!(out.final_text().unwrap(), "answer12");
+}
+
+#[tokio::test]
+async fn resume_answers_what_a_cancelled_turn_left_without_adding_input() {
+    let script = Script::new(vec![text_reply("answer")]);
+    let agent = Client::from(client(&script)).agent(&model());
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let stopped = agent.turn("question").cancel(cancel).run().await;
+    let asked = stopped.history.len();
+
+    let resumed = agent.resume(stopped.history).run().await;
+
+    assert_eq!(resumed.final_text().unwrap(), "answer");
+    assert_eq!(resumed.history.len(), asked + 1);
 }

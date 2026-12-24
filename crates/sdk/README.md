@@ -26,7 +26,7 @@ prompt or other settings, make an agent and call `agent.ask(&[], question)`.
 ## Agents and history
 
 An `Agent` holds every setting: model, system prompt, tools, limits. Your app
-holds the history, a plain `Vec<HistoryItem>` you can save as JSON. Three
+holds the history, a plain `Vec<HistoryItem>` you can save as JSON. These
 operations take both:
 
 ```rust
@@ -35,7 +35,11 @@ let agent = client.agent(&model).system_prompt("Answer briefly.");
 // Run a turn. It returns the history with the turn, even after a failure.
 let first = agent.turn("Name a moon of Jupiter.").run().await;
 println!("{}", first.final_text()?);
-let next = agent.turn("How big is it?").history(first.history).run().await;
+let mut next = agent.turn("How big is it?").history(first.history).run().await;
+if next.result.is_err() {
+    // Go on without new input.
+    next = agent.resume(next.history).run().await;
+}
 let mut history = next.history;
 
 // Ask a side question. The history stays as it is.
