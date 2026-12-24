@@ -631,12 +631,9 @@ impl Runner<'_> {
         changed
     }
 
-    /// Reports the end of the turn. A finished turn first commits the notes
-    /// that arrived during its last request, which would otherwise be lost.
+    /// Reports the end of the turn. No request reads the notes that arrived
+    /// during its last one, so they stay unacknowledged for the host to settle.
     fn complete(&mut self, interrupted: bool) -> TurnMeta {
-        if !interrupted {
-            self.apply_pending_history_items();
-        }
         let meta = self.build_meta(interrupted);
         let history = interrupted.then(|| self.unreported_history());
         self.emit(TurnEvent::TurnComplete {

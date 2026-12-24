@@ -19,7 +19,8 @@ pub enum Control {
     },
     /// Take back steers that have not joined the conversation.
     Withdraw(Vec<SteerId>),
-    /// Add a note or other item before the next request.
+    /// Add a note or other item before the next request. A turn that ends
+    /// first leaves it unacknowledged, and the host retains it.
     Append(HistoryAppend),
     ReasoningEffort(ReasoningEffort),
     FastMode(bool),

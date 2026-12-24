@@ -131,6 +131,14 @@ enum ResponseSteeringCase {
     ProviderAndHook,
     Withdrawn,
     DroppedReply,
+    /// A note instead of a steer: the turn ends without reading it.
+    Note,
+}
+
+impl ResponseSteeringCase {
+    fn starts_another_request(self) -> bool {
+        !matches!(self, Self::Withdrawn | Self::Note)
+    }
 }
 
 /// Awaits `wait` while taking the engine's output, as a host does; the engine
@@ -153,6 +161,7 @@ async fn response_callback_steering_commits_answer_before_follow_ups() {
         ResponseSteeringCase::ProviderAndHook,
         ResponseSteeringCase::Withdrawn,
         ResponseSteeringCase::DroppedReply,
+        ResponseSteeringCase::Note,
     ] {
         tokio::time::timeout(TEST_DEADLINE, check_response_callback_steering(case))
             .await
@@ -187,7 +196,7 @@ async fn check_response_callback_steering(case: ResponseSteeringCase) {
         let (mut barrier, _) = listener.accept().await.unwrap();
         let _ = read_json_request(&mut barrier).await;
         write_sse_response(&mut barrier, &aux_text_sse()).await;
-        if case == ResponseSteeringCase::Withdrawn {
+        if !case.starts_another_request() {
             return None;
         }
         let (mut next, _) = listener.accept().await.unwrap();
@@ -276,9 +285,17 @@ async fn check_response_callback_steering(case: ResponseSteeringCase) {
             })) => {
                 callbacks += 1;
                 if callbacks == 1 {
-                    handle.send(UiCommand::Steer {
-                        id: protocol::SteerId::new(1),
-                        input: protocol::StartTurnInput::user(Content::text("hook follow-up")),
+                    handle.send(if case == ResponseSteeringCase::Note {
+                        UiCommand::AppendHistoryItem {
+                            append: protocol::HistoryAppend::append(protocol::HistoryItem::note(
+                                protocol::HistoryNote::notice("unread"),
+                            )),
+                        }
+                    } else {
+                        UiCommand::Steer {
+                            id: protocol::SteerId::new(1),
+                            input: protocol::StartTurnInput::user(Content::text("hook follow-up")),
+                        }
                     });
                     if case == ResponseSteeringCase::Withdrawn {
                         handle.send(UiCommand::Withdraw {
@@ -356,7 +373,7 @@ async fn check_response_callback_steering(case: ResponseSteeringCase) {
     if case == ResponseSteeringCase::ProviderAndHook {
         expected.push((protocol::Role::User, "provider follow-up"));
     }
-    if case != ResponseSteeringCase::Withdrawn {
+    if case.starts_another_request() {
         expected.extend([
             (protocol::Role::User, "hook follow-up"),
             (protocol::Role::Assistant, "final-answer"),
