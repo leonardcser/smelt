@@ -6,7 +6,7 @@ Usage:
   changelog.py sync
   changelog.py feed <out>
 
-`draft` writes <version>.md from the feat and fix commits in the range (the
+`draft` writes <version>.md from breaking, feat, perf and fix commits (the
 latest stable tag up to HEAD by default), with a TODO summary. Curate the page
 for users, then run `sync`, which rebuilds the index table and the sidebar
 entries and bundles the three newest releases for offline reading.
@@ -36,8 +36,9 @@ NAV_MARKS = (
 )
 VERSION = re.compile(r"^\d+\.\d+\.\d+$")
 FRONT = re.compile(r"\A---\n(.*?)\n---\n", re.S)
-COMMIT = re.compile(r"^(feat|fix)(?:\(([^)]+)\))?(!)?: (.+)$")
-SECTIONS = {"feat": "Added", "fix": "Fixed"}
+COMMIT = re.compile(r"^([\w-]+)(?:\(([^)]+)\))?(!)?: (.+)$")
+BREAKING = re.compile(r"^BREAKING[ -]CHANGE:", re.M)
+SECTIONS = {"feat": "New", "perf": "Improvements", "fix": "Fixes"}
 PLACEHOLDER = "TODO"
 
 
@@ -144,21 +145,36 @@ def default_range(version: str) -> str:
     return f"{stable[0]}..HEAD" if stable else "HEAD"
 
 
+def draft_sections(log: str) -> str:
+    entries: dict[str, list[str]] = {name: [] for name in ("Breaking changes", *SECTIONS.values())}
+    for commit in log.split("\0"):
+        subject, _, body = commit.partition("\n")
+        match = COMMIT.match(subject)
+        footer = BREAKING.search(body)
+        if footer:
+            section = "Breaking changes"
+            text = re.split(r"\n(?:\n|[\w-]+: )", body[footer.end():], maxsplit=1)[0]
+            text = " ".join(text.splitlines()).strip() or subject
+        elif match:
+            kind, _, breaking, text = match.groups()
+            section = "Breaking changes" if breaking else SECTIONS.get(kind)
+        else:
+            continue
+        if section:
+            scope = match[2] if match else None
+            entries[section].append(f"- {scope + ': ' if scope else ''}{text}")
+    return "\n\n".join(
+        f"## {name}\n\n" + "\n".join(items) for name, items in entries.items() if items
+    )
+
+
 def draft(version: str, rev: str | None, date: str) -> None:
     if not VERSION.match(version):
         sys.exit(f"{version} is not a stable X.Y.Z version")
     target = PAGES / f"{version}.md"
     if target.exists():
         sys.exit(f"{target} already exists")
-    entries: dict[str, list[str]] = {name: [] for name in SECTIONS.values()}
-    for subject in git("log", "--format=%s", rev or default_range(version)).splitlines():
-        match = COMMIT.match(subject)
-        if match:
-            kind, scope, _, text = match.groups()
-            entries[SECTIONS[kind]].append(f"- {scope + ': ' if scope else ''}{text}")
-    sections = "\n\n".join(
-        f"## {name}\n\n" + "\n".join(items) for name, items in entries.items() if items
-    )
+    sections = draft_sections(git("log", "-z", "--format=%s%n%b", rev or default_range(version)))
     target.write_text(
         f"---\ndate: {date}\nsummary: {PLACEHOLDER}\n---\n\n"
         f"# smelt {version}\n\n*Released {date}*\n\n{sections}\n",

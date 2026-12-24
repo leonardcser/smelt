@@ -10,8 +10,8 @@ never edits `main`, creates commits, pushes generated changes, or moves tags.
 - Do not prepare or commit an agent version bump. CI owns release versioning.
 - Agent releases use SemVer tags such as `v0.5.0-alpha.13` or `v0.6.0`.
   Tags with prerelease suffixes produce GitHub prereleases.
-- Tag the merged commit from a clean, up-to-date `main`. You can tag immediately
-  after merging. Each tag workflow validates its own checkout before publishing
+- Tag the merged commit from a clean, up-to-date `main`. Tag smelt last.
+  Each tag workflow validates its own checkout before publishing
   without waiting for `main` CI or nightly checks.
 - Never move, force-push, delete, or reuse a release tag.
 - If publishing fails after a version becomes externally visible, prepare a new
@@ -33,6 +33,29 @@ Until 1.0:
   lose those sessions.
 - Schema and format versions only grow; never reuse an earlier number.
 
+## Release notes
+
+Keep the generated title and date. Replace `summary: TODO` with one line of
+highlights for the index. Use these `##` headings in order, skipping empty
+sections. A patch release may need only **Fixes**.
+
+1. **Breaking changes** - What must users do differently? Put backup steps
+   first. Name the old behavior or API and show its replacement.
+2. **New** - What can users do now that they couldn't do before?
+3. **Improvements** - What works better or faster?
+4. **Fixes** - What went wrong, and what happens now?
+
+In long sections, group bullets under `###` topics such as Workspaces, Lua API
+or Rust SDK. Keep all migrations under **Breaking changes**, including those
+for developers. Cover each change once.
+
+- Lead with the effect on users. Write one change per bullet, usually in one
+  sentence. Include the command, shortcut or setting needed to try it.
+- Merge related commits, omit internal work and keep meaningful details.
+  Check the full commit range against the current behavior before publishing.
+- Link to guides for longer examples. Keep each bullet useful without links
+  or images, since GitHub and `/changelog` use the same text without them.
+
 ## Agent binary
 
 1. Choose the next normal SemVer version. Do not edit Cargo manifests or
@@ -43,11 +66,12 @@ Until 1.0:
    scripts/changelog.py draft <X.Y.Z>
    ```
 
-   It writes `docs/docs/changelog/<X.Y.Z>.md` from the `feat` and `fix` commits
-   since the last stable tag and updates the index and sidebar. Curate the
-   page for users: merge duplicates, drop internal items, reword, and replace
-   the `TODO` summary with one line of highlights. Run `scripts/changelog.py sync`
-   to refresh the index, sidebar and offline `/changelog` notes. Merge that to `main`. The
+   It drafts `docs/docs/changelog/<X.Y.Z>.md` from commits since the last stable
+   tag. `!` or a `BREAKING CHANGE:` footer takes priority over the commit type.
+   Otherwise `feat`, `perf` and `fix` seed New, Improvements and Fixes.
+   [Curate the notes](#release-notes), moving entries as needed, then run
+   `scripts/changelog.py sync` to refresh the index, sidebar and offline
+   `/changelog` notes. Merge the changes to `main`. The
    release workflow publishes the page as the GitHub release notes, stripping
    media and relative links, and fails when it is missing or still has the draft
    summary. Pre-release tags need no page.
@@ -59,7 +83,10 @@ Until 1.0:
    cargo xtask update-model-catalog
    ```
 
-3. After merging, create and push the immutable tag:
+3. After merging, publish any changed [library crates](#library-crates) to
+   crates.io, dependencies first. Wait for each publish workflow to succeed
+   before pushing the next tag, including the smelt release tag.
+4. Create and push the immutable smelt tag:
 
    ```bash
    git switch main
@@ -72,8 +99,8 @@ Until 1.0:
 The release workflow verifies
 the immutable source commit, and runs `cargo xtask prepare-release <version>` in
 each ephemeral build checkout. That command updates non-independent package
-versions, internal path dependency requirements, and both lockfiles without
-committing or pushing them. CI then checks the materialized package versions,
+versions, internal path dependency requirements and the workspace lockfile
+without committing or pushing them. CI then checks the materialized package versions,
 builds all artifacts from the tagged source, smoke-tests the native Linux binary
 identity, and publishes SHA-256 checksums.
 
