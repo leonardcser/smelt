@@ -290,7 +290,8 @@ fn expanded_line(line: &str) -> String {
 }
 
 fn expanded_change_line(extra_indent: &str, value: &str) -> String {
-    let value = value.trim_end_matches('\n');
+    let value = value.strip_suffix('\n').unwrap_or(value);
+    let value = value.strip_suffix('\r').unwrap_or(value);
     let mut out = String::with_capacity(extra_indent.len() + value.len());
     out.push_str(extra_indent);
     push_expanded_tabs(&mut out, value);
@@ -598,10 +599,6 @@ fn syntax_spans_for_line_with_highlights(
     line_regions(line, syntax, plain)
         .into_iter()
         .for_each(|(color, text)| {
-            let text = text.trim_end_matches('\r');
-            if text.is_empty() {
-                return;
-            }
             let fg = render_foreground(color);
             if highlights.is_empty() {
                 push_render_span(
@@ -1639,12 +1636,19 @@ mod tests {
     }
 
     #[test]
-    fn syntax_spans_for_line_strips_trailing_newline_and_cr() {
-        let (syntax, plain) = plain_syntax();
-        let spans = syntax_spans_for_line("ab", &syntax("ab"), plain);
-        let concat: String = spans.iter().map(|s| s.text.as_str()).collect();
-        assert!(!concat.ends_with('\n'));
-        assert!(!concat.ends_with('\r'));
+    fn carriage_returns_print_as_many_rows_as_they_measure() {
+        // The content is 4 cells wide: a line ending must not wrap, and a
+        // carriage return inside a line takes the cell it measures.
+        for (old, new) in [("abcd\r\n", "abce\r\n"), ("abc\r\"x\"\n", "abc\r\"y\"\n")] {
+            let cache = build_diff_ir(old, new, "", "rs", new);
+            let measured = measure_diff_ir(&cache, 6, GutterStyle::Stamped);
+            render_test(6, |out| {
+                let printed = print_rows(out, &cache, GutterStyle::Stamped, 0, 0);
+                assert_eq!(usize::from(printed), measured, "{old:?}");
+            });
+        }
+        let cache = build_diff_ir("abcd\r\n", "abce\r\n", "", "rs", "abce\r\n");
+        assert_eq!(measure_diff_ir(&cache, 6, GutterStyle::Stamped), 2);
     }
 
     #[test]

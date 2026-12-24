@@ -1,0 +1,14 @@
+{
+  "_about": "Render an edit whose long line has a carriage return between two syntax spans: it printed fewer rows than it measured.",
+  "_fix": "Strip the line ending when a diff line is built, and print every other carriage return.",
+  "ops": [
+    {
+      "KnownToolRoundTrip": {
+        "id": 0,
+        "kind": 208,
+        "is_error": false,
+        "body": "/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment/path/segment~~gone~~\u001bK0Es6.*v \rｱß���}[\u001a�A�/�Z\u0007�\u0001\r%>lӅ�\u001b[1;4;7m"
+      }
+    }
+  ]
+}
