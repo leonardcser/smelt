@@ -1348,6 +1348,9 @@ fn keyed_send_recovers_after_disconnect_without_queueing_twice() {
         "done"
     );
     assert_eq!(rpc.call("sessions/send", send("check")).0, ack);
+    let retry = cli(&["send", &session, "check", "--key", "job-1", "--wait"]);
+    let answered: Value = serde_json::from_slice(&retry.stdout).unwrap();
+    assert_eq!(answered["text"], "done");
     assert!(rpc.finish().success());
 }
 

@@ -125,8 +125,7 @@ pub fn session_commands(mut parent: Command) -> Command {
                     Flag::new("key")
                         .value("KEY")
                         .help("Retry key: the same key and text are sent once"),
-                )
-                .conflict("wait", "key"),
+                ),
             "steer" | "cancel" => cmd.flag(
                 Flag::new("turn")
                     .value("ID")
@@ -445,10 +444,10 @@ async fn run(name: &str, args: &Matches, exe: Option<&Path>) -> Result<(), Sessi
             }
         }
         "send" | "wait" => {
-            let answer = if name == "send" {
-                client.send(text()?).await?
-            } else {
-                client.wait(required("submission")).await?
+            let answer = match args.value("key") {
+                Some(key) => client.submit_keyed(text()?, key).await?.wait().await?,
+                None if name == "send" => client.send(text()?).await?,
+                None => client.wait(required("submission")).await?,
             };
             if json {
                 json_line(&answer)?;

@@ -74,7 +74,8 @@ unknown. To retry safely, choose a key and repeat the same text and key:
 smelt session send <id> --key review-1 'Review the parser'
 ```
 
-The key returns the first submission's ID instead of queuing the text again.
+The key returns the first submission's ID, or its answer with `--wait`,
+instead of queuing the text again.
 It is remembered as long as its turn. Input that never started a turn is lost
 when smelt exits.
 
