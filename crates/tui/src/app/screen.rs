@@ -102,7 +102,7 @@ impl TuiApp {
             options.resume_token.filter(|_| self.shows_session()),
         )
         .await?;
-        let colors = *attachment.colors.colors();
+        let colors = *attachment.colors();
         self.use_terminal_colors(&colors);
         self.screen.shown = Some(Shown {
             attachment: Some(attachment),
@@ -230,8 +230,8 @@ impl TuiApp {
                 smelt_view::display_layout::set_kitty_cell_pixels(Some(pixels));
             }
             TerminalReply::Colors(colors) => {
-                if attachment.colors.answered(*colors) {
-                    let colors = *attachment.colors.colors();
+                if attachment.reported(*colors) {
+                    let colors = *attachment.colors();
                     self.use_terminal_colors(&colors);
                     // The configuration builds on them.
                     if self.shows_session() {

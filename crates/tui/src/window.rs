@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::program_resume::{self, ProgramResume};
 use crate::term_input::{KittyProbe, TerminalInput, TerminalReplies, TerminalReply};
 use crate::term_setup::TuiTerminal;
-use crate::terminal_colors::ColorProbe;
+use crate::terminal_colors::{longest_answer, ColorProbe};
+use smelt_term::TerminalColors;
 
 /// A terminal in use: its modes, its input and what smelt asked it.
 pub(crate) struct Attachment {
@@ -19,8 +20,9 @@ pub(crate) struct Attachment {
     input: TerminalInput,
     replies: TerminalReplies,
     kitty: KittyProbe,
-    pub(crate) colors: ColorProbe,
+    colors: ColorProbe,
     program_resume: Option<ProgramResume>,
+    /// When the answers to all queries have arrived, if they ever do.
     answers_due: tokio::time::Instant,
     /// Restored after the terminal's modes.
     _stderr: StderrLog,
@@ -47,7 +49,6 @@ impl Attachment {
         let mut terminal = TuiTerminal::claim()?;
         let stderr = StderrLog::start(logs);
         let (input, mut replies) = TerminalInput::spawn()?;
-        let answers_due = tokio::time::Instant::now() + crate::terminal_colors::LONGEST_WAIT;
         let mut write = |bytes: &[u8]| terminal.write_control_sequence(bytes).is_ok();
         let colors = ColorProbe::start(state_root.to_path_buf(), &mut replies, &mut write).await;
         // Its answer arrives while the loop runs, so no frame waits for it.
@@ -60,7 +61,7 @@ impl Attachment {
             colors,
             program_resume: resume_token
                 .and_then(|token| ProgramResume::new(token, std::process::id())),
-            answers_due,
+            answers_due: tokio::time::Instant::now() + longest_answer(),
             _stderr: stderr,
         })
     }
@@ -104,7 +105,23 @@ impl Attachment {
         self.kitty.answered(supported, |bytes| {
             terminal.write_control_sequence(bytes).is_ok()
         });
+        self.answers_due = tokio::time::Instant::now() + longest_answer();
         resend
+    }
+
+    pub(crate) fn colors(&self) -> &TerminalColors {
+        self.colors.colors()
+    }
+
+    /// Takes what came before a status report. Returns whether the colors
+    /// changed.
+    #[cfg(unix)]
+    pub(crate) fn reported(&mut self, colors: TerminalColors) -> bool {
+        // The colors were asked for first.
+        if !self.colors.pending() {
+            self.kitty.measured();
+        }
+        self.colors.answered(colors)
     }
 
     /// A font change resizes cells without changing the grid.
@@ -115,6 +132,7 @@ impl Attachment {
         self.kitty.resized(&self.replies, |bytes| {
             terminal.write_control_sequence(bytes).is_ok()
         });
+        self.answers_due = tokio::time::Instant::now() + longest_answer();
     }
 
     /// Tell the terminal the command that reopens the session, or `None` when
@@ -128,17 +146,16 @@ impl Attachment {
         }
     }
 
-    /// Give the terminal back. A session that leaves soon after it came lets
-    /// the reader take the terminal's answers first, which would otherwise
-    /// reach the shell as typed text. Returns whether the terminal took all
-    /// output, and is as it was before.
+    /// Give the terminal back. The reader takes the answers that are still on
+    /// their way first, which would otherwise reach the shell as typed text.
+    /// Returns whether the terminal took all output, and is as it was before.
     pub(crate) async fn release(mut self) -> bool {
-        while self.colors.pending() || self.kitty.pending() {
+        while self.colors.pending() || self.kitty.pending() || self.kitty.measuring() {
             let reply = self.replies.recv(self.kitty.pending());
             match tokio::time::timeout_at(self.answers_due, reply).await {
                 #[cfg(unix)]
                 Ok(TerminalReply::Colors(colors)) => {
-                    self.colors.answered(*colors);
+                    self.reported(*colors);
                 }
                 #[cfg(unix)]
                 Ok(TerminalReply::KittyGraphics(layers)) => {

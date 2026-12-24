@@ -570,3 +570,63 @@ fn a_prompt_can_be_piped_to_a_session_in_a_terminal() {
     answer(stream, "that too");
     screen.wait_for("that too");
 }
+
+#[test]
+fn late_answers_of_the_terminal_do_not_reach_the_shell() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let home = Home::new();
+    let (mut cmd, _) = model(home.path(), "", 1);
+    cmd.env("TERM", "tmux-256color")
+        .env("TMUX", "elsewhere,1,0");
+    let (mut master, mut process) = spawn_in_pty(cmd);
+    // The shell that gets the terminal back.
+    // SAFETY: `master` is a terminal, and nobody else asks for a name.
+    let name = unsafe { std::ffi::CStr::from_ptr(libc::ptsname(master.as_raw_fd())) };
+    let shell = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
+        .open(name.to_str().unwrap());
+    let mut shell = shell.unwrap();
+
+    let mut output = Vec::new();
+    // tmux holds its answers behind those of its own terminal.
+    let mut read = |master: &mut File| {
+        let mut buffer = [0; 4096];
+        while let Ok(read @ 1..) = master.read(&mut buffer) {
+            output.extend_from_slice(&buffer[..read]);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        contains(&output, b"\x1b[16t") && contains(&output, b"test-model")
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !read(&mut master) {
+        assert!(Instant::now() < deadline, "smelt did not start");
+    }
+    master.write_all(b"/exit\r").unwrap();
+    for _ in 0..50 {
+        read(&mut master);
+    }
+    assert!(process.child.try_wait().unwrap().is_none());
+    let answers = b"\x1b]11;rgb:0000/0000/0000\x07\x1b[0n\x1b[6;32;16t\x1b[0n";
+    master.write_all(answers).unwrap();
+    let answered = Instant::now();
+    while process.child.try_wait().unwrap().is_none() {
+        assert!(
+            answered.elapsed() < Duration::from_secs(2),
+            "smelt waits on"
+        );
+        read(&mut master);
+    }
+
+    // SAFETY: `modes` is written before it is read.
+    unsafe {
+        let mut modes = std::mem::zeroed();
+        libc::tcgetattr(shell.as_raw_fd(), &mut modes);
+        libc::cfmakeraw(&mut modes);
+        libc::tcsetattr(shell.as_raw_fd(), libc::TCSANOW, &modes);
+    }
+    let mut typed = [0; 64];
+    let read = shell.read(&mut typed).unwrap_or(0);
+    assert_eq!(String::from_utf8_lossy(&typed[..read]), "");
+}

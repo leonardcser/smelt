@@ -14,7 +14,22 @@ use std::time::Duration;
 
 const TOPIC: &str = "terminal_colors";
 /// How long launch waits for a terminal whose colors it does not know.
-pub(crate) const LONGEST_WAIT: Duration = Duration::from_millis(200);
+const LONGEST_WAIT: Duration = Duration::from_millis(200);
+/// How long after a query its answer may arrive. tmux always answers, but holds
+/// all answers behind colors that its own terminal does not report. It gives
+/// up on those after 3 seconds, and looks every half second.
+pub(crate) fn longest_answer() -> Duration {
+    let term = std::env::var("TERM").unwrap_or_default();
+    let in_tmux = std::env::var_os("TMUX").is_some()
+        // Reached over ssh from a tmux elsewhere.
+        || term.starts_with("tmux") || term.starts_with("screen");
+    if in_tmux {
+        Duration::from_secs(4)
+    } else {
+        LONGEST_WAIT
+    }
+}
+
 /// How long launch waits for a terminal whose colors it remembers. A local
 /// terminal answers sooner.
 const PATIENCE: Duration = Duration::from_millis(5);

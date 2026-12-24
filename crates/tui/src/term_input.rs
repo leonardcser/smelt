@@ -23,7 +23,9 @@ const ESC_TIMEOUT: Duration = Duration::from_millis(40);
 #[cfg(unix)]
 const KITTY_PROBE: &[u8] = b"\x1b_Gi=16777214,a=q,t=d,f=24,s=1,v=1;AAAA\x1b\\";
 #[cfg(unix)]
-const CELL_PIXEL_QUERY: &[u8] = b"\x1b[16t";
+/// The cell size in pixels, then a status report. Only the second is answered
+/// everywhere, which ends the wait.
+const CELL_PIXEL_QUERY: &[u8] = b"\x1b[16t\x1b[5n";
 /// Primary device attributes request. Terminals answer queries in order, so a
 /// reply to this one arriving before the kitty reply proves the terminal does
 /// not implement the kitty graphics protocol.
@@ -245,6 +247,8 @@ pub(crate) struct KittyProbe {
     pending: bool,
     #[cfg(unix)]
     supported: bool,
+    /// Cell size queries that were not answered yet.
+    measuring: u32,
 }
 
 impl KittyProbe {
@@ -254,23 +258,27 @@ impl KittyProbe {
         #[cfg(unix)]
         {
             let in_tmux = std::env::var_os("TMUX").is_some();
-            let pending = if in_tmux {
-                replies.detect_tmux_client();
-                write(CELL_PIXEL_QUERY);
-                false
-            } else {
-                write(&kitty_probe_query())
-            };
-            Self {
+            let mut probe = Self {
                 in_tmux,
-                pending,
+                pending: false,
                 supported: false,
+                measuring: 0,
+            };
+            if in_tmux {
+                replies.detect_tmux_client();
+                probe.measure(write);
+            } else {
+                probe.pending = write(&kitty_probe_query());
             }
+            probe
         }
         #[cfg(not(unix))]
         {
             let _ = (replies, &mut write);
-            Self { pending: false }
+            Self {
+                pending: false,
+                measuring: 0,
+            }
         }
     }
 
@@ -279,13 +287,29 @@ impl KittyProbe {
         self.pending
     }
 
+    #[cfg(unix)]
+    fn measure(&mut self, mut write: impl FnMut(&[u8]) -> bool) {
+        self.measuring += u32::from(write(CELL_PIXEL_QUERY));
+    }
+
+    /// Whether the answer to a cell size query is still awaited.
+    pub(crate) fn measuring(&self) -> bool {
+        self.measuring > 0
+    }
+
+    /// The status report behind a cell size arrived.
+    #[cfg(unix)]
+    pub(crate) fn measured(&mut self) {
+        self.measuring = self.measuring.saturating_sub(1);
+    }
+
     /// Records a [`TerminalReply::KittyGraphics`] answer.
     #[cfg(unix)]
-    pub(crate) fn answered(&mut self, supported: bool, mut write: impl FnMut(&[u8]) -> bool) {
+    pub(crate) fn answered(&mut self, supported: bool, write: impl FnMut(&[u8]) -> bool) {
         self.pending = false;
         self.supported = supported;
         if supported && !self.in_tmux {
-            write(CELL_PIXEL_QUERY);
+            self.measure(write);
         }
     }
 
@@ -293,22 +317,13 @@ impl KittyProbe {
     /// Inside tmux a resize can also mean another client took over the window,
     /// so ask tmux again, at most once at a time while resize events stream in.
     #[cfg(unix)]
-    pub(crate) fn resized(
-        &mut self,
-        replies: &TerminalReplies,
-        mut write: impl FnMut(&[u8]) -> bool,
-    ) {
-        #[cfg(unix)]
-        {
-            if self.in_tmux {
-                replies.detect_tmux_client();
-            }
-            if self.in_tmux || self.supported {
-                write(CELL_PIXEL_QUERY);
-            }
+    pub(crate) fn resized(&mut self, replies: &TerminalReplies, write: impl FnMut(&[u8]) -> bool) {
+        if self.in_tmux {
+            replies.detect_tmux_client();
         }
-        #[cfg(not(unix))]
-        let _ = (replies, &mut write);
+        if self.in_tmux || self.supported {
+            self.measure(write);
+        }
     }
 }
 
@@ -753,17 +768,7 @@ mod platform {
         replies: &tokio::sync::mpsc::UnboundedSender<TerminalReply>,
     ) -> bool {
         let events = parser.advance(bytes);
-        let probe = parser.probe_response.take();
-        let geometry = parser.cell_geometry.take();
-        let colors = parser.colors.take();
-        for reply in [
-            probe.map(|supported| TerminalReply::KittyGraphics(supported.then_some(0))),
-            geometry.map(TerminalReply::CellPixels),
-            colors.map(|colors| TerminalReply::Colors(Box::new(colors))),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        for reply in parser.replies.drain(..) {
             let _ = replies.send(reply);
         }
         events.into_iter().all(|ev| tx.send(ev).is_ok())
@@ -878,11 +883,10 @@ pub(crate) struct Parser {
     /// Pending bytes of an incomplete sequence. Empty outside `Mode::Sequence`.
     buf: Vec<u8>,
     mode: Mode,
-    probe_response: Option<bool>,
-    cell_geometry: Option<(u32, u32)>,
     /// OSC payloads since the last status report, which ends a color answer.
     osc: Vec<Vec<u8>>,
-    colors: Option<TerminalColors>,
+    /// Answers for the caller to take, in order.
+    replies: Vec<TerminalReply>,
 }
 
 #[cfg(any(unix, test))]
@@ -1009,7 +1013,8 @@ impl Parser {
                     consumed,
                 } => {
                     self.buf.drain(..consumed);
-                    self.probe_response = Some(supported);
+                    let layers = supported.then_some(0);
+                    self.replies.push(TerminalReply::KittyGraphics(layers));
                 }
                 ParseResult::CellGeometry {
                     width,
@@ -1017,17 +1022,18 @@ impl Parser {
                     consumed,
                 } => {
                     self.buf.drain(..consumed);
-                    self.cell_geometry = Some((width, height));
+                    self.replies
+                        .push(TerminalReply::CellPixels((width, height)));
                 }
                 ParseResult::DeviceAttributes { consumed } => {
                     self.buf.drain(..consumed);
-                    self.probe_response.get_or_insert(false);
+                    self.replies.push(TerminalReply::KittyGraphics(None));
                 }
                 ParseResult::StatusReport { consumed } => {
                     self.buf.drain(..consumed);
-                    let replies = std::mem::take(&mut self.osc);
-                    let replies = replies.iter().map(Vec::as_slice);
-                    self.colors = Some(TerminalColors::from_replies(replies));
+                    let osc = std::mem::take(&mut self.osc);
+                    let colors = TerminalColors::from_replies(osc.iter().map(Vec::as_slice));
+                    self.replies.push(TerminalReply::Colors(Box::new(colors)));
                 }
                 ParseResult::Invalid { consumed } => {
                     self.buf.drain(..consumed.clamp(1, self.buf.len()));
@@ -1046,7 +1052,9 @@ pub struct InputDecoder(Parser);
 impl InputDecoder {
     /// Decode `bytes` as one read from the terminal.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Event> {
-        self.0.advance(bytes)
+        let events = self.0.advance(bytes);
+        self.0.replies.clear();
+        events
     }
 
     /// Resolve a sequence left pending when the escape timeout expires.
@@ -1973,10 +1981,7 @@ mod tests {
     fn device_attributes_reply_is_consumed_without_typing_into_prompt() {
         let mut p = Parser::new();
         assert_eq!(keys_text(&p.advance(b"a\x1b[?62;4;22cb")), "ab");
-        assert_eq!(p.probe_response, Some(false));
-        p.probe_response = Some(true);
-        assert!(p.advance(b"\x1b[?62c").is_empty());
-        assert_eq!(p.probe_response, Some(true));
+        assert_eq!(p.replies, [TerminalReply::KittyGraphics(None)]);
     }
 
     #[test]
@@ -1984,9 +1989,8 @@ mod tests {
         let mut p = Parser::new();
         assert!(p.advance(b"\x1b[6;24;").is_empty());
         assert_eq!(keys_text(&p.advance(b"12tx")), "x");
-        assert_eq!(p.cell_geometry, Some((12, 24)));
         assert!(p.advance(b"\x1b[6;0;12t").is_empty());
-        assert_eq!(p.cell_geometry, Some((12, 24)));
+        assert_eq!(p.replies, [TerminalReply::CellPixels((12, 24))]);
     }
 
     #[test]
@@ -1994,12 +1998,10 @@ mod tests {
         let mut p = Parser::new();
         assert!(p.advance(b"x\x1b_Gi=16777214;").len() == 1);
         assert!(p.advance(b"OK\x1b\\y").len() == 1);
-        assert_eq!(p.probe_response, Some(true));
-        p.probe_response = None;
         assert!(p.advance(b"\x1b_Gi=16777214;ENOENT\x1b\\").is_empty());
-        assert_eq!(p.probe_response, Some(false));
         assert!(p.advance(b"\x1b_Gi=22;OK\x1b\\").is_empty());
-        assert_eq!(p.probe_response, Some(false));
+        let answers = [Some(0), None, None].map(TerminalReply::KittyGraphics);
+        assert_eq!(p.replies, answers);
     }
 
     #[test]
@@ -2011,7 +2013,9 @@ mod tests {
         );
         assert_eq!(keys_text(&events), "abcd");
         assert_eq!(events.len(), 4);
-        let colors = p.colors.take().unwrap();
+        let Some(TerminalReply::Colors(colors)) = p.replies.pop() else {
+            panic!("no colors: {:?}", p.replies);
+        };
         assert_eq!(colors.fg, Some((255, 255, 255)));
         assert_eq!(colors.light, Some(false));
         assert_eq!(colors.ansi[1], Some((205, 0, 0)));
