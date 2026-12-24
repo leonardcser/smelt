@@ -53,18 +53,22 @@ impl TuiApp {
         self.with_display_document_for_win(win, |document| document.snapshot())
     }
 
-    /// The text of `range` in `win`. Warns when the document cannot copy it
-    /// now, rather than copying part of it.
-    pub(crate) fn copy_document_rows(&mut self, win: WinId, copy: RowsCopy) -> Option<CopyOutput> {
-        let copy = self
-            .with_display_document_for_win(win, |document| {
-                document.copy_range(copy.range, copy.markdown)
-            })
-            .flatten();
-        if copy.is_none() {
+    /// The text of `copy` in `win`, or `None` when the document cannot read all
+    /// of it now.
+    pub(crate) fn read_document_rows(&mut self, win: WinId, copy: RowsCopy) -> Option<CopyOutput> {
+        self.with_display_document_for_win(win, |document| {
+            document.copy_range(copy.range, copy.markdown)
+        })
+        .flatten()
+    }
+
+    /// Warns when the document could not read what the user copied, rather than
+    /// copying part of it.
+    fn notice_unless_copied(&mut self, text: Option<CopyOutput>) -> Option<CopyOutput> {
+        if text.is_none() {
             self.notify_error("Could not copy the selection: its text cannot be read now".into());
         }
-        copy
+        text
     }
 
     /// What opens at `pos`: the action a span carries, else the URL, email
@@ -164,22 +168,26 @@ impl TuiApp {
             let (Some(win_ref), Some(buf_ref)) = (win_ref, buf_ref) else {
                 return (Status::Ignored, None);
             };
-            self.conversation.with_transcript_display_document(
+            let (status, copied) = self.conversation.with_transcript_display_document(
                 &self.lua,
                 width,
                 &theme,
                 |document| {
                     win_ref.handle_document_view_mouse(buf_ref, document, event, click_count, now)
                 },
-            )
+            );
+            (status, copied.map(|copied| copied.text))
         } else if state.active {
             let (win_ref, buf_ref) = self.ui.win_and_buf_mut(win, buf);
             let (Some(win_ref), Some(buf_ref)) = (win_ref, buf_ref) else {
                 return (Status::Ignored, None);
             };
-            win_ref.handle_row_mouse(buf_ref, event, click_count, now)
+            let (status, range) = win_ref.handle_row_mouse(buf_ref, event, click_count, now);
+            let copied =
+                range.map(|range| self.read_document_rows(win, RowsCopy::selection(range)));
+            (status, copied)
         } else {
-            let Some((status, range, state_after, vim_mode_after, scroll_top_after)) = self
+            let Some((status, copied, state_after, vim_mode_after, scroll_top_after)) = self
                 .with_display_document_for_win(win, |document| {
                     let mut state = state;
                     let mut vim_mode = vim_mode;
@@ -196,7 +204,7 @@ impl TuiApp {
                         row: cursor.row.min(total_rows.saturating_sub(1)),
                         byte_col: cursor.byte_col,
                     };
-                    let (status, range) = DocumentViewExecutor::handle_mouse(
+                    let (status, copied) = DocumentViewExecutor::handle_mouse(
                         &mut state,
                         document,
                         event,
@@ -206,7 +214,7 @@ impl TuiApp {
                         &mut vim_mode,
                         now,
                     );
-                    (status, range, state, vim_mode, view.scroll_top)
+                    (status, copied, state, vim_mode, view.scroll_top)
                 })
             else {
                 return (Status::Ignored, None);
@@ -218,10 +226,9 @@ impl TuiApp {
                     win_ref.set_vim_mode(vim_mode_after);
                 }
             }
-            (status, range)
+            (status, copied.map(|copied| copied.text))
         };
-        let copy =
-            copied.and_then(|range| self.copy_document_rows(win, RowsCopy::selection(range)));
+        let copy = copied.and_then(|text| self.notice_unless_copied(text));
 
         let viewport_rows = view.viewport.rect.height;
         if let (Some(win_ref), Some(buf_ref)) = self.ui.win_and_buf_mut(win, buf) {
@@ -248,13 +255,14 @@ impl TuiApp {
         }
     }
 
+    /// Runs `command` in `win` and returns the text it copies.
     pub(crate) fn execute_document_view_command_for_win(
         &mut self,
         win: WinId,
         command: DocumentCommand,
         viewport_rows: u16,
         now: std::time::Instant,
-    ) -> Option<RowsCopy> {
+    ) -> Option<CopyOutput> {
         let (
             buf,
             mut state,
@@ -378,7 +386,7 @@ impl TuiApp {
             }
         }
 
-        let copy = self.with_display_document_for_win(win, |document| {
+        let copied = self.with_display_document_for_win(win, |document| {
             let total_rows = document.snapshot().total_rows;
             if !state.active {
                 state.active = true;
@@ -405,6 +413,7 @@ impl TuiApp {
                 scroll,
                 now,
             )
+            .map(|copied| copied.text)
         })?;
 
         let transcript_scroll_intent =
@@ -540,6 +549,6 @@ impl TuiApp {
             };
             self.navigate_session_preview(win, intent);
         }
-        copy
+        self.notice_unless_copied(copied?)
     }
 }

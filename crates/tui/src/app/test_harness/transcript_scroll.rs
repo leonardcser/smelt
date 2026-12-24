@@ -421,7 +421,7 @@ impl TestApp {
         command: crate::smelt_edit::DocumentCommand,
         viewport_rows: u16,
         now: std::time::Instant,
-    ) -> Option<crate::smelt_edit::RowsCopy> {
+    ) -> Option<crate::smelt_edit::CopyOutput> {
         self.tui
             .execute_document_view_command_for_win(win, command, viewport_rows, now)
     }

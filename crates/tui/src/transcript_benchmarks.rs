@@ -1174,7 +1174,7 @@ fn measure_transcript_copy_operation(
     let start = std::time::Instant::now();
     let out = app
         .tui
-        .copy_document_rows(
+        .read_document_rows(
             crate::app::TRANSCRIPT_WIN,
             crate::smelt_edit::RowsCopy::selection(range),
         )

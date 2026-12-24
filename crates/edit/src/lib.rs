@@ -111,20 +111,19 @@ pub use overlay::{
 };
 pub use row::{
     add_signed_row, display_row_matches, doc_range_for_match, row_match_is_selectable,
-    row_to_usize, DisplayAction, DisplayDocument, DisplayRow, DisplayRows, DisplaySnapshot,
-    DocMarks, DocPosition, DocRange, DocumentHandle, MaterializeRequest, MaterializedRows,
-    PreparedWindowRequest, RowBreak, RowIndex, RowsCopy, SearchPattern,
+    row_to_usize, CopiedRows, DisplayAction, DisplayDocument, DisplayRow, DisplayRows,
+    DisplaySnapshot, DocMarks, DocPosition, DocRange, DocumentHandle, MaterializeRequest,
+    MaterializedRows, PreparedWindowRequest, RowBreak, RowIndex, RowsCopy, SearchPattern,
 };
 pub use smelt_buffer::copy::BlockMarkdown;
 pub use vim::VimMode;
 pub use window::{
     clamp_scroll, materialized_row_range, scroll_to_show, tail_scroll_top, BlockMotion,
-    CursorScreenRowSelection, CursorShape, DocumentCommand, DocumentCopy, DocumentKeyResult,
-    DocumentTextObject, DocumentViewExecutor, DocumentViewScreenRowRestore, DocumentViewState,
-    DrawContext, EventCtx, Gutters, MouseCtx, PadPrefix, PointerView, RowHighlight,
-    RowHighlightMode, RowHighlightRows, RowHighlightWidth, RowYankFlash, Screen, ScrollPolicy,
-    ScrollTo, ScrollbarState, VerticalScroll, ViewportMetrics, Window, WindowConfig, WindowSurface,
-    WindowViewport,
+    CursorScreenRowSelection, CursorShape, DocumentCommand, DocumentKeyResult, DocumentTextObject,
+    DocumentViewExecutor, DocumentViewScreenRowRestore, DocumentViewState, DrawContext, EventCtx,
+    Gutters, MouseCtx, PadPrefix, PointerView, RowHighlight, RowHighlightMode, RowHighlightRows,
+    RowHighlightWidth, RowYankFlash, Screen, ScrollPolicy, ScrollTo, ScrollbarState,
+    VerticalScroll, ViewportMetrics, Window, WindowConfig, WindowSurface, WindowViewport,
 };
 
 /// Byte offsets of hard `\n` line breaks in `text`.

@@ -1381,42 +1381,20 @@ impl TuiApp {
         let now = self.core.clock.instant_now();
         let copied = if self.win_uses_document_view(win_id) {
             self.execute_document_view_command_for_win(win_id, command, viewport_rows, now)
-                .map(crate::smelt_edit::DocumentCopy::Rows)
         } else {
             let (win, buf) = self.ui.win_and_buf_mut(win_id, buf_id);
             let win = win.expect("window");
             let buf = buf.expect("buffer");
-            win.execute_viewer_command(buf, command, viewport_rows, now)
+            win.execute_buffer_viewer_command(buf, command, viewport_rows)
+                .map(|range| {
+                    win.set_byte_yank_flash(range.clone(), now);
+                    buf.copy_range(range)
+                })
         };
-        self.copy_viewer_selection(win_id, buf_id, copied, register, now);
-        Status::Consumed
-    }
-
-    fn copy_viewer_selection(
-        &mut self,
-        win_id: crate::smelt_edit::WinId,
-        buf_id: crate::smelt_edit::BufId,
-        copied: Option<crate::smelt_edit::DocumentCopy>,
-        register: Option<char>,
-        now: std::time::Instant,
-    ) {
-        match copied {
-            Some(crate::smelt_edit::DocumentCopy::Rows(copy)) => {
-                if let Some(out) = self.copy_document_rows(win_id, copy) {
-                    self.yank_to_register(out, register);
-                }
-            }
-            Some(crate::smelt_edit::DocumentCopy::Bytes(range)) => {
-                let copied = self.ui.buf(buf_id).map(|buf| buf.copy_range(range.clone()));
-                if let Some(win) = self.ui.win_mut(win_id) {
-                    win.set_byte_yank_flash(range, now);
-                }
-                if let Some(out) = copied {
-                    self.yank_to_register(out, register);
-                }
-            }
-            None => {}
+        if let Some(out) = copied {
+            self.yank_to_register(out, register);
         }
+        Status::Consumed
     }
 
     /// Put a viewer yank in the register `"` named: a named register keeps

@@ -82,7 +82,7 @@ fn visible_transcript_record_word(app: &TestApp) -> VisibleTranscriptWord {
 fn assert_visible_word_direct_copy_round_trip(app: &mut TestApp, target: &VisibleTranscriptWord) {
     let direct = app
         .tui
-        .copy_document_rows(
+        .read_document_rows(
             crate::app::TRANSCRIPT_WIN,
             crate::smelt_edit::RowsCopy::selection(crate::smelt_edit::DocRange {
                 start: crate::smelt_edit::DocPosition {

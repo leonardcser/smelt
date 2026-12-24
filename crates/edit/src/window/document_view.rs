@@ -5,7 +5,9 @@ use super::pointer::{PointerDrag, PointerView};
 use super::*;
 use crate::jumplist::JumpMove;
 use crate::motions::{operator_span, resolve, Motion, Reach, Span, Use};
-use crate::row::{BufferDocument, DisplayDocument, DisplayRow, DocMarks, RowsCopy, ShownDocument};
+use crate::row::{
+    BufferDocument, CopiedRows, DisplayDocument, DisplayRow, DocMarks, RowsCopy, ShownDocument,
+};
 use crate::text_objects::{select_object, TextObjectKind, TextObjectSpec, VisualArea};
 use smelt_buffer::copy::BlockMarkdown;
 use smelt_buffer::kill_ring::YANK_FLASH_DURATION;
@@ -137,12 +139,6 @@ pub enum DocumentKeyResult {
     Command(DocumentCommand),
     Consumed,
     Passthrough,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DocumentCopy {
-    Bytes(Range<usize>),
-    Rows(RowsCopy),
 }
 
 pub(super) fn document_row_string<D: DisplayDocument + ?Sized>(
@@ -770,7 +766,7 @@ impl Window {
         event: MouseEvent,
         click_count: u8,
         now: Instant,
-    ) -> (Status, Option<DocRange>) {
+    ) -> (Status, Option<CopiedRows>) {
         let Some(mut view) = self.pointer_view() else {
             return (Status::Ignored, None);
         };
@@ -831,7 +827,9 @@ impl Window {
             return (Status::Ignored, None);
         }
         let mut document = self.buffer_document(buf);
-        self.handle_active_row_mouse(&mut document, event, view, click_count, now)
+        let (status, copied) =
+            self.handle_active_row_mouse(&mut document, event, view, click_count, now);
+        (status, copied.map(|copied| copied.rows.range))
     }
 
     fn handle_active_row_mouse(
@@ -841,7 +839,7 @@ impl Window {
         mut view: PointerView,
         click_count: u8,
         now: Instant,
-    ) -> (Status, Option<DocRange>) {
+    ) -> (Status, Option<CopiedRows>) {
         let mut state = *self.document_view_state_ref();
         let mut vim_mode = self.vim_mode();
         let (status, range) = DocumentViewExecutor::handle_mouse(
@@ -896,23 +894,9 @@ impl Window {
         self.jumps.record(from);
     }
 
-    pub fn execute_viewer_command(
-        &mut self,
-        buf: &Buffer,
-        command: DocumentCommand,
-        viewport_rows: u16,
-        now: Instant,
-    ) -> Option<DocumentCopy> {
-        if self.document_view_state_ref().active {
-            return self
-                .execute_document_view_command(buf, command, viewport_rows, now)
-                .map(DocumentCopy::Rows);
-        }
-        self.execute_buffer_viewer_command(buf, command, viewport_rows)
-            .map(DocumentCopy::Bytes)
-    }
-
-    fn execute_buffer_viewer_command(
+    /// Runs `command` in a window that shows its whole buffer, and returns the
+    /// bytes it copies.
+    pub fn execute_buffer_viewer_command(
         &mut self,
         buf: &Buffer,
         command: DocumentCommand,
@@ -1165,7 +1149,8 @@ impl Window {
             viewport_cols,
             scroll,
             now,
-        );
+        )
+        .map(|copied| copied.rows);
         *self.document_view_state_mut() = state;
         if self.vim_mode() != vim_mode {
             self.set_vim_mode(vim_mode);
@@ -1233,8 +1218,8 @@ impl DocumentViewExecutor {
         viewport_cols: u16,
         scroll: ScrollPolicy,
         now: Instant,
-    ) -> Option<RowsCopy> {
-        let (copy, mode, left) = Self::on_settled_rows(
+    ) -> Option<CopiedRows> {
+        let ((mode, left), copied) = Self::on_settled_rows(
             state,
             document,
             scroll_top,
@@ -1252,36 +1237,47 @@ impl DocumentViewExecutor {
                     scroll,
                     now,
                 );
-                (copy, mode, left)
+                ((mode, left), copy)
             },
         );
         (*vim_mode, *scroll_left) = (mode, left);
-        copy
+        copied
     }
 
     /// Runs `input` on `state` and `view_top`, the first row on screen, and
-    /// returns what it does. Reading rows can measure them, which moves the
-    /// text below: the rows the input has seen are then stale, so it runs
-    /// again from where its marks and the view are now.
+    /// returns what it does and the rows it copies. Reading rows can measure
+    /// them, which moves the text below: the rows the input has seen are then
+    /// stale, so it runs again from where its marks and the view are now.
     fn on_settled_rows<D: DisplayDocument + ?Sized, R>(
         state: &mut DocumentViewState,
         document: &mut D,
         view_top: &mut RowIndex,
-        mut input: impl FnMut(&mut DocumentViewState, &mut D, &mut RowIndex) -> R,
-    ) -> R {
+        mut input: impl FnMut(&mut DocumentViewState, &mut D, &mut RowIndex) -> (R, Option<RowsCopy>),
+    ) -> (R, Option<CopiedRows>) {
         let mut runs = 0;
         loop {
             runs += 1;
             keep_view(state, document, view_top);
             let rows = document.snapshot();
             let (mut run, mut run_top) = (*state, *view_top);
-            let result = input(&mut run, document, &mut run_top);
+            let (result, copy) = input(&mut run, document, &mut run_top);
             let moved = keep_view(state, document, view_top);
-            if (!moved && document.snapshot() == rows) || runs == MAX_INPUT_RUNS {
-                (*state, *view_top) = (run, run_top);
-                keep_view(state, document, view_top);
-                return result;
+            let last = runs == MAX_INPUT_RUNS;
+            if (moved || document.snapshot() != rows) && !last {
+                continue;
             }
+            // Following the view to where the input took it measures more
+            // rows, so the copy comes first. It can measure rows itself.
+            let copied = copy.map(|rows| CopiedRows {
+                text: document.copy_range(rows.range, rows.markdown),
+                rows,
+            });
+            if copied.is_some() && keep_view(state, document, view_top) && !last {
+                continue;
+            }
+            (*state, *view_top) = (run, run_top);
+            keep_view(state, document, view_top);
+            return (result, copied);
         }
     }
 
@@ -1554,16 +1550,16 @@ impl DocumentViewExecutor {
         vim_enabled: bool,
         vim_mode: &mut VimMode,
         now: Instant,
-    ) -> (Status, Option<DocRange>) {
+    ) -> (Status, Option<CopiedRows>) {
         let mut top = view.scroll_top;
-        let (handled, mode) =
+        let ((status, mode), copied) =
             Self::on_settled_rows(state, document, &mut top, |state, document, top| {
                 let mut mode = *vim_mode;
                 let view = PointerView {
                     scroll_top: *top,
                     ..*view
                 };
-                let handled = Self::handle_mouse_event(
+                let (status, range) = Self::handle_mouse_event(
                     state,
                     document,
                     event,
@@ -1573,11 +1569,11 @@ impl DocumentViewExecutor {
                     &mut mode,
                     now,
                 );
-                (handled, mode)
+                ((status, mode), range.map(RowsCopy::selection))
             });
         view.scroll_top = top;
         *vim_mode = mode;
-        handled
+        (status, copied)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2158,6 +2154,7 @@ mod tests {
             ScrollPolicy::default(),
             Instant::now(),
         )
+        .map(|copied| copied.rows)
     }
 
     /// Rows of which one stands in for `measured` until the first read.
@@ -2361,7 +2358,7 @@ mod tests {
             })
         );
         assert_eq!(state.cursor.byte_col, "soft".len());
-        let (_, range) = DocumentViewExecutor::handle_mouse(
+        let (_, copied) = DocumentViewExecutor::handle_mouse(
             &mut state,
             &mut doc,
             mouse_event(MouseEventKind::Up(MouseButton::Left), 2, 1),
@@ -2372,7 +2369,7 @@ mod tests {
             Instant::now(),
         );
         assert_eq!(
-            range,
+            copied.map(|copied| copied.rows.range),
             Some(DocRange {
                 start: DocPosition {
                     row: 1,
@@ -2396,7 +2393,7 @@ mod tests {
             Instant::now(),
         );
         assert_eq!(status, Status::Capture);
-        let (_, range) = DocumentViewExecutor::handle_mouse(
+        let (_, copied) = DocumentViewExecutor::handle_mouse(
             &mut state,
             &mut doc,
             mouse_event(MouseEventKind::Up(MouseButton::Left), 2, 2),
@@ -2407,7 +2404,7 @@ mod tests {
             Instant::now(),
         );
         assert_eq!(
-            range,
+            copied.map(|copied| copied.rows.range),
             Some(DocRange {
                 start: DocPosition {
                     row: 1,
@@ -2514,6 +2511,7 @@ mod tests {
                 Instant::now(),
             )
             .1
+            .map(|copied| copied.rows.range)
         };
         mouse(&mut state, MouseEventKind::Down(MouseButton::Left), 0, 2);
         mouse(&mut state, MouseEventKind::Drag(MouseButton::Left), 1, 4);

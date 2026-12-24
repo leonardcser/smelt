@@ -87,8 +87,8 @@ mod document_motion;
 mod document_view;
 mod pointer;
 pub use document_view::{
-    BlockMotion, DocumentCommand, DocumentCopy, DocumentKeyResult, DocumentTextObject,
-    DocumentViewExecutor, DocumentViewState, RowYankFlash, ScrollTo,
+    BlockMotion, DocumentCommand, DocumentKeyResult, DocumentTextObject, DocumentViewExecutor,
+    DocumentViewState, RowYankFlash, ScrollTo,
 };
 pub use pointer::PointerView;
 

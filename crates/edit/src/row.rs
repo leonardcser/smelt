@@ -97,6 +97,14 @@ impl RowsCopy {
     }
 }
 
+/// Rows an input copied, and their text. The text is `None` when the document
+/// could not read all of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CopiedRows {
+    pub rows: RowsCopy,
+    pub text: Option<CopyOutput>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowBreak {
     Soft,

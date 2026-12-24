@@ -1,0 +1,39 @@
+{
+  "_about": "Yank a Visual Line selection whose start is off screen, after a resize and a seek: scrolling to the start measured rows, and `y` copied text a few rows below the selection.",
+  "_fix": "Read the copied text before the command scrolls.",
+  "records": 0,
+  "fixture": 0,
+  "width": 0,
+  "height": 0,
+  "ops": [
+    {
+      "Search": {
+        "record": 13770
+      }
+    },
+    {
+      "Agreement": {
+        "pair": 0,
+        "count": 0
+      }
+    },
+    "ReselectYank",
+    {
+      "Reveal": {
+        "record": 44030
+      }
+    },
+    {
+      "Resize": {
+        "width": 0,
+        "height": 147
+      }
+    },
+    {
+      "Scrollbar": {
+        "row": 0
+      }
+    },
+    "YankVisual"
+  ]
+}
