@@ -858,11 +858,13 @@ impl Session {
         }
     }
 
-    fn next_lua_wakeup(&self) -> Option<std::time::Instant> {
+    /// When a Lua task, a timer or an unanswered action is due next.
+    fn next_wakeup(&self) -> Option<std::time::Instant> {
         self.lua
             .next_task_wakeup(self.core.clock.instant_now())
             .into_iter()
             .chain(self.core.timers.next_deadline())
+            .chain(self.core.actions.deadline())
             .min()
     }
 
@@ -1218,10 +1220,13 @@ impl Session {
     async fn next_activity(&mut self, attached: bool) -> Activity {
         let persistence = self.runtime.open.persistence_wake();
         loop {
+            for message in self.core.expire_actions() {
+                SessionFrontend::error(self, message);
+            }
             let wakeup = if self.drive_lua() {
                 Some(self.core.clock.instant_now())
             } else {
-                self.next_lua_wakeup()
+                self.next_wakeup()
             };
             // Lua can submit a prompt while the idle loop is driving tasks.
             if !self.serving && self.runtime.queue.has_waiting() {

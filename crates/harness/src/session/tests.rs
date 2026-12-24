@@ -1716,3 +1716,34 @@ async fn a_saved_session_continues_in_a_new_session() {
     };
     tokio::join!(session.run(), second);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_command_that_does_not_stop_in_time_is_reported() {
+    use smelt_core::actions::{Effect, Target, ACTION_TIMEOUT};
+    let Fixture {
+        mut session,
+        handle,
+        engine: _engine,
+        engine_out: _engine_out,
+        mut events,
+    } = ephemeral(false);
+    let now = std::time::Instant::now();
+    let core = &mut session.core;
+    let id = core
+        .jobs
+        .spawn_background("sleep 30", &Default::default(), &core.env.cwd(), now)
+        .await
+        .unwrap();
+    let asked = now.checked_sub(ACTION_TIMEOUT).unwrap();
+    core.actions.begin(Target::Process(id), Effect::Stop, asked);
+    let client = async move {
+        loop {
+            if let Some(SessionEvent::Notice { body, .. }) = events.next().await {
+                assert_eq!(body, "cannot stop the process: not done after 30s");
+                break;
+            }
+        }
+        handle.close().await.unwrap();
+    };
+    tokio::join!(session.run(), client);
+}
