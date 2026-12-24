@@ -248,7 +248,7 @@ async fn check_response_callback_steering(case: ResponseSteeringCase) {
         artifact_dir: PathBuf::from("/tmp"),
         ephemeral: false,
         native_prompt: Default::default(),
-        tool_visibility: protocol::ToolVisibility::Interactive,
+        audience: protocol::Audience::INTERACTIVE,
         system_prompt: "test system".into(),
         tools: Vec::new(),
     })));
@@ -508,6 +508,7 @@ async fn engine_ask_during_tool_execution_is_not_silently_dropped() {
         modes: None,
         execution_mode: ToolExecutionMode::Concurrent,
         headless: true,
+        asks: false,
         claude_code: None,
     };
 
@@ -525,7 +526,7 @@ async fn engine_ask_during_tool_execution_is_not_silently_dropped() {
         artifact_dir: PathBuf::from("/tmp"),
         ephemeral: false,
         native_prompt: Default::default(),
-        tool_visibility: protocol::ToolVisibility::Interactive,
+        audience: protocol::Audience::INTERACTIVE,
         system_prompt: "test system".into(),
         tools: vec![tool],
     })));
@@ -737,7 +738,7 @@ async fn queued_message_during_streamed_tool_call_is_acknowledged_after_tool_fin
         artifact_dir: PathBuf::from("/tmp"),
         ephemeral: false,
         native_prompt: Default::default(),
-        tool_visibility: protocol::ToolVisibility::Interactive,
+        audience: protocol::Audience::INTERACTIVE,
         system_prompt: "test system".into(),
         tools: Vec::new(),
     })));
@@ -909,7 +910,7 @@ async fn queued_message_is_acknowledged_after_all_parallel_tools_finish() {
         artifact_dir: PathBuf::from("/tmp"),
         ephemeral: false,
         native_prompt: Default::default(),
-        tool_visibility: protocol::ToolVisibility::Interactive,
+        audience: protocol::Audience::INTERACTIVE,
         system_prompt: "test system".into(),
         tools: Vec::new(),
     })));
@@ -1068,7 +1069,7 @@ async fn chat_reasoning_replay_tracks_model_switches_during_tool_execution() {
             artifact_dir: PathBuf::from("/tmp"),
             ephemeral: false,
                 native_prompt: Default::default(),
-            tool_visibility: protocol::ToolVisibility::Interactive,
+            audience: protocol::Audience::INTERACTIVE,
             system_prompt: "test system".into(),
             tools: vec![ToolDef {
                 name: TOOL_NAME.into(),
@@ -1077,6 +1078,7 @@ async fn chat_reasoning_replay_tracks_model_switches_during_tool_execution() {
                 modes: None,
                 execution_mode,
                 headless: true,
+                asks: false,
                 claude_code: None,
             }],
         })));
@@ -1240,7 +1242,7 @@ async fn model_switch_during_in_flight_request_applies_at_next_request_boundary(
         artifact_dir: PathBuf::from("/tmp"),
         ephemeral: false,
         native_prompt: Default::default(),
-        tool_visibility: protocol::ToolVisibility::Interactive,
+        audience: protocol::Audience::INTERACTIVE,
         system_prompt: "test system".into(),
         tools: Vec::new(),
     })));
@@ -1324,7 +1326,7 @@ async fn updates_during_sequential_tool_wait_apply_after_tool_finishes() {
         artifact_dir: PathBuf::from("/tmp"),
         ephemeral: false,
         native_prompt: Default::default(),
-        tool_visibility: protocol::ToolVisibility::Interactive,
+        audience: protocol::Audience::INTERACTIVE,
         system_prompt: "test system".into(),
         tools: vec![ToolDef {
             name: TOOL_NAME.into(),
@@ -1333,6 +1335,7 @@ async fn updates_during_sequential_tool_wait_apply_after_tool_finishes() {
             modes: None,
             execution_mode: ToolExecutionMode::Sequential,
             headless: true,
+            asks: false,
             claude_code: None,
         }],
     })));

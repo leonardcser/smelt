@@ -196,10 +196,7 @@ impl TuiApp {
 
     /// Tell programs whether their window has the focus.
     pub(crate) fn sync_program_focus(&self) {
-        let focus = self
-            .ui
-            .focus()
-            .filter(|_| self.platform.terminal_is_focused());
+        let focus = self.ui.focus().filter(|_| self.windows.focused());
         for (win, window) in self.ui.iter_wins() {
             if let Some(program) = window.screen::<Program>() {
                 program.0.focus(focus == Some(win));

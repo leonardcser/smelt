@@ -15,7 +15,7 @@ use engine::EngineHandle;
 use protocol::clock::VirtualClock;
 use protocol::{AgentMode, EngineEvent, ReasoningEffort, UiCommand};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use smelt_test_support::ProcessEnvironmentGuard;
 use std::time::{Duration, Instant, SystemTime};
@@ -514,7 +514,6 @@ impl TestAppBuilder {
             vim: self.vim.unwrap_or_default(),
             ..Default::default()
         };
-        let shared_session = Arc::new(Mutex::new(None));
 
         let explicit_mode_cycle = self.mode_cycle.clone();
         let mode_cycle = self.mode_cycle.unwrap_or_else(|| {
@@ -573,7 +572,6 @@ impl TestAppBuilder {
             registered_modes: &mode_cycle,
             selections: &selections,
             previous: None,
-            headless: false,
         })
         .unwrap();
         let startup_overrides = smelt_core::StartupOverrides {
@@ -655,7 +653,6 @@ impl TestAppBuilder {
             config,
             startup_overrides,
             engine,
-            shared_session,
             lua,
             Arc::clone(&clock) as Arc<dyn protocol::clock::Clock>,
             env,
@@ -665,6 +662,7 @@ impl TestAppBuilder {
                 ..Default::default()
             },
         );
+        app.windows = crate::app::windows::Windows::for_tests();
 
         // Match production startup by finishing generation-zero loading with a
         // live frontend host. Stories hold back the launch `ready` event on

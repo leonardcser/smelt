@@ -144,6 +144,10 @@ pub struct LuaToolDef {
     /// managed worktree creation, cwd switching).
     #[lua(default)]
     pub headless: Option<bool>,
+    /// Whether the tool waits for the user's answer. The model does not get it
+    /// in an `unattended` session. Defaults to false.
+    #[lua(default)]
+    pub asks: Option<bool>,
     /// Claude Code backend policy. Bundled file/shell/search tools are hidden by default; use `replaces` to choose one owner for a native capability. Other backends are unaffected.
     pub claude_code: Option<LuaClaudeCodePolicy>,
 }
@@ -240,6 +244,7 @@ fn registered_tool(lua: &Lua, source: ToolDefTable) -> LuaResult<RegisteredTool>
             modes,
             execution_mode: def.execution_mode.unwrap_or_default().into(),
             headless: def.headless.unwrap_or(true),
+            asks: def.asks.unwrap_or(false),
             claude_code: def
                 .claude_code
                 .map(|policy| protocol::ClaudeCodeToolPolicy {

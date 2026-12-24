@@ -6,11 +6,13 @@ use crate::app::{
     history::HistoryDeltaKind, CommandTurnStart, NotificationOperation, PendingTool,
     SessionControl, TuiApp, TurnState,
 };
-use protocol::{Content, Decision, HistoryItem};
+use protocol::{Content, HistoryItem};
 use smelt_core::*;
 use smelt_harness::session_host::dispatch::Origin;
 use smelt_harness::session_host::input::{PreparedRequestInput, RequestInput};
+use smelt_harness::session_host::permissions::Verdict;
 use smelt_harness::session_host::schedule;
+use smelt_harness::session_host::SessionFrontend;
 use std::ops::ControlFlow;
 
 /// The command a turn runs for and the request settings it scopes to the turn.
@@ -191,11 +193,7 @@ impl TuiApp {
     }
 
     fn agent_project_context(&self) -> protocol::AgentProjectContext {
-        smelt_harness::session_host::prompt::project_context(
-            &self.core,
-            &self.lua,
-            smelt_core::lua::ToolVisibility::Interactive,
-        )
+        smelt_harness::session_host::prompt::project_context(&self.core, &self.lua, self.audience())
     }
 
     pub(crate) fn publish_agent_project_context(&self) {
@@ -1605,12 +1603,9 @@ impl TuiApp {
         }
     }
 
-    /// The decision for a pending request, and the path the prompt names. The
+    /// What becomes of a pending request. The
     /// mode or the session approvals may have changed since the engine asked.
-    fn permission_check_for_confirm(
-        &mut self,
-        req: &ConfirmRequest,
-    ) -> (Decision, Option<smelt_core::lua::PermissionTarget>) {
+    fn permission_check_for_confirm(&mut self, req: &ConfirmRequest) -> Verdict {
         let mode = self.engine_mode().clone();
         smelt_harness::session_host::permissions::recheck(self, mode, req)
     }
@@ -1641,27 +1636,31 @@ impl TuiApp {
     fn resolve_confirm_by_policy(
         &mut self,
         req: &ConfirmRequest,
-        approved: bool,
+        denied: Option<Option<String>>,
         handle_id: Option<u64>,
         dispatched: Option<&mut Vec<PendingTool>>,
     ) {
         if let Some(handle_id) = handle_id {
-            let decision = if approved { "auto_allow" } else { "auto_deny" };
+            let decision = if denied.is_none() {
+                "auto_allow"
+            } else {
+                "auto_deny"
+            };
             self.core.settle_confirm(handle_id, decision);
         }
 
-        if approved {
+        if let Some(reason) = denied {
+            self.send_permission_decision(req.request_id, false, reason);
+            self.deny_pending_tool(req, dispatched);
+        } else {
             self.set_active_status(req.invocation_id, ToolStatus::Pending);
             self.send_permission_decision(req.request_id, true, None);
-        } else {
-            self.send_permission_decision(req.request_id, false, None);
-            self.deny_pending_tool(req, dispatched);
         }
     }
 
     fn deny_unanswered(&mut self, id: u64, pending: Option<&mut Vec<PendingTool>>) {
         if let Some(entry) = self.core.confirms.get(id) {
-            self.resolve_confirm_by_policy(&entry.req.clone(), false, Some(id), pending);
+            self.resolve_confirm_by_policy(&entry.req.clone(), Some(None), Some(id), pending);
         }
     }
 
@@ -1711,17 +1710,12 @@ impl TuiApp {
         handle_id: Option<u64>,
         dispatched: Option<&mut Vec<PendingTool>>,
     ) -> ControlFlow<(), Option<smelt_core::lua::PermissionTarget>> {
-        let (decision, target) = self.permission_check_for_confirm(req);
-        let approved = match decision {
-            Decision::Allow => true,
-            Decision::Deny => false,
-            Decision::Error(error) => {
-                self.notify_workspace_error_sticky(error);
-                return ControlFlow::Continue(target);
-            }
-            Decision::Ask => return ControlFlow::Continue(target),
+        let denied = match self.permission_check_for_confirm(req) {
+            Verdict::Allow => None,
+            Verdict::Deny(reason) => Some(reason),
+            Verdict::Ask(target) => return ControlFlow::Continue(target),
         };
-        self.resolve_confirm_by_policy(req, approved, handle_id, dispatched);
+        self.resolve_confirm_by_policy(req, denied, handle_id, dispatched);
         ControlFlow::Break(())
     }
 

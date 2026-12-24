@@ -8,9 +8,7 @@ use std::sync::Arc;
 
 mod sink;
 
-use crate::session::{
-    Approval, ApprovalRequest, Prompt, SessionEvent, SessionEvents, SessionHandle, TurnEnd,
-};
+use crate::session::{Approval, Prompt, SessionEvent, SessionEvents, SessionHandle, TurnEnd};
 pub use sink::{ColorMode, HeadlessSink, OutputFormat};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,7 +158,10 @@ impl HeadlessClient {
         match event {
             SessionEvent::Output(event) => self.event(&event),
             SessionEvent::Approval(request) => {
-                handle.answer(request.request_id, cannot_ask(&request));
+                handle.answer(
+                    request.request_id,
+                    Approval::denied("a headless run cannot ask"),
+                );
             }
             SessionEvent::Notice { kind, body } => self.sink.log_notice(kind, &body),
             SessionEvent::TurnEnded(_) => {}
@@ -313,15 +314,6 @@ impl HeadlessClient {
             let _ = io::stdout().flush();
         }
     }
-}
-
-/// A headless run never prompts: calls the policy leaves to the user are
-/// denied, and the model is told why.
-fn cannot_ask(request: &ApprovalRequest) -> Approval {
-    Approval::denied(format!(
-        "`{}` needs approval in this mode, and a headless run cannot ask",
-        request.tool_name
-    ))
 }
 
 /// Runs a `!` command where the session works, passing its output through.

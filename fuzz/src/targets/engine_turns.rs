@@ -13,10 +13,10 @@ use bytes::Bytes;
 use engine::{EngineConfig, EngineHandle};
 use protocol::clock::VirtualClock;
 use protocol::{
-    AgentMode, Content, Decision, EngineEvent, HistoryItem, InvocationId, ModelConfig,
+    AgentMode, Audience, Content, Decision, EngineEvent, HistoryItem, InvocationId, ModelConfig,
     ModelHistorySource, ModelTarget, ReasoningEffort, RequestRuntimeConfig, StartTurnInput,
     StartTurnPayload, SteerId, ToolDef, ToolEvaluation, ToolExecutionMode, ToolMetadata,
-    ToolVisibility, TurnHistory, UiCommand,
+    TurnHistory, UiCommand,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -710,7 +710,7 @@ impl Sim {
                 artifact_dir: std::env::temp_dir(),
                 ephemeral: false,
                 native_prompt: Default::default(),
-                tool_visibility: ToolVisibility::Interactive,
+                audience: Audience::INTERACTIVE,
                 system_prompt: "simulated system prompt".into(),
                 tools: sim_tools(),
             })));
@@ -1089,6 +1089,7 @@ fn sim_tools() -> Vec<ToolDef> {
         modes: None,
         execution_mode,
         headless: true,
+        asks: false,
         claude_code: None,
     };
     vec![

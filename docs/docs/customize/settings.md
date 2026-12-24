@@ -24,9 +24,10 @@ smelt.settings.compact_threshold = 0.65
 | --- | --- | --- | --- |
 | `control` | `boolean` | `false` | Allow local clients running as this user to read and drive this TUI on Unix. Permission decisions require a separate approver. |
 | `control_approver` | string | `""` | Ed25519 public key, in hex, allowed to answer individual permission requests through session control. Empty disables external approvals. |
+| `unattended` | `boolean` | `false` | Nobody answers in this session: calls that need approval are denied instead of waiting, and the model cannot ask questions. `smelt --headless "prompt"` always runs this way. |
 | `vim` | `boolean` | `false` | Vi keybindings in the prompt. |
 | `system_clipboard` | `boolean` | `true` | Sync prompt kills and yanks with the OS clipboard. Disable to keep `C-w`/`C-k`/`C-u`/`C-y` and vim `y`/`p` internal when OSC 52 clipboard writes are unreliable. Bracketed terminal paste still works. |
-| `auto_compact` | `boolean` | `true` | Auto-summarize when request context usage crosses `compact_threshold` (forced on in headless). |
+| `auto_compact` | `boolean` | `true` | Auto-summarize when request context usage crosses `compact_threshold` (always on while `unattended`). |
 | `auto_continue` | `"off"` \| `"goal"` \| `"always"` | `"goal"` | Idle auto-continue policy: `off` disables it, `goal` continues active auto goals, and `always` continues any idle session. Except with `off`, a turn paused by a quota or rate limit resumes on its own. |
 | `math_rendering` | `"unicode"` \| `"graphics"` | `"graphics"` | Display math as Unicode text or Kitty graphics (Unicode fallback when unsupported). |
 | `kitty_graphics` | `"auto"` \| `"on"` \| `"off"` | `"auto"` | Use Kitty graphics for images and math: `auto` detects terminal support, `on` and `off` force it. |

@@ -1,7 +1,7 @@
 //! The CLI and the stdio bridge route through the same local discovery and
 //! request path. Neither loads the project's config or opens its session store.
 use super::{
-    wire::Reply, Event, ModeInfo, ModelInfo, Operation, Page, Permissions, ProviderInfo, Snapshot,
+    wire::Reply, ModeInfo, ModelInfo, Operation, Page, Permissions, ProviderInfo, Snapshot,
     SubmissionId, SubmissionInfo, SubmissionState, TurnAnswer, Usage, View,
 };
 use crate::public_status::{read_all_statuses, Inventory, PublicStatus};
@@ -80,6 +80,58 @@ pub fn running(selector: &str) -> Result<Option<String>, SessionError> {
         Err(SessionError::Control(ControlError::UnknownSession)) => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// The exact ID of the running session named by `selector` that another
+/// terminal can show, if there is one.
+pub fn attachable(selector: &str) -> Result<Option<String>, SessionError> {
+    let mut inventory = read_all_statuses().map_err(|e| e.to_string())?;
+    inventory.sessions.retain(|s| s.report.attachable);
+    let mut matches = inventory
+        .sessions
+        .into_iter()
+        .map(|s| s.report.session.id)
+        .filter(|id| id == selector || (selector.len() >= 8 && id.starts_with(selector)));
+    let id = matches.next();
+    if matches.next().is_some() {
+        return Err("ambiguous session; use more of its ID".into());
+    }
+    Ok(id)
+}
+
+/// Shows the running `session` in the terminal of this process, which `env`
+/// describes. Returns the link to it, or `None` when it does not run.
+#[cfg(unix)]
+pub async fn attach(
+    session: &str,
+    env: Vec<(String, String)>,
+) -> Result<Option<std::os::unix::net::UnixStream>, SessionError> {
+    let statuses = read_all_statuses().map_err(|e| e.to_string())?.sessions;
+    let Some(owner) = statuses
+        .into_iter()
+        .find(|s| s.report.attachable && s.report.session.id == session)
+    else {
+        return Ok(None);
+    };
+    let envelope = crate::wire::Envelope {
+        session: session.to_owned(),
+        from: None,
+        operation: Operation::Attach(crate::window::Attach {
+            pid: std::process::id(),
+            env,
+        }),
+    };
+    let stream = match crate::socket::exchange(owner.pid, envelope).await {
+        Ok((_, reader)) => reader.into_inner().into_inner(),
+        Err(SessionError::Control(ControlError::UnknownSession | ControlError::Disconnected)) => {
+            return Ok(None)
+        }
+        Err(error) => return Err(error),
+    };
+    crate::window::send_stdio(&stream)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(Some(stream.into_std().map_err(|e| e.to_string())?))
 }
 
 /// Answers what [`Operation::reads_saved`] allows from storage, off the async
@@ -563,7 +615,7 @@ impl EventStream {
                 None => return Ok(None),
             };
             // A newer owner may report events this version does not know.
-            if let Ok(event) = serde_json::from_value::<Event>(value) {
+            if let Ok(event) = serde_json::from_value::<super::Event>(value) {
                 return Ok(Some(super::LiveEvent {
                     session: self.session.clone(),
                     event,

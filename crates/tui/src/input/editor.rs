@@ -6,8 +6,8 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
-use std::process::ExitStatus;
 
+use smelt_control::terminal_command::Finished;
 use tempfile::NamedTempFile;
 
 pub(crate) struct EditorRequest {
@@ -19,11 +19,7 @@ pub(crate) struct EditorRequest {
 /// Resolve `$VISUAL` then `$EDITOR`, falling back to `vi`. A variable set
 /// to blank counts as unset, as it does for Git.
 pub(crate) fn editor_command_from_env() -> io::Result<(OsString, Vec<OsString>)> {
-    let var = |name| {
-        std::env::var(name)
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-    };
+    let var = |name| smelt_term::env::var(name).filter(|value| !value.trim().is_empty());
     let raw = var("VISUAL")
         .or_else(|| var("EDITOR"))
         .unwrap_or_else(|| "vi".into());
@@ -146,18 +142,18 @@ pub(crate) fn prepare(text: &str, runtime_dir: &std::path::Path) -> io::Result<E
 /// pre-formatted error message suitable for `notify_error`.
 pub(crate) fn finalize(
     req: EditorRequest,
-    status: io::Result<ExitStatus>,
+    finished: io::Result<Finished>,
 ) -> Result<String, String> {
     let display = PathBuf::from(&req.program)
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| req.program.to_string_lossy().into_owned());
 
-    match status {
-        Ok(s) if s.success() => {
+    match finished {
+        Ok(finished) if finished.success => {
             std::fs::read_to_string(req.tmp.path()).map_err(|e| format!("read tmp: {e}"))
         }
-        Ok(s) => Err(format!("{display} exited with {s}")),
+        Ok(finished) => Err(format!("{display} exited with {}", finished.status)),
         Err(e) => Err(format!("{display}: {e}")),
     }
 }
@@ -287,8 +283,12 @@ mod tests {
     fn finalize_reads_file_on_success() {
         let req = prepare("first", &std::env::temp_dir()).expect("prepare");
         std::fs::write(req.tmp.path(), "second").expect("write");
-        let status = std::process::Command::new("true").status();
-        assert_eq!(finalize(req, status).as_deref(), Ok("second"));
+        let finished = Finished {
+            success: true,
+            status: "exit status: 0".into(),
+            errors: String::new(),
+        };
+        assert_eq!(finalize(req, Ok(finished)).as_deref(), Ok("second"));
     }
 
     #[test]

@@ -43,16 +43,17 @@ disconnects without cancelling work.
 `sessions/start` starts one in a process of its own and answers `{session}`
 once it accepts requests. It outlives the bridge. All parameters are optional:
 
-| Parameter   | Meaning                                                                                                                     |
-| ----------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `resume`    | ID of a session to continue in its directory. Not with `cwd`. One that already runs stays as it is, whatever else you pass. |
-| `cwd`       | Working directory. Defaults to that of the bridge.                                                                          |
-| `model`     | Model key                                                                                                                   |
-| `mode`      | Agent mode                                                                                                                  |
-| `reasoning` | Reasoning effort                                                                                                            |
-| `approver`  | Hex public key that [signs approvals](#sign-a-decision)                                                                     |
-| `idle_exit` | Exit after this many seconds without work                                                                                   |
-| `lua`       | Lua to run after the config. Sessions that it starts run it too.                                                            |
+| Parameter    | Meaning                                                                                                                     |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `resume`     | ID of a session to continue in its directory. Not with `cwd`. One that already runs stays as it is, whatever else you pass. |
+| `cwd`        | Working directory. Defaults to that of the bridge.                                                                          |
+| `model`      | Model key                                                                                                                   |
+| `mode`       | Agent mode                                                                                                                  |
+| `reasoning`  | Reasoning effort                                                                                                            |
+| `approver`   | Hex public key that [signs approvals](#sign-a-decision)                                                                     |
+| `unattended` | `true` denies calls that need approval, and the model can't ask questions. By default, the session waits for an answer.     |
+| `idle_exit`  | Exit after this many seconds without work and without a terminal                                                            |
+| `lua`        | Lua to run after the config. Sessions that it starts run it too.                                                            |
 
 Cancelling the request before it answers ends the process.
 
@@ -81,7 +82,9 @@ reports how many a slow reader `skipped`. After a gap, read `sessions/get` and
 Session records include `pid`, `state`, `workspace`, `session` and:
 
 - `activity`: `turn` (active ID or `null`), `queued`, `history_count`, `last_finished_turn` and `last_finished_at_ms`.
-- `control`: `headless`, `approvals` (whether an approver is configured) and `requests`, the IDs that wait for a decision.
+- `control`: `approvals` (whether an approver is configured) and `requests`, the IDs that wait for a decision.
+- `window`: PID of the process whose terminal shows the session, or `null` in the background. It differs from `pid`, the session itself.
+- `attachable`: Whether `smelt --resume <id>` can show the running session in another terminal.
 
 ## Methods
 

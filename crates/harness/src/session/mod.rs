@@ -10,7 +10,6 @@ mod handle;
 #[cfg(test)]
 pub(crate) mod tests;
 mod work;
-mod worker;
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -58,12 +57,8 @@ pub struct Session {
     /// MCP servers had their startup limit to list tools.
     mcp_ready: bool,
     engine_closed: bool,
-    /// A controller ended the session.
-    exit: Option<ExitIntent>,
-    /// How long it may stay without work before it ends itself.
-    idle_exit: Option<std::time::Duration>,
-    /// Lists a supervised session for other processes.
-    publisher: Option<smelt_control::public_status::StatusPublisher>,
+    /// Its own Lua ended the session.
+    stopped: bool,
 }
 
 enum Activity {
@@ -123,7 +118,10 @@ impl SessionFrontend for Session {
         if self.serving || !self.lua_commands.is_empty() || !self.commands.is_empty() {
             return Err("session has pending commands".into());
         }
-        self.exit = Some(intent);
+        if intent == ExitIntent::Restart {
+            return Err("only a session of its own process can restart".into());
+        }
+        self.stopped = true;
         Ok(())
     }
 
@@ -132,6 +130,7 @@ impl SessionFrontend for Session {
             &self.core,
             self.core.env.cwd().display().to_string(),
             None,
+            false,
             self.runtime
                 .public_state(&self.core, self.runtime.turns.last_outcome(), None),
         )
@@ -159,8 +158,11 @@ impl SessionFrontend for Session {
         smelt_core::host::scope_host(self, body)
     }
 
-    fn tool_visibility(&self) -> smelt_core::lua::ToolVisibility {
-        smelt_core::lua::ToolVisibility::Headless
+    fn audience(&self) -> protocol::Audience {
+        protocol::Audience {
+            ui: false,
+            user: !self.core.config.settings.unattended,
+        }
     }
 
     fn queue_command(&mut self, command: smelt_core::lua::Invocation) -> Result<(), String> {
@@ -355,9 +357,7 @@ impl Session {
             serving: false,
             mcp_ready: false,
             engine_closed: false,
-            exit: None,
-            idle_exit: None,
-            publisher: None,
+            stopped: false,
         };
         let shared = std::sync::Arc::clone(session.lua.shared());
         for notice in shared.take_staged_notices() {
@@ -372,13 +372,7 @@ impl Session {
 
     /// Serves commands until a client closes the session or every handle is
     /// gone, then saves what is left and stops the engine.
-    pub async fn run(self) {
-        let _ = self.serve_until_closed().await;
-    }
-
-    async fn serve_until_closed(
-        mut self,
-    ) -> Result<Option<(String, smelt_core::RuntimeState)>, String> {
+    pub async fn run(mut self) {
         self.announce_session();
         let mut close = None;
         while let Some(work) = self.next_work().await {
@@ -395,44 +389,21 @@ impl Session {
         let closed = self.close().await;
         self.core.engine.shutdown().await;
         if let Some(reply) = close {
-            let _ = reply.send(closed.clone());
+            let _ = reply.send(closed);
         }
-        closed?;
-        Ok((self.exit == Some(ExitIntent::Restart))
-            .then(|| (self.runtime.open.session().id.clone(), self.core.config)))
     }
 
     /// The next queued work, running Lua work while none waits.
     async fn next_work(&mut self) -> Option<Work> {
-        let after = |limit| tokio::time::Instant::now() + limit;
-        // Counts from the last work: a request alone doesn't keep it running.
-        let mut idle_until = self.idle_exit.map(after);
         loop {
             // What is still queued is no work to start without a client.
-            if self.commands.is_closed() || self.exit.is_some() {
+            if self.commands.is_closed() || self.stopped {
                 return None;
             }
             if let Some((_, work)) = schedule::next(self) {
                 return Some(work);
             }
-            let idle = async move {
-                match idle_until {
-                    Some(deadline) => tokio::time::sleep_until(deadline).await,
-                    None => std::future::pending().await,
-                }
-            };
-            let activity = tokio::select! {
-                biased;
-                activity = self.next_activity(true) => activity,
-                _ = idle => {
-                    if self.check_exit(ExitIntent::Stop).is_ok() {
-                        self.exit = Some(ExitIntent::Stop);
-                    }
-                    idle_until = self.idle_exit.map(after);
-                    continue;
-                }
-            };
-            if matches!(activity, Activity::Detached) {
+            if matches!(self.next_activity(true).await, Activity::Detached) {
                 return None;
             }
         }
@@ -839,7 +810,7 @@ impl Session {
     }
 
     fn project_context(&self) -> protocol::AgentProjectContext {
-        crate::session_host::prompt::project_context(&self.core, &self.lua, self.tool_visibility())
+        crate::session_host::prompt::project_context(&self.core, &self.lua, self.audience())
     }
 
     fn selection_changed(&mut self) {
@@ -896,14 +867,12 @@ impl Session {
     /// Settles a call waiting for approval: by the policy when it now
     /// decides, else by the client.
     fn request_approval(&mut self, request: ApprovalRequest) {
-        use crate::session_host::permissions;
+        use crate::session_host::permissions::{self, Verdict};
         let mode = self.core.config.mode.clone();
-        let (decision, target) = permissions::recheck(self, mode, &request);
-        let (approved, message) = match decision {
-            protocol::Decision::Allow => (true, None),
-            protocol::Decision::Deny => (false, None),
-            protocol::Decision::Error(error) => (false, Some(error)),
-            protocol::Decision::Ask => {
+        let (approved, message) = match permissions::recheck(self, mode, &request) {
+            Verdict::Allow => (true, None),
+            Verdict::Deny(reason) => (false, reason),
+            Verdict::Ask(target) => {
                 self.core
                     .confirms
                     .register(request.clone(), target.and_then(|target| target.scope));
@@ -1246,7 +1215,6 @@ impl Session {
     /// output in the same order whether or not a turn is running.
     async fn next_activity(&mut self, attached: bool) -> Activity {
         let persistence = self.runtime.open.persistence_wake();
-        let mut status_changed = true;
         loop {
             let wakeup = if self.drive_lua() {
                 Some(self.core.clock.instant_now())
@@ -1257,12 +1225,6 @@ impl Session {
             if !self.serving && self.runtime.queue.has_waiting() {
                 return Activity::Ready;
             }
-            if status_changed {
-                if let Err(error) = self.publish_status() {
-                    eprintln!("{error}");
-                }
-            }
-            status_changed = true;
             let output = tokio::select! {
                 call = crate::control::Endpoint::receive(&mut self.runtime.control), if attached => {
                     call.serve(self).await;
@@ -1349,8 +1311,6 @@ impl Session {
                 Ok(Progress::Consumed) => continue,
                 Ok(Progress::End(end)) => Some(end),
                 Ok(Progress::Present) => {
-                    // Presentation-only events include every streamed token.
-                    status_changed = false;
                     if let EngineEvent::NativeModeChanged { mode, .. } = &ev {
                         self.apply_mode(mode.clone());
                     }

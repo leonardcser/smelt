@@ -21,11 +21,6 @@ fn display_only_resume_sets_resume_hint_state() {
     );
     let resume = app.resume_argv().expect("resumable session");
     assert_eq!(resume[1..], ["--resume".to_string(), session_id.clone()]);
-    let state = app
-        .conversation_probe()
-        .shared_state()
-        .expect("shared session state");
-    assert_eq!(state.resume_argv, Some(resume));
 }
 
 fn assert_resume_preview_is_visible(
@@ -718,26 +713,6 @@ fn resume_overlay_reports_unreadable_preview_without_panicking() {
         app.state().active_modal.is_none(),
         "resume modal should remain closable after the preview read fails"
     );
-}
-
-#[test]
-fn shared_session_state_carries_resume_argv() {
-    let mut app = TestApp::builder().build();
-    let conversation = &mut app.tui.conversation;
-    let address = conversation.open().store_address().unwrap();
-    conversation.document_mut().install_stored_history(
-        smelt_session::history::SessionHistory::stored(address, 0, 0),
-        smelt_store::StoreHead::default(),
-    );
-
-    app.publish_shared_session_state();
-
-    let state = app
-        .conversation_probe()
-        .shared_state()
-        .expect("shared session state");
-    let resume = state.resume_argv.expect("resumable session");
-    assert_eq!(resume[2], app.session_snapshot().id);
 }
 
 #[test]

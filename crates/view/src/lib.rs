@@ -34,13 +34,9 @@ pub fn estimate_text_rows(text: &str, width: u16) -> smelt_edit::RowIndex {
 }
 
 pub fn term_width() -> usize {
-    crossterm::terminal::size()
-        .map(|(w, _)| w as usize)
-        .unwrap_or(80)
+    smelt_term::size().map(|(w, _)| w as usize).unwrap_or(80)
 }
 
 pub fn term_height() -> usize {
-    crossterm::terminal::size()
-        .map(|(_, h)| h as usize)
-        .unwrap_or(24)
+    smelt_term::size().map(|(_, h)| h as usize).unwrap_or(24)
 }

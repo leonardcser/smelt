@@ -56,8 +56,8 @@ if state.is_open then open() end
 | `ready`  | After a start, reload or directory change                | `"launch"`, `"reload"` or `"cwd"`   |
 | `unload` | Before a new config takes over, or after the UI closes   | `"reload"`, `"cwd"` or `"exit"`     |
 
-On exit, `ctx.reason` is `"quit"`, `"restart"` or `"terminated"`, and `print` writes to
-the terminal. A reload that fails does not fire `unload`.
+On exit, `ctx.reason` is `"quit"`, `"restart"`, `"switch"` when the terminal goes on with another
+session, or `"terminated"`, and `print` writes to the terminal. A reload that fails does not fire `unload`.
 
 ```lua
 smelt.events.on("ready", function(ctx)

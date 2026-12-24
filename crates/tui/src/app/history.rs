@@ -322,12 +322,10 @@ impl TuiApp {
 
     pub(crate) fn sync_session_snapshot(&mut self) {
         if self.conversation.open().is_read_only() {
-            self.publish_shared_session_state();
             return;
         }
         let metadata = self.runtime_session_metadata();
         self.conversation.update_runtime_metadata(metadata);
-        self.publish_shared_session_state();
     }
 
     fn restore_session_selections(&mut self, loaded: &smelt_session::Session) {
@@ -559,6 +557,7 @@ impl TuiApp {
     ) {
         if cause.class == smelt_session::writer::PersistenceFailureClass::Ownership {
             let reason = "this session is already open in another window";
+            self.end_unseen(reason);
             self.conversation.mark_read_only(reason.into());
             self.record_scoped_notice(
                 smelt_core::messages::MessageKind::Info,
@@ -661,7 +660,6 @@ impl TuiApp {
         if let Err(cause) = self.conversation.open_mut().claim_writer_access(writer) {
             self.notify_writer_startup_failure(&cause);
         }
-        self.publish_shared_session_state();
         self.core
             .signals
             .emit_dyn("session_ended", std::rc::Rc::new(old_id));
@@ -2195,8 +2193,6 @@ pub(crate) mod tests {
         assert!(temp_dir.exists());
         assert!(!persistent_dir.exists());
         assert_eq!(app.tui.conversation.resume_argv(), None);
-        let shared = app.tui.conversation.shared_state().unwrap();
-        assert_eq!(shared.resume_argv, None);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

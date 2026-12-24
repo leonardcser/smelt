@@ -28,10 +28,10 @@ use arbitrary::Arbitrary;
 use engine::{EngineConfig, EngineHandle, EngineOutput, HostCall};
 use protocol::clock::VirtualClock;
 use protocol::{
-    AgentMode, Content, ContentPart, Decision, EngineEvent, HistoryAppend, HistoryAppendPolicy,
-    HistoryItem, HistoryNote, InvocationId, ModelConfig, ModelHistorySource, ModelTarget,
-    ReasoningEffort, StartTurnInput, StartTurnPayload, SteerId, ToolDef, ToolEvaluation,
-    ToolExecutionMode, ToolMetadata, ToolVisibility, TurnEvent, TurnHistory, UiCommand,
+    AgentMode, Audience, Content, ContentPart, Decision, EngineEvent, HistoryAppend,
+    HistoryAppendPolicy, HistoryItem, HistoryNote, InvocationId, ModelConfig, ModelHistorySource,
+    ModelTarget, ReasoningEffort, StartTurnInput, StartTurnPayload, SteerId, ToolDef,
+    ToolEvaluation, ToolExecutionMode, ToolMetadata, TurnEvent, TurnHistory, UiCommand,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -856,10 +856,10 @@ impl Sim {
             cancelled: false,
         });
         self.active = Some(turn_id);
-        let tool_visibility = if self.setup.headless {
-            ToolVisibility::Headless
+        let audience = if self.setup.headless {
+            Audience::HEADLESS
         } else {
-            ToolVisibility::Interactive
+            Audience::INTERACTIVE
         };
         self.handle
             .send(UiCommand::StartTurn(Box::new(StartTurnPayload {
@@ -877,7 +877,7 @@ impl Sim {
                 ephemeral: self.setup.ephemeral,
                 system_prompt: String::new(),
                 native_prompt: Default::default(),
-                tool_visibility,
+                audience,
                 tools: sim_tools(),
             })));
     }
@@ -1226,6 +1226,7 @@ fn sim_tools() -> Vec<ToolDef> {
         modes: None,
         execution_mode: ToolExecutionMode::Concurrent,
         headless: true,
+        asks: false,
         claude_code: None,
     };
     vec![

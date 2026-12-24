@@ -88,6 +88,13 @@ pub struct StatusReport {
     /// Other agents can send this session messages, even without control.
     #[serde(default)]
     pub messages: bool,
+    /// Another terminal can show this session.
+    #[serde(default)]
+    pub attachable: bool,
+    /// The process that holds the terminal showing the session. Without one,
+    /// the session runs in the background.
+    #[serde(default)]
+    pub window: Option<u32>,
     #[serde(default)]
     pub activity: LiveActivity,
     pub state: PublicState,
@@ -116,7 +123,6 @@ pub struct LiveActivity {
 /// How a session that accepts local commands decides approvals.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveControl {
-    pub headless: bool,
     pub approvals: bool,
     /// Only the IDs are public. What they ask stays on the control endpoint.
     pub requests: Vec<String>,
@@ -422,6 +428,8 @@ mod tests {
         StatusReport {
             control: None,
             messages: false,
+            attachable: false,
+            window: None,
             activity: LiveActivity::default(),
             state: PublicState::Idle,
             reason: None,
@@ -473,6 +481,8 @@ mod tests {
             .publish(StatusReport {
                 control: None,
                 messages: false,
+                attachable: false,
+                window: None,
                 activity: LiveActivity::default(),
                 state: PublicState::NeedsAttention,
                 reason: Some(PublicReason::TurnComplete),

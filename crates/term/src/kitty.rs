@@ -461,9 +461,14 @@ pub fn set_tmux_layers(layers: u8) -> bool {
     changed
 }
 
+/// Another terminal took over.
+pub(crate) fn forget_tmux_layers() {
+    TMUX_LAYERS.store(u8::MAX, Ordering::Relaxed);
+}
+
 fn tmux_layers() -> u8 {
     match TMUX_LAYERS.load(Ordering::Relaxed) {
-        u8::MAX => u8::from(std::env::var_os("TMUX").is_some()),
+        u8::MAX => u8::from(crate::env::var_os("TMUX").is_some()),
         layers => layers,
     }
 }

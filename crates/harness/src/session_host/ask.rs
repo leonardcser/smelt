@@ -19,16 +19,16 @@ pub fn send<F: SessionFrontend>(
             let open = frontend.open_session();
             request.inherit_history(open.document().model_history_read(), open.artifact_dir())?;
             let fast_mode = open.session().fast_mode;
-            let visibility = frontend.tool_visibility();
+            let audience = frontend.audience();
             let lua = frontend.lua();
             let core = frontend.core();
-            let project = super::prompt::project_context(core, &lua, visibility);
+            let project = super::prompt::project_context(core, &lua, audience);
             AskContext {
                 system: project.system_prompt,
                 tools: project
                     .tools
                     .into_iter()
-                    .filter(|tool| visibility.includes(tool.headless))
+                    .filter(|tool| audience.includes(tool))
                     .collect(),
                 mode: core.config.mode.clone(),
                 reasoning_effort: core.config.reasoning_effort.clone(),

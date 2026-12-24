@@ -303,6 +303,15 @@ impl LuaRuntime {
             },
         )?;
         smelt_root.live_only_fn(
+            "detach",
+            "Give the terminal back and keep the session running in the background. `smelt --resume <id>` shows it again, in any terminal. From then on, closing its window leaves the session running too. With `session`, the ID of another one, the terminal shows that session next, started if it is not running. Raises an error without a terminal, in a Lua subcommand or on Windows.",
+            &["session"],
+            |_, session: Option<String>| -> LuaResult<()> {
+                crate::lua::with_app(|app| app.request_detach(session))?
+                    .map_err(LuaError::RuntimeError)
+            },
+        )?;
+        smelt_root.live_only_fn(
             "reload",
             "Queue a transactional reload of the Lua config and prompt inputs such as AGENTS.md, skills and `--system-prompt` for the next safe point. The candidate evaluates in a fresh Lua runtime and replaces commands, keymaps, tools, hooks, timers, signals, providers, settings and generation-owned UI resources only after it loads and resolves. The reload waits until the agent is idle and no dialog is open. Returns `true` when this call queued a new reload and `false` when one was already pending.",
             &[],

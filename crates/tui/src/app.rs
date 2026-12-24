@@ -55,6 +55,7 @@ pub(crate) mod transcript_scroll;
 pub(crate) mod transcript_search;
 pub(crate) mod transcript_work;
 pub(crate) mod well_known;
+pub mod windows;
 pub(crate) mod working;
 
 use crate::input::History;
@@ -70,7 +71,6 @@ use smelt_core::ConfirmRequest;
 use smelt_core::FrontendKind;
 use std::sync::Arc;
 
-use crossterm::terminal;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -162,13 +162,6 @@ impl std::fmt::Display for LuaBringUpError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(&self.message)
     }
-}
-
-#[derive(Clone, Debug)]
-pub struct SharedSessionState {
-    /// The command that reopens the session, `None` while there is
-    /// nothing to resume.
-    pub resume_argv: Option<Vec<String>>,
 }
 
 pub struct TuiAppOptions {
@@ -280,6 +273,7 @@ pub struct TuiApp {
     /// Inputs that produced the retained root layout tree.
     pub(crate) main_layout_inputs: Option<MainLayoutInputs>,
     platform: crate::app::platform_runtime::PlatformRuntime,
+    windows: windows::Windows,
     transcript_window_loader: Option<crate::app::transcript_record_loader::TranscriptWindowLoader>,
     transcript_detail: crate::app::transcript_detail::TranscriptDetailRuntime,
     session_load: crate::app::session_load::SessionLoadRuntime,
@@ -1016,10 +1010,6 @@ impl TuiApp {
         }
     }
 
-    pub(crate) fn publish_shared_session_state(&self) {
-        self.conversation.publish_shared_state();
-    }
-
     pub(crate) fn can_continue_turn(&mut self) -> bool {
         self.has_visible_session_history()
     }
@@ -1356,7 +1346,6 @@ impl TuiApp {
         config: smelt_core::RuntimeState,
         startup_overrides: smelt_core::StartupOverrides,
         engine: EngineHandle,
-        shared_session: Arc<Mutex<Option<SharedSessionState>>>,
         lua: crate::lua::LuaRuntime,
         clock: Arc<dyn protocol::clock::Clock>,
         env: Arc<smelt_core::env::RuntimeEnv>,
@@ -1395,7 +1384,7 @@ impl TuiApp {
 
         let runtime_state = config;
 
-        let (term_w, term_h) = terminal::size().unwrap_or((80, 24));
+        let (term_w, term_h) = smelt_term::size().unwrap_or((80, 24));
         let placeholder_state = PlaceholderState::default();
         let prompt_placeholder_display = placeholder_state.prompt_display();
         let ui = {
@@ -1559,7 +1548,6 @@ impl TuiApp {
             conversation: crate::app::conversation::ConversationRuntime::new(
                 open_session,
                 resume_preview_cache,
-                shared_session,
                 initial_agent_mode,
                 initial_reasoning_effort,
             ),
@@ -1590,6 +1578,7 @@ impl TuiApp {
             layout: crate::content::layout::LayoutState::default(),
             main_layout_inputs: None,
             platform,
+            windows: Default::default(),
             transcript_window_loader: None,
             transcript_detail: crate::app::transcript_detail::TranscriptDetailRuntime::default(),
             session_load: crate::app::session_load::SessionLoadRuntime::default(),
@@ -1628,7 +1617,7 @@ impl TuiApp {
         smelt_harness::session_host::prompt::sections(
             &self.core,
             &self.lua,
-            engine::SystemPromptBehavior::Interactive,
+            smelt_harness::session_host::SessionFrontend::audience(self),
         )
     }
 
@@ -2078,11 +2067,9 @@ impl TuiApp {
                 self.working.last_outcome()
             }
         };
-        self.conversation.runtime.public_state(
-            &self.core,
-            outcome,
-            Some(self.platform.terminal_is_focused()),
-        )
+        self.conversation
+            .runtime
+            .public_state(&self.core, outcome, self.windows.focus())
     }
 
     fn publish_public_status(&mut self) {
@@ -2103,7 +2090,8 @@ impl TuiApp {
         self.conversation.runtime.status_report(
             &self.core,
             self.workspace.cwd().to_owned(),
-            Some(self.platform.terminal_is_focused()),
+            self.windows.holder(),
+            self.windows.focused(),
             self.public_status_state_reason(),
         )
     }
@@ -2517,6 +2505,9 @@ impl TuiApp {
         let now = self.core.clock.instant_now();
         // A focused overlay animates only for its `tick` handlers; everything
         // else in it repaints on demand like the rest of the UI.
+        if !self.windows.visible() {
+            return None;
+        }
         let animating = (self.ui.focused_overlay().is_some() && self.ui.wants_ticks())
             || self.ui.yank_flash_active(now)
             || self.ui.drag_capture_window().is_some();
@@ -2646,17 +2637,6 @@ impl TuiApp {
         self.dispatch_ui_window_events(true);
     }
 
-    /// Tell the terminal the command that reopens this session.
-    fn sync_program_resume(&mut self, resume: &mut crate::program_resume::ProgramResume) {
-        let target = self
-            .conversation
-            .resume_argv()
-            .map(|argv| (argv, self.conversation.session().cwd.clone()));
-        resume.sync(target, |bytes| {
-            matches!(self.platform.write_terminal_control(bytes), Ok(true))
-        });
-    }
-
     /// Whether the app runs an agent session. A Lua subcommand such as
     /// `smelt diff` runs without one: no session control, model catalog,
     /// context window, reload or `smelt status` entry.
@@ -2710,44 +2690,27 @@ impl TuiApp {
         &mut self,
         http_client: engine::HttpClient,
         initial_message: Option<String>,
-        program_resume: Option<crate::program_resume::ProgramResume>,
+        windows: windows::WindowOptions,
         handoff: Option<handoff::Handoff>,
     ) {
-        let mut program_resume = program_resume.filter(|_| self.agent_session());
-        smelt_view::display_layout::restore_kitty_detection(self.core.recent.state_root());
         smelt_view::display_layout::set_kitty_graphics_setting(
             smelt_view::display_layout::KittyGraphics::from_setting(
                 &self.core.config.settings.kitty_graphics,
             ),
         );
-        smelt_view::display_layout::update_kitty_geometry();
         let platform_startup = smelt_perf::perf::begin("startup:platform");
-        // PlatformRuntime owns the terminal envelope and restores it on normal
-        // shutdown, early return, or panic. Lua title effects are committed only
-        // after the platform has claimed the terminal.
         self.platform.start(http_client);
-        let (mut term_events, mut term_replies) = match crate::term_input::TerminalInput::spawn() {
-            Ok(input) => input,
-            Err(e) => {
-                self.notify_error(format!("terminal input: {e}"));
-                self.platform.claim_failed_terminal();
-                self.platform.shutdown();
-                return;
-            }
-        };
-        self.platform.set_input_pause(term_events.pause_handle());
-        // Install the background-aware baked theme before Lua loads so a
-        // configured colorscheme remains authoritative for the first frame.
-        #[cfg(unix)]
-        let answers_due = tokio::time::Instant::now() + crate::terminal_colors::LONGEST_WAIT;
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut color_probe = crate::terminal_colors::ColorProbe::start(
-            self.core.recent.state_root().to_path_buf(),
-            &mut term_replies,
-            |bytes| matches!(self.platform.write_terminal_control(bytes), Ok(true)),
-        )
-        .await;
-        self.use_terminal_colors(color_probe.colors());
+        // Claims the terminal before Lua loads: a configured colorscheme goes
+        // over the terminal's own colors, and title effects need a terminal.
+        if let Err(error) = self.open_window(windows).await {
+            self.request_quit(Some(QuitExit {
+                code: 1,
+                message: Some(format!("smelt: cannot use the terminal: {error}")),
+            }));
+            self.release_terminal().await;
+            self.platform.shutdown();
+            return;
+        }
         self.sync_control();
         let agent_session = self.agent_session();
         if agent_session {
@@ -2759,6 +2722,8 @@ impl TuiApp {
 
         let lua_launch_startup = smelt_perf::perf::begin("startup:lua_launch");
         let launch_failure = self.launch_lua();
+        // A session that ran before keeps running, whatever changed since.
+        let taken_over = handoff.is_some();
         if let Some(handoff) = handoff {
             self.take_over(handoff).await;
         }
@@ -2779,6 +2744,15 @@ impl TuiApp {
             let startup_auth_error = self.core.config.active_model().and_then(|model| {
                 smelt_core::credentials::auth_error(model, self.managed_models.catalog())
             });
+            if !taken_over {
+                if let Some(failure) = &launch_failure {
+                    self.end_unseen(&failure.to_string());
+                } else if let Some(error) = &startup_auth_error {
+                    self.end_unseen(error);
+                } else if self.core.config.active_model().is_none() {
+                    self.end_unseen("no model is available");
+                }
+            }
             if let Some(message) = startup_auth_error {
                 self.notify_operation_error_sticky(
                     NotificationOperation::ModelCredentials,
@@ -2800,20 +2774,6 @@ impl TuiApp {
         ) {
             self.notify("project .smelt/ content not trusted; run /trust to load it".to_string());
         }
-
-        // The kitty graphics answer arrives through `term_replies` while the
-        // loop runs, so the first frame never waits for it.
-        let mut kitty_probe = crate::term_input::KittyProbe::start(&term_replies, |bytes| {
-            matches!(self.platform.write_terminal_control(bytes), Ok(true))
-        });
-        // Independent SIGWINCH listener: crossterm's Unix signal source intermittently
-        // drops resize events (signal-hook-mio counter / mio readiness race), so we keep
-        // our own tokio-native handler there. Both fire on resize; the duplicate just
-        // hits an idempotent `compositor.resize` and one extra full repaint.
-        #[cfg(unix)]
-        let mut sigwinch =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change())
-                .expect("install SIGWINCH listener");
 
         // Workspace indexing and auto-reload watcher setup are kicked off
         // after the first frame so filesystem subscription and snapshot work
@@ -2870,6 +2830,8 @@ impl TuiApp {
         let mut animating_last_tick = false;
         'main: loop {
             self.quit_closed_standalone();
+            #[cfg(unix)]
+            self.serve_farewell().await;
             if self.quit_is_pending() {
                 self.discard_turn(TurnEnd::Cancelled);
                 break 'main;
@@ -2919,6 +2881,7 @@ impl TuiApp {
                 .next_deadline()
                 .into_iter()
                 .chain(self.core.actions.deadline())
+                .chain(self.lua.next_task_wakeup(now))
                 .min()
                 .map(|deadline| deadline.saturating_duration_since(now));
             let next_keymap_delay = self.pending_keymap_chord_expiry_delay();
@@ -2937,16 +2900,6 @@ impl TuiApp {
             .into_iter()
             .flatten()
             .min();
-            let window_change = async {
-                #[cfg(unix)]
-                {
-                    sigwinch.recv().await
-                }
-                #[cfg(not(unix))]
-                {
-                    std::future::pending::<Option<()>>().await
-                }
-            };
             if let Some(interval) = animation_interval {
                 self.request_animation_render(interval);
             } else if animating_last_tick {
@@ -2961,51 +2914,15 @@ impl TuiApp {
             self.schedule_lua_frame();
             let next_scheduled_frame_delay = self.scheduled_frame_delay();
             let persistence_wake = self.conversation.open().persistence_wake();
-            if let Some(resume) = &mut program_resume {
-                self.sync_program_resume(resume);
-            }
+            self.sync_program_resume();
+            let idle_exit_delay = self.idle_exit_delay();
 
             tokio::select! {
                 biased;
 
-                ev = term_events.recv() => {
-                    // Input ends when the terminal is gone. A hangup may never
-                    // signal us (SIGHUP ignored, as under nohup), so quit here.
-                    let Some(ev) = ev else {
-                        self.terminate();
-                        continue 'main;
-                    };
-                    // Batch frames, not input: each wheel tick has its own target and modifiers.
-                    let mut needs_frame = self.event_needs_frame(&ev);
-                    let drain_started_at = self.core.clock.instant_now();
-                    let mut drained_events = 1usize;
-                    if self.dispatch_terminal_event(ev) {
+                event = self.windows.next() => {
+                    if self.handle_window_event(event).await {
                         break 'main;
-                    }
-
-                    while drained_events < READY_QUEUE_DRAIN_MAX_ITEMS_PER_FRAME
-                        && self
-                            .core
-                            .clock
-                            .instant_now()
-                            .saturating_duration_since(drain_started_at)
-                            < READY_QUEUE_DRAIN_MAX_DURATION
-                    {
-                        let Ok(ev) = term_events.try_recv() else {
-                            break;
-                        };
-                        drained_events = drained_events.saturating_add(1);
-                        needs_frame |= self.event_needs_frame(&ev);
-                        if self.dispatch_batched_terminal_event(ev, &mut std::io::stdout()) {
-                            break 'main;
-                        }
-                    }
-
-                    if needs_frame {
-                        self.dispatch_ui_window_events(false);
-                        // The next dialog replaces an answered one in the same frame.
-                        self.open_deferred_dialogs();
-                        self.render_normal();
                     }
                 }
 
@@ -3089,57 +3006,8 @@ impl TuiApp {
                     }
                 }
 
-                reply = term_replies.recv(kitty_probe.pending()) => {
-                    #[cfg(unix)]
-                    {
-                        use crate::term_input::TerminalReply;
-                        match reply {
-                            TerminalReply::KittyGraphics(layers) | TerminalReply::TmuxGraphics { layers, .. } => {
-                                let supported = layers.is_some();
-                                if layers.is_some_and(smelt_term::kitty::set_tmux_layers)
-                                    || matches!(reply, TerminalReply::TmuxGraphics { attached: true, .. }) {
-                                    self.ui.force_redraw();
-                                }
-                                smelt_view::display_layout::set_kitty_detected(supported);
-                                kitty_probe.answered(supported, |bytes| {
-                                    matches!(self.platform.write_terminal_control(bytes), Ok(true))
-                                });
-                            }
-                            TerminalReply::CellPixels(pixels) => {
-                                smelt_view::display_layout::set_kitty_cell_pixels(Some(pixels));
-                            }
-                            TerminalReply::Colors(colors) => {
-                                if color_probe.answered(*colors) {
-                                    self.use_terminal_colors(color_probe.colors());
-                                    // The configuration builds on them.
-                                    if self.agent_session() {
-                                        self.schedule_lua_config_reload();
-                                    }
-                                }
-                            }
-                        }
-                        smelt_view::display_layout::remember_kitty_detection(
-                            self.core.recent.state_root(),
-                        );
-                        self.request_urgent_render();
-                    }
-                    #[cfg(not(unix))]
-                    let _ = reply;
-                }
-
-                Some(_) = window_change => {
-                    // A font change resizes cells without changing the grid.
-                    smelt_view::display_layout::update_kitty_geometry();
-                    kitty_probe.resized(&term_replies, |bytes| {
-                        matches!(self.platform.write_terminal_control(bytes), Ok(true))
-                    });
-                    if let Ok((w, h)) = terminal::size() {
-                        if w != self.last_width || h != self.last_height {
-                            self.handle_resize(w, h);
-                        }
-                        self.render_normal();
-                    }
-                }
+                // The next pass looks at it again.
+                _ = tokio::time::sleep(idle_exit_delay.unwrap_or(Duration::MAX)), if idle_exit_delay.is_some() => {}
 
                 // Continue bounded background work only after every foreground
                 // event source above had a chance to run.
@@ -3147,16 +3015,7 @@ impl TuiApp {
             }
         }
 
-        // Only a quit forgets the session. A terminal that restarts after a
-        // signal should still reopen it, and a restart reports it again.
-        if let Some(resume) = program_resume
-            .as_mut()
-            .filter(|_| self.exit_kind() == exit::ExitKind::Quit)
-        {
-            resume.sync(None, |bytes| {
-                matches!(self.platform.write_terminal_control(bytes), Ok(true))
-            });
-        }
+        self.sync_program_resume();
         self.prepare_restart().await;
         let persistence_error = self.finalize_graceful_shutdown().err();
         let session_id = self.conversation.session().id.clone();
@@ -3170,29 +3029,7 @@ impl TuiApp {
         let persistence_error = persistence_error.or(archive_error);
         self.core.engine.shutdown().await;
 
-        // After a quick quit, let the reader take the terminal's answers, which
-        // would otherwise reach the shell as typed text.
-        #[cfg(unix)]
-        while color_probe.pending() || kitty_probe.pending() {
-            use crate::term_input::TerminalReply;
-            let reply = term_replies.recv(kitty_probe.pending());
-            match tokio::time::timeout_at(answers_due, reply).await {
-                Ok(TerminalReply::Colors(colors)) => {
-                    color_probe.answered(*colors);
-                }
-                Ok(TerminalReply::KittyGraphics(layers)) => {
-                    kitty_probe.answered(layers.is_some(), |_| false);
-                }
-                Ok(_) => {}
-                Err(_) => break,
-            }
-        }
-
-        // Stop the stdin reader before releasing terminal modes so no background
-        // thread can keep consuming bytes after the TUI gives the terminal back.
-        drop(term_events);
-
-        // Release platform resources last so shutdown rendering stays in TUI mode.
+        self.release_terminal().await;
         self.platform.shutdown();
         if let Some(error) = persistence_error {
             eprintln!("smelt: persistence shutdown incomplete: {error}");

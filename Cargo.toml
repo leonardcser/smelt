@@ -117,6 +117,7 @@ smelt-session.workspace = true
 smelt-harness.workspace = true
 smelt-cli.workspace = true
 smelt-control.workspace = true
+smelt-term.workspace = true
 
 [profile.release]
 strip = true

@@ -2,10 +2,9 @@
 //!
 //! The new process runs the executable at the path this one started from, so
 //! it picks up an upgrade installed there meanwhile. On Unix it replaces this
-//! process in place: the terminal, the process id and the job control stay the
-//! same. Elsewhere this process waits for it and exits with its status.
+//! process in place, so it keeps the process id, the terminal and the window. Elsewhere this process waits for it and exits with its status.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -14,6 +13,8 @@ pub struct Restart {
     resume: Vec<String>,
     flags: Vec<OsString>,
     handoff: Option<PathBuf>,
+    #[cfg(unix)]
+    window: Option<tui::app::windows::KeptWindow>,
 }
 
 impl Restart {
@@ -24,18 +25,16 @@ impl Restart {
         explicit: Vec<(String, Option<OsString>)>,
         runtime: &smelt_core::RuntimeState,
         system_prompt_path: Option<PathBuf>,
+        #[cfg(unix)] window: Option<tui::app::windows::KeptWindow>,
     ) -> Self {
         let mut flags: Vec<OsString> = config.into_iter().map(Into::into).collect();
         for (name, value) in explicit {
             // Selection flags override session metadata. Only replace them if
             // explicitly supplied, and use the user's latest selection.
             let value = match name.as_str() {
-                crate::cli::RESUME_FLAG
-                | "prompt-file"
-                | "worktree"
-                | "ephemeral"
-                | "headless"
-                | "acp" => continue,
+                crate::cli::RESUME_FLAG | "prompt-file" | "worktree" | "ephemeral" | "detached" => {
+                    continue
+                }
                 "mode" => Some(runtime.mode.as_str().into()),
                 "reasoning-effort" => Some(runtime.reasoning_effort.label().into()),
                 "model" => {
@@ -60,14 +59,20 @@ impl Restart {
             }
             flags.push(arg);
         }
+        #[cfg(unix)]
+        if window.is_none() {
+            flags.push("--detached".into());
+        }
         Self {
             resume,
             flags,
             handoff,
+            #[cfg(unix)]
+            window,
         }
     }
 
-    fn command(&self, exe: &Path, program_resume_token: Option<&OsStr>) -> Command {
+    fn command(&self, exe: &Path) -> Command {
         let mut command = Command::new(exe);
         command.args(self.resume.iter().skip(1)).args(&self.flags);
         #[cfg(unix)]
@@ -75,8 +80,14 @@ impl Restart {
             use std::os::unix::process::CommandExt;
             command.arg0(program);
         }
-        if let Some(token) = program_resume_token {
-            command.env(tui::program_resume::TOKEN_ENV, token);
+        #[cfg(unix)]
+        {
+            if let Some(window) = &self.window {
+                smelt_control::window::Window::pass(&mut command, &window.link, window.pid);
+                if let Some(token) = &window.resume_token {
+                    command.env(tui::program_resume::TOKEN_ENV, token);
+                }
+            }
         }
         if let Some(path) = &self.handoff {
             command.env(tui::app::handoff::PATH_ENV, path);
@@ -85,17 +96,11 @@ impl Restart {
     }
 
     /// Run the new process. Returns only if it could not start.
-    pub fn run(&self, exe: &Path, program_resume_token: Option<&OsStr>) -> std::io::Error {
+    pub fn run(&self, exe: &Path) -> std::io::Error {
         use std::io::Write;
         let _ = std::io::stdout().flush();
         let _ = std::io::stderr().flush();
-        // The session's first launch printed a blank line under the shell
-        // command, and the new process prints one too. Step back onto it.
-        if !self.resume.iter().any(|arg| arg == "--headless") {
-            print!("\x1b[1F");
-            let _ = std::io::stdout().flush();
-        }
-        let mut command = self.command(exe, program_resume_token);
+        let mut command = self.command(exe);
         #[cfg(unix)]
         let error = {
             use std::os::unix::process::CommandExt;
@@ -124,32 +129,34 @@ mod tests {
 
     #[test]
     fn command_runs_the_executable_under_the_resume_program_name() {
+        let (link, _window) = std::os::unix::net::UnixStream::pair().unwrap();
         let restart = Restart {
             resume: vec!["smelt".into(), "--resume".into(), "abc".into()],
             flags: vec!["--lua".into(), "private()".into()],
             handoff: Some("/run/smelt-handoff-1.json".into()),
+            window: Some(tui::app::windows::KeptWindow {
+                link,
+                pid: 42,
+                resume_token: Some("token-0123456789abcdefghij".into()),
+            }),
         };
-        let command = restart.command(
-            Path::new("/opt/smelt/bin/smelt"),
-            Some(OsStr::new("token-0123456789abcdefghij")),
-        );
+        let command = restart.command(Path::new("/opt/smelt/bin/smelt"));
         assert_eq!(command.get_program(), "/opt/smelt/bin/smelt");
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
             ["--resume", "abc", "--lua", "private()"]
         );
+        let env = |name: &str| {
+            let mut vars = command.get_envs();
+            vars.find_map(|(key, value)| (key == name).then_some(value?.to_str()?))
+        };
         assert_eq!(
-            command.get_envs().collect::<Vec<_>>(),
-            [
-                (
-                    OsStr::new(tui::program_resume::TOKEN_ENV),
-                    Some(OsStr::new("token-0123456789abcdefghij"))
-                ),
-                (
-                    OsStr::new(tui::app::handoff::PATH_ENV),
-                    Some(OsStr::new("/run/smelt-handoff-1.json"))
-                )
-            ]
+            env(tui::program_resume::TOKEN_ENV),
+            Some("token-0123456789abcdefghij")
+        );
+        assert_eq!(
+            env(tui::app::handoff::PATH_ENV),
+            Some("/run/smelt-handoff-1.json")
         );
         assert_eq!(restart.hint().as_deref(), Some("smelt --resume abc"));
     }

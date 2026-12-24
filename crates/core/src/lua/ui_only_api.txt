@@ -5,6 +5,7 @@ smelt.buf.new()
 smelt.cmd.command_line
 smelt.cmd.ex()
 smelt.confirm.open()
+smelt.detach()
 smelt.dialog.current()
 smelt.dialog.defer()
 smelt.dialog.menu()

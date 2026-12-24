@@ -55,7 +55,29 @@ Inside smelt, `/resume` does the same. It lists the sessions of this project and
 worktrees, and `Ctrl+W` shows those of every project. Type to search titles and
 worktrees. From three characters on, it also searches what was said.
 
-More for sessions:
+### Keep a session running
+
+`/detach` gives your terminal back while the agent goes on working in the background. Come back
+from any terminal:
+
+```bash
+smelt --resume <SESSION_ID>
+```
+
+- One terminal shows a session at a time. If another one does, yours takes over, even when the
+  other one lost its connection.
+- If you close the terminal without `/detach` while the agent works, it finishes first. The session
+  ends once it has nothing left to do or needs an answer, and stays saved.
+- After `/detach`, the session runs until you `/exit` it, even when you close the next terminal. When
+  it needs an answer, it waits until you come back.
+- `/exit` ends the session. While the agent works, it asks you to repeat it.
+- If you resume another session from a detached one, both keep running.
+
+`smelt session list` shows the running sessions with [control](control.md) on, and `smelt status`
+shows all of them. To start one in the background, use
+[`smelt session start`](control.md#in-the-background). This needs Linux or macOS.
+
+### More for sessions
 
 - `/fork` copies the conversation into a new session, so you can try another
   approach without losing the first.

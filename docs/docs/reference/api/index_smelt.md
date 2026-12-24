@@ -9,6 +9,18 @@ description: "Functions of `smelt` itself, such as reloading, restarting and spa
 
 Functions of `smelt` itself, such as reloading, restarting and spawning tasks.
 
+## `smelt.detach`
+
+```lua
+smelt.detach(session: string?): nil
+```
+
+Give the terminal back and keep the session running in the background. `smelt --resume <id>` shows it again, in any terminal. From then on, closing its window leaves the session running too. With `session`, the ID of another one, the terminal shows that session next, started if it is not running. Raises an error without a terminal, in a Lua subcommand or on Windows.
+
+**UI only:** It raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 ## `smelt.extend`
 
 ```lua
@@ -115,9 +127,9 @@ Types: [`smelt.QuitOpts`](types.md#smeltquitopts)
 smelt.quit_check(name: string, check: (fun(): string?)?): smelt.Reg?
 ```
 
-Return a short reason from `check()` to require a second quit within three
+Return a short reason from `check()` to require a second quit within five
 seconds, or `nil` to allow quitting. `smelt.quit()` bypasses all checks.
-Reuse a name to override a check, including `processes` or `stash`.
+Reuse a name to override a check, including `turn`, `processes` or `stash`.
 Remove the registration to restore the previous check, or pass `nil` to disable it.
 For work that would be lost, use `smelt.unsaved_check`.
 

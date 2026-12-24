@@ -383,7 +383,7 @@ impl Runtime<'_> {
         let setup = (|| {
             Ok::<_, String>((
                 prompt_content(&self.payload.input)?,
-                catalog::Catalog::new(&self.payload.tools, self.payload.tool_visibility)?,
+                catalog::Catalog::new(&self.payload.tools, self.payload.audience)?,
                 plan_directory(&self.payload.artifact_dir),
             ))
         })();
@@ -907,8 +907,9 @@ impl Runtime<'_> {
             self.advance_move().await?;
             self.send_followups().await?;
             // A turn ends once Claude Code is idle, which it reports after its
-            // result. Only a non-interactive turn also waits for background tasks.
-            let done = if self.payload.tool_visibility == protocol::ToolVisibility::Interactive {
+            // result. A user sees background tasks go on, while whoever else
+            // waits for the turn needs its final answer.
+            let done = if self.payload.audience == protocol::Audience::INTERACTIVE {
                 self.quiet()
             } else {
                 self.settled()
@@ -1619,9 +1620,12 @@ impl Runtime<'_> {
             if self.native.moving.is_some() || request.policy_revision != self.policy_revision {
                 return Err("Workspace or permission mode changed; retry the interaction".into());
             }
-            if !self.payload.tools.iter().any(|tool| {
-                tool.name == tool_name && self.payload.tool_visibility.includes(tool.headless)
-            }) {
+            if !self
+                .payload
+                .tools
+                .iter()
+                .any(|tool| tool.name == tool_name && self.payload.audience.includes(tool))
+            {
                 return Err(
                     "The smelt interaction adapter is unavailable; do not assume user approval"
                         .into(),

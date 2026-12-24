@@ -26,9 +26,8 @@ fn sanitize_title(title: &str) -> String {
     sanitize_control_payload(title)
 }
 
-fn title_sequence(title: Option<&str>) -> String {
-    let clean = title.map(sanitize_title).unwrap_or_default();
-    format!("{ESC}]0;{clean}{BEL}")
+fn title_sequence(title: &str) -> String {
+    format!("{ESC}]0;{}{BEL}", sanitize_title(title))
 }
 
 fn osc9_notification_sequence(message: &str, dcs_passthrough: bool) -> String {
@@ -47,14 +46,8 @@ fn write_terminal_control(bytes: &[u8]) -> LuaResult<bool> {
         .map_err(mlua::Error::external)
 }
 
-fn set_terminal_title(bytes: &[u8]) -> LuaResult<bool> {
-    crate::lua::try_with_app(|app| app.set_terminal_title(bytes))
-        .unwrap_or(Ok(false))
-        .map_err(mlua::Error::external)
-}
-
-fn clear_terminal_title(bytes: &[u8]) -> LuaResult<bool> {
-    crate::lua::try_with_app(|app| app.clear_terminal_title(bytes))
+fn set_terminal_title(title: Option<&str>) -> LuaResult<bool> {
+    crate::lua::try_with_app(|app| app.set_terminal_title(title.map(title_sequence)))
         .unwrap_or(Ok(false))
         .map_err(mlua::Error::external)
 }
@@ -94,7 +87,7 @@ impl IntoLua for LuaTerminalSize {
 }
 
 fn env_var(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|value| !value.is_empty())
+    smelt_term::env::var(name).filter(|value| !value.is_empty())
 }
 
 fn set_or_stage_title(shared: &Arc<LuaShared>, title: Option<String>) -> LuaResult<bool> {
@@ -106,12 +99,7 @@ fn set_or_stage_title(shared: &Arc<LuaShared>, title: Option<String>) -> LuaResu
         return Ok(true);
     }
 
-    let sequence = title_sequence(title.as_deref());
-    if title.is_some() {
-        set_terminal_title(sequence.as_bytes())
-    } else {
-        clear_terminal_title(sequence.as_bytes())
-    }
+    set_terminal_title(title.as_deref())
 }
 
 pub(crate) fn commit_staged_title(shared: &Arc<LuaShared>) -> LuaResult<()> {
@@ -121,12 +109,7 @@ pub(crate) fn commit_staged_title(shared: &Arc<LuaShared>) -> LuaResult<()> {
         .unwrap_or_else(|error| error.into_inner())
         .take();
     if let Some(title) = title {
-        let sequence = title_sequence(title.as_deref());
-        if title.is_some() {
-            set_terminal_title(sequence.as_bytes())?;
-        } else {
-            clear_terminal_title(sequence.as_bytes())?;
-        }
+        set_terminal_title(title.as_deref())?;
     }
     Ok(())
 }
@@ -215,7 +198,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         &["argv", "opts"],
         |_, (argv, opts): (Vec<String>, Option<RunOpts>)| -> LuaResult<(Option<bool>, Option<String>)> {
             let cwd = opts.and_then(|opts| opts.cwd);
-            match crate::lua::with_app(|app| app.run_in_terminal(&argv, cwd.as_deref()))? {
+            match crate::lua::with_app(|app| app.run_in_terminal(argv, cwd.as_deref()))? {
                 Ok(()) => Ok((Some(true), None)),
                 Err(error) => Ok((None, Some(error))),
             }
@@ -248,7 +231,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         &[],
         |lua, ()| -> LuaResult<LuaTerminalSize> {
             let (width, height) = crate::lua::try_with_app(|app| (app.last_width, app.last_height))
-                .unwrap_or_else(|| crossterm::terminal::size().unwrap_or((80, 24)));
+                .unwrap_or_else(|| smelt_term::size().unwrap_or((80, 24)));
             let out = lua.create_table()?;
             out.set("width", width)?;
             out.set("height", height)?;
@@ -308,7 +291,7 @@ mod tests {
     #[test]
     fn title_sequence_strips_controls() {
         assert_eq!(
-            title_sequence(Some("a\u{1b}]0;x\u{7}\nb")),
+            title_sequence("a\u{1b}]0;x\u{7}\nb"),
             "\u{1b}]0;a]0;xb\u{7}"
         );
     }
@@ -327,10 +310,5 @@ mod tests {
             osc9_notification_sequence("done", true),
             "\u{1b}Ptmux;\u{1b}\u{1b}]9;done\u{7}\u{1b}\\"
         );
-    }
-
-    #[test]
-    fn clear_title_uses_empty_payload() {
-        assert_eq!(title_sequence(None), "\u{1b}]0;\u{7}");
     }
 }

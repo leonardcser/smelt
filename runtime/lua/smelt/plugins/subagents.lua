@@ -1,4 +1,5 @@
--- /subagents: watch live transcripts and stop running agents. Lists the agents
+-- /subagents: watch live transcripts, stop running agents and work with one in
+-- its own session, while this one goes on in the background. Lists the agents
 -- that the backend runs, and every session a plugin adds with `add_source`.
 local frame = require("smelt.chrome.frame")
 local glyphs = require("smelt.chrome.glyphs")
@@ -27,15 +28,15 @@ smelt.keymap.scope("subagents", {
 
 smelt.keymap.scope("subagents.runs", {
   description = "/subagents run list",
-  actions = { stop = "Stop the selected agent" },
-  keys = { { "n", "dd", "stop" } },
+  actions = { stop = "Stop the selected agent", attach = "Open the selected agent's session" },
+  keys = { { "n", "dd", "stop" }, { "n", "o", "attach" } },
 })
 
 smelt.keymap.scope("subagents.transcript", {
   description = "/subagents transcript",
   extends = "dialog.view",
-  actions = { stop = "Stop the agent", close = "Close the viewer" },
-  keys = { { "", "<C-x>", "stop" }, { "", "<C-c>", "close" } },
+  actions = { stop = "Stop the agent", attach = "Open the agent's session", close = "Close the viewer" },
+  keys = { { "", "<C-x>", "stop" }, { "n", "o", "attach" }, { "", "<C-c>", "close" } },
 })
 
 local ACTIVE = { running = true, queued = true, waiting = true }
@@ -103,6 +104,7 @@ local function session_run(row)
     id = row.session_id, session_id = row.session_id, parent_agent_id = row.parent_session_id,
     title = row.title, task = row.task, status = seen.status, changed_at_ms = seen.changed_at_ms,
     elapsed_ms = row.started_at_ms and smelt.time.now_ms() - row.started_at_ms,
+    attach = function() smelt.detach(row.session_id) end,
     stop = function()
       seen.read_at = nil
       smelt.spawn(function() smelt.sessions.get(row.session_id):receipt(row.submission):cancel() end)
@@ -262,6 +264,14 @@ local function problem(restore_error, run)
   return run and run.persistence_error and ("archive failed: " .. run.persistence_error) or nil
 end
 
+-- Work with the agent in its own session. The one it works for goes on in the
+-- background.
+local function attach(browser, run)
+  if not run or not run.attach then return end
+  browser:close()
+  run.attach()
+end
+
 local function show_transcript(browser, parent_id, run)
   local pane = transcript_pane({ interactive = true })
   local function refresh()
@@ -285,6 +295,7 @@ local function show_transcript(browser, parent_id, run)
     hints = function()
       local keys = { { "esc", "back" } }
       if can_stop(run) then keys[#keys + 1] = { action = "stop", mode = "i" } end
+      if run.attach then keys[#keys + 1] = { action = "attach" } end
       keys[#keys + 1] = panes.KEYS
       return keys
     end,
@@ -295,6 +306,7 @@ local function show_transcript(browser, parent_id, run)
       stop = function()
         if can_stop(run) then run.stop(); refresh() end
       end,
+      attach = function() attach(browser, run) end,
       close = function() browser:close() end,
     },
     on_show = function() return smelt.timer.every(1000, refresh) end,
@@ -342,7 +354,11 @@ function M.open()
         refresh()
       end
     end
-    list:win():scope("subagents.runs", { stop = stop })
+    local browser
+    list:win():scope("subagents.runs", {
+      stop = stop,
+      attach = function() attach(browser, list:selected()) end,
+    })
 
     list:win():on("cursor_moved", show_preview)
     pane.win:on("resized", show_preview)
@@ -359,7 +375,7 @@ function M.open()
       preview = ui.vbox({ { heading, height = 1 }, { ui.leaf(pane.win), height = "fill" } }),
     }
 
-    ui.show({
+    browser = ui.show({
       name = "subagents",
       kind = "list",
       title = "subagents",
@@ -369,6 +385,7 @@ function M.open()
         local keys = {}
         if run then keys[1] = { "enter", "transcript" } end
         if can_stop(run) then keys[#keys + 1] = { action = "stop", mode = "i" } end
+        if run and run.attach then keys[#keys + 1] = { action = "attach", scope = "subagents.runs" } end
         keys[#keys + 1] = { "f1", "keys" }
         return keys
       end,
@@ -391,7 +408,8 @@ function M.open()
       end,
       on_show = function() return smelt.timer.every(250, refresh) end,
       on_close = pane.close,
-    }):wait()
+    })
+    browser:wait()
   end)
 end
 

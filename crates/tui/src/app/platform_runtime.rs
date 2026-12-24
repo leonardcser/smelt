@@ -2,6 +2,8 @@ use crate::app::{
     AppEvent, ContextWindowRequest, ContextWindowTarget, ContextWindowUpdate,
     ControllerRevisionStatus,
 };
+use smelt_control::terminal_command::{Finished, TerminalCommand};
+use std::ffi::{OsStr, OsString};
 
 pub(super) enum PlatformEvent {
     App(AppEvent),
@@ -59,9 +61,7 @@ impl ContextWindowController {
 }
 
 pub(super) struct PlatformRuntime {
-    terminal_focused: bool,
-    terminal: Option<crate::term_setup::TuiTerminal>,
-    input_pause: Option<crate::term_input::TerminalInputPause>,
+    started: bool,
     sleep_inhibitor: crate::sleep_inhibit::SleepInhibitor,
     job_completion_rx: tokio::sync::mpsc::UnboundedReceiver<smelt_tools::process::JobCompletion>,
     app_event_tx: tokio::sync::mpsc::UnboundedSender<AppEvent>,
@@ -110,9 +110,7 @@ impl PlatformRuntime {
             }
         };
         Self {
-            terminal_focused: true,
-            terminal: None,
-            input_pause: None,
+            started: false,
             sleep_inhibitor: crate::sleep_inhibit::SleepInhibitor::new(),
             job_completion_rx,
             app_event_tx,
@@ -130,11 +128,11 @@ impl PlatformRuntime {
 
     pub(super) fn start(&mut self, http_client: engine::HttpClient) {
         self.shutdown = false;
+        self.started = true;
         self.install_http_client(http_client);
         let (context_window_tx, context_window_rx) = tokio::sync::mpsc::unbounded_channel();
         self.context_window_tx = Some(context_window_tx);
         self.context_window_rx = Some(context_window_rx);
-        self.terminal = crate::term_setup::TuiTerminal::claim().ok();
     }
 
     pub(super) fn shutdown(&mut self) {
@@ -154,66 +152,12 @@ impl PlatformRuntime {
         }
         self.public_status = None;
         self.http_client = None;
-        self.input_pause = None;
-        self.terminal = None;
+        self.started = false;
     }
 
-    pub(super) fn claim_failed_terminal(&mut self) {
-        self.terminal = None;
-    }
-
+    /// Whether an agent session runs its loop, so others can reach it.
     pub(super) fn is_live_session(&self) -> bool {
-        self.terminal.is_some() && self.public_status.is_some()
-    }
-
-    pub(super) fn terminal_is_focused(&self) -> bool {
-        self.terminal_focused
-    }
-
-    pub(super) fn write_terminal_control(&mut self, bytes: &[u8]) -> std::io::Result<bool> {
-        let Some(terminal) = self.terminal.as_mut() else {
-            return Ok(false);
-        };
-        terminal.write_control_sequence(bytes)?;
-        Ok(true)
-    }
-
-    pub(super) fn set_terminal_title(&mut self, bytes: &[u8]) -> std::io::Result<bool> {
-        let Some(terminal) = self.terminal.as_mut() else {
-            return Ok(false);
-        };
-        terminal.set_title_sequence(bytes)?;
-        Ok(true)
-    }
-
-    pub(super) fn clear_terminal_title(&mut self, bytes: &[u8]) -> std::io::Result<bool> {
-        let Some(terminal) = self.terminal.as_mut() else {
-            return Ok(false);
-        };
-        terminal.clear_title_sequence(bytes)?;
-        Ok(true)
-    }
-
-    /// The attached terminal's size, or `None` without one.
-    pub(super) fn set_input_pause(&mut self, pause: crate::term_input::TerminalInputPause) {
-        self.input_pause = Some(pause);
-    }
-
-    pub(super) fn suspend_terminal<F, R>(&mut self, operation: F) -> Option<std::io::Result<R>>
-    where
-        F: FnOnce() -> std::io::Result<R>,
-    {
-        let terminal = self.terminal.as_mut()?;
-        let _input_pause = match self
-            .input_pause
-            .as_ref()
-            .map(|input| input.pause())
-            .transpose()
-        {
-            Ok(pause) => pause,
-            Err(error) => return Some(Err(error)),
-        };
-        Some(terminal.suspended(operation))
+        self.started && self.public_status.is_some()
     }
 
     pub(super) fn set_sleep_inhibited(&mut self, inhibited: bool) {
@@ -374,102 +318,63 @@ impl crate::app::TuiApp {
             .map_err(|error| format!("editor: {error}"))?;
         args.extend(crate::input::editor::file_args(&program, path, line));
         match self.run_editor(&program, &args) {
-            Ok(status) if status.success() => Ok(()),
-            Ok(status) => Err(format!("editor exited with {status}")),
+            Ok(finished) if finished.success => Ok(()),
+            Ok(finished) => Err(format!("editor exited with {}", finished.status)),
             Err(error) => Err(format!("editor: {error}")),
         }
     }
 
+    /// Run an editor and return how it ended.
     pub(super) fn run_editor(
         &mut self,
-        program: &std::ffi::OsStr,
-        args: &[std::ffi::OsString],
-    ) -> std::io::Result<std::process::ExitStatus> {
-        let mut command = std::process::Command::new(program);
-        command.args(args).current_dir(self.core.env.cwd());
-        self.run_suspended(|| command.status())
+        program: &OsStr,
+        args: &[OsString],
+    ) -> std::io::Result<Finished> {
+        let argv = std::iter::once(program)
+            .chain(args.iter().map(OsString::as_os_str))
+            .map(|arg| {
+                arg.to_str().map(str::to_owned).ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!("not UTF-8: {}", arg.to_string_lossy()),
+                    )
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        let command = TerminalCommand {
+            argv,
+            cwd: self.core.env.cwd(),
+            keep_errors: false,
+        };
+        self.run_terminal_command(command, false)
     }
 
-    /// Run `argv` on the terminal, relative to the session cwd, the way
-    /// [`Self::run_editor`] runs an editor. Its error output shows on the
-    /// terminal as it comes and is kept, so a failure reads as the command's
-    /// own message.
+    /// Run `argv` on the terminal, relative to the session cwd. Its error
+    /// output shows on the terminal as it comes and is kept, so a failure
+    /// reads as the command's own message.
     pub(crate) fn run_in_terminal(
         &mut self,
-        argv: &[String],
+        argv: Vec<String>,
         cwd: Option<&str>,
     ) -> Result<(), String> {
-        let Some((program, args)) = argv.split_first() else {
+        let Some(program) = argv.first().cloned() else {
             return Err("terminal.run: empty command".into());
         };
-        let mut command = std::process::Command::new(program);
-        command
-            .args(args)
-            .current_dir(self.core.env.cwd().join(cwd.unwrap_or(".")))
-            .stdin(std::process::Stdio::inherit())
-            .stdout(std::process::Stdio::inherit())
-            .stderr(std::process::Stdio::piped());
-        let (status, stderr) = self
-            .run_suspended(|| {
-                // Start on a clear screen, not over smelt's last frame. The
-                // alternate screen stays, so the user's scrollback never
-                // flashes before an editor the command opens.
-                use std::io::Write;
-                let mut terminal = std::io::stdout();
-                terminal.write_all(b"\x1b[H\x1b[2J")?;
-                terminal.flush()?;
-                let mut child = command.spawn()?;
-                let stderr = child.stderr.take().map(tee_to_terminal);
-                let status = child.wait()?;
-                let stderr = stderr
-                    .and_then(|reader| reader.join().ok())
-                    .unwrap_or_default();
-                Ok((status, stderr))
-            })
+        let command = TerminalCommand {
+            argv,
+            cwd: self.core.env.cwd().join(cwd.unwrap_or(".")),
+            keep_errors: true,
+        };
+        let finished = self
+            .run_terminal_command(command, true)
             .map_err(|error| format!("{program}: {error}"))?;
-        if status.success() {
-            return Ok(());
-        }
-        let stderr = String::from_utf8_lossy(&stderr).trim().to_string();
-        Err(if stderr.is_empty() {
-            format!("{program} exited with {status}")
+        if finished.success {
+            Ok(())
+        } else if finished.errors.is_empty() {
+            Err(format!("{program} exited with {}", finished.status))
         } else {
-            stderr
-        })
-    }
-
-    /// Hand the terminal to `run` until it returns, then repaint smelt.
-    fn run_suspended<R>(&mut self, run: impl FnOnce() -> std::io::Result<R>) -> std::io::Result<R> {
-        let result = self.platform.suspend_terminal(run);
-        // The command may overwrite the alternate screen; rebuild the
-        // render baseline.
-        self.ui.force_redraw();
-        result.unwrap_or_else(|| {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::NotConnected,
-                "unavailable without an attached terminal",
-            ))
-        })
-    }
-
-    pub(crate) fn write_terminal_control(&mut self, bytes: &[u8]) -> std::io::Result<bool> {
-        self.platform.write_terminal_control(bytes)
-    }
-
-    pub(crate) fn set_terminal_title(&mut self, bytes: &[u8]) -> std::io::Result<bool> {
-        self.platform.set_terminal_title(bytes)
-    }
-
-    pub(crate) fn clear_terminal_title(&mut self, bytes: &[u8]) -> std::io::Result<bool> {
-        self.platform.clear_terminal_title(bytes)
-    }
-
-    pub(super) fn set_terminal_focus(&mut self, focused: bool) {
-        self.platform.terminal_focused = focused;
-        self.ui.set_terminal_focus(focused);
-        self.core
-            .signals
-            .publish_if_changed("terminal_focused", focused);
+            Err(finished.errors)
+        }
     }
 
     pub(crate) fn clear_context_window_target(&mut self) -> bool {
@@ -484,33 +389,6 @@ impl crate::app::TuiApp {
         self.platform
             .prepare_context_window_refresh(target, request)
     }
-}
-
-/// Most error output [`crate::app::TuiApp::run_in_terminal`] keeps: the end of it, where
-/// a command says why it failed.
-const KEPT_ERROR_BYTES: usize = 64 * 1024;
-
-/// Copy `pipe` to the terminal as it arrives, and return the end of it once
-/// every writer closed it. Smelt's own stderr goes to a log while it runs,
-/// so the copy goes to stdout, the terminal while smelt is suspended.
-fn tee_to_terminal(mut pipe: std::process::ChildStderr) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        use std::io::{Read, Write};
-        let mut kept = Vec::new();
-        let mut chunk = [0u8; 4096];
-        let mut terminal = std::io::stdout();
-        while let Ok(read) = pipe.read(&mut chunk) {
-            if read == 0 {
-                break;
-            }
-            let _ = terminal.write_all(&chunk[..read]);
-            let _ = terminal.flush();
-            kept.extend_from_slice(&chunk[..read]);
-            let excess = kept.len().saturating_sub(KEPT_ERROR_BYTES);
-            kept.drain(..excess);
-        }
-        kept
-    })
 }
 
 #[cfg(test)]
@@ -552,7 +430,7 @@ mod tests {
         assert!(platform.context_window_tx.is_none());
         assert!(platform.context_window_rx.is_none());
         assert!(platform.http_client.is_none());
-        assert!(platform.terminal.is_none());
+        assert!(!platform.is_live_session());
     }
 
     #[test]

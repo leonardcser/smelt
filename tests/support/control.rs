@@ -1,6 +1,9 @@
 use super::*;
 use serde_json::{json, Value};
 
+#[path = "windows.rs"]
+mod windows;
+
 fn next(peer: &RpcPeer) -> Value {
     peer.messages
         .recv_timeout(Duration::from_secs(15))
@@ -91,7 +94,7 @@ fn call_tools<const N: usize>(stream: TcpStream, calls: [(&str, Value); N]) {
 }
 
 fn worker(mut cmd: Command) -> ChildProcessGroup {
-    spawn_owner(cmd.args(["--headless", "--control"]))
+    spawn_owner(cmd.args(["--detached", "--control"]))
 }
 
 fn spawn_owner(cmd: &mut Command) -> ChildProcessGroup {
@@ -108,7 +111,7 @@ fn discover_child_by_pid_and_reconcile_missed_turns() {
     let home = dir.path();
     let (mut cmd, request) = model(home, "", 2);
     let other = worker(command(home));
-    let owner = spawn_owner(cmd.args(["--headless", "--control", "--", "--help"]));
+    let owner = spawn_owner(cmd.args(["--detached", "--control", "--", "--help"]));
     let start = || RpcPeer::start(home, command(home).args(["control", "--stdio"]));
     let mut rpc = start();
     let subscription = subscribe(&mut rpc, json!({}));
@@ -292,15 +295,12 @@ end, {spec={args='FIRST SECOND'}, control=true, headless=true})
         ] {
             assert_eq!(rpc.call(method, params).0["accepted"], true);
         }
-        assert_eq!(has("terminal-probe"), terminal);
+        assert!(has("terminal-probe"));
         let mut run = |name: &str, args: &[&str]| {
             rpc.send(json!({"jsonrpc":"2.0","id":300,"method":"sessions/run","params":{"session":session,"command":name,"args":args}}));
             next(&rpc)
         };
-        assert_eq!(
-            run("terminal-probe", &[])["result"]["accepted"] == true,
-            terminal
-        );
+        assert_eq!(run("terminal-probe", &[])["result"]["accepted"], true);
         for (name, args) in [
             ("private", &[][..]),
             ("thinking", &[]),
@@ -775,7 +775,7 @@ fn terminal_control_is_temporary_and_preserves_the_draft() {
     let home = dir.path();
     let (mut cmd, request) = model(home, "", 1);
     cmd.env("TERM", "xterm-256color").env("NO_COLOR", "1");
-    let (mut master, _process) = spawn_in_pty(cmd);
+    let (mut master, process) = spawn_in_pty(cmd);
     let mut terminal = pty_terminal();
     wait_screen(&mut master, &mut terminal, "test-model");
     let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
@@ -784,7 +784,7 @@ fn terminal_control_is_temporary_and_preserves_the_draft() {
     master.write_all(b"/control on\r").unwrap();
     let status = next(&rpc)["params"]["sessions"][0].clone();
     let session = status["session"]["id"].as_str().unwrap();
-    assert_eq!(status["control"]["headless"], false);
+    assert_eq!(status["window"], process.child.id());
     rpc.call("sessions/unsubscribe", subscription);
     master.write_all(b"unfinished draft").unwrap();
     wait_screen(&mut master, &mut terminal, "unfinished draft");
@@ -877,10 +877,13 @@ fn peers_message_each_other_while_the_terminal_refuses_control() {
     answer(sent, "asked");
     wait_screen(&mut master, &mut screen, "asked");
 
-    let status: Value = serde_json::from_slice(
-        &std::fs::read(home.join(format!("smelt/status/{}.json", process.id))).unwrap(),
-    )
-    .unwrap();
+    let status = std::fs::read_dir(home.join("smelt/status"))
+        .unwrap()
+        .filter_map(|entry| {
+            serde_json::from_slice::<Value>(&std::fs::read(entry.ok()?.path()).ok()?).ok()
+        })
+        .find(|status| status["window"] == process.id)
+        .unwrap();
     let terminal = status["session"]["id"].as_str().unwrap();
     assert!(terminal.starts_with(sender));
     rpc.send(
@@ -1180,7 +1183,7 @@ fn observers_follow_one_live_owner_and_restart_resumes_without_replaying_input()
         };
         while listed(&next(&inventory)).as_ref() != Some(&session) {}
         assert_eq!(restored["session"]["id"], status["session"]["id"]);
-        assert_eq!(restored["control"]["headless"], !terminal);
+        assert_eq!(restored["window"].is_u64(), terminal);
         assert_eq!(rpc.call("sessions/last", params.clone()).0, "retained");
         let jobs = rpc.call("sessions/submissions", params.clone()).0;
         assert_eq!(jobs[0]["submission"], job["submission"]);

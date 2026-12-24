@@ -52,13 +52,16 @@ smelt.settings.control = false
 -- Ed25519 public key, in hex, allowed to answer individual permission requests through session control. Empty disables external approvals.
 smelt.settings.control_approver = ""
 
+-- Nobody answers in this session: calls that need approval are denied instead of waiting, and the model cannot ask questions. `smelt --headless "prompt"` always runs this way.
+smelt.settings.unattended = false
+
 -- Vi keybindings in the prompt.
 smelt.settings.vim = false
 
 -- Sync prompt kills and yanks with the OS clipboard. Disable to keep `C-w`/`C-k`/`C-u`/`C-y` and vim `y`/`p` internal when OSC 52 clipboard writes are unreliable. Bracketed terminal paste still works.
 smelt.settings.system_clipboard = true
 
--- Auto-summarize when request context usage crosses `compact_threshold` (forced on in headless).
+-- Auto-summarize when request context usage crosses `compact_threshold` (always on while `unattended`).
 smelt.settings.auto_compact = true
 
 -- Idle auto-continue policy: `off` disables it, `goal` continues active auto goals, and `always` continues any idle session. Except with `off`, a turn paused by a quota or rate limit resumes on its own.

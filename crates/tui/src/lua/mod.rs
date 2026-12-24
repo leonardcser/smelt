@@ -1798,17 +1798,13 @@ mod tests {
             "headless Lua startup failed: {:?}",
             runtime.load_error
         );
-        assert!(
-            !runtime.tool_available_for("edit_notebook", smelt_core::lua::ToolVisibility::Headless)
-        );
+        assert!(!runtime.tool_available_for("edit_notebook", protocol::Audience::HEADLESS));
         runtime
             .lua
             .load("require('smelt.plugins.notebook')")
             .exec()
             .unwrap();
-        assert!(
-            runtime.tool_available_for("edit_notebook", smelt_core::lua::ToolVisibility::Headless)
-        );
+        assert!(runtime.tool_available_for("edit_notebook", protocol::Audience::HEADLESS));
 
         let config = smelt_core::config::Config {
             providers: vec![smelt_core::config::ProviderConfig {
@@ -1833,7 +1829,6 @@ mod tests {
             registered_modes: &[],
             selections: &smelt_core::RuntimeSelections::default(),
             previous: None,
-            headless: true,
         })
         .expect("headless runtime state");
         let (engine, _cmd_rx, _event_tx) = engine::EngineHandle::for_test();
@@ -3498,7 +3493,7 @@ mod tests {
         let mut rt = LuaRuntime::new();
         rt.load_autoload();
         assert!(rt.load_error.is_none(), "load_error: {:?}", rt.load_error);
-        let defs = rt.tool_defs(smelt_core::lua::ToolVisibility::Interactive);
+        let defs = rt.tool_defs(protocol::Audience::INTERACTIVE);
         for name in ["ask_user_question", "enter_worktree", "switch_cwd"] {
             let tool = defs
                 .iter()
@@ -3510,7 +3505,7 @@ mod tests {
 
     #[test]
     fn workspace_tool_is_opt_in_sequential_and_interactive() {
-        use smelt_core::lua::ToolVisibility::{Headless, Interactive};
+        use protocol::Audience;
         let mut rt = LuaRuntime::new();
         rt.load_autoload();
         assert!(!rt.has_tool("workspace"));
@@ -3518,10 +3513,10 @@ mod tests {
             .load("require('smelt.plugins.workspace')")
             .exec()
             .unwrap();
-        assert!(rt.tool_available_for("workspace", Interactive));
-        assert!(!rt.tool_available_for("workspace", Headless));
+        assert!(rt.tool_available_for("workspace", Audience::INTERACTIVE));
+        assert!(!rt.tool_available_for("workspace", Audience::HEADLESS));
         let tool = rt
-            .tool_defs(Interactive)
+            .tool_defs(Audience::INTERACTIVE)
             .into_iter()
             .find(|t| t.name == "workspace")
             .unwrap();
@@ -3534,8 +3529,8 @@ mod tests {
         rt.load_autoload();
         assert!(rt.load_error.is_none(), "load_error: {:?}", rt.load_error);
 
-        let interactive = rt.tool_defs(smelt_core::lua::ToolVisibility::Interactive);
-        let headless = rt.tool_defs(smelt_core::lua::ToolVisibility::Headless);
+        let interactive = rt.tool_defs(protocol::Audience::INTERACTIVE);
+        let headless = rt.tool_defs(protocol::Audience::HEADLESS);
         let interactive_names: Vec<_> = interactive.iter().map(|d| d.name.as_str()).collect();
         let headless_names: Vec<_> = headless.iter().map(|d| d.name.as_str()).collect();
 
@@ -3568,7 +3563,7 @@ mod tests {
             .exec()
             .unwrap();
         assert!(rt.load_error.is_none(), "load_error: {:?}", rt.load_error);
-        let defs = rt.tool_defs(smelt_core::lua::ToolVisibility::Interactive);
+        let defs = rt.tool_defs(protocol::Audience::INTERACTIVE);
         for name in ["edit_file", "edit_notebook"] {
             let tool = defs
                 .iter()

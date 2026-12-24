@@ -11,7 +11,7 @@
 //! plain `#[test]` form.
 
 use smelt_core::lua::{
-    LuaRuntime, LuaShared, TaskDriveOutput, ToolCallIds, ToolEnv, ToolExecResult, ToolVisibility,
+    Audience, LuaRuntime, LuaShared, TaskDriveOutput, ToolCallIds, ToolEnv, ToolExecResult,
 };
 use smelt_llm::{
     CacheConfig, CancellationToken, ChatOptions, ChatProvider, ChatRequest, FunctionSchema,
@@ -507,7 +507,7 @@ fn a_changed_copy_of_a_tool_layers_over_the_original() {
         .exec()
         .unwrap();
     let description = |rt: &LuaRuntime| {
-        rt.tool_defs(ToolVisibility::Headless)
+        rt.tool_defs(Audience::HEADLESS)
             .into_iter()
             .find(|def| def.name == "adjustable_tool")
             .map(|def| def.description)
@@ -547,7 +547,7 @@ async fn lua_tool_schema_reaches_openai_compatible_request_with_array_required_f
         .expect("register schema probe");
 
     let tools: Vec<_> = rt
-        .tool_defs(ToolVisibility::Interactive)
+        .tool_defs(Audience::INTERACTIVE)
         .into_iter()
         .map(|tool| {
             ToolDefinition::new(FunctionSchema {
@@ -1200,7 +1200,7 @@ fn lsp_plugin_registers_agent_friendly_semantic_tools() {
         .expect("stub lsp backend");
     load_lsp_plugin(&rt);
 
-    let defs = rt.tool_defs(ToolVisibility::Interactive);
+    let defs = rt.tool_defs(Audience::INTERACTIVE);
     let outline = defs
         .iter()
         .find(|def| def.name == "outline")

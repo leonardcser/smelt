@@ -246,6 +246,7 @@ local function register_present_plan()
     description = "Present a written plan for the user to save as a draft, approve in read mode, or approve in write mode. Call this after discussing the plan with the user.",
     modes = { "plan" },
     access = "read",
+    asks = true,
     execution_mode = "sequential",
     parameters = {
       type = "object",

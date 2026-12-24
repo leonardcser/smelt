@@ -766,9 +766,7 @@ fn lua_goal_tools_separate_progress_from_lifecycle_changes() {
     let mut app = TestApp::builder().build();
 
     assert!(app.run_lua(r#"require("smelt.goal").setup()"#));
-    let tools = app
-        .lua_probe()
-        .tool_defs(smelt_core::lua::ToolVisibility::Interactive);
+    let tools = app.lua_probe().tool_defs(protocol::Audience::INTERACTIVE);
     let get = tools
         .iter()
         .find(|tool| tool.name == "get_goal")

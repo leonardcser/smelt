@@ -213,7 +213,7 @@ impl BootstrapMode {
     }
 }
 
-pub use protocol::ToolVisibility;
+pub use protocol::Audience;
 
 /// [`LuaRuntime::tool_summary`] for a caller that holds only the Lua state.
 pub(crate) fn tool_summary(
@@ -1982,20 +1982,20 @@ impl LuaRuntime {
         lock(&self.shared.tools).contains(tool_name)
     }
 
-    pub fn tool_available_for(&self, tool_name: &str, visibility: ToolVisibility) -> bool {
+    pub fn tool_available_for(&self, tool_name: &str, audience: Audience) -> bool {
         lock(&self.shared.tools)
             .get(tool_name)
-            .is_some_and(|tool| visibility.includes(tool.spec.headless))
+            .is_some_and(|tool| audience.includes(&tool.spec))
     }
 
     pub fn system_prompt_fragments(&self) -> Vec<String> {
         crate::lua::api::agent::system_prompt_fragments(&self.lua)
     }
 
-    pub fn tool_defs(&self, visibility: ToolVisibility) -> Vec<protocol::ToolDef> {
+    pub fn tool_defs(&self, audience: Audience) -> Vec<protocol::ToolDef> {
         let mut defs: Vec<_> = lock(&self.shared.tools)
             .values()
-            .filter(|tool| visibility.includes(tool.spec.headless))
+            .filter(|tool| audience.includes(&tool.spec))
             .map(|tool| tool.spec.clone())
             .collect();
         defs.sort_by(|a, b| a.name.cmp(&b.name));
@@ -4570,7 +4570,7 @@ mod tests {
             .exec()
             .unwrap();
 
-        let defs = rt.tool_defs(ToolVisibility::Interactive);
+        let defs = rt.tool_defs(Audience::INTERACTIVE);
         let def = defs
             .iter()
             .find(|def| def.name == "order_probe")

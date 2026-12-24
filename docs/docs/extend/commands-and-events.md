@@ -34,8 +34,8 @@ The [options](../reference/api/cmd.md) say when it can run:
 - `busy` is `"run"` by default. During a turn, `"reject"` blocks the command, and `"queue_request"`
   and `"queue_command"` queue what you type. Lua and other programs need `"run"`.
 - `hidden = true` hides it from `/help` and the picker.
-- `headless = true` allows it without a terminal, and `control = true` from
-  [other programs](../guide/control.md). They need both in a headless session.
+- `headless = true` allows it in [headless runs](../guide/headless.md), and `control = true` from
+  [other programs](../guide/control.md).
 
 A command that only sends a prompt needs no Lua: see [Custom commands](../customize/commands.md).
 

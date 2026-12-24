@@ -215,7 +215,7 @@ impl Runtime<'_> {
     pub(super) fn tool_list(&self) -> Vec<Value> {
         crate::external::mcp::tool_list(
             self.payload.tools.iter().filter(|tool| {
-                self.payload.tool_visibility.includes(tool.headless)
+                self.payload.audience.includes(tool)
                     && tool
                         .modes
                         .as_ref()

@@ -129,7 +129,8 @@ end
 
 local function compaction()
   local compact = smelt.state.get("compact")
-  local parts = { smelt.settings.auto_compact and string.format("auto at %d%%", math.floor(threshold() * 100 + 0.5)) or "manual" }
+  local automatic = smelt.settings.auto_compact or smelt.settings.unattended
+  local parts = { automatic and string.format("auto at %d%%", math.floor(threshold() * 100 + 0.5)) or "manual" }
   local total = compact.total or 0
   parts[#parts + 1] = total > 0 and plural(total, "run") or muted("none yet")
   local failures = compact.failures or 0

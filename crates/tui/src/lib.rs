@@ -41,6 +41,7 @@ pub(crate) mod term_setup;
 pub(crate) mod terminal_colors;
 pub(crate) mod text_edit;
 pub mod theme;
+pub mod window;
 pub use ::smelt_edit;
 
 pub use smelt_core::attachment;

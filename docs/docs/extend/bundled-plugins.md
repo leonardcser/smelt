@@ -41,7 +41,7 @@ To turn one off, add `smelt.builtins.disable({ plugins = { "<name>" } })` to `ea
 | `smelt.plugins.restart` | Restart plugin: replaces smelt with the version installed on disk and resumes the session. |
 | `smelt.plugins.scroll_pills` | Clickable scroll-pill overlays navigate the transcript. |
 | `smelt.plugins.snake` | /snake (or F11) - snake in a floating window. hjkl or the arrows steer, space starts over, q, Esc or Ctrl-C closes. |
-| `smelt.plugins.subagents` | /subagents: watch live transcripts and stop running agents. |
+| `smelt.plugins.subagents` | /subagents: watch live transcripts, stop running agents and work with one in its own session, while this one goes on in the background. |
 | `smelt.plugins.terminal_title` | Keeps the terminal window/tab title in sync with smelt. |
 | `smelt.plugins.title` | Session title plugin. |
 | `smelt.plugins.turn_notifications` | Optional terminal desktop notification when an agent turn ends. |
@@ -197,7 +197,8 @@ their own. It needs Linux or macOS.
 - `check_agents` shows what they do, and `stop_agent` stops one of them.
 
 `/subagents` shows their transcripts. Each one is a session of its own, so it also shows up in
-`/resume` and keeps working when you restart smelt.
+`/resume` and keeps working when you restart smelt. Press `o` to work in it yourself. Your session
+goes on in the background, and `/resume` brings you back.
 
 They get your current mode or a lower one. Nobody can answer them, so they are denied what your
 mode would ask about. They cannot give tasks themselves.

@@ -133,6 +133,7 @@ impl TuiApp {
         match prepared {
             Ok(prepared) => self.install_prepared_session_load(prepared),
             Err(error) => {
+                self.end_unseen(&error);
                 self.notify_operation_error_sticky(NotificationOperation::SessionLoad, error);
                 false
             }

@@ -52,7 +52,7 @@ impl Sections {
 
 /// What the active model gets. An agent backend keeps its own preset, so its
 /// sections are only what smelt appends to it.
-pub fn sections(core: &Core, lua: &LuaRuntime, behavior: engine::SystemPromptBehavior) -> Sections {
+pub fn sections(core: &Core, lua: &LuaRuntime, audience: protocol::Audience) -> Sections {
     let active = core.config.active_model();
     if let Some(agent) =
         active.and_then(|model| smelt_llm::BackendKind::agent_of(&model.provider_type))
@@ -64,6 +64,11 @@ pub fn sections(core: &Core, lua: &LuaRuntime, behavior: engine::SystemPromptBeh
     if let Some(prompt) = &inputs.system_prompt_override {
         sections.add("system", "System prompt override", Some(prompt));
     } else {
+        let behavior = if audience.user {
+            engine::SystemPromptBehavior::Interactive
+        } else {
+            engine::SystemPromptBehavior::Autonomous
+        };
         let base = engine::build_system_prompt(behavior, capabilities(core));
         sections.add("system", "Base system prompt", Some(&base));
         sections.add("skills", "Skill catalog", inputs.skill_section.as_deref());
@@ -115,20 +120,15 @@ pub fn native(
     }
 }
 
-/// The prompt, tools and on-disk inputs a turn runs with, for a frontend
-/// that can ask the user, or one that cannot. The tools are the whole
-/// registry: an agent backend must see the frontend-only tools too, since
-/// those still replace its native tools. The turn's visibility filters them.
+/// The prompt, tools and on-disk inputs a turn runs with. The tools are the
+/// whole registry: an agent backend must see the ones `audience` rules out
+/// too, since those still replace its native tools.
 pub fn project_context(
     core: &Core,
     lua: &LuaRuntime,
-    visibility: smelt_core::lua::ToolVisibility,
+    audience: protocol::Audience,
 ) -> protocol::AgentProjectContext {
-    let behavior = match visibility {
-        smelt_core::lua::ToolVisibility::Interactive => engine::SystemPromptBehavior::Interactive,
-        smelt_core::lua::ToolVisibility::Headless => engine::SystemPromptBehavior::Autonomous,
-    };
-    let mut tools = lua.tool_defs(smelt_core::lua::ToolVisibility::Interactive);
+    let mut tools = lua.tool_defs(protocol::Audience::INTERACTIVE);
     if core
         .skills
         .as_ref()
@@ -139,7 +139,7 @@ pub fn project_context(
     }
     protocol::AgentProjectContext {
         cwd: core.env.cwd(),
-        system_prompt: sections(core, lua, behavior).join(),
+        system_prompt: sections(core, lua, audience).join(),
         tools,
     }
 }

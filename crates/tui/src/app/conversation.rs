@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use smelt_buffer::attachment::Attachment;
 use smelt_session::document::{
@@ -13,8 +13,7 @@ use super::transcript::TranscriptDocument;
 use super::transcript_mutation::{StreamMutation, TranscriptChange, TranscriptMutation};
 
 use super::{
-    agent::CommandScope, transcript::ResumePreviewCache, CommittedTranscriptView,
-    SharedSessionState, TurnState,
+    agent::CommandScope, transcript::ResumePreviewCache, CommittedTranscriptView, TurnState,
 };
 
 /// Which channel of the response a delta streams into.
@@ -75,7 +74,6 @@ pub(crate) struct ConversationRuntime {
     /// after live stream-parser blocks finish.
     pending_transcript_history_rebuild_from: Option<usize>,
     pub(super) resume_previews: ResumePreviewCache,
-    shared_session: Arc<Mutex<Option<SharedSessionState>>>,
     /// The program a resume command runs, resolved at startup: an in-place
     /// upgrade later renames the running binary.
     resume_program: String,
@@ -94,7 +92,6 @@ impl ConversationRuntime {
     pub(crate) fn new(
         open: OpenSession<TranscriptDocument>,
         resume_previews: ResumePreviewCache,
-        shared_session: Arc<Mutex<Option<SharedSessionState>>>,
         applied_mode: protocol::AgentMode,
         applied_reasoning_effort: protocol::ReasoningEffort,
     ) -> Self {
@@ -110,7 +107,6 @@ impl ConversationRuntime {
             shown_pending: None,
             pending_transcript_history_rebuild_from: None,
             resume_previews,
-            shared_session,
             resume_program: resume_program(),
             active_turn: None,
             command: CommandScope::default(),
@@ -1375,20 +1371,6 @@ impl ConversationRuntime {
         )
     }
 
-    pub(crate) fn publish_shared_state(&self) {
-        if let Ok(mut guard) = self.shared_session.lock() {
-            *guard = Some(SharedSessionState {
-                resume_argv: self.resume_argv(),
-            });
-        }
-    }
-
-    pub(crate) fn clear_shared_state(&self) {
-        if let Ok(mut guard) = self.shared_session.lock() {
-            *guard = None;
-        }
-    }
-
     pub(crate) fn commit_transcript_view(&mut self, state: super::TranscriptViewState) -> bool {
         if self
             .committed_transcript_view
@@ -1448,17 +1430,11 @@ impl ConversationRuntime {
         self.ownership_recovery.take_observer()
     }
 
-    #[cfg(test)]
-    pub(crate) fn shared_state(&self) -> Option<SharedSessionState> {
-        self.shared_session.lock().ok()?.clone()
-    }
-
     pub(crate) fn reset(&mut self, pid: u32, cwd: std::path::PathBuf) -> String {
         self.ownership_recovery.cancel();
         let old_id = self.session().id.clone();
         self.runtime.reset(smelt_session::Session::new(pid, cwd));
         self.command = CommandScope::default();
-        self.clear_shared_state();
         old_id
     }
 
@@ -1477,16 +1453,7 @@ impl ConversationRuntime {
         &mut self,
         metadata: RuntimeSessionMetadata,
     ) -> Result<smelt_session::SaveStatus, String> {
-        let status = self.runtime.open.save(metadata);
-        self.publish_saved_state(&status);
-        status
-    }
-
-    fn publish_saved_state(&self, status: &Result<smelt_session::SaveStatus, String>) {
-        use smelt_session::SaveStatus;
-        if let Ok(SaveStatus::DurableEphemeral | SaveStatus::Submitted) = status {
-            self.publish_shared_state();
-        }
+        self.runtime.open.save(metadata)
     }
 
     /// Clears a save failure, retries failed transcript loads, and saves again.
@@ -1500,9 +1467,7 @@ impl ConversationRuntime {
         self.document_mut()
             .records_mut()
             .retry_failed_window_loads();
-        let status = self.runtime.open.retry_blocked_save(metadata);
-        self.publish_saved_state(&status);
-        status
+        self.runtime.open.retry_blocked_save(metadata)
     }
 }
 

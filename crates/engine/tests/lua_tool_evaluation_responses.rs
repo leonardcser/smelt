@@ -221,6 +221,7 @@ async fn lua_tool_evaluation_error_rejects_without_started_flash() {
         modes: None,
         execution_mode: ToolExecutionMode::Concurrent,
         headless: true,
+        asks: false,
         claude_code: None,
     };
 
@@ -238,7 +239,7 @@ async fn lua_tool_evaluation_error_rejects_without_started_flash() {
         artifact_dir: PathBuf::from("/tmp"),
         ephemeral: false,
         native_prompt: Default::default(),
-        tool_visibility: protocol::ToolVisibility::Interactive,
+        audience: protocol::Audience::INTERACTIVE,
         system_prompt: "test system".into(),
         tools: vec![tool],
     })));
@@ -318,6 +319,7 @@ async fn lua_tool_evaluation_responses_are_not_lost_while_classifying_parallel_c
                 modes: None,
                 execution_mode: ToolExecutionMode::Concurrent,
                 headless: true,
+                asks: false,
                 claude_code: None,
             };
 
@@ -335,7 +337,7 @@ async fn lua_tool_evaluation_responses_are_not_lost_while_classifying_parallel_c
                 artifact_dir: PathBuf::from("/tmp"),
                 ephemeral: false,
                 native_prompt: Default::default(),
-                tool_visibility: protocol::ToolVisibility::Interactive,
+                audience: protocol::Audience::INTERACTIVE,
                 system_prompt: "test system".into(),
                 tools: vec![tool],
             })));
@@ -454,7 +456,7 @@ async fn approval_message_reaches_the_model_with_the_tool_result() {
         artifact_dir: PathBuf::from("/tmp"),
         ephemeral: false,
         native_prompt: Default::default(),
-        tool_visibility: protocol::ToolVisibility::Interactive,
+        audience: protocol::Audience::INTERACTIVE,
         system_prompt: "test system".into(),
         tools: vec![ToolDef {
             name: TOOL_NAME.into(),
@@ -463,6 +465,7 @@ async fn approval_message_reaches_the_model_with_the_tool_result() {
             modes: None,
             execution_mode: ToolExecutionMode::Concurrent,
             headless: true,
+            asks: false,
             claude_code: None,
         }],
     })));

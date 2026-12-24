@@ -224,16 +224,35 @@ impl SteerId {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ToolVisibility {
-    #[default]
-    Interactive,
-    Headless,
+/// Who a session runs for. The model only sees the tools that work there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Audience {
+    /// The session has a UI, whether or not a terminal shows it now.
+    pub ui: bool,
+    /// Someone answers questions and permission requests, now or later.
+    pub user: bool,
 }
 
-impl ToolVisibility {
-    pub fn includes(self, headless_enabled: bool) -> bool {
-        self == Self::Interactive || headless_enabled
+impl Audience {
+    /// A user with the terminal UI.
+    pub const INTERACTIVE: Self = Self {
+        ui: true,
+        user: true,
+    };
+    /// A script: no UI and nobody to ask.
+    pub const HEADLESS: Self = Self {
+        ui: false,
+        user: false,
+    };
+
+    pub fn includes(self, tool: &ToolDef) -> bool {
+        (self.ui || tool.headless) && (self.user || !tool.asks)
+    }
+}
+
+impl Default for Audience {
+    fn default() -> Self {
+        Self::INTERACTIVE
     }
 }
 
@@ -258,10 +277,12 @@ pub struct ToolDef {
     pub modes: Option<Vec<AgentMode>>,
     #[serde(default)]
     pub execution_mode: ToolExecutionMode,
-    /// If false, the tool should be hidden from the model in headless mode.
-    /// Defaults to true so existing tools remain visible.
+    /// Whether the tool works without a UI.
     #[serde(default = "default_true")]
     pub headless: bool,
+    /// Whether the tool waits for the user's answer.
+    #[serde(default)]
+    pub asks: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_code: Option<ClaudeCodeToolPolicy>,
 }
@@ -982,9 +1003,9 @@ pub struct StartTurnPayload {
     pub system_prompt: String,
     /// What an agent backend appends to, or puts in place of, its own prompt.
     pub native_prompt: NativeSystemPrompt,
-    /// Which of `tools` the frontend can run.
-    pub tool_visibility: ToolVisibility,
-    /// Every tool registered in Lua, before `tool_visibility` filters them:
+    /// Decides which of `tools` the model gets.
+    pub audience: Audience,
+    /// Every tool registered in Lua, before `audience` filters them:
     /// an agent backend resolves which native tools they replace first. The
     /// engine offers the visible ones to the model and sends their calls back
     /// to the frontend as `ToolDispatch`.
@@ -1241,6 +1262,7 @@ mod tests {
             modes: None,
             execution_mode: ToolExecutionMode::Concurrent,
             headless: true,
+            asks: false,
             claude_code: None,
         };
         let v = serde_json::to_value(&t).unwrap();

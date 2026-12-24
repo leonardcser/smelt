@@ -29,7 +29,7 @@ use smelt_control::public_status::{
 };
 use smelt_core::host::{ContextWork, QuestionReply};
 use smelt_core::lua::runtime::LuaExecution;
-use smelt_core::lua::{ToolInvocationContext, ToolVisibility};
+use smelt_core::lua::{Audience, ToolInvocationContext};
 use smelt_core::runtime::Core;
 use smelt_kernel::queue::InputQueue;
 use smelt_session::{OpenSession, RecordLog};
@@ -95,12 +95,13 @@ impl<R: RecordLog, I: SessionInput> SessionRuntime<R, I> {
         }
     }
 
-    /// A terminal reports focus; a headless owner has no terminal.
+    /// `window` is the process that holds the terminal showing the session.
     pub fn status_report(
         &self,
         core: &Core,
         cwd: String,
-        focus: Option<bool>,
+        window: Option<u32>,
+        focused: bool,
         (state, reason): (PublicState, Option<PublicReason>),
     ) -> StatusReport {
         let session = self.open.session();
@@ -109,8 +110,10 @@ impl<R: RecordLog, I: SessionInput> SessionRuntime<R, I> {
         // A viewer of a session someone else writes has no say in it.
         let endpoint = self.control.as_ref().filter(|_| !self.open.is_read_only());
         StatusReport {
-            control: endpoint.and_then(|endpoint| endpoint.status(core, focus.is_none())),
-            messages: endpoint.is_some(),
+            control: endpoint.and_then(|endpoint| endpoint.status(core)),
+            messages: endpoint.is_some_and(crate::control::Endpoint::takes_messages),
+            attachable: endpoint.is_some(),
+            window,
             activity: LiveActivity {
                 turn: self.turns.running_id(),
                 last_finished_turn: last.map(|turn| turn.turn),
@@ -120,7 +123,7 @@ impl<R: RecordLog, I: SessionInput> SessionRuntime<R, I> {
             },
             state,
             reason,
-            focused: focus.unwrap_or(false),
+            focused,
             running_procs: core.running_process_count() as u32,
             running_agents: core.running_agent_count(&session.id) as u32,
             workspace: PublicWorkspace {
@@ -271,6 +274,14 @@ pub trait SessionFrontend: smelt_core::host::SessionOps {
         true
     }
 
+    /// Where windows that join the running session go.
+    #[cfg(unix)]
+    fn windows(
+        &self,
+    ) -> Result<tokio::sync::mpsc::UnboundedSender<smelt_control::window::Window>, String> {
+        Err("this session has no terminal UI".into())
+    }
+
     /// Input was queued from outside the frontend's loop. A loop that looks at
     /// the queue whenever it is idle needs nothing here.
     fn input_queued(&mut self) {}
@@ -285,12 +296,9 @@ pub trait SessionFrontend: smelt_core::host::SessionOps {
         self.runtime().turns.active_id().is_some()
     }
 
-    /// Only the owner decides whether it can safely stop. Observers and
-    /// receipt waiters don't count as session work.
-    fn check_exit(
-        &mut self,
-        intent: operations::ExitIntent,
-    ) -> Result<(), protocol::session::SessionError> {
+    /// Whether nothing runs or waits in the session. Observers and receipt
+    /// waiters don't count as its work.
+    fn check_no_work(&mut self) -> Result<(), protocol::session::SessionError> {
         let id = self.open_session().session().id.clone();
         let core = self.core();
         let generation = core.lua_generation;
@@ -311,6 +319,15 @@ pub trait SessionFrontend: smelt_core::host::SessionOps {
         {
             return Err("session has active or pending work".into());
         }
+        Ok(())
+    }
+
+    /// Only the owner decides whether it can safely stop.
+    fn check_exit(
+        &mut self,
+        intent: operations::ExitIntent,
+    ) -> Result<(), protocol::session::SessionError> {
+        self.check_no_work()?;
         let open = self.open_session_mut();
         // A save on its way finishes before the owner ends.
         let settled = open.poll_settled(smelt_session::writer::ClosePolicy::RequireDurable);
@@ -379,7 +396,7 @@ pub trait SessionFrontend: smelt_core::host::SessionOps {
     fn set_compaction_preview(&mut self, _summary: Option<String>) {}
 
     /// Which tools this frontend can run.
-    fn tool_visibility(&self) -> ToolVisibility;
+    fn audience(&self) -> Audience;
 
     /// Whether the completed turn has no pending follow-up or user decision.
     fn completion_can_apply(&self) -> bool {

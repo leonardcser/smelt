@@ -7,8 +7,41 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+/// What a command line starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LaunchKind {
+    /// A session, or the view of a Lua subcommand, in this terminal.
+    #[default]
+    Window,
+    /// A session without a window until one attaches.
+    Detached,
+    /// The answer to one prompt.
+    OneShot,
+    /// An Agent Client Protocol agent.
+    Acp,
+    /// A command that prints something and ends.
+    Command,
+}
+
+impl LaunchKind {
+    /// The flags that choose one, by name.
+    pub const FLAGS: [(&str, Self); 3] = [
+        ("detached", Self::Detached),
+        ("headless", Self::OneShot),
+        ("acp", Self::Acp),
+    ];
+
+    pub fn frontend(self) -> smelt_core::FrontendKind {
+        match self {
+            Self::OneShot | Self::Acp => smelt_core::FrontendKind::Headless,
+            Self::Window | Self::Detached | Self::Command => smelt_core::FrontendKind::Tui,
+        }
+    }
+}
+
 /// The built-in arguments of an agent session or a built-in subcommand.
 pub struct Args {
+    pub kind: LaunchKind,
     pub command: Option<Commands>,
     pub message: Option<String>,
     pub api_base: Option<String>,
@@ -29,11 +62,9 @@ pub struct Args {
     pub log_level: String,
     /// Flags the user supplied, including Lua flags, before defaults.
     pub explicit_flags: Vec<(String, Option<OsString>)>,
-    pub headless: bool,
     pub control: bool,
-    /// Seconds a controlled headless session may stay without work.
+    /// Seconds a detached session may stay without work.
     pub idle_exit: Option<u64>,
-    pub acp: bool,
     pub ephemeral: bool,
     pub format: OutputFormat,
     pub color: ColorMode,
@@ -42,11 +73,6 @@ pub struct Args {
 }
 
 impl Args {
-    /// Whether smelt runs without a terminal UI.
-    pub fn without_ui(&self) -> bool {
-        self.headless || self.acp
-    }
-
     fn read(matches: Matches, cli: &Command) -> Self {
         let text = |id: &str| matches.value(id).map(str::to_string);
         let list = |id: &str| {
@@ -56,7 +82,12 @@ impl Args {
                 labels.map(str::to_string).collect()
             })
         };
+        let kind = LaunchKind::FLAGS
+            .into_iter()
+            .find(|(flag, _)| matches.flag(flag))
+            .map_or_else(LaunchKind::default, |(_, kind)| kind);
         Self {
+            kind,
             command: matches
                 .command()
                 .and_then(|(name, matches)| Commands::read(name, matches)),
@@ -77,10 +108,8 @@ impl Args {
             system_prompt: text("system-prompt"),
             no_system_prompt: matches.flag("no-system-prompt"),
             log_level: text("log-level").unwrap_or_default(),
-            headless: matches.flag("headless"),
             control: matches.flag("control"),
             idle_exit: matches.get("idle-exit"),
-            acp: matches.flag("acp"),
             ephemeral: matches.flag("ephemeral"),
             format: match matches.value("format") {
                 Some("json") => OutputFormat::Json,
@@ -328,14 +357,17 @@ pub fn command() -> Command {
         .flag(Flag::new("bench").help("Print performance timing summary on exit"))
         .flag(
             Flag::new("headless")
-                .help("Run without a terminal UI; requires a prompt unless --control is set"),
+                .help("Answer one prompt without a terminal UI, then exit"),
         )
-        .flag(Flag::new("control").help("Accept local control; keep a headless session running"))
+        .flag(Flag::new("detached").help(
+            "Run the session without a window until one attaches with --resume; `smelt session start` does this in the background",
+        ))
+        .flag(Flag::new("control").help("Accept local control"))
         .flag(
             Flag::new("idle-exit")
                 .value("SECONDS")
                 .parsed::<std::num::NonZeroU64>()
-                .help("Exit a headless --control session after this long without work"),
+                .help("End a detached session after this long without work and without a window"),
         )
         .flag(Flag::new("acp").help(
             "Run smelt as an Agent Client Protocol agent over stdio",
@@ -366,10 +398,12 @@ pub fn command() -> Command {
         .conflict("system-prompt", "no-system-prompt")
         .conflict("acp", "headless")
         .conflict("control", "acp")
-        .requires("idle-exit", "headless")
-        .requires("idle-exit", "control")
+        .conflict("control", "headless")
+        .conflict("detached", "headless")
+        .conflict("detached", "acp")
+        .requires("idle-exit", "detached")
         .conflict("idle-exit", "ephemeral")
-        .conflict("control", "format")
+        .conflict("detached", "format")
         .conflict("acp", "message")
         .conflict("acp", "prompt-file")
         .conflict("acp", "format")

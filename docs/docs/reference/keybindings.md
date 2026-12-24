@@ -799,6 +799,7 @@ A scope is a part of the UI with its own keys and actions, such as `diff`. Use t
 
     | Key | Mode | Action | Description |
     | --- | ---- | ------ | ----------- |
+    | `o` | normal | `attach` | Open the selected agent's session |
     | `dd` | normal | `stop` | Stop the selected agent |
 
 ??? note "`subagents.transcript` - /subagents transcript"
@@ -807,6 +808,7 @@ A scope is a part of the UI with its own keys and actions, such as `diff`. Use t
 
     | Key | Mode | Action | Description |
     | --- | ---- | ------ | ----------- |
+    | `o` | normal | `attach` | Open the agent's session |
     | `ctrl+c` | all | `close` | Close the viewer |
     | `ctrl+x` | all | `stop` | Stop the agent |
 

@@ -42,7 +42,8 @@ mode, it asks first.
   unless you ask. Asked to land its changes, it commits, rebases onto the base
   branch, runs the checks and fast-forwards, without a merge commit.
 
-To run more than one agent from a script, use [headless mode](headless.md).
+To run more than one agent from a script, use [headless mode](headless.md) or sessions
+[in the background](control.md#in-the-background).
 
 ## Work across projects
 
@@ -97,4 +98,5 @@ no built-in subagents ([why](design.md#no-built-in-subagents)).
 | `Tab`    | Switch between the run list and the transcript |
 | `Enter`  | Show the selected run's transcript             |
 | `Ctrl+X` | Stop the selected run, if supported            |
+| `o`      | Open the agent's session, if it has its own    |
 | `Esc`    | Leave the transcript, or close the viewer      |

@@ -29,6 +29,9 @@ pub(crate) enum FrameUrgency {
     Urgent,
 }
 
+/// How often a terminal that takes no output is looked at again.
+const STALLED_TERMINAL_RETRY: std::time::Duration = std::time::Duration::from_millis(250);
+
 impl FrameUrgency {
     /// When the frame is due after a frame at `last`; `None` is now.
     fn due_at(self, last: Option<std::time::Instant>) -> Option<std::time::Instant> {
@@ -635,8 +638,7 @@ impl TuiApp {
     }
 
     pub(crate) fn render_normal(&mut self) {
-        let mut stdout = std::io::stdout();
-        self.render_normal_to(&mut stdout);
+        self.render_normal_to(&mut smelt_term::Output);
     }
 
     /// Drain one bounded batch from a continuously-ready engine output queue.
@@ -687,7 +689,7 @@ impl TuiApp {
     }
 
     pub(crate) fn drain_ready_engine_outputs_for_frame(&mut self) -> EngineOutputDrainOutcome {
-        self.drain_ready_engine_outputs_for_frame_to(&mut std::io::stdout())
+        self.drain_ready_engine_outputs_for_frame_to(&mut smelt_term::Output)
     }
 
     pub(crate) fn render_requested_transient_frame_to<W: std::io::Write>(
@@ -716,7 +718,7 @@ impl TuiApp {
         &mut self,
         output: engine::EngineOutput,
     ) -> bool {
-        self.dispatch_selected_engine_output_in_render_loop_to(output, &mut std::io::stdout())
+        self.dispatch_selected_engine_output_in_render_loop_to(output, &mut smelt_term::Output)
     }
 
     pub(crate) fn dispatch_selected_engine_output_in_render_loop_to<W: std::io::Write>(
@@ -925,7 +927,7 @@ impl TuiApp {
     }
 
     pub(crate) fn render_scheduled(&mut self) {
-        self.render_scheduled_to(&mut std::io::stdout());
+        self.render_scheduled_to(&mut smelt_term::Output);
     }
 
     fn render_frame_to<W: std::io::Write>(&mut self, out: &mut W, compose: bool) {
@@ -937,6 +939,15 @@ impl TuiApp {
         }
         // Streaming output can paint before the next animation deadline.
         let now = self.core.clock.instant_now();
+        let shown = self.windows.visible();
+        if !shown || !self.terminal_takes_output() {
+            self.frame_scheduler.begin_frame(now);
+            self.settle_frame();
+            if shown {
+                self.request_animation_render(STALLED_TERMINAL_RETRY);
+            }
+            return;
+        }
         let compose = self.advance_scroll(now) || compose;
         let frame_trace = self.frame_scheduler.begin_frame(now);
         let _perf = smelt_perf::perf::begin("app:tick_compositor");
@@ -957,10 +968,8 @@ impl TuiApp {
         }
     }
 
-    /// Bring the UI up to date and paint it into [`TuiApp::composed`].
-    /// Returns the paint clock its leaf paints saw.
-    fn compose_frame(&mut self) -> crate::lua::paint::PaintClock {
-        let _perf = smelt_perf::perf::begin("compositor:compose");
+    /// Apply what waited for this frame, whether or not anyone sees it.
+    fn settle_frame(&mut self) {
         self.apply_pending_transcript_work();
         self.conversation.sync_pending_transcript();
         // Published after queued work is applied: it can end the turn, and
@@ -976,6 +985,13 @@ impl TuiApp {
         // them before querying dirty state so each frame observes one coherent
         // semantic update rather than repainting a frame late.
         self.drain_signals_pending();
+    }
+
+    /// Bring the UI up to date and paint it into [`TuiApp::composed`].
+    /// Returns the paint clock its leaf paints saw.
+    fn compose_frame(&mut self) -> crate::lua::paint::PaintClock {
+        let _perf = smelt_perf::perf::begin("compositor:compose");
+        self.settle_frame();
 
         self.ui.resolve_tail_scrolls();
         self.ui.sync_scroll_links();
@@ -1046,10 +1062,9 @@ impl TuiApp {
         // borrow. The frame owns its grid and borrows the UI only while painting
         // built-in commands, so each Lua leaf paints directly into the frame in
         // its layer order.
-        let clock = self.paint_timeline.advance(
-            self.core.monotonic_ms(),
-            self.platform.terminal_is_focused(),
-        );
+        let clock = self
+            .paint_timeline
+            .advance(self.core.monotonic_ms(), self.windows.focused());
         let mut frame = self.ui.begin_frame(prepared_frame);
         while let Some(leaf) = frame.paint_to_next_leaf(&self.ui) {
             let Some(slot) = self.paint_registry.leaf(leaf.id) else {
@@ -1252,10 +1267,8 @@ impl TuiApp {
                 .request_present(FrameUrgency::Continuation);
         }
         let clock = clock.unwrap_or_else(|| {
-            self.paint_timeline.advance(
-                self.core.monotonic_ms(),
-                self.platform.terminal_is_focused(),
-            )
+            self.paint_timeline
+                .advance(self.core.monotonic_ms(), self.windows.focused())
         });
         let frame_paints = self.paint_registry.frame_paints();
         let changes = frame_paints
@@ -1412,10 +1425,10 @@ impl TuiApp {
     fn compute_cursor_ownership(&self) -> (bool, bool) {
         let suppress = self.ui.focused_overlay().is_some() || self.ui.focused_modal().is_some();
         let has_prompt_cursor = !suppress
-            && self.platform.terminal_is_focused()
+            && self.windows.focused()
             && matches!(self.app_focus, crate::app::AppFocus::Prompt);
         let has_transcript_cursor = !suppress
-            && self.platform.terminal_is_focused()
+            && self.windows.focused()
             && matches!(self.app_focus, crate::app::AppFocus::Content);
         (has_prompt_cursor, has_transcript_cursor)
     }

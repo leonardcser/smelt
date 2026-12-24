@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 #[derive(Default)]
 pub(super) struct Catalog {
     exposed: HashSet<String>,
-    visibility: protocol::ToolVisibility,
+    audience: protocol::Audience,
     pub(super) disabled_native: Vec<String>,
 }
 
@@ -314,10 +314,7 @@ pub fn native_access(name: &str) -> Option<Access> {
 }
 
 impl Catalog {
-    pub(super) fn new(
-        tools: &[ToolDef],
-        visibility: protocol::ToolVisibility,
-    ) -> Result<Self, String> {
+    pub(super) fn new(tools: &[ToolDef], audience: protocol::Audience) -> Result<Self, String> {
         let mut exposed = HashSet::new();
         let mut disabled = BTreeSet::new();
         for tool in tools {
@@ -366,13 +363,13 @@ impl Catalog {
         }
         Ok(Self {
             exposed,
-            visibility,
+            audience,
             disabled_native: disabled.into_iter().collect(),
         })
     }
 
     pub(super) fn exposes(&self, tool: &ToolDef, mode: &AgentMode) -> bool {
-        self.visibility.includes(tool.headless)
+        self.audience.includes(tool)
             && self.exposed.contains(&tool.name)
             && tool.modes.as_ref().is_none_or(|modes| modes.contains(mode))
     }
@@ -388,7 +385,7 @@ mod tests {
     use serde_json::json;
 
     fn build_catalog(tools: &[ToolDef]) -> Result<Catalog, String> {
-        Catalog::new(tools, protocol::ToolVisibility::Interactive)
+        Catalog::new(tools, protocol::Audience::INTERACTIVE)
     }
 
     fn tool(name: &str, policy: serde_json::Value) -> ToolDef {
@@ -419,18 +416,14 @@ mod tests {
         let mut complementary = tool("custom", json!(null));
         complementary.headless = true;
         let tools = [replacement, complementary];
-        let catalog = Catalog::new(&tools, protocol::ToolVisibility::Headless).unwrap();
+        let catalog = Catalog::new(&tools, protocol::Audience::HEADLESS).unwrap();
         assert!(catalog.owns("Bash"));
         assert!(!catalog.exposes(&tools[0], &AgentMode::read()));
         assert!(catalog.exposes(&tools[1], &AgentMode::read()));
         let mut conflict = tools[0].clone();
         conflict.name = "other_shell".into();
         conflict.headless = true;
-        assert!(Catalog::new(
-            &[tools[0].clone(), conflict],
-            protocol::ToolVisibility::Headless
-        )
-        .is_err());
+        assert!(Catalog::new(&[tools[0].clone(), conflict], protocol::Audience::HEADLESS).is_err());
     }
 
     #[test]

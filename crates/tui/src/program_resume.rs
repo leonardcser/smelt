@@ -17,12 +17,13 @@ pub(crate) type Target = (Vec<String>, Option<String>);
 
 pub struct ProgramResume {
     token: String,
+    /// The process that the terminal runs.
+    pid: u32,
     reported: Option<Target>,
 }
 
 impl ProgramResume {
-    pub fn new(token: std::ffi::OsString) -> Option<Self> {
-        let token = token.into_string().ok()?;
+    pub fn new(token: String, pid: u32) -> Option<Self> {
         if !std::io::stdout().is_terminal()
             || !(22..=64).contains(&token.len())
             || !token
@@ -33,6 +34,7 @@ impl ProgramResume {
         }
         Some(Self {
             token,
+            pid,
             reported: None,
         })
     }
@@ -46,7 +48,7 @@ impl ProgramResume {
         let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
             return;
         };
-        let (pid, time) = (std::process::id(), now.as_secs());
+        let (pid, time) = (self.pid, now.as_secs());
         match target
             .as_ref()
             .and_then(|target| self.report(pid, time, target))
@@ -104,6 +106,7 @@ mod tests {
     fn reporter() -> ProgramResume {
         ProgramResume {
             token: "fixture-token-0123456789".into(),
+            pid: 42,
             reported: None,
         }
     }

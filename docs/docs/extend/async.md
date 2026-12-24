@@ -228,7 +228,7 @@ smelt.cmd.register("panel", function(ctx)
   smelt.spawn(function()
     local waits = {}
     for i, model in ipairs({ "anthropic/claude-opus-5-6", "openai/gpt-5.5" }) do
-      local reviewer = assert(smelt.sessions.start({ mode = "read", model = model, idle_exit = 600 }))
+      local reviewer = assert(smelt.sessions.start({ mode = "read", model = model, unattended = true, idle_exit = 600 }))
       local job = assert(reviewer:submit(table.concat(ctx.args, " ")))
       waits[i] = function() return assert(job:wait()).text end
     end
@@ -238,11 +238,13 @@ end)
 ```
 
 - **A started session belongs to nobody.** It outlives this process, and `/resume` lists it.
-  With `idle_exit` it ends after that many seconds without work. Its answers stay readable, and
+  With `idle_exit` it ends after that many seconds without work and without a terminal. Its answers stay readable, and
   `start({ resume = id })` continues it.
 - **It never gets more access than you have.** Its mode defaults to yours, and you must be allowed
-  to work in its directory and attached projects. It can't ask anyone,
-  so calls that need approval are denied unless you name an `approver`.
+  to work in its directory and attached projects.
+- **It waits when it needs someone.** With `unattended`, calls that need approval are denied
+  instead, and the model can't ask questions. Without it, show the session with
+  `smelt --resume` to answer, or name an `approver`.
 - **It loads your config, with your plugins.** Pass `lua` to give it a role.
 - **A job is a receipt.** `wait` and `state` work from any process, as often as you like.
   `cancel` never touches a later turn. Keep `job.id` and use `session:receipt(id)` to come back

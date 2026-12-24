@@ -24,9 +24,9 @@ local function collect(list, reasons, strict)
   return reasons
 end
 
---- Return a short reason from `check()` to require a second quit within three
+--- Return a short reason from `check()` to require a second quit within five
 --- seconds, or `nil` to allow quitting. `smelt.quit()` bypasses all checks.
---- Reuse a name to override a check, including `processes` or `stash`.
+--- Reuse a name to override a check, including `turn`, `processes` or `stash`.
 --- Remove the registration to restore the previous check, or pass `nil` to disable it.
 --- For work that would be lost, use `smelt.unsaved_check`.
 ---@tier ui_host
@@ -53,7 +53,7 @@ function __smelt_internal.prompt.unsaved_reason()
 end
 
 -- A second request within this window quits.
-local CONFIRM_MS = 3000
+local CONFIRM_MS = 5000
 local armed_until = 0
 -- A controller cannot see the notice or confirm it, so any reason refuses it.
 function __smelt_internal.prompt.confirm_quit(remote)
@@ -62,7 +62,9 @@ function __smelt_internal.prompt.confirm_quit(remote)
   if #reasons == 0 then return true end
   if remote then return false end
   armed_until = smelt.time.monotonic_ms() + CONFIRM_MS
-  reasons[#reasons + 1] = "ctrl+c again to quit"
+  -- During a turn Ctrl+C stops the turn, so only a command can ask to quit.
+  local again = smelt.engine.state().turn_active and "/exit" or "ctrl+c"
+  reasons[#reasons + 1] = again .. " again to quit"
   local glyphs = require("smelt.chrome.glyphs")
   smelt.notify.warn(table.concat(reasons, " " .. glyphs.sep .. " "))
   return false

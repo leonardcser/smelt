@@ -1,4 +1,4 @@
-use std::io::{self, BufWriter, Stdout, Write};
+use std::io::{self, BufWriter, Write};
 use std::sync::{Mutex, Once};
 use std::time::Duration;
 
@@ -9,13 +9,15 @@ use crossterm::{
         EnableFocusChange, EnableMouseCapture, Event, KeyboardEnhancementFlags,
         PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
-    terminal::{self, DisableLineWrap, EnableLineWrap, EnterAlternateScreen, LeaveAlternateScreen},
+    terminal::{DisableLineWrap, EnableLineWrap, EnterAlternateScreen, LeaveAlternateScreen},
     QueueableCommand,
 };
 
 use crate::grid::GridSlice;
 use crate::layout::{PaintId, ResolvedLayout};
+use crate::output::Output;
 use crate::surface::Surface;
+use crate::tty::{self, RawMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SuspendScreen {
@@ -25,7 +27,7 @@ pub enum SuspendScreen {
 
 pub struct TerminalSession<W: Write> {
     writer: W,
-    raw_mode: bool,
+    raw_mode: Option<RawMode>,
     modes: TerminalModes,
     /// Stdout sessions publish their state so a panic can restore the terminal.
     panic_restore: bool,
@@ -34,7 +36,7 @@ pub struct TerminalSession<W: Write> {
 
 /// Modes and raw mode the active stdout session has turned on. The panic hook
 /// takes this to restore the terminal before the panic message prints.
-static PANIC_RESTORE: Mutex<Option<(TerminalModes, bool)>> = Mutex::new(None);
+static PANIC_RESTORE: Mutex<Option<(TerminalModes, Option<RawMode>)>> = Mutex::new(None);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct TerminalModes {
@@ -137,9 +139,9 @@ impl TerminalSessionBuilder {
 
     /// Enter on stdout. A panic while the session is active restores the
     /// terminal first, so the panic message is readable.
-    pub fn enter_stdout(self) -> io::Result<TerminalSession<BufWriter<Stdout>>> {
+    pub fn enter_stdout(self) -> io::Result<TerminalSession<BufWriter<Output>>> {
         let capacity = self.buffer_capacity;
-        let mut session = self.enter(BufWriter::with_capacity(capacity, io::stdout()))?;
+        let mut session = self.enter(BufWriter::with_capacity(capacity, Output))?;
         install_panic_hook();
         session.panic_restore = true;
         session.publish_state();
@@ -153,7 +155,7 @@ impl TerminalSessionBuilder {
     }
 }
 
-impl TerminalSession<BufWriter<Stdout>> {
+impl TerminalSession<BufWriter<Output>> {
     pub fn enter_stdout() -> io::Result<Self> {
         TerminalSession::builder().enter_stdout()
     }
@@ -165,10 +167,9 @@ impl TerminalSession<BufWriter<Stdout>> {
 
 impl<W: Write> TerminalSession<W> {
     fn enter_with(writer: W, options: TerminalSessionBuilder) -> io::Result<Self> {
-        terminal::enable_raw_mode()?;
         let mut session = Self {
             writer,
-            raw_mode: true,
+            raw_mode: Some(RawMode::enter()?),
             modes: TerminalModes::inactive(),
             panic_restore: false,
             _not_send: std::marker::PhantomData,
@@ -192,7 +193,7 @@ impl<W: Write> TerminalSession<W> {
     }
 
     pub fn size(&self) -> io::Result<(u16, u16)> {
-        terminal::size()
+        tty::size()
     }
 
     /// Match `surface` to the terminal's current size, then render it.
@@ -237,7 +238,7 @@ impl<W: Write> TerminalSession<W> {
         F: FnOnce() -> R,
     {
         let modes = self.modes;
-        let raw_mode = self.raw_mode;
+        let raw_mode = self.raw_mode.is_some();
         let _ = self.release_input_modes();
         if screen == SuspendScreen::LeaveAlternate && modes.alternate_screen {
             let _ = self.writer.queue(LeaveAlternateScreen);
@@ -297,7 +298,7 @@ impl<W: Write> TerminalSession<W> {
         if self.panic_restore && take_panic_state().is_none() {
             // The panic hook already restored the terminal.
             self.modes = TerminalModes::inactive();
-            self.raw_mode = false;
+            self.raw_mode = None;
             return Ok(());
         }
         restore_terminal(&mut self.writer, &mut self.modes, &mut self.raw_mode)
@@ -306,7 +307,7 @@ impl<W: Write> TerminalSession<W> {
     fn release_input_modes(&mut self) -> io::Result<()> {
         queue_input_release(&mut self.writer, &mut self.modes)?;
         self.writer.flush()?;
-        disable_raw_mode(&mut self.raw_mode)
+        leave_raw_mode(&mut self.raw_mode)
     }
 
     /// Record the current state for the panic hook. Stdout sessions only.
@@ -318,8 +319,7 @@ impl<W: Write> TerminalSession<W> {
 
     fn restore_input_modes(&mut self, raw_mode: bool) -> io::Result<()> {
         if raw_mode {
-            terminal::enable_raw_mode()?;
-            self.raw_mode = true;
+            self.raw_mode = Some(RawMode::enter()?);
         }
         if self.modes.grapheme_clustering {
             self.writer.write_all(b"\x1b[?2027s\x1b[?2027h")?;
@@ -346,12 +346,45 @@ impl<W: Write> TerminalSession<W> {
     }
 }
 
+/// The modes of a terminal before another process uses it, for whoever stays
+/// when that process ends without restoring them.
+#[cfg(unix)]
+pub struct SavedTerminal(RawMode);
+
+#[cfg(unix)]
+impl SavedTerminal {
+    /// A background job stops here until it comes to the foreground.
+    pub fn save() -> io::Result<Self> {
+        let modes = RawMode::current()?;
+        modes.leave()?;
+        Ok(Self(modes))
+    }
+
+    /// Undo raw mode only.
+    pub fn leave_raw_mode(&self) -> io::Result<()> {
+        self.0.leave()
+    }
+
+    /// Undo every mode that a [`TerminalSession`] on this terminal may have
+    /// left active.
+    pub fn restore(&self) -> io::Result<()> {
+        let mut modes = TerminalModes {
+            keyboard_enhancements: Some(KeyboardEnhancementFlags::empty()),
+            bracketed_paste: true,
+            focus_events: true,
+            line_wrap: false,
+            ..TerminalModes::default()
+        };
+        restore_terminal(&mut io::stdout(), &mut modes, &mut Some(self.0))
+    }
+}
+
 /// Undo every active mode, then leave the alternate screen and raw mode.
 /// Each flag clears once its sequence is queued, so a failed write can retry.
 fn restore_terminal(
     w: &mut impl Write,
     modes: &mut TerminalModes,
-    raw_mode: &mut bool,
+    raw_mode: &mut Option<RawMode>,
 ) -> io::Result<()> {
     queue_input_release(w, modes)?;
     if modes.alternate_screen {
@@ -359,7 +392,7 @@ fn restore_terminal(
         modes.alternate_screen = false;
     }
     w.flush()?;
-    disable_raw_mode(raw_mode)
+    leave_raw_mode(raw_mode)
 }
 
 /// Queue the sequences that undo every active mode except the alternate screen.
@@ -396,19 +429,15 @@ fn queue_input_release(w: &mut impl Write, modes: &mut TerminalModes) -> io::Res
     Ok(())
 }
 
-fn disable_raw_mode(raw_mode: &mut bool) -> io::Result<()> {
-    if *raw_mode {
-        terminal::disable_raw_mode()?;
-        *raw_mode = false;
-    }
-    Ok(())
+fn leave_raw_mode(raw_mode: &mut Option<RawMode>) -> io::Result<()> {
+    raw_mode.take().map_or(Ok(()), RawMode::leave)
 }
 
-fn panic_state() -> std::sync::MutexGuard<'static, Option<(TerminalModes, bool)>> {
+fn panic_state() -> std::sync::MutexGuard<'static, Option<(TerminalModes, Option<RawMode>)>> {
     PANIC_RESTORE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn take_panic_state() -> Option<(TerminalModes, bool)> {
+fn take_panic_state() -> Option<(TerminalModes, Option<RawMode>)> {
     panic_state().take()
 }
 
@@ -491,7 +520,7 @@ mod tests {
     fn test_session(writer: TestWriter) -> TerminalSession<TestWriter> {
         TerminalSession {
             writer,
-            raw_mode: false,
+            raw_mode: None,
             modes: TerminalModes::inactive(),
             panic_restore: false,
             _not_send: std::marker::PhantomData,

@@ -720,7 +720,6 @@ impl TuiApp {
             startup.runtime,
             startup.overrides,
             services.engine,
-            Default::default(),
             crate::lua::LuaRuntime::from_core(lua),
             std::sync::Arc::new(protocol::clock::RealClock),
             env,
@@ -1106,7 +1105,6 @@ impl TuiApp {
             registered_modes: &desired.modes.cycle,
             selections,
             previous,
-            headless: false,
         })
         .map_err(|error| format!("runtime config reconciliation failed: {error}"))?;
         smelt_core::credentials::mark_missing_credentials(&mut runtime, &managed_models);

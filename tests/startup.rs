@@ -67,6 +67,14 @@ fn open_pty() -> (File, File) {
         -1,
         "fcntl(F_SETFL)"
     );
+    // A terminal closes only once nobody else holds it.
+    for fd in [master, slave] {
+        assert_ne!(
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
+            -1,
+            "fcntl(F_SETFD)"
+        );
+    }
 
     unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) }
 }
@@ -2661,7 +2669,10 @@ fn interactive_config_error_is_evaluated_once() {
                 .filter(|(id, _)| id.bytes().all(|b| b.is_ascii_digit()))
                 .map(|(id, _)| id.to_owned())
                 .collect();
-            break tokens;
+            // The screen can be in the middle of a frame.
+            if !tokens.is_empty() {
+                break tokens;
+            }
         }
         if let Some(status) = process.child.try_wait().expect("inspect smelt process") {
             panic!("smelt exited before listing the config error ({status}):\n{screen}");

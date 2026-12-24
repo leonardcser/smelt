@@ -29,8 +29,14 @@ impl Listener {
                 tokio::select! {
                     Some(_) = jobs.join_next(), if !jobs.is_empty() => {},
                     accepted = acceptor.accept(), if jobs.len() < MAX_CONNECTIONS => {
-                        let Ok(stream) = accepted else { break };
-                        jobs.spawn(serve(stream, tx.clone(), waits.clone()));
+                        let Ok(mut stream) = accepted else { break };
+                        let (tx, waits) = (tx.clone(), waits.clone());
+                        jobs.spawn(async move {
+                            match serve(&mut stream, tx, waits).await? {
+                                Some(joining) => transport::join(stream, joining).await,
+                                None => Ok(()),
+                            }
+                        });
                     }
                 }
             }
@@ -46,11 +52,13 @@ impl Drop for Listener {
     }
 }
 
+/// Answers the request on `stream`. Returns the window that joins the session
+/// over it, if that was the request.
 async fn serve(
     stream: impl AsyncRead + AsyncWrite,
     tx: mpsc::Sender<Call>,
     waits: Arc<Semaphore>,
-) -> Result<(), String> {
+) -> Result<Option<transport::Joining>, String> {
     // A 64 KiB text argument can expand sixfold under JSON escaping.
     let (input, output) = tokio::io::split(stream);
     let mut reader = FrameReader::new("controller", BufReader::new(input.take(512 * 1024)));
@@ -58,20 +66,22 @@ async fn serve(
         .await
         .map_err(|_| "controller timeout")??
     else {
-        return Ok(());
+        return Ok(None);
     };
     let mut writer = FrameWriter::agent("controller", output);
     // Another version of smelt may know requests this one does not.
     let Ok(envelope) = serde_json::from_value::<Envelope>(frame) else {
         let error: Reply = Err(smelt_control::ControlError::Unsupported.into());
-        return writer.write(&serde_json::json!(error)).await;
+        writer.write(&serde_json::json!(error)).await?;
+        return Ok(None);
     };
     let operation = &envelope.operation;
     let slot = if operation.waits_for_completion() || matches!(operation, super::Operation::Events)
     {
         let Ok(permit) = waits.try_acquire_owned() else {
             let error: Reply = Err("too many waiting requests".into());
-            return writer.write(&serde_json::json!(error)).await;
+            writer.write(&serde_json::json!(error)).await?;
+            return Ok(None);
         };
         Some(Arc::new(permit))
     } else {
@@ -92,6 +102,7 @@ async fn serve(
     })
     .await
     .map_err(|_| "session closed")?;
+    let mut joining = None;
     let respond = async {
         let result: Reply = match rx
             .await
@@ -105,6 +116,10 @@ async fn serve(
                 }
                 return Ok(());
             }
+            Ok(Response::Attach(window)) => {
+                joining = Some(window);
+                Ok(serde_json::Value::Null)
+            }
             Ok(response) => response.reply().wait().await,
             Err(error) => Err(error),
         };
@@ -117,9 +132,13 @@ async fn serve(
         if let Some(ack) = ack {
             let _ = ack.send(());
         }
-        Ok(())
+        Ok::<_, String>(())
     };
-    tokio::select! { result = respond => result, _ = reader.read() => Ok(()) }
+    tokio::select! {
+        result = respond => result?,
+        _ = reader.read() => return Ok(None),
+    }
+    Ok(joining)
 }
 
 #[tokio::test]

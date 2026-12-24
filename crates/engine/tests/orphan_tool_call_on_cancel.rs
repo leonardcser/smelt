@@ -142,7 +142,7 @@ async fn mid_turn_messages_snapshot_never_contains_orphan_tool_call() {
         artifact_dir: PathBuf::from("/tmp"),
         ephemeral: false,
         native_prompt: Default::default(),
-        tool_visibility: protocol::ToolVisibility::Interactive,
+        audience: protocol::Audience::INTERACTIVE,
         system_prompt: "test system".into(),
         tools: Vec::new(),
     })));

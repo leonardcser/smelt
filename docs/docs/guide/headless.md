@@ -87,6 +87,9 @@ smelt --headless --resume 3f2a... "now fix it"
 
 Long runs [compact](sessions.md#long-conversations) on their own.
 
+To send more than one message, or to look at the session while it works, start it
+[in the background](control.md#in-the-background) instead.
+
 ## Configuration
 
 Your `init.lua` runs too, but calls that need the UI are errors. Put those behind a check:

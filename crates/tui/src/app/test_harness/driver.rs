@@ -548,7 +548,7 @@ impl TestApp {
             prompt_text,
             queued_inputs: self.tui.queued_texts(),
             agent_running: self.tui.agent_is_running(),
-            term_focused: self.tui.platform.terminal_is_focused(),
+            term_focused: self.tui.windows.focused(),
             quit_requested: self.quit,
             notification: self.notification_win(),
             pending_quit: self.tui.quit_is_pending(),

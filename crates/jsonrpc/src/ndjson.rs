@@ -53,6 +53,11 @@ impl<R: AsyncBufRead + Unpin> FrameReader<R> {
         &self.name
     }
 
+    /// The reader, for what follows the frames.
+    pub fn into_inner(self) -> R {
+        self.reader
+    }
+
     /// The next frame, or `None` once the peer closed its output.
     /// Cancel safe: a partial frame stays buffered for the next call.
     pub async fn read(&mut self) -> Result<Option<Frame>, String> {

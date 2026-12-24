@@ -43,7 +43,7 @@ pub fn resolve(
     config: Config,
     registered_modes: &[AgentMode],
 ) -> Result<ResolvedStartup, String> {
-    let resolved = resolve_inputs(inputs, config, registered_modes, true)?;
+    let resolved = resolve_inputs(inputs, config, registered_modes)?;
     if resolved.runtime.active_model().is_none() {
         return Err(
             "no model is available from static configuration or managed-provider cache".into(),
@@ -84,7 +84,7 @@ pub fn resolve_provisional(
         },
         selections: RuntimeSelections::default(),
     };
-    let resolved = resolve_inputs(provisional, config, registered_modes, false)?;
+    let resolved = resolve_inputs(provisional, config, registered_modes)?;
     Ok(ResolvedStartup {
         overrides: inputs.overrides.clone(),
         selections: inputs.selections.clone(),
@@ -96,7 +96,6 @@ fn resolve_inputs(
     inputs: StartupInputs,
     mut config: Config,
     registered_modes: &[AgentMode],
-    headless: bool,
 ) -> Result<ResolvedStartup, String> {
     let mut managed_models = ManagedModels::load(&config, 0);
     managed_models.inject_providers(&mut config);
@@ -111,7 +110,6 @@ fn resolve_inputs(
         registered_modes,
         selections: &inputs.selections,
         previous: None,
-        headless,
     })
     .map_err(|error| error.to_string())?;
     Ok(ResolvedStartup {

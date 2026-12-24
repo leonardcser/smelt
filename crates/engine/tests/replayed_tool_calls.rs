@@ -253,7 +253,7 @@ async fn replayed_completed_tool_call_is_not_executed_or_committed_again() {
         artifact_dir: PathBuf::from("/tmp"),
         ephemeral: false,
         native_prompt: Default::default(),
-        tool_visibility: protocol::ToolVisibility::Interactive,
+        audience: protocol::Audience::INTERACTIVE,
         system_prompt: "test system".into(),
         tools: Vec::new(),
     })));
@@ -362,7 +362,7 @@ async fn fresh_tool_call_rounds_continue_past_previous_checkpoint() {
         artifact_dir: PathBuf::from("/tmp"),
         ephemeral: false,
         native_prompt: Default::default(),
-        tool_visibility: protocol::ToolVisibility::Interactive,
+        audience: protocol::Audience::INTERACTIVE,
         system_prompt: "test system".into(),
         tools: Vec::new(),
     })));

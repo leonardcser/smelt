@@ -408,7 +408,7 @@ mod tests {
             artifact_dir: std::path::PathBuf::from("/tmp"),
             ephemeral: false,
             native_prompt: Default::default(),
-            tool_visibility: protocol::ToolVisibility::Interactive,
+            audience: protocol::Audience::INTERACTIVE,
             system_prompt: "sys".into(),
             tools: Vec::new(),
         })));

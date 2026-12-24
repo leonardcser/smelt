@@ -5,6 +5,7 @@
 //! environment. The two processes may run different smelt versions, so a new
 //! field needs a default.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -33,6 +34,11 @@ pub struct Handoff {
     pub(crate) jobs: Vec<UnattendedJob>,
     /// `/control on` or `/control off`, over the setting.
     pub(crate) control: Option<bool>,
+    /// The session goes on without its window.
+    pub background: bool,
+    /// The environment of the terminal that shows the session, if it is not
+    /// the one the session started on.
+    pub terminal_env: Option<HashMap<String, String>>,
 }
 
 /// Prompt text with its images.
@@ -84,18 +90,15 @@ impl Draft {
 
 impl Handoff {
     /// Writes the handoff to a new file in `dir` that only this user can
-    /// read. Returns `None` if there is nothing to hand over.
-    pub fn save(&self, dir: &Path) -> io::Result<Option<PathBuf>> {
-        if *self == Self::default() {
-            return Ok(None);
-        }
+    /// read.
+    pub fn save(&self, dir: &Path) -> io::Result<PathBuf> {
         let mut file = tempfile::Builder::new()
             .prefix("smelt-handoff-")
             .suffix(".json")
             .tempfile_in(dir)?;
         serde_json::to_writer(file.as_file_mut(), self)?;
         let (_, path) = file.keep()?;
-        Ok(Some(path))
+        Ok(path)
     }
 
     /// Reads the handoff file at `path` and removes it.
@@ -116,6 +119,14 @@ impl TuiApp {
             stash: self.prompt.stashed(),
             jobs: self.core.jobs.unattended(),
             control: self.control_override,
+            background: self.windows.background(),
+            terminal_env: smelt_term::env::attached().map(|vars| {
+                vars.into_iter()
+                    .filter_map(|(name, value)| {
+                        Some((name.into_string().ok()?, value.into_string().ok()?))
+                    })
+                    .collect()
+            }),
         };
         let _ = tokio::time::timeout(JOBS_END_TIMEOUT, self.core.jobs.clear_and_wait()).await;
         handoff
@@ -175,8 +186,10 @@ mod tests {
                 output_path: None,
             }],
             control: Some(true),
+            background: true,
+            terminal_env: Some([("TERM".into(), "xterm".into())].into()),
         };
-        let path = handoff.save(dir.path()).unwrap().unwrap();
+        let path = handoff.save(dir.path()).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

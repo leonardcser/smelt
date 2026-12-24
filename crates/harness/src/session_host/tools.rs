@@ -25,7 +25,7 @@ pub fn evaluate(
     mode: protocol::AgentMode,
 ) {
     let lua = frontend.lua();
-    if lua.has_tool(&tool_name) && !lua.tool_available_for(&tool_name, frontend.tool_visibility()) {
+    if lua.has_tool(&tool_name) && !lua.tool_available_for(&tool_name, frontend.audience()) {
         frontend
             .core()
             .engine
@@ -89,7 +89,7 @@ pub fn dispatch(
     args: HashMap<String, Value>,
 ) {
     let lua = frontend.lua();
-    if lua.has_tool(&tool_name) && !lua.tool_available_for(&tool_name, frontend.tool_visibility()) {
+    if lua.has_tool(&tool_name) && !lua.tool_available_for(&tool_name, frontend.audience()) {
         let invocation = lua.tool_invocation_context(&tool_name, invocation_id, request_id);
         let message = format!("tool not available without a terminal: {tool_name}");
         send_result(

@@ -90,13 +90,16 @@ pub fn session_commands(mut parent: Command) -> Command {
                     Flag::new("idle-exit")
                         .value("SECONDS")
                         .parsed::<std::num::NonZeroU64>()
-                        .help("Exit after this long without work"),
+                        .help("Exit after this long without work and without a window"),
                 )
                 .flag(
                     Flag::new("approver")
                         .value("KEY")
-                        .help("Public key that signs approvals; without it they are denied"),
-                ),
+                        .help("Public key that signs approvals"),
+                )
+                .flag(Flag::new("unattended").help(
+                    "Deny calls that need approval instead of waiting for someone to answer",
+                )),
             "run" => cmd.operand(
                 Operand::new("command", "COMMAND")
                     .required()
@@ -288,6 +291,7 @@ async fn run(name: &str, args: &Matches, exe: Option<&Path>) -> Result<(), Sessi
                     model: args.value("model").map(str::to_owned),
                     mode: args.value("mode").map(str::to_owned),
                     reasoning: args.value("reasoning-effort").map(str::to_owned),
+                    unattended: args.flag("unattended"),
                     approver: args.value("approver").map(str::to_owned),
                     idle_exit: args.get("idle-exit"),
                     // The global `-C` and `--lua` already apply.

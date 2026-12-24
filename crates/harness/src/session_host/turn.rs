@@ -319,7 +319,7 @@ pub fn start<F: SessionFrontend>(
     let session_id = open.session().id.clone();
     let artifact_dir = open.artifact_dir();
     let ephemeral = open.is_ephemeral();
-    let tool_visibility = frontend.tool_visibility();
+    let audience = frontend.audience();
     let lua = frontend.lua();
     let core = frontend.core();
     core.session_control.begin_turn(&session_id, turn_id);
@@ -341,7 +341,7 @@ pub fn start<F: SessionFrontend>(
         ephemeral,
         system_prompt: request.system_prompt,
         native_prompt,
-        tool_visibility,
+        audience,
         tools: request.tools,
     };
     if core

@@ -30,8 +30,7 @@ impl TuiApp {
             }));
         }
         let plugin_tools = if tools_enabled {
-            self.lua
-                .tool_defs(smelt_core::lua::ToolVisibility::Interactive)
+            self.lua.tool_defs(protocol::Audience::INTERACTIVE)
         } else {
             Vec::new()
         };

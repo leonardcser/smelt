@@ -567,7 +567,14 @@ impl super::TuiApp {
         }
     }
 
+    /// Show the saved session `id`. One that runs elsewhere comes to this
+    /// window, and one that runs in the background here stays as it is.
     pub(crate) fn request_session_load(&mut self, id: &str) {
+        let elsewhere = id != self.conversation.session().id
+            && (self.windows.background() || matches!(smelt_control::attachable(id), Ok(Some(_))));
+        if elsewhere && self.request_switch(id.to_owned()).is_ok() {
+            return;
+        }
         if self.start_session_load(id, None) {
             self.notify(format!("loading session {id}..."));
         }

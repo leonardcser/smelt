@@ -109,6 +109,7 @@ Plugin tool definition passed to `smelt.tools.register`. `execute` is required; 
 | `preview_output` | `function` |  | `preview_output(args, prepared) -> { content, is_error?, metadata?, display_content? }|nil` - immutable pending transcript output derived from final streamed arguments before execution. Growing display payloads belong in `display_content`, not JSON metadata. |
 | `watchdog` | [smelt.tools.Watchdog](tools.md#smelttoolswatchdog) |  | Deadline after which smelt cancels a call. |
 | `headless` | `boolean` |  | Whether the tool is available when running headless. Defaults to true. Set to false for tools that require a UI surface (dialogs, menus, managed worktree creation, cwd switching). |
+| `asks` | `boolean` |  | Whether the tool waits for the user's answer. The model does not get it in an `unattended` session. Defaults to false. |
 | `claude_code` | [smelt.tools.ClaudeCodePolicy](tools.md#smelttoolsclaudecodepolicy) |  | Claude Code backend policy. Bundled file/shell/search tools are hidden by default; use `replaces` to choose one owner for a native capability. Other backends are unaffected. |
 
 ### `smelt.tools.Watchdog`

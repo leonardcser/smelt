@@ -479,6 +479,8 @@ impl TuiApp {
             .signals
             .get::<String>("cwd_root")
             .unwrap_or_default();
+        #[cfg(unix)]
+        self.tell_window_cwd();
         self.publish_workspace_signals();
         self.core.signals.emit_dyn(
             "cwd_changed",

@@ -26,8 +26,10 @@ impl TuiApp {
             Some(Access::Control {
                 approver: settings.control_approver.clone(),
             })
+        } else if self.accepts_messages {
+            Some(Access::Messages)
         } else {
-            self.accepts_messages.then_some(Access::Messages)
+            cfg!(unix).then_some(Access::Windows)
         };
         if let Err(error) = Endpoint::sync(&mut self.conversation.runtime.control, access) {
             self.notify_error(format!("local control: {error}"));

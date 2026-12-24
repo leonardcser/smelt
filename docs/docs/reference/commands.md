@@ -89,4 +89,5 @@ Type `/` to search the commands. Add your own with
 | `/changelog`                  | Release notes                                                                                    |
 | `/upgrade [check\|status]`    | [Update smelt](cli.md#smelt-upgrade), only check, or show the progress                           |
 | `/restart [now\|all\|cancel]` | [Restart](cli.md#restart) into the installed version once idle, and resume                       |
+| `/detach`                     | [Leave the session running](../guide/sessions.md#keep-a-session-running) in the background       |
 | `/exit`, `/quit`              | Quit (also `:q`, `:qa`, `:wq`, `:wqa`). Asks again over a running command or a stashed prompt.   |

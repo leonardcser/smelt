@@ -29,6 +29,9 @@ pub enum Operation {
         refresh: Option<String>,
     },
     Events,
+    /// Show the session in the caller's terminal, which follows the answer.
+    #[cfg(unix)]
+    Attach(crate::window::Attach),
     Restart,
     Stop,
     Messages {
@@ -93,8 +96,8 @@ impl Operation {
             .iter()
             .chain(SessionChange::VARIANTS)
             .copied()
-            // Changes are methods of their own, and events are a subscription.
-            .filter(|name| !matches!(*name, "change" | "events"))
+            // Changes are methods of their own. The others keep the connection.
+            .filter(|name| !matches!(*name, "change" | "events" | "attach"))
     }
 
     /// The operation `method` names, or `None` for an unknown one.

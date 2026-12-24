@@ -21,13 +21,18 @@ pub mod public_status;
 #[cfg_attr(not(unix), path = "socket_unsupported.rs")]
 mod socket;
 mod start;
+pub mod terminal_command;
+#[cfg(unix)]
+pub mod window;
 #[doc(hidden)]
 pub mod wire;
 
 pub use approval::{public_key, sign};
+#[cfg(unix)]
+pub use client::attach;
 pub use client::{
-    list, reachable, running, stdio, watch, Client, CommandInfo, Decision, EventStream, Receipt,
-    Request, Saved, Submission, Watch,
+    attachable, list, reachable, running, stdio, watch, Client, CommandInfo, Decision, EventStream,
+    Receipt, Request, Saved, Submission, Watch,
 };
 pub use inspection::*;
 pub use protocol::managed_usage::{CachedUsage, ManagedUsageReport, PricingSource, Rates};
@@ -37,5 +42,5 @@ pub use protocol::session::{
     TurnSummary, View,
 };
 pub use protocol::{Access, AgentMode, ReasoningEffort};
-pub use start::{Launcher, Start};
+pub use start::{detach, Launcher, Start};
 use wire::{Envelope, Operation};

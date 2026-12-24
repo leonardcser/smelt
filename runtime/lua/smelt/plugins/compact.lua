@@ -328,9 +328,14 @@ local function install(job, kind, reply, detached)
 	if job.state ~= "running" then job.finish() end
 end
 
+-- Nobody runs /compact in an unattended session.
+local function automatic()
+	return smelt.settings.auto_compact or smelt.settings.unattended
+end
+
 -- Only a summary already in flight can use half the remaining headroom.
 local function auto_compact_limits()
-	if not smelt.settings.auto_compact then
+	if not automatic() then
 		return nil
 	end
 	if consecutive_failures >= MAX_CONSECUTIVE_FAILURES then
@@ -425,14 +430,14 @@ end
 -- ── mid-turn recovery hook ────────────────────────────────────────────
 --
 -- Engine invokes this when a provider returns a context-window error
--- mid-turn. Honours `settings.auto_compact`: when disabled, the hook
+-- mid-turn. Compacts only when `automatic()`: otherwise the hook
 -- calls `reply(nil)` immediately so the engine aborts the turn with the
 -- standard error. When enabled, compacts the failing request snapshot and
 -- hands the engine a shortened replacement request: compaction summary +
 -- preserved live suffix.
 
 local function context_limit(messages, reply)
-	if not smelt.settings.auto_compact then
+	if not automatic() then
 		reply(nil)
 		return
 	end

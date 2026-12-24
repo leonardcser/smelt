@@ -1,6 +1,6 @@
 //! How many colors the terminal can show, decided once from the environment.
 
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 /// Color capability the output encoder targets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,10 +58,26 @@ pub fn detect_color_depth(env: impl Fn(&str) -> Option<String>) -> ColorDepth {
     ColorDepth::Palette256
 }
 
-/// The depth for this process, detected from the real environment on first use.
+/// The detected depth, or [`UNKNOWN`].
+static DEPTH: AtomicU8 = AtomicU8::new(UNKNOWN);
+const UNKNOWN: u8 = u8::MAX;
+
+/// The depth of the terminal, detected from its environment on first use.
 pub fn color_depth() -> ColorDepth {
-    static DEPTH: OnceLock<ColorDepth> = OnceLock::new();
-    *DEPTH.get_or_init(|| detect_color_depth(|name| std::env::var(name).ok()))
+    match DEPTH.load(Ordering::Relaxed) {
+        depth if depth == ColorDepth::TrueColor as u8 => ColorDepth::TrueColor,
+        depth if depth == ColorDepth::Palette256 as u8 => ColorDepth::Palette256,
+        _ => {
+            let depth = detect_color_depth(|name| crate::env::var(name));
+            DEPTH.store(depth as u8, Ordering::Relaxed);
+            depth
+        }
+    }
+}
+
+/// Detect the depth again: another terminal took over.
+pub(crate) fn forget() {
+    DEPTH.store(UNKNOWN, Ordering::Relaxed);
 }
 
 #[cfg(test)]

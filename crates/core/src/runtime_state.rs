@@ -425,7 +425,6 @@ pub struct RuntimeInputs<'a> {
     pub registered_modes: &'a [AgentMode],
     pub selections: &'a RuntimeSelections,
     pub previous: Option<&'a RuntimeState>,
-    pub headless: bool,
 }
 
 impl<'a> RuntimeInputs<'a> {
@@ -862,9 +861,6 @@ pub fn resolve_runtime(inputs: RuntimeInputs<'_>) -> Result<RuntimeState, Resolv
     for (key, value) in &inputs.startup.settings {
         settings.set(key, value).map_err(ResolveError)?;
     }
-    if inputs.headless {
-        settings.auto_compact = true;
-    }
     let request_audit = inputs
         .startup
         .request_audit_env
@@ -1169,7 +1165,6 @@ mod tests {
             registered_modes: &modes,
             selections: &selections,
             previous: None,
-            headless: false,
         })
         .unwrap();
         let resolved_again = resolve_runtime(RuntimeInputs {
@@ -1179,7 +1174,6 @@ mod tests {
             registered_modes: &modes,
             selections: &selections,
             previous: Some(&initial),
-            headless: false,
         })
         .unwrap();
 
@@ -1202,7 +1196,6 @@ mod tests {
                     ..Default::default()
                 },
                 previous: None,
-                headless: false,
             })
             .unwrap()
             .reasoning_effort
@@ -1225,7 +1218,6 @@ mod tests {
             registered_modes: &[],
             selections: &selections,
             previous: None,
-            headless: false,
         })
         .unwrap();
         initial.context_window = Some(128_000);
@@ -1238,7 +1230,6 @@ mod tests {
             registered_modes: &[],
             selections: &selections,
             previous: Some(&initial),
-            headless: false,
         })
         .unwrap();
 
@@ -1258,7 +1249,6 @@ mod tests {
             registered_modes: &[],
             selections: &RuntimeSelections::default(),
             previous: None,
-            headless: false,
         })
         .unwrap();
         initial.context_window = Some(128_000);
@@ -1313,7 +1303,6 @@ mod tests {
             registered_modes: &[],
             selections: &selections,
             previous: None,
-            headless: false,
         })
         .unwrap();
 
@@ -1348,7 +1337,6 @@ mod tests {
             registered_modes: &[],
             selections: &selections,
             previous: None,
-            headless: false,
         })
         .unwrap();
         let next = resolve_runtime(RuntimeInputs {
@@ -1358,7 +1346,6 @@ mod tests {
             registered_modes: &[],
             selections: &selections,
             previous: Some(&initial),
-            headless: false,
         })
         .unwrap();
 
@@ -1390,7 +1377,6 @@ mod tests {
                 registered_modes: &[],
                 selections: &RuntimeSelections::default(),
                 previous,
-                headless: false,
             })
             .unwrap()
         };
@@ -1433,7 +1419,6 @@ mod tests {
                 ..Default::default()
             },
             previous: None,
-            headless: false,
         })
         .unwrap();
 
@@ -1482,7 +1467,6 @@ mod tests {
                 ..Default::default()
             },
             previous: None,
-            headless: false,
         })
         .unwrap();
 
@@ -1514,7 +1498,6 @@ mod tests {
             registered_modes: &[],
             selections: &RuntimeSelections::default(),
             previous: None,
-            headless: false,
         })
         .unwrap();
         assert_eq!(default.active_model().unwrap().key, "test/model-b");
@@ -1530,7 +1513,6 @@ mod tests {
             registered_modes: &[],
             selections: &RuntimeSelections::default(),
             previous: None,
-            headless: false,
         })
         .unwrap();
         assert_eq!(explicit.active_model().unwrap().key, "test/model-a");
@@ -1566,7 +1548,6 @@ mod tests {
                 registered_modes: &[],
                 selections: &RuntimeSelections::default(),
                 previous: None,
-                headless: false,
             })
             .unwrap();
             assert_eq!(resolved.reasoning_effort, ReasoningEffort::Max);
@@ -1591,7 +1572,6 @@ mod tests {
             registered_modes: &[],
             selections: &RuntimeSelections::default(),
             previous: None,
-            headless: false,
         })
         .unwrap_err();
 
@@ -1617,7 +1597,6 @@ mod tests {
             registered_modes: &[],
             selections: &RuntimeSelections::default(),
             previous: None,
-            headless: false,
         })
         .unwrap();
 
@@ -1645,7 +1624,6 @@ mod tests {
             registered_modes: &[],
             selections: &RuntimeSelections::default(),
             previous: None,
-            headless: false,
         })
         .unwrap();
 
@@ -1680,7 +1658,6 @@ mod tests {
                 registered_modes: &[],
                 selections,
                 previous: None,
-                headless: false,
             })
             .unwrap()
         };
@@ -1745,7 +1722,6 @@ mod tests {
             registered_modes: &[],
             selections: &selections,
             previous: None,
-            headless: false,
         })
         .unwrap();
         let config = provider_config();
@@ -1758,7 +1734,6 @@ mod tests {
             registered_modes: &[],
             selections: &RuntimeSelections::default(),
             previous: Some(&pending),
-            headless: false,
         })
         .unwrap();
 
@@ -1781,7 +1756,6 @@ mod tests {
             registered_modes: &[],
             selections: &selections,
             previous: None,
-            headless: false,
         })
         .unwrap();
         let config = provider_config();
@@ -1793,7 +1767,6 @@ mod tests {
             registered_modes: &[],
             selections: &selections,
             previous: Some(&empty),
-            headless: false,
         })
         .unwrap();
 
@@ -1812,7 +1785,6 @@ mod tests {
             registered_modes: &[],
             selections: &RuntimeSelections::default(),
             previous: None,
-            headless: false,
         })
         .unwrap();
         initial.active_model_mut().unwrap().availability = ModelAvailability::Unavailable {
@@ -1827,7 +1799,6 @@ mod tests {
             registered_modes: &[],
             selections: &RuntimeSelections::default(),
             previous: Some(&initial),
-            headless: false,
         })
         .unwrap();
 
@@ -1859,7 +1830,6 @@ mod tests {
             registered_modes: &[read.clone(), plan.clone()],
             selections: &RuntimeSelections::default(),
             previous: None,
-            headless: false,
         })
         .unwrap();
 
@@ -1910,7 +1880,6 @@ mod tests {
             registered_modes: &[read.clone(), plan.clone()],
             selections: &RuntimeSelections::default(),
             previous: None,
-            headless: false,
         })
         .unwrap();
 
@@ -1932,7 +1901,6 @@ mod tests {
             registered_modes: &[],
             selections: &RuntimeSelections::default(),
             previous: None,
-            headless: false,
         })
         .unwrap_err();
 
@@ -1963,7 +1931,6 @@ mod tests {
             registered_modes: &[],
             selections: &RuntimeSelections::default(),
             previous: None,
-            headless: false,
         })
         .unwrap_err();
 
@@ -1985,7 +1952,6 @@ mod tests {
             registered_modes: &[],
             selections: &RuntimeSelections::default(),
             previous: None,
-            headless: false,
         })
         .unwrap_err();
 

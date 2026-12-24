@@ -1,6 +1,6 @@
 ---
 title: Local session control
-description: Inspect, ask questions and submit work to live smelt terminals and headless workers from another program.
+description: Inspect, ask questions and submit work to live smelt sessions, in a terminal or in the background, from another program.
 ---
 
 # Local session control
@@ -26,7 +26,7 @@ smelt session send <id> --wait 'Summarize the changes'
 
 | Command    | What it does                                                                                   |
 | ---------- | ---------------------------------------------------------------------------------------------- |
-| `start`    | Start a session [in the background](#without-a-terminal) and print its ID.                     |
+| `start`    | Start a session [in the background](#in-the-background) and print its ID.                      |
 | `ask`      | Ask a side question like `/btw`. Only the caller gets the answer. No tools or history changes. |
 | `send`     | Queue a new turn and print its submission ID. Add `--wait` to wait for that turn instead.      |
 | `get`      | Read the session or a named resource.                                                          |
@@ -144,12 +144,12 @@ which asks an approver.
 ### Expose a plugin command
 
 Commands default to local terminal use. Set `control = true` for external
-calls. Add `headless = true` to also run without a terminal.
+calls.
 
 ```lua
 smelt.cmd.register("focus-model", function()
   smelt.model.set("provider/model")
-end, { description = "Select the review model", headless = true, control = true })
+end, { description = "Select the review model", control = true })
 ```
 
 Plugins aren't sandboxed. Expose only trusted actions, validate arguments and
@@ -159,7 +159,9 @@ a whole. Tasks and timers a command starts keep the same restrictions.
 ## Access and lifetime
 
 Control is off by default. It uses a local Unix socket, not a network port.
-`smelt status` also shows terminals with control off.
+`smelt status` also shows sessions with control off, and you can always
+[show them in another terminal](sessions.md#keep-a-session-running) under your
+account.
 
 - **Until smelt exits:** `/control` shows the current state. `/control on` and `/control off` survive config reloads and conversation switches.
 - **At launch:** Run `smelt --control` or set `smelt.settings.control = true` in `init.lua`. Use one of these to keep a terminal controllable across restarts.
@@ -178,37 +180,38 @@ It doesn't follow symlinks or provide a sandbox.
 read-only or ephemeral sessions and terminal drafts. Restart requires saved
 history. The session keeps its ID, so the same commands work once it is back.
 
-### Without a terminal
+### In the background
 
 `smelt session start` runs a session in the background and prints its ID once
 it accepts work:
 
 ```bash
-worker=$(smelt -C ~/work/api session start --mode read --idle-exit 600)
+worker=$(smelt -C ~/work/api session start --mode read --unattended --idle-exit 600)
 smelt session send "$worker" --wait 'Review the parser'
 smelt session start --resume "$worker" --idle-exit 600
 ```
 
-It belongs to nobody and outlives your terminal. `--idle-exit` ends it after
-that many seconds without work, such as a turn. Reading, watching or waiting for
-a result is not work. Without the flag, it runs until you `stop` it. Either way
-it stays saved. `--resume` continues it in its directory and fails if that is
-gone. If the session still runs, `--resume` prints its ID and changes nothing. What it prints, such as failed turns, goes to
-`logs/` in the state directory. `restart` moves it to a newly installed smelt.
+It is a session like any other, without a terminal. Show it in one with
+`smelt --resume <id>`, and leave it again with `/detach` or by closing the
+terminal.
 
-To run one under a process supervisor instead, use `smelt --headless --control`
+- **When it needs you:** It waits until you attach and answer, or an approver [signs](#permission-decisions) (`--approver KEY`). With `--unattended`, it denies tool calls that need confirmation, and the model can't ask you questions. Use that when nobody is going to look. This stays so while a terminal shows it.
+- **When it ends:** `--idle-exit` ends it after that many seconds without a terminal and without work, such as a turn. Reading, watching or waiting for a result is not work. Without the flag, it runs until you `stop` it or quit it in a terminal. Either way it stays saved.
+- **Resuming:** `--resume` continues a session in its directory and fails if that is gone. If the session still runs, `--resume` prints its ID and changes nothing.
+- **Output:** What it prints, such as errors, goes to `logs/` in the state directory.
+
+`restart` moves it to a newly installed smelt.
+
+To run one under a process supervisor instead, use `smelt --detached --control`
 in the foreground. You can pass an initial prompt, `--resume <id>` or `--ephemeral`.
 Stop it with `SIGINT` or `SIGTERM`.
-
-Without an approver, a session without a terminal denies tool calls that need
-confirmation. `start` takes one with `--approver KEY`.
 
 If you launch smelt directly, match the child's PID to `pid` in
 `smelt session watch` to learn its session ID. Stop waiting on child exit or
 timeout.
 
-One-shot `--headless` and `--acp` don't open a control socket. Setting
-`control` in Lua won't keep a one-shot run alive.
+`--headless` and `--acp` don't open a control socket, and no terminal can show
+them.
 
 ### From another machine
 
@@ -224,7 +227,8 @@ ssh host smelt control --stdio
 
 Commands that an agent runs below `full` access can't see the control sockets,
 so they can't speak as you in another session. Unsandboxed commands and plugins
-can. Each submission from another session names it as `from`. That is a label,
+can, even with control off, since they can show a session in a terminal of
+their own. Each submission from another session names it as `from`. That is a label,
 not a proof.
 
 ## Permission decisions

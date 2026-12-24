@@ -5,21 +5,23 @@ and the workspace supplies file and process operations. None requires a server.
 
 | Role                                      | Owns                                   | Examples                                                    |
 | ----------------------------------------- | -------------------------------------- | ----------------------------------------------------------- |
-| **Client**                                | Presentation and the user              | TUI, headless output, ACP                                   |
+| **Client**                                | Presentation and the user              | TUI, one-shot output, ACP                                   |
+| **Window**                                | A terminal, for a while                | the process that a shell runs as `smelt`                    |
 | **Session** (the harness)                 | One agent's state and its model loop   | turns, history, permissions, hooks, persistence, compaction |
 | **Workspace** (the execution environment) | Files and processes the agent works on | reads, writes, searches, shells                             |
 
 ```mermaid
 flowchart TB
-    H[Headless] --> C[SessionHandle / SessionEvents]
+    H[One-shot --headless] --> C[SessionHandle / SessionEvents]
     A[ACP] --> C
     G[Other embedded clients] --> C
-    D[Local CLI or stdio bridge] --> O[Opt-in owner socket]
-    O -->|headless| S
-    O -->|terminal| T
+    D[Local CLI or stdio bridge] --> O[Owner socket]
+    X[Window process] -->|starts it or joins| T
+    X -.->|finds a running one| O
+    O --> T
     C --> S[Session command loop]
     S --> R[Session runtime]
-    T[TUI frame loop] --> R
+    T[UI loop, with or without a window] --> R
     R --> L[Lua and request hooks]
     R --> P[OpenSession and persistence]
     R --> E[Engine]
@@ -44,7 +46,7 @@ background are the application's.
 
 Use the handle for a new client. The launcher creates the runtime, so the
 client does not need an engine, Lua, a storage writer or access to `Core`.
-Headless and ACP both use this path. The SDK is a separate public facade over
+One-shot `--headless` and ACP both use this path. The SDK is a separate public facade over
 the same libraries, not a dependency of this harness.
 
 The TUI embeds the driver synchronously. It lends the app to Lua for the
@@ -57,6 +59,57 @@ event ownership, applies usage, tracks tool work, decides permissions, runs
 request hooks and records the terminal outcome. A native session failure
 between turns cannot end the next prompt. The record log is `TranscriptDocument`
 in the TUI and `NoRecords` in the channel loop.
+
+## Sessions and windows
+
+A session does not need a terminal. "Headless" only means that no window shows
+it right now. The shell runs a small window process (`src/window.rs`), which
+starts the session as a process without a controlling terminal, or joins one
+that runs. The session draws on the terminal itself, so nothing is copied
+between the two. The window process does what only a process of that terminal
+can: notice resizes and the end of the terminal, run an editor in it, and
+restore it if the session dies.
+
+```mermaid
+sequenceDiagram
+    participant W as Window process
+    participant S as Session process
+    W->>S: start it with a link, or ask its socket to join
+    S->>W: ready
+    W->>S: resized, closed, terminate
+    S->>W: run an editor
+    W->>S: how it went
+    alt detach or another window takes over
+        S->>W: detached
+    else show another session
+        S->>W: switch
+    else quit
+        S->>W: ended, with the exit status
+    end
+```
+
+Two settings belong to the session:
+
+| Setting      | Question                   | Values                                                                                             |
+| ------------ | -------------------------- | -------------------------------------------------------------------------------------------------- |
+| `unattended` | What if it needs the user? | Wait for an answer (default), or deny and offer no tool that asks                                  |
+| `background` | What if its window closes? | End once the agent stops or needs the user (default), or run on (`--detached`, or after `/detach`) |
+
+- One loop runs every session that a window can show. `app/windows.rs` holds
+  the window it has, if any. Without one the loop settles state as usual but
+  paints nothing.
+- A window belongs to one session at a time. The newest one wins.
+- The session says when the terminal is as it was before. A window that never
+  heard that restores it, however the session left.
+- A terminal may stop taking output without closing, such as over a lost
+  connection. `smelt_term::Output` waits two seconds, then drops output until
+  the terminal goes on, so the session works on and another window can take
+  over.
+- A restart replaces the session process in place, and the window stays.
+- The two processes can be different versions of smelt. Each ignores messages
+  it does not know, so only add to `smelt_control::window`.
+- `--headless` and `--acp` answer one client over their own output, so no
+  window can join them. They keep the channel loop.
 
 A [local controller](docs/guide/control.md) is not a third driver. It finds
 the process that owns a session through public status and sends that owner one
@@ -124,11 +177,11 @@ a later turn.
   process died, which counts as failed. One message cursor works before and
   after the owner exits. The log keeps the latest 128 turns, so a plugin that
   needs an answer for longer copies it.
-- **Starting:** `Launcher` runs a headless smelt in a process group of its own
+- **Starting:** `Launcher` runs `smelt --detached` in a session of its own
   and returns once that process accepts requests. A failed start returns the
   reason and leaves no process. A missing directory is an error, never replaced
   by another. With `idle_exit` the owner exits after that many seconds without
-  work, otherwise it runs until stopped. Requests that only read or change it
+  work and without a window, otherwise it runs until stopped. Requests that only read or change it
   are not work. Resuming a session that already runs returns it as it is, so
   "use it, start it if needed" is one call. A running owner keeps its binary;
   the next start uses the installed one.
@@ -291,7 +344,8 @@ agent. The JSON printer writes each event as it is.
 
 The session decides approvals by policy first. Only calls the policy leaves
 to the user reach the client, which may answer at once (headless denies) or
-later (ACP asks its editor). A client that attaches is asked again about the
+later (ACP asks its editor). In an `unattended` session the policy decides
+alone. A client that attaches is asked again about the
 calls still waiting.
 
 ## The workspace

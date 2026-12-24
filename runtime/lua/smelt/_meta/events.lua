@@ -13,7 +13,7 @@
 --- | --- | --- | --- |
 --- | `ready` | `"launch"`, `"reload"`, `"cwd"` | Once the config runs and the layout is there. After an error at launch, the launch `ready` never comes. |
 --- | `unload` | `"reload"`, `"cwd"` | Just before a new config that loaded without error takes over. |
---- | `unload` | `"exit"` | After the UI closes, so `print` lands in the terminal. `payload.reason` is `"quit"`, `"restart"` or `"terminated"`. |
+--- | `unload` | `"exit"` | After the UI closes, so `print` lands in the terminal. `payload.reason` is `"quit"`, `"restart"`, `"switch"` when the terminal goes on with another session, or `"terminated"`. |
 ---
 --- Use `unload` for what smelt cannot clean up itself, such as files a plugin wrote. Commands, keymaps, hooks, timers, tasks, windows and `smelt.process.spawn` children end on their own. In `unload`, new tasks and timers never run, and only `smelt.state.persistent` is saved.
 ---@class smelt.events

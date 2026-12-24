@@ -46,7 +46,9 @@ pub struct Call {
 /// What an endpoint takes from local processes.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Access {
-    /// Only messages from other agents.
+    /// Only another window for the user.
+    Windows,
+    /// Messages from other agents too.
     Messages,
     /// Everything. Whoever holds the key of `approver` answers permission
     /// requests; an empty one leaves them to the user.
@@ -163,9 +165,12 @@ impl Endpoint {
         matches!(self.access, Access::Control { .. })
     }
 
-    pub fn status(&self, core: &Core, headless: bool) -> Option<LiveControl> {
+    pub fn takes_messages(&self) -> bool {
+        self.access != Access::Windows
+    }
+
+    pub fn status(&self, core: &Core) -> Option<LiveControl> {
         self.controls().then(|| LiveControl {
-            headless,
             approvals: self.approver_key.is_some(),
             requests: self
                 .waiting(core.lua_generation)
@@ -276,10 +281,15 @@ fn admitted(
     if owner.session_id() != session {
         return Err(ControlError::UnknownSession.into());
     }
-    if !endpoint.controls() && !matches!(operation, Operation::Message { .. }) {
-        return Err("the session accepts messages, not control".into());
-    }
-    Ok(())
+    let allowed = match operation {
+        #[cfg(unix)]
+        Operation::Attach(_) => true,
+        Operation::Message { .. } => endpoint.takes_messages(),
+        _ => endpoint.controls(),
+    };
+    allowed
+        .then_some(())
+        .ok_or_else(|| "the session does not accept control".into())
 }
 
 /// Run an operation for Lua of the session itself.
@@ -353,6 +363,8 @@ fn dispatch(
             Ok(Response::Usage(Providers::read(owner), usage, refresh))
         }
         Operation::Events => Ok(Response::Events(runtime.observe())),
+        #[cfg(unix)]
+        Operation::Attach(attach) => Ok(Response::Attach((attach, owner.windows()?))),
         Operation::Stop | Operation::Restart => {
             let intent = if matches!(operation, Operation::Restart) {
                 ExitIntent::Restart
@@ -561,7 +573,12 @@ fn dispatch(
 /// Only the connection waits. Dropping it releases the receiver without
 /// withdrawing a submitted turn or keeping a detached waiter alive.
 enum Response {
+    /// Only a connection can follow them.
+    #[cfg_attr(not(unix), allow(dead_code))]
     Events(Observer),
+    /// The terminal follows on the connection, and goes to the owner's loop.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Attach(transport::Joining),
     Usage(Providers, Usage, Option<String>),
     Ready(Value),
     Page(conversation::Read),
@@ -575,6 +592,7 @@ impl Response {
         match self {
             Self::Ready(value) => PendingReply::Ready(Ok(value)),
             Self::Events(..) => PendingReply::Ready(Err("events are a subscription".into())),
+            Self::Attach(..) => PendingReply::Ready(Err("only a terminal can attach".into())),
             Self::Page(read) => finish(read, |page| json!(page)),
             Self::Last(read) => finish(read, |page| json!(page.last_answer())),
             Self::Usage(providers, usage, refresh) => {

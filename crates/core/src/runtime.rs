@@ -20,7 +20,7 @@ pub enum FrontendKind {
 
 impl FrontendKind {
     /// `true` for `Tui`; `false` for headless.
-    pub(crate) fn is_interactive(self) -> bool {
+    pub fn is_interactive(self) -> bool {
         matches!(self, FrontendKind::Tui)
     }
 }

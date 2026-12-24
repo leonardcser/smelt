@@ -160,7 +160,7 @@ local function give(args, mode)
   local now = smelt.time.now_ms()
   local session, err = smelt.sessions.start({
     resume = args.agent, mode = mode, model = not args.agent and options.model or nil,
-    idle_exit = options.idle_exit, lua = WORKER_LUA,
+    unattended = true, idle_exit = options.idle_exit, lua = WORKER_LUA,
   })
   if not session then return nil, "The agent could not start: " .. err end
   submitted = submitted + 1

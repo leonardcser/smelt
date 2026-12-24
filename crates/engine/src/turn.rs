@@ -7,9 +7,8 @@ use crate::task::{dispatch_background_cmd, next_request_id, BackgroundCtx};
 use crate::{EngineConfig, EngineEventSender, HostCallSender};
 use futures_util::future::BoxFuture;
 use protocol::{
-    AgentMode, Decision, EngineEvent, ModelHistoryCoordinates, StartTurnPayload, ToolDef,
-    ToolEvaluation, ToolExecutionMode, ToolOutcome, ToolVisibility, TurnEvent, TurnHistory,
-    UiCommand,
+    AgentMode, Audience, Decision, EngineEvent, ModelHistoryCoordinates, StartTurnPayload, ToolDef,
+    ToolEvaluation, ToolExecutionMode, ToolOutcome, TurnEvent, TurnHistory, UiCommand,
 };
 use smelt_kernel::{
     Control, Hooks, Policy, PreparedRequestMessages, RequestAttempt, RequestDecision, Services,
@@ -48,7 +47,7 @@ pub(crate) async fn run(
         history,
         session_id,
         system_prompt,
-        tool_visibility,
+        audience,
         tools,
         ..
     } = payload;
@@ -60,7 +59,7 @@ pub(crate) async fn run(
         }));
         return;
     };
-    let frontend = Frontend::new(mcp_tools, event_tx, tool_visibility, tools, mode);
+    let frontend = Frontend::new(mcp_tools, event_tx, audience, tools, mode);
     let hooks =
         HostHooks::new(host_tx.clone(), request_config.request_audit).at(history.coordinates);
     let events = |event: protocol::TurnEvent| {
@@ -251,7 +250,7 @@ impl<T> Replies<T> {
 struct Frontend<'a> {
     mcp_tools: &'a dyn Tools,
     events: &'a EngineEventSender,
-    visibility: ToolVisibility,
+    audience: Audience,
     host_tools: Mutex<Vec<ToolDef>>,
     /// The mode the frontend is in: it picks the frontend tools the model
     /// sees and travels with each call the frontend evaluates.
@@ -267,14 +266,14 @@ impl<'a> Frontend<'a> {
     fn new(
         mcp_tools: &'a dyn Tools,
         events: &'a EngineEventSender,
-        visibility: ToolVisibility,
+        audience: Audience,
         host_tools: Vec<ToolDef>,
         mode: AgentMode,
     ) -> Self {
         let frontend = Self {
             mcp_tools,
             events,
-            visibility,
+            audience,
             host_tools: Mutex::new(Vec::new()),
             mode: Mutex::new(mode),
             evaluations: Replies::new(),
@@ -289,7 +288,7 @@ impl<'a> Frontend<'a> {
     fn set_host_tools(&self, tools: Vec<ToolDef>) {
         *self.host_tools.lock().unwrap() = tools
             .into_iter()
-            .filter(|tool| self.visibility.includes(tool.headless))
+            .filter(|tool| self.audience.includes(tool))
             .collect();
     }
 
@@ -581,6 +580,7 @@ mod tests {
             modes,
             execution_mode: ToolExecutionMode::Concurrent,
             headless: true,
+            asks: false,
             claude_code: None,
         };
         let mcp_tool = |name: &str| {

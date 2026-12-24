@@ -36,14 +36,23 @@ pub fn answer(core: &smelt_core::Core, request_id: u64, approved: bool, message:
     });
 }
 
-/// Runs the policy on `request` again under `mode`, returning its decision
-/// and the path an approval prompt names. Session approvals and mode changes
-/// since the engine asked can settle the request without the user.
+/// What becomes of a call that asked for approval.
+pub enum Verdict {
+    Allow,
+    /// Denied, with what to tell the model beyond that.
+    Deny(Option<String>),
+    /// The user decides, about the path the prompt names.
+    Ask(Option<PermissionTarget>),
+}
+
+/// Runs the policy on `request` again under `mode`. Session approvals and mode
+/// changes since the engine asked can settle the request without the user, and
+/// an unattended session has no user to ask.
 pub fn recheck<F: SessionFrontend>(
     frontend: &mut F,
     mode: protocol::AgentMode,
     request: &ConfirmRequest,
-) -> (protocol::Decision, Option<PermissionTarget>) {
+) -> Verdict {
     let lua = frontend.lua();
     let check = frontend.lend(|| {
         lua.check_permission(
@@ -57,8 +66,18 @@ pub fn recheck<F: SessionFrontend>(
             },
         )
     });
-    match check {
+    let (decision, target) = match check {
         Ok(check) => (check.decision, check.target),
-        Err(error) => (protocol::Decision::Error(error), None),
+        Err(error) => return Verdict::Deny(Some(error)),
+    };
+    match decision {
+        protocol::Decision::Allow => Verdict::Allow,
+        protocol::Decision::Deny => Verdict::Deny(None),
+        protocol::Decision::Error(error) => Verdict::Deny(Some(error)),
+        protocol::Decision::Ask if !frontend.audience().user => Verdict::Deny(Some(format!(
+            "`{}` needs approval in this mode, and nobody can answer in an unattended session",
+            request.tool_name
+        ))),
+        protocol::Decision::Ask => Verdict::Ask(target),
     }
 }

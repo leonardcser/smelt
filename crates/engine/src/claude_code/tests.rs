@@ -122,7 +122,7 @@ fn payload(root: &Path, turn: u64, history: Vec<HistoryItem>) -> UiCommand {
         ephemeral: false,
         system_prompt: String::new(),
         native_prompt: Default::default(),
-        tool_visibility: protocol::ToolVisibility::Interactive,
+        audience: protocol::Audience::INTERACTIVE,
         tools: Vec::new(),
     }))
 }
@@ -2868,7 +2868,7 @@ async fn headless_turns_wait_for_background_shells_and_their_wake() {
     let UiCommand::StartTurn(mut turn) = payload(fixture.root.path(), 1, Vec::new()) else {
         unreachable!()
     };
-    turn.tool_visibility = protocol::ToolVisibility::Headless;
+    turn.audience = protocol::Audience::HEADLESS;
     handle.send(UiCommand::StartTurn(turn));
     let mut history = Vec::new();
     loop {

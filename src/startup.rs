@@ -1,4 +1,4 @@
-use crate::cli::Args;
+use crate::cli::{Args, LaunchKind};
 use protocol::{AgentMode, ReasoningEffort};
 use smelt_control::Launcher;
 use smelt_core::sessions;
@@ -9,8 +9,7 @@ pub struct Launch {
     pub cwd: std::path::PathBuf,
     /// The `--prompt-file` contents. Read errors surface after the full CLI parse.
     pub initial_message: Result<Option<String>, String>,
-    /// The frontend that will host the Lua runtime, fixed before any config loads.
-    pub frontend: smelt_core::FrontendKind,
+    pub kind: LaunchKind,
     /// The user config `--config` or `--clean` selects.
     pub config: smelt_paths::UserConfig,
     /// The `--lua` snippets, in order.
@@ -28,6 +27,12 @@ impl Launch {
         );
         sessions::launcher(exe, &smelt_paths::state_dir(), config)
     }
+}
+
+/// What this process's command line starts.
+#[cfg(unix)]
+pub fn launch_kind() -> LaunchKind {
+    scan_bootstrap_args(std::env::args_os()).kind
 }
 
 pub fn prepare_launch<I, S>(args: I, mut cwd: std::path::PathBuf) -> Launch
@@ -58,11 +63,7 @@ where
     Launch {
         cwd,
         initial_message: prompt,
-        frontend: if bootstrap.headless {
-            smelt_core::FrontendKind::Headless
-        } else {
-            smelt_core::FrontendKind::Tui
-        },
+        kind: bootstrap.kind,
         config,
         lua: bootstrap.lua,
     }
@@ -224,8 +225,7 @@ struct BootstrapArgs {
     worktree: Option<String>,
     worktree_root: Option<String>,
     prompt_file: Option<std::path::PathBuf>,
-    /// Runs without a terminal UI: `--headless` or `--acp`.
-    headless: bool,
+    kind: LaunchKind,
     config: Option<std::path::PathBuf>,
     clean: bool,
     lua: Vec<String>,
@@ -238,27 +238,50 @@ pub fn option_args(
     args.skip(1).take_while(|arg| arg != "--")
 }
 
+/// Whether `args`, without the program name, name a built-in subcommand. Lua
+/// adds others later, which show a view.
+fn names_command(mut args: impl Iterator<Item = std::ffi::OsString>) -> bool {
+    next_cli_arg(&mut args).is_some_and(|name| {
+        name.to_str().is_some_and(|name| {
+            matches!(name, "help" | "lsp-daemon")
+                || crate::cli::command().find_command(name).is_some()
+        })
+    })
+}
+
 fn scan_bootstrap_args<I, S>(args: I) -> BootstrapArgs
 where
     I: IntoIterator<Item = S>,
     S: Into<std::ffi::OsString>,
 {
+    let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+    let mut kind = match names_command(args.iter().skip(1).cloned()) {
+        true => LaunchKind::Command,
+        false => LaunchKind::Window,
+    };
     let mut cwd = None;
     let mut worktree = None;
     let mut worktree_root = None;
     let mut prompt_file = None;
-    let mut headless = false;
     let mut config = None;
     let mut clean = false;
     let mut lua = Vec::new();
-    let mut iter = option_args(args.into_iter().map(Into::into)).peekable();
+    let mut iter = option_args(args.into_iter()).peekable();
     while let Some(arg) = iter.next() {
         let s = arg.to_string_lossy();
         if matches!(s.as_ref(), "--help" | "-h" | "--version" | "-v") {
-            return BootstrapArgs::default();
+            return BootstrapArgs {
+                kind: LaunchKind::Command,
+                ..Default::default()
+            };
         }
-        if matches!(s.as_ref(), "--headless" | "--acp") {
-            headless = true;
+        if let Some((_, chosen)) = LaunchKind::FLAGS
+            .into_iter()
+            .find(|(flag, _)| s.strip_prefix("--") == Some(*flag))
+        {
+            if kind != LaunchKind::Command {
+                kind = chosen;
+            }
             continue;
         }
         if s == "--prompt-file" {
@@ -336,7 +359,7 @@ where
         worktree,
         worktree_root,
         prompt_file,
-        headless,
+        kind,
         config,
         clean,
         lua,
@@ -389,6 +412,12 @@ pub fn parse(args: &Args, env: &smelt_core::env::RuntimeEnv) -> StartupInputs {
     if args.control {
         settings.insert(
             "control".to_string(),
+            smelt_core::config::SettingValue::Bool(true),
+        );
+    }
+    if args.kind == LaunchKind::OneShot {
+        settings.insert(
+            "unattended".to_string(),
             smelt_core::config::SettingValue::Bool(true),
         );
     }
@@ -452,7 +481,11 @@ pub fn parse(args: &Args, env: &smelt_core::env::RuntimeEnv) -> StartupInputs {
     let selections = smelt_core::RuntimeSelections {
         model: recent.selected_model.clone(),
         model_source: smelt_core::ModelSelectionSource::Remembered,
-        mode: recent.mode(),
+        // What the user chose last in a window says nothing about how much a
+        // session nobody watches may do.
+        mode: (args.kind != LaunchKind::Detached)
+            .then(|| recent.mode())
+            .flatten(),
         reasoning_effort: recent.reasoning_effort,
     };
 
@@ -507,7 +540,7 @@ mod tests {
     }
 
     #[test]
-    fn bootstrap_args_detect_headless_like_the_parser() {
+    fn bootstrap_args_choose_the_launch_kind_like_the_parser() {
         for argv in [
             &["smelt", "--headless", "hi"][..],
             &["smelt", "hi", "--headless"],
@@ -519,10 +552,17 @@ mod tests {
             &["smelt", "hi"],
             &["smelt", "--acp"],
             &["smelt", "--control"],
-            &["smelt", "--headless", "--control"],
+            &["smelt", "--detached", "--control"],
         ] {
             let (args, _) = cli(argv, &[]);
-            assert_eq!(bootstrap(argv).headless, args.without_ui(), "{argv:?}");
+            assert_eq!(bootstrap(argv).kind, args.kind, "{argv:?}");
+        }
+        for argv in [
+            &["smelt", "--headless", "--help"][..],
+            &["smelt", "-C", "/tmp", "session", "list"],
+            &["smelt", "help"],
+        ] {
+            assert_eq!(bootstrap(argv).kind, LaunchKind::Command, "{argv:?}");
         }
     }
 
@@ -654,17 +694,12 @@ mod tests {
 
     #[test]
     fn bootstrap_args_ignore_worktree_for_help_version_and_separator() {
-        assert_eq!(
-            bootstrap(&["smelt", "--help", "--worktree=x"]),
-            BootstrapArgs::default()
-        );
-        assert_eq!(
-            bootstrap(&["smelt", "--worktree=x", "-v"]),
-            BootstrapArgs::default()
-        );
-        assert_eq!(
-            bootstrap(&["smelt", "--", "--worktree=x"]),
-            BootstrapArgs::default()
-        );
+        for argv in [
+            ["smelt", "--help", "--worktree=x"],
+            ["smelt", "--worktree=x", "-v"],
+            ["smelt", "--", "--worktree=x"],
+        ] {
+            assert_eq!(bootstrap(&argv).worktree, None, "{argv:?}");
+        }
     }
 }

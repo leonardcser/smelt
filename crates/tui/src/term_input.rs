@@ -142,7 +142,7 @@ impl TerminalInput {
         #[cfg(unix)]
         let (answers, tmux_rx) = tokio::sync::mpsc::channel(1);
         #[cfg(unix)]
-        if let Ok(pane) = std::env::var("TMUX_PANE") {
+        if let Some(pane) = smelt_term::env::var("TMUX_PANE") {
             tokio::spawn(watch_tmux(pane, requests, answers));
         }
         let replies = TerminalReplies {
@@ -253,7 +253,7 @@ impl KittyProbe {
     pub(crate) fn start(replies: &TerminalReplies, mut write: impl FnMut(&[u8]) -> bool) -> Self {
         #[cfg(unix)]
         {
-            let in_tmux = std::env::var_os("TMUX").is_some();
+            let in_tmux = smelt_term::env::var_os("TMUX").is_some();
             let pending = if in_tmux {
                 replies.detect_tmux_client();
                 write(CELL_PIXEL_QUERY);
@@ -292,6 +292,7 @@ impl KittyProbe {
     /// A font change can alter cell pixels without changing rows or columns.
     /// Inside tmux a resize can also mean another client took over the window,
     /// so ask tmux again, at most once at a time while resize events stream in.
+    #[cfg(unix)]
     pub(crate) fn resized(
         &mut self,
         replies: &TerminalReplies,
@@ -452,10 +453,12 @@ fn tmux_viewing_client(listing: &str) -> Option<TmuxClient<'_>> {
 
 #[cfg(unix)]
 async fn tmux_output(args: &[&str]) -> Option<String> {
-    let output = tokio::process::Command::new("tmux")
+    let mut tmux = std::process::Command::new("tmux");
+    smelt_term::env::inherit(&mut tmux)
         .args(args)
         .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let output = tokio::process::Command::from(tmux)
         .kill_on_drop(true)
         .output()
         .await

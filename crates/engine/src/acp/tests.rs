@@ -68,7 +68,7 @@ impl Fixture {
             ephemeral: false,
             system_prompt: String::new(),
             native_prompt: Default::default(),
-            tool_visibility: protocol::ToolVisibility::Interactive,
+            audience: protocol::Audience::INTERACTIVE,
             tools: Vec::new(),
         }
     }

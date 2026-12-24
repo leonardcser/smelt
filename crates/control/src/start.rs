@@ -40,8 +40,10 @@ pub struct Start {
     pub model: Option<String>,
     pub mode: Option<String>,
     pub reasoning: Option<String>,
-    /// The public key that signs approvals. Without one, a call that needs
-    /// approval is denied.
+    /// Nobody answers: calls that need approval are denied, and the model
+    /// cannot ask. Otherwise the session waits until someone does.
+    pub unattended: bool,
+    /// The public key that signs approvals.
     pub approver: Option<String>,
     /// Runs in the session after its config, to specialize it. Sessions that it
     /// starts run it too.
@@ -57,12 +59,13 @@ impl Start {
             value.as_ref().map(|value| format!("--{name}={value}"))
         };
         [
-            Some("--headless".into()),
+            Some("--detached".into()),
             Some("--control".into()),
             flag("resume", &self.resume),
             flag("model", &self.model),
             flag("mode", &self.mode),
             flag("reasoning-effort", &self.reasoning),
+            self.unattended.then(|| "--set=unattended=true".into()),
             flag("idle-exit", &self.idle_exit.map(|s| s.to_string())),
             self.approver
                 .as_ref()
@@ -118,7 +121,7 @@ impl Launcher {
         ] {
             command.env_remove(name);
         }
-        detach(&mut command);
+        detach(command.as_std_mut());
         let child = command
             .spawn()
             .map_err(|e| format!("cannot start {}: {e}", self.exe.display()))?;
@@ -185,17 +188,20 @@ impl Drop for Starting {
     }
 }
 
-/// Gives the process a session of its own, so closing the starter's terminal
-/// or interrupting it there never reaches it.
-fn detach(command: &mut Command) {
+/// Gives the process that `command` starts a session of its own, so closing
+/// the starter's terminal or interrupting it there never reaches it.
+pub fn detach(command: &mut std::process::Command) {
     #[cfg(unix)]
-    // SAFETY: the hook runs in the forked child and only calls `setsid`, which
-    // is async-signal-safe.
-    unsafe {
-        command.pre_exec(|| match libc::setsid() {
-            -1 => Err(std::io::Error::last_os_error()),
-            _ => Ok(()),
-        });
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: the hook runs in the forked child and only calls `setsid`,
+        // which is async-signal-safe.
+        unsafe {
+            command.pre_exec(|| match libc::setsid() {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            });
+        }
     }
     #[cfg(not(unix))]
     let _ = command;

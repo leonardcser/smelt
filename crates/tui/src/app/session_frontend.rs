@@ -1,7 +1,7 @@
 //! The TUI as the frontend a conversation runs from.
 
 use protocol::ToolOutcome;
-use smelt_core::lua::{ToolInvocationContext, ToolVisibility};
+use smelt_core::lua::{Audience, ToolInvocationContext};
 use smelt_harness::session_host::operations::ExitIntent;
 use smelt_harness::session_host::{SessionFrontend, SessionRuntime};
 
@@ -150,8 +150,16 @@ impl SessionFrontend for TuiApp {
         crate::lua::scope_app(self, body)
     }
 
-    fn tool_visibility(&self) -> ToolVisibility {
-        ToolVisibility::Interactive
+    fn audience(&self) -> Audience {
+        Audience {
+            ui: true,
+            user: !self.core.config.settings.unattended,
+        }
+    }
+
+    #[cfg(unix)]
+    fn windows(&self) -> Result<tokio::sync::mpsc::UnboundedSender<crate::window::Window>, String> {
+        Ok(self.windows.joining())
     }
 
     fn completion_can_apply(&self) -> bool {

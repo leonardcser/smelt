@@ -39,9 +39,9 @@ pub use command_line::{CommandArgs, CommandSpec, FlagKind, FlagSpec, FlagValue, 
 pub use hooks::HookRegistry;
 pub(crate) use runtime::tool_summary;
 pub use runtime::{
-    args_summary, ensure_builtins_extracted, init_lua_path, load_bootstrap_chunks, GenerationLoad,
-    Invocation, LoadSource, LuaLoadFailureLocation, LuaRuntime, PermissionCheck, PermissionTarget,
-    ToolVisibility, OPTIONAL_PLUGINS,
+    args_summary, ensure_builtins_extracted, init_lua_path, load_bootstrap_chunks, Audience,
+    GenerationLoad, Invocation, LoadSource, LuaLoadFailureLocation, LuaRuntime, PermissionCheck,
+    PermissionTarget, OPTIONAL_PLUGINS,
 };
 pub use shared::{
     AskCallbacks, CommandBusyBehavior, Hooks, LaunchInputs, LuaResumeSink, LuaShared, LuaWorkGuard,

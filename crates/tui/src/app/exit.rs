@@ -11,6 +11,9 @@ pub(crate) enum ExitKind {
     Quit,
     /// `smelt.restart()` continues the session in a new process.
     Restart,
+    /// The window goes on with another session.
+    #[cfg(unix)]
+    Switch,
     /// A signal or the lost terminal ended the app, not the user.
     Terminated,
 }
@@ -21,6 +24,8 @@ impl ExitKind {
         match self {
             Self::Quit => "quit",
             Self::Restart => "restart",
+            #[cfg(unix)]
+            Self::Switch => "switch",
             Self::Terminated => "terminated",
         }
     }
@@ -38,6 +43,9 @@ pub struct QuitExit {
 pub(crate) struct Exit {
     kind: ExitKind,
     status: Option<QuitExit>,
+    /// The session that the window shows next.
+    #[cfg(unix)]
+    to: Option<String>,
     /// What a restart hands to the new process.
     handoff: Handoff,
 }
@@ -63,6 +71,21 @@ impl TuiApp {
             exit.kind = ExitKind::Restart;
         }
         Ok(())
+    }
+
+    /// Quit, and let the window show `session`.
+    #[cfg(unix)]
+    pub(super) fn request_exit_to(&mut self, session: String) {
+        let exit = self.exit.get_or_insert_default();
+        exit.kind = ExitKind::Switch;
+        exit.to = Some(session);
+    }
+
+    /// The session that the window shows next, unless a signal ended the app.
+    #[cfg(unix)]
+    pub(super) fn exit_to(&self) -> Option<&str> {
+        let exit = self.exit.as_ref()?;
+        exit.to.as_deref().filter(|_| exit.kind == ExitKind::Switch)
     }
 
     /// Collect what the new process needs if a restart ends the app.

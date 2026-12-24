@@ -46,6 +46,6 @@ search and resume. `smelt export` gives you a session as JSONL to use elsewhere.
 ## No built-in subagents
 
 smelt runs one agent per session. One agent in one loop is simple and easy to follow. To do
-more at once, start sessions in [worktrees](parallel.md#work-in-worktrees) or run them
-[headless](headless.md). With Claude Code as the provider, you can
+more at once, start sessions in [worktrees](parallel.md#work-in-worktrees) or
+[in the background](control.md#in-the-background). With Claude Code as the provider, you can
 [watch its subagents](parallel.md#watch-subagents) in smelt.

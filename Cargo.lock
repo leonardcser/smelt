@@ -2518,6 +2518,7 @@ dependencies = [
  "smelt-protocol",
  "smelt-session",
  "smelt-store",
+ "smelt-term",
  "smelt-test-support",
  "smelt-tools",
  "smelt-transcript",
@@ -2545,6 +2546,7 @@ dependencies = [
  "sha2",
  "smelt-perf",
  "smelt-style",
+ "smelt-term",
  "smelt-text",
 ]
 
@@ -2606,6 +2608,7 @@ dependencies = [
  "smelt-sandbox",
  "smelt-session",
  "smelt-store",
+ "smelt-term",
  "smelt-test-support",
  "smelt-text",
  "smelt-tools",

@@ -84,6 +84,7 @@ pub enum SettingEffect {
     Workspace,
     AutoReload,
     Control,
+    Approvals,
     FutureRequests,
     Compaction,
     AutoContinue,
@@ -164,6 +165,7 @@ macro_rules! settings {
     };
     (@effect control) => { SettingEffect::Control };
     (@effect control_approver) => { SettingEffect::Control };
+    (@effect unattended) => { SettingEffect::Approvals };
     (@effect vim) => { SettingEffect::Input };
     (@effect system_clipboard) => { SettingEffect::Input };
     (@effect math_rendering) => { SettingEffect::Render };
@@ -201,11 +203,13 @@ settings! {
     control:               Bool   = false;
     /// Ed25519 public key, in hex, allowed to answer individual permission requests through session control. Empty disables external approvals.
     control_approver:      String = "";
+    /// Nobody answers in this session: calls that need approval are denied instead of waiting, and the model cannot ask questions. `smelt --headless "prompt"` always runs this way.
+    unattended:            Bool   = false;
     /// Vi keybindings in the prompt.
     vim:                   Bool   = false;
     /// Sync prompt kills and yanks with the OS clipboard. Disable to keep `C-w`/`C-k`/`C-u`/`C-y` and vim `y`/`p` internal when OSC 52 clipboard writes are unreliable. Bracketed terminal paste still works.
     system_clipboard:      Bool   = true;
-    /// Auto-summarize when request context usage crosses `compact_threshold` (forced on in headless).
+    /// Auto-summarize when request context usage crosses `compact_threshold` (always on while `unattended`).
     auto_compact:          Bool   = true;
     /// Idle auto-continue policy: `off` disables it, `goal` continues active auto goals, and `always` continues any idle session. Except with `off`, a turn paused by a quota or rate limit resumes on its own.
     auto_continue:         String = "goal", choices: ["off", "goal", "always"];
@@ -1027,6 +1031,7 @@ mod tests {
         let expected = [
             ("control", SettingEffect::Control),
             ("control_approver", SettingEffect::Control),
+            ("unattended", SettingEffect::Approvals),
             ("vim", SettingEffect::Input),
             ("system_clipboard", SettingEffect::Input),
             ("math_rendering", SettingEffect::Render),

@@ -77,7 +77,6 @@ impl ColorProbe {
     }
 
     /// Whether an answer is still awaited.
-    #[cfg(unix)]
     pub(crate) fn pending(&self) -> bool {
         self.pending
     }

@@ -7,15 +7,17 @@
 //! on panic. [`TuiTerminal::suspended`] is the temporary handoff used for
 //! shell-outs like `$EDITOR`.
 
-use std::io::{self, BufWriter, Stdout};
+use std::io::{self, BufWriter};
 
 use crossterm::event::KeyboardEnhancementFlags;
-use smelt_term::{TerminalSession, TerminalSessionBuilder};
+use smelt_term::{Output, TerminalSession, TerminalSessionBuilder};
+
+const CLEAR_TITLE: &str = "\x1b]0;\x07";
 
 /// RAII guard for the TUI terminal envelope. Restores cooked mode + the
 /// normal screen on drop, even if the run loop panics.
 pub struct TuiTerminal {
-    session: TerminalSession<BufWriter<Stdout>>,
+    session: TerminalSession<BufWriter<Output>>,
     title_touched: bool,
     // Terminal state is a process-wide resource; the guard must not migrate
     // between threads while it's alive.
@@ -36,14 +38,10 @@ impl TuiTerminal {
         self.session.write_control_sequence(bytes)
     }
 
-    pub fn set_title_sequence(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.title_touched = true;
-        self.write_control_sequence(bytes)
-    }
-
-    pub fn clear_title_sequence(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.title_touched = false;
-        self.write_control_sequence(bytes)
+    /// Send the sequence that sets the title, or clear it.
+    pub fn set_title(&mut self, sequence: Option<&str>) -> io::Result<()> {
+        self.title_touched = sequence.is_some();
+        self.write_control_sequence(sequence.unwrap_or(CLEAR_TITLE).as_bytes())
     }
 
     /// Hand the terminal to a child process for the duration of `f`, then
@@ -70,7 +68,7 @@ impl TuiTerminal {
 impl Drop for TuiTerminal {
     fn drop(&mut self) {
         if self.title_touched {
-            let _ = self.session.write_control_sequence(b"\x1b]0;\x07");
+            let _ = self.session.write_control_sequence(CLEAR_TITLE.as_bytes());
         }
     }
 }

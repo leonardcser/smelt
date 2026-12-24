@@ -901,6 +901,19 @@ fn sent_compaction_ids(app: &mut TestApp) -> Vec<u64> {
         .collect()
 }
 
+#[test]
+fn an_unattended_session_compacts_when_automatic_compaction_is_off() {
+    for (unattended, compactions) in [(false, 0), (true, 1)] {
+        let mut app = compacting_app(false);
+        let mut settings = app.core_probe().config.settings.clone();
+        settings.auto_compact = false;
+        settings.unattended = unattended;
+        app.set_settings_for_harness(settings);
+        let _reply = prepare_request_at(&mut app, 90);
+        assert_eq!(sent_compaction_ids(&mut app).len(), compactions);
+    }
+}
+
 fn answer_ask(app: &mut TestApp, id: u64, summary: &str) {
     app.dispatch_engine_event(protocol::EngineEvent::EngineAskResponse {
         id,

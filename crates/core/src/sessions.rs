@@ -27,6 +27,21 @@ pub fn connect(selector: &str, storage: &SessionStorage) -> Result<Client, Sessi
     }
 }
 
+/// The exact ID of a running session that another terminal can show, by its ID
+/// or a prefix that names it among the saved ones.
+pub fn attachable(
+    selector: &str,
+    storage: &SessionStorage,
+) -> Result<Option<String>, SessionError> {
+    match smelt_control::attachable(selector)? {
+        Some(session) => Ok(Some(session)),
+        None => match storage.resolve(selector) {
+            Ok(address) => smelt_control::attachable(&address.session_id),
+            Err(_) => Ok(None),
+        },
+    }
+}
+
 /// Answers what a saved session still can.
 pub fn saved(storage: SessionStorage) -> Saved {
     Saved::new(move |id, operation| read(&storage, id, operation))

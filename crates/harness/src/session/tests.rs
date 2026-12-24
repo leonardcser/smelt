@@ -31,7 +31,6 @@ pub(crate) fn runtime_state(tool_calling: bool) -> RuntimeState {
         registered_modes: &[],
         selections: &smelt_core::RuntimeSelections::default(),
         previous: None,
-        headless: true,
     })
     .unwrap()
 }
@@ -808,13 +807,13 @@ async fn a_turn_fails_when_the_engine_disconnects() {
 }
 
 #[test]
-fn skill_tool_visibility_matches_the_skill_index() {
+fn skill_audience_matches_the_skill_index() {
     let mut lua = bare_lua();
     lua.load_host_autoload();
     let (engine, _, _) = engine::EngineHandle::for_test();
     let mut core = test_core(runtime_state(true), engine, lua.shared());
     let visible = |core: &Core| {
-        crate::session_host::prompt::project_context(core, &lua, protocol::ToolVisibility::Headless)
+        crate::session_host::prompt::project_context(core, &lua, protocol::Audience::HEADLESS)
             .tools
             .iter()
             .any(|tool| tool.name == "load_skill")
@@ -835,7 +834,7 @@ fn tool_defs_hold_the_registry_and_filter_by_visibility() {
         .any(|tool| tool.name == "ui_only_probe" && !tool.headless));
     let available: Vec<_> = registry
         .iter()
-        .filter(|tool| protocol::ToolVisibility::Headless.includes(tool.headless))
+        .filter(|tool| protocol::Audience::HEADLESS.includes(tool))
         .collect();
     assert!(available.iter().any(|tool| tool.name == "headless_probe"));
     assert!(!available.iter().any(|tool| tool.name == "ui_only_probe"));

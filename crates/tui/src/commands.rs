@@ -427,6 +427,9 @@ impl TuiApp {
         if settings.control != old.control || settings.control_approver != old.control_approver {
             self.sync_control();
         }
+        if settings.unattended != old.unattended {
+            self.recheck_confirms();
+        }
         if system_clipboard_changed {
             self.core.set_system_clipboard_enabled(system_clipboard);
         }

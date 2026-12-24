@@ -1079,10 +1079,6 @@ impl TestApp {
         self.tui.rewind_to_start();
     }
 
-    pub(crate) fn publish_shared_session_state(&self) {
-        self.tui.publish_shared_session_state();
-    }
-
     pub(crate) fn publish_history_delta(&mut self, kind: crate::app::history::HistoryDeltaKind) {
         self.tui.publish_history_delta(kind);
     }
