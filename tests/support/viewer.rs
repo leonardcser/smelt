@@ -293,9 +293,10 @@ fn a_terminal_reads_files_and_asks_aside_on_another_machine() {
     screen.wait_for("the lighthouse blinks");
     screen.type_text("s");
     let deadline = Instant::now() + Duration::from_secs(10);
-    while git(&["status", "--short"]) != "A  harbor.md\n" {
-        assert!(Instant::now() < deadline, "the file is not staged");
-        std::thread::sleep(Duration::from_millis(20));
+    // Without the lock that staging needs.
+    while git(&["--no-optional-locks", "status", "--short"]) != "A  harbor.md\n" {
+        assert!(Instant::now() < deadline, "{}", screen.contents());
+        screen.read();
     }
     screen.type_text("q");
     screen.wait_for("test-model");
