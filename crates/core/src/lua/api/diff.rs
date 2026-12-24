@@ -555,6 +555,25 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             view.set_wake(parse_shared.waker().as_wake());
             Ok(LuaDiff(view, None))
         })?;
+    m.private_live_only_fn("__pack", &["diff"], |_, (diff,): (LuaDiff,)| {
+        let root = diff.1.map(|root| root.to_path_buf());
+        serde_json::to_string(&(root, diff.0.to_data())).map_err(LuaError::external)
+    })?;
+    let unpack_shared = Arc::clone(shared);
+    m.private_live_only_fn("__unpack", &["data"], move |_, data: String| {
+        let wake = unpack_shared.waker().as_wake();
+        Ok(unpack_shared.start(async move {
+            let unpack = move || {
+                let (root, data) = serde_json::from_str::<(Option<PathBuf>, _)>(&data)
+                    .map_err(|error| format!("cannot read the diff: {error}"))?;
+                let view = Arc::new(DiffView::from_data(data));
+                view.set_wake(wake);
+                Ok(LuaDiff(view, root.map(Into::into)))
+            };
+            let unpacked = tokio::task::spawn_blocking(unpack).await;
+            unpacked.map_err(|error| format!("cannot read the diff: {error}"))?
+        }))
+    })?;
     let git = LuaMod::public(lua, smelt, "git", "Read Git repositories, and stage or discard changes. Calls are asynchronous.\n\
      \n\
      - `git.repo` reads the branch, upstream, remotes and default branch.\n\

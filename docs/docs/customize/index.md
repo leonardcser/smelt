@@ -61,10 +61,14 @@ and run `/trust` there. Any change needs `/trust` again.
 
 ## Reloading
 
-- **Lua** reloads when you save, or when the running turn ends. Turn that off with
+- **Lua** reloads when you save. What you see changes at once. What the agent uses, such as tools,
+  hooks and permissions, changes when the running turn ends. Turn that off with
   `smelt.settings.auto_reload = false`.
 - **Everything else**, such as `AGENTS.md`, skills and MCP servers, reloads with `/reload`
   or `F5`.
+- **During a turn**, `/reload now` reloads before the agent's next step instead. A running tool
+  finishes with the old code.
+- **Every open session** reloads with `/reload all`.
 
 The conversation stays. If a file has an error, the last working config stays too, and
 `/messages` shows the error. See

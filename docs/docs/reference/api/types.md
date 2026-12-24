@@ -35,6 +35,22 @@ Registration handle returned by every reactive-subscription API. `:remove()` und
 | --- | --- | --- | --- |
 | `remove` | `fun(self: smelt.Reg): boolean` | yes | Undo the registration. Returns `true` the first time; `false` on subsequent calls or when the underlying target is already gone. |
 
+## `smelt.ReloadOpts`
+
+Options of `smelt.reload`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `now` | `boolean` |  | Reload the session before the turn's next model request, instead of after the turn. |
+
+## `smelt.RestartOpts`
+
+Options of `smelt.restart`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `now` | `boolean` |  | Restart at once and cancel a running turn, instead of continuing it. |
+
 ## `smelt.Span`
 
 Styled text for buffer lines, titles, bar runs, transcript layout and tool summaries.

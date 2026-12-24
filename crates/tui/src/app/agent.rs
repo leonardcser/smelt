@@ -17,7 +17,8 @@ use std::ops::ControlFlow;
 
 /// The command a turn runs for and the request settings it scopes to the turn.
 /// A resumed turn keeps the scope of the turn it continues.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(crate) struct CommandScope {
     /// The custom command's name, or `None` for a plain request.
     pub(crate) name: Option<String>,
@@ -234,7 +235,7 @@ impl TuiApp {
 
     /// Whether a finished turn exists to continue from, with an error if not.
     fn has_continuation_target(&mut self) -> bool {
-        if self.conversation.runtime.turns.last_terminal().is_some() {
+        if self.conversation.runtime.turns.can_continue() {
             return true;
         }
         self.notify_turn_error_sticky(
@@ -669,6 +670,7 @@ impl TuiApp {
         mut recovery: PendingPromptRecovery,
     ) {
         recovery.record_applied_edit(crate::input::prompt_ctx_ref(&self.ui).buf);
+        recovery.sender = self.prompt.sender.take();
         if let Some(pending) = self.conversation.submissions.pending.as_mut() {
             pending.submission.restore_prompt = Some(recovery);
         }
@@ -1254,22 +1256,27 @@ impl TuiApp {
         {
             return false;
         }
-        let scope = self.conversation.command.clone();
-        let sent_at_ms = protocol::clock::unix_time_ms(self.core.clock.as_ref());
-        let started = self
-            .begin_command_request_turn(
-                String::new(),
-                String::new(),
-                scope,
-                CommandTurnStart::ContinueFromLast,
-                sent_at_ms,
-            )
-            .is_accepted();
+        let started = self.continue_from_last();
         if !started {
             self.conversation.runtime.turns.pause = Some(pause);
             self.conversation.runtime.turns.continuation = None;
         }
         started
+    }
+
+    /// Start a turn that adds nothing to the history and runs under the same
+    /// command as the last one.
+    pub(super) fn continue_from_last(&mut self) -> bool {
+        let scope = self.conversation.command.clone();
+        let sent_at_ms = protocol::clock::unix_time_ms(self.core.clock.as_ref());
+        self.begin_command_request_turn(
+            String::new(),
+            String::new(),
+            scope,
+            CommandTurnStart::ContinueFromLast,
+            sent_at_ms,
+        )
+        .is_accepted()
     }
 
     pub(crate) fn discard_turn(&mut self, end: crate::app::TurnEnd) {
@@ -1386,7 +1393,10 @@ impl TuiApp {
     }
 
     fn queued_input_can_start(&self) -> bool {
-        self.queue().has_waiting() && !schedule::is_held(self) && !self.busy_stack.is_busy()
+        self.queue().has_waiting()
+            && !schedule::is_held(self)
+            && !self.busy_stack.is_busy()
+            && self.lifetime.held_turn.is_none()
     }
 
     /// Whether nothing continues the work that just ended, so a session
@@ -1586,23 +1596,6 @@ impl TuiApp {
         }
     }
 
-    /// `path` as the permission prompt shows it: relative to the cwd or
-    /// home, with a trailing `/` for a directory.
-    fn prompt_path(&self, path: &std::path::Path) -> String {
-        let cwd = self.core.env.cwd();
-        let cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
-        let shown = smelt_tools::path_display::display_path_from(
-            &path.to_string_lossy(),
-            &cwd,
-            self.core.env.home(),
-        );
-        match (shown.as_str(), path.is_dir()) {
-            (".", _) => "./".into(),
-            (_, true) if !shown.ends_with('/') => format!("{shown}/"),
-            _ => shown,
-        }
-    }
-
     /// What becomes of a pending request. The
     /// mode or the session approvals may have changed since the engine asked.
     fn permission_check_for_confirm(&mut self, req: &ConfirmRequest) -> Verdict {
@@ -1659,6 +1652,9 @@ impl TuiApp {
     }
 
     fn deny_unanswered(&mut self, id: u64, pending: Option<&mut Vec<PendingTool>>) {
+        if self.asked_elsewhere(id).is_some() {
+            return;
+        }
         if let Some(entry) = self.core.confirms.get(id) {
             self.resolve_confirm_by_policy(&entry.req.clone(), Some(None), Some(id), pending);
         }
@@ -1689,6 +1685,9 @@ impl TuiApp {
 
     /// Returns whether the policy settled the confirm.
     pub(crate) fn recheck_confirm(&mut self, handle_id: u64) -> bool {
+        if self.asked_elsewhere(handle_id).is_some() {
+            return false;
+        }
         self.confirm_request(handle_id).is_some_and(|req| {
             self.settle_by_policy(&req, Some(handle_id), None)
                 .is_break()
@@ -1782,6 +1781,10 @@ impl TuiApp {
     /// Open the dialog of an approval whose turn has come, unless the policy
     /// settles it by now.
     pub(super) fn open_waiting_approval(&mut self, handle_id: u64) {
+        if let Some(call) = self.asked_elsewhere(handle_id) {
+            self.show_approval(handle_id, None, call, None);
+            return;
+        }
         let Some(req) = self.confirm_request(handle_id) else {
             return;
         };
@@ -1799,23 +1802,20 @@ impl TuiApp {
         let Some(req) = self.confirm_request(handle_id) else {
             return;
         };
-        let snapshot = std::rc::Rc::new(smelt_core::signals::ConfirmRequested {
-            handle_id,
-            tool_name: protocol::displayed_tool_name(req.provider.as_deref(), &req.tool_name),
-            summary: req.summary,
-            args: req.args,
-            access: req.access,
-            path: target.as_ref().map(|target| self.prompt_path(&target.path)),
-            intent: target.as_ref().map(|target| target.intent.as_str()),
-            protected: target.as_ref().is_some_and(|target| target.protected),
-            scope: target
-                .as_ref()
-                .and_then(|target| target.scope.as_deref())
-                .map(|scope| self.prompt_path(scope)),
-        });
-        self.core
-            .confirms
-            .open(handle_id, target.and_then(|target| target.scope));
+        let call: std::sync::Arc<_> =
+            smelt_harness::session_host::permissions::describe(self, &req, target.as_ref()).into();
+        self.show_approval(handle_id, target, call, dispatched);
+    }
+
+    fn show_approval(
+        &mut self,
+        handle_id: u64,
+        target: Option<smelt_core::lua::PermissionTarget>,
+        call: std::sync::Arc<protocol::ask::ToolRequest>,
+        dispatched: Option<&mut Vec<PendingTool>>,
+    ) {
+        self.core.confirms.open(handle_id, target, call.clone());
+        let snapshot = std::rc::Rc::new(smelt_core::signals::ConfirmRequested { handle_id, call });
         self.guard_dialog_keys();
         self.core
             .signals
@@ -1830,7 +1830,8 @@ impl TuiApp {
         if let Some(owner) = owner.filter(|_| opened && self.modal_blocks_agent()) {
             self.overlays.open_approval = Some((owner, handle_id));
         } else {
-            // Never leave the engine waiting for an absent or broken approval UI.
+            // Never leave the engine waiting for an absent or broken approval
+            // UI. A session elsewhere waits for any of its UIs.
             self.deny_unanswered(handle_id, dispatched);
             if owner.is_some() {
                 self.close_active_modal();
@@ -1839,6 +1840,9 @@ impl TuiApp {
     }
 
     pub(crate) fn cancel_engine_work(&mut self) {
+        if self.act_elsewhere("cancel the turn", smelt_control::Action::Cancel) {
+            return;
+        }
         if self.cancel_session_handoff() {
             return;
         }
@@ -2071,7 +2075,7 @@ mod tests {
         schedule::submit(
             &mut app.tui,
             schedule::Literal {
-                text: "hello".into(),
+                content: Content::text("hello"),
                 sent_at_ms: 0,
                 reply: Some(reply),
             },
@@ -2092,7 +2096,7 @@ mod tests {
         schedule::submit(
             &mut app.tui,
             schedule::Literal {
-                text: "hello".into(),
+                content: Content::text("hello"),
                 sent_at_ms: 0,
                 reply: None,
             },

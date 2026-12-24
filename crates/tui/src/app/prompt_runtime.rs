@@ -2,7 +2,7 @@ use crate::input::History;
 use crossterm::event::Event;
 
 use super::handoff::Draft;
-use super::PlaceholderState;
+use super::{remote_input, PlaceholderState};
 use crate::input::{Action, PromptCut, PromptState};
 use crate::smelt_edit::{AttachedText, BufId, Buffer, Clipboard};
 use crate::text_edit::{EditCtx, EditCtxRef};
@@ -20,6 +20,11 @@ pub(crate) struct PromptRuntime {
     last_published_text: std::sync::Arc<String>,
     last_published_source: Option<(BufId, u64)>,
     pub(crate) placeholders: PlaceholderState,
+    /// The user elsewhere whose request runs now, until something keeps it to
+    /// give back input later.
+    pub(super) sender: Option<remote_input::Sender>,
+    /// Takes the queued input that comes back.
+    pub(super) unqueued_by: Option<remote_input::Sender>,
 }
 
 /// A temporary prompt editor can roll back without making its filter text
@@ -37,6 +42,8 @@ pub(super) struct PendingPromptRecovery {
     replay: crate::input::PromptReplay,
     skip_shell_escape: bool,
     removed: Option<RemovedPromptRange>,
+    /// Who sent it from elsewhere.
+    pub(super) sender: Option<remote_input::Sender>,
 }
 
 struct RemovedPromptRange {
@@ -54,6 +61,7 @@ impl PendingPromptRecovery {
             // Accepted model input must not become a shell command on retry.
             skip_shell_escape: true,
             removed: None,
+            sender: None,
         }
     }
 
@@ -78,6 +86,8 @@ impl PromptRuntime {
             last_published_text: std::sync::Arc::default(),
             last_published_source: None,
             placeholders,
+            sender: None,
+            unqueued_by: None,
         }
     }
 
@@ -126,6 +136,7 @@ impl PromptRuntime {
             replay,
             skip_shell_escape: self.input.skip_shell_escape(),
             removed,
+            sender: None,
         }
     }
 
@@ -134,6 +145,10 @@ impl PromptRuntime {
         ctx: &mut EditCtx<'_>,
         recovery: PendingPromptRecovery,
     ) {
+        if let Some(sender) = recovery.sender {
+            sender.give_back(&recovery.replay.into_attached());
+            return;
+        }
         let skip_shell_escape = self.input.skip_shell_escape() || recovery.skip_shell_escape;
         if let Some(removed) = recovery.removed.filter(|removed| {
             removed.buffer_id == ctx.buf.id() && removed.source_tick == ctx.buf.source_tick()

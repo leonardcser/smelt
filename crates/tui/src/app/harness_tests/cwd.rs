@@ -1051,7 +1051,7 @@ fn cwd_changed_reports_its_cause_and_roots() {
     );
 
     std::fs::rename(&resumed, &renamed).unwrap();
-    assert!(app.schedule_lua_reload());
+    assert!(app.schedule_lua_reload(false));
     assert_eq!(
         wait_for_event(&mut app),
         [

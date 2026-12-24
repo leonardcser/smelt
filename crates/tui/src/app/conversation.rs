@@ -77,6 +77,10 @@ pub(crate) struct ConversationRuntime {
     /// The program a resume command runs, resolved at startup: an in-place
     /// upgrade later renames the running binary.
     resume_program: String,
+    /// Another process runs and saves the session.
+    elsewhere: bool,
+    /// The machine of that process, if not this one.
+    host: Option<String>,
     /// The running turn, unless a dispatch borrowed it; `runtime.turns` keeps
     /// its id.
     active_turn: Option<TurnState>,
@@ -108,6 +112,8 @@ impl ConversationRuntime {
             pending_transcript_history_rebuild_from: None,
             resume_previews,
             resume_program: resume_program(),
+            elsewhere: false,
+            host: None,
             active_turn: None,
             command: CommandScope::default(),
             applied_mode,
@@ -115,6 +121,19 @@ impl ConversationRuntime {
             submissions: Default::default(),
             ownership_recovery: Default::default(),
         }
+    }
+
+    /// Shows the session of `client`, which another process runs. The rest of
+    /// what it is arrives with its first update.
+    pub(super) fn show_elsewhere(&mut self, client: &smelt_control::Client) {
+        self.elsewhere = true;
+        self.host = client.host().name();
+        self.session_mut().id = client.session().to_owned();
+    }
+
+    /// Whether the session is saved, here or elsewhere.
+    fn can_reopen(&self) -> bool {
+        self.elsewhere || !self.runtime.open.is_ephemeral()
     }
 
     pub(crate) fn session(&self) -> &smelt_session::Session {
@@ -132,6 +151,11 @@ impl ConversationRuntime {
     /// The session, for changes that need no saving.
     fn session_mut(&mut self) -> &mut smelt_session::Session {
         self.runtime.open.document_mut().session_mut()
+    }
+
+    /// Takes over what another process says about the session shown here.
+    pub(super) fn show_session(&mut self, copy: impl FnOnce(&mut smelt_session::Session)) {
+        copy(self.session_mut());
     }
 
     pub(crate) fn install_startup_runtime(&mut self, runtime: &smelt_core::RuntimeState) {
@@ -1348,27 +1372,34 @@ impl ConversationRuntime {
     /// nothing to resume. Resuming restores the session's model, mode and
     /// reasoning effort, so the command needs no other flags.
     pub(crate) fn resume_argv(&self) -> Option<Vec<String>> {
-        if self.runtime.open.is_ephemeral() || !self.has_resume_hint_messages() {
-            return None;
-        }
-        Some(vec![
-            self.resume_program.clone(),
-            "--resume".to_string(),
-            self.session().id.clone(),
-        ])
+        self.reopen_argv()
+            .filter(|_| self.has_resume_hint_messages())
+    }
+
+    /// The command that shows this session while another process runs it.
+    pub(crate) fn reopen_argv(&self) -> Option<Vec<String>> {
+        self.can_reopen().then(|| {
+            let id = &self.session().id;
+            self.show_argv(match &self.host {
+                Some(host) => format!("{host}/{id}"),
+                None => id.clone(),
+            })
+        })
+    }
+
+    /// The command that shows the session at `address`.
+    pub(crate) fn show_argv(&self, address: String) -> Vec<String> {
+        vec![self.resume_program.clone(), "--resume".into(), address]
     }
 
     /// The command that continues this session in a new process: its resume
     /// command, or the bare program while there is nothing to resume. `None`
     /// for a session that is not saved.
     pub(crate) fn restart_argv(&self) -> Option<Vec<String>> {
-        if self.runtime.open.is_ephemeral() {
-            return None;
-        }
-        Some(
+        self.can_reopen().then(|| {
             self.resume_argv()
-                .unwrap_or_else(|| vec![self.resume_program.clone()]),
-        )
+                .unwrap_or_else(|| vec![self.resume_program.clone()])
+        })
     }
 
     pub(crate) fn commit_transcript_view(&mut self, state: super::TranscriptViewState) -> bool {

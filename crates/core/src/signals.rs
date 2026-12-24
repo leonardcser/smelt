@@ -8,6 +8,8 @@
 //! store an `mlua::RegistryKey`; Rust-typed signals use a per-`TypeId` `LuaProjector` to convert to
 //! `mlua::Value` at drain time.
 
+mod session;
+
 use std::any::{Any, TypeId};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -55,6 +57,8 @@ struct Slot {
     value: Rc<dyn Any>,
     subscribers: Vec<Subscriber>,
     persistent: bool,
+    /// The session writes it, and every UI that shows the session has a copy.
+    of_session: bool,
     /// Initial value each declaring Lua generation passed, keyed by generation.
     lua_initials: HashMap<u64, Rc<dyn Any>>,
 }
@@ -80,6 +84,7 @@ pub struct Signals {
     pending: VecDeque<PendingFire>,
     next_id: SubscriptionId,
     lua_projectors: HashMap<TypeId, LuaProjector>,
+    side: session::Side,
 }
 
 impl Default for Signals {
@@ -95,10 +100,15 @@ impl Signals {
             pending: VecDeque::new(),
             next_id: 0,
             lua_projectors: HashMap::new(),
+            side: Default::default(),
         };
         s.register_lua_projector::<LuaSignalValue, _>(|v, lua| {
             lua.registry_value::<mlua::Value>(&v.key)
                 .unwrap_or(mlua::Value::Nil)
+        });
+        s.register_lua_projector::<serde_json::Value, _>(|v, lua| match v {
+            serde_json::Value::Null => mlua::Value::Nil,
+            v => crate::lua::value::from_json(lua, v).unwrap_or(mlua::Value::Nil),
         });
         s
     }
@@ -204,13 +214,16 @@ impl Signals {
 
     /// Declare or reset a state signal. Re-declaration resets the value and drops all subscribers.
     pub(crate) fn declare<T: Any + 'static>(&mut self, name: impl Into<String>, initial: T) {
+        let name = name.into();
+        let of_session = builtin_of_session(&name);
         self.slots.insert(
-            name.into(),
+            name,
             Slot {
                 kind: SignalKind::State,
                 value: Rc::new(initial),
                 subscribers: Vec::new(),
                 persistent: true,
+                of_session,
                 lua_initials: HashMap::new(),
             },
         );
@@ -218,13 +231,16 @@ impl Signals {
 
     /// Declare or reset an event signal. Re-declaration drops all subscribers.
     pub(crate) fn declare_event(&mut self, name: impl Into<String>) {
+        let name = name.into();
+        let of_session = builtin_of_session(&name);
         self.slots.insert(
-            name.into(),
+            name,
             Slot {
                 kind: SignalKind::Event,
                 value: Rc::new(EventStub),
                 subscribers: Vec::new(),
                 persistent: true,
+                of_session,
                 lua_initials: HashMap::new(),
             },
         );
@@ -243,6 +259,7 @@ impl Signals {
             value: Rc::clone(&initial),
             subscribers: Vec::new(),
             persistent: false,
+            of_session: false,
             lua_initials: HashMap::new(),
         });
         if !slot.persistent {
@@ -263,7 +280,12 @@ impl Signals {
 
     /// Overwrite a state signal and queue subscribers. Returns `false` when `name` is undeclared
     /// or is an event, which is a caller bug and trips a debug assertion.
+    /// The signals of a session elsewhere keep what that session sent.
     pub fn set_dyn(&mut self, name: &str, value: Rc<dyn Any>) -> bool {
+        self.is_copy(name) || self.write_state(name, value)
+    }
+
+    fn write_state(&mut self, name: &str, value: Rc<dyn Any>) -> bool {
         let (prev, snapshot, direct) = {
             let Some(slot) = self.slots.get_mut(name) else {
                 return false;
@@ -304,6 +326,9 @@ impl Signals {
         );
         if slot.kind != SignalKind::Event {
             return false;
+        }
+        if slot.of_session {
+            self.side.occurred(name, &payload);
         }
         let callbacks = Self::direct_callbacks(&slot.subscribers);
         if callbacks.is_empty() {
@@ -544,6 +569,8 @@ pub enum NotificationOperation {
     SessionPersistence(String),
     TurnStart,
     ModelCredentials,
+    /// Of a UI to the session that it shows.
+    SessionConnection,
 }
 
 #[derive(Debug)]
@@ -577,6 +604,7 @@ impl NotificationOperation {
             }
             Self::TurnStart => "turn_start",
             Self::ModelCredentials => "model_credentials",
+            Self::SessionConnection => "session_connection",
         };
         let _ = t.set("scope", "operation");
         let _ = t.set("operation", operation);
@@ -652,39 +680,27 @@ pub struct ToolEnd {
 #[derive(Debug, Clone, Default)]
 pub struct ConfirmRequested {
     pub handle_id: u64,
-    pub tool_name: String,
-    /// Styled summary - the sole source of truth for the dialog body header.
-    pub summary: protocol::StyledLines,
-    pub args: std::collections::HashMap<String, serde_json::Value>,
-    /// The access the call needs; "allow for this session" approves the tool up to it.
-    pub access: protocol::Access,
-    /// The path the call touches that needs the most access, for display.
-    pub path: Option<String>,
-    /// `"read"` or `"write"`: what the call does to `path`.
-    pub intent: Option<&'static str>,
-    /// An `ask` rule protects `path`.
-    pub protected: bool,
-    /// The directory "allow for this session" can approve, for display.
-    pub scope: Option<String>,
+    pub call: std::sync::Arc<protocol::ask::ToolRequest>,
 }
 
 impl ConfirmRequested {
     /// Both observers and the opener see independent copies of this snapshot.
     pub fn to_lua(&self, lua: &mlua::Lua) -> mlua::Result<mlua::Table> {
+        let call = &self.call;
         let t = lua.create_table()?;
         t.set("handle_id", self.handle_id)?;
-        t.set("tool_name", self.tool_name.as_str())?;
+        t.set("tool_name", call.tool.as_str())?;
         t.set(
             "summary",
-            crate::lua::styled_lines_to_lua(lua, &self.summary)?,
+            crate::lua::styled_lines_to_lua(lua, &call.summary)?,
         )?;
-        t.set("access", self.access.as_str())?;
-        t.set("path", self.path.as_deref())?;
-        t.set("intent", self.intent)?;
-        t.set("protected", self.protected)?;
-        t.set("scope", self.scope.as_deref())?;
+        t.set("access", call.access.as_str())?;
+        t.set("path", call.path.as_deref())?;
+        t.set("intent", call.intent.as_deref())?;
+        t.set("protected", call.protected)?;
+        t.set("scope", call.scope.as_deref())?;
         let args = lua.create_table()?;
-        for (key, value) in &self.args {
+        for (key, value) in &call.args {
             args.set(key.as_str(), crate::lua::value::from_json(lua, value)?)?;
         }
         t.set("args", args)?;
@@ -753,52 +769,70 @@ pub struct StreamDelta {
 pub struct BuiltinSignal {
     pub name: &'static str,
     pub kind: SignalKind,
+    /// What it tells comes from the session, wherever that runs.
+    of_session: bool,
+}
+
+const fn builtin(name: &'static str, kind: SignalKind, of_session: bool) -> BuiltinSignal {
+    BuiltinSignal {
+        name,
+        kind,
+        of_session,
+    }
 }
 
 const fn state(name: &'static str) -> BuiltinSignal {
-    BuiltinSignal {
-        name,
-        kind: SignalKind::State,
-    }
+    builtin(name, SignalKind::State, false)
 }
 
 const fn event(name: &'static str) -> BuiltinSignal {
-    BuiltinSignal {
-        name,
-        kind: SignalKind::Event,
-    }
+    builtin(name, SignalKind::Event, false)
+}
+
+const fn session_state(name: &'static str) -> BuiltinSignal {
+    builtin(name, SignalKind::State, true)
+}
+
+const fn session_event(name: &'static str) -> BuiltinSignal {
+    builtin(name, SignalKind::Event, true)
+}
+
+fn builtin_of_session(name: &str) -> bool {
+    BUILTIN_SIGNALS
+        .iter()
+        .any(|signal| signal.name == name && signal.of_session)
 }
 
 pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
-    state("agent_status"),
-    state("auto_continue_status"),
-    event("block_done"),
-    state("branch"),
+    session_state("agent_status"),
+    session_state("auto_continue_status"),
+    session_event("block_done"),
+    session_state("branch"),
     event("cmd_post"),
     event("cmd_pre"),
     state("confirm_requested"),
     event("confirm_resolved"),
     state("cursor_pos"),
     state("cwd"),
-    state("cwd_branch"),
-    event("cwd_changed"),
-    state("cwd_managed_worktree"),
-    state("cwd_project"),
-    state("cwd_root"),
-    state("cwd_worktree"),
-    state("cwd_worktree_path"),
+    session_state("cwd_branch"),
+    session_event("cwd_changed"),
+    session_state("cwd_managed_worktree"),
+    session_state("cwd_project"),
+    session_state("cwd_root"),
+    session_state("cwd_worktree"),
+    session_state("cwd_worktree_path"),
     state("docked_dialog"),
     state("fast_mode"),
-    event("history"),
-    state("history_epoch"),
+    session_event("history"),
+    session_state("history_epoch"),
     event("input_activity"),
     state("input_epoch"),
-    event("input_submit"),
+    session_event("input_submit"),
     state("keymap_pending"),
     state("mode"),
     state("model"),
-    event("notice"),
-    event("notice_invalidated"),
+    session_event("notice"),
+    session_event("notice_invalidated"),
     state("pending_interaction"),
     state("prompt_attachment"),
     state("prompt_queue_revision"),
@@ -807,8 +841,9 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     event("prompt_submit"),
     event("ready"),
     state("reasoning"),
-    state("running_agents"),
-    state("running_procs"),
+    session_event("reload"),
+    session_state("running_agents"),
+    session_state("running_procs"),
     event("session_ended"),
     state("session_epoch"),
     event("session_started"),
@@ -816,29 +851,29 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     state("session_title"),
     event("split_resized"),
     event("stream_delta"),
-    event("stream_phase"),
+    session_event("stream_phase"),
     state("task_label"),
     state("terminal_focused"),
-    state("tokens_used"),
-    event("tool_end"),
-    event("tool_start"),
+    session_state("tokens_used"),
+    session_event("tool_end"),
+    session_event("tool_start"),
     state("tps"),
-    event("turn_complete"),
-    event("turn_end"),
-    event("turn_error"),
-    event("turn_start"),
+    session_event("turn_complete"),
+    session_event("turn_end"),
+    session_event("turn_error"),
+    session_event("turn_start"),
     event("unload"),
     state("viewport_pos"),
     state("vim_mode"),
     state("vim_pending_input"),
     state("work_busy"),
-    state("work_continuation_token"),
+    session_state("work_continuation_token"),
     state("work_elapsed_ms"),
-    state("work_foreground_count"),
+    session_state("work_foreground_count"),
     state("work_foreground_elapsed_ms"),
     state("work_label"),
     state("work_outcome"),
-    state("work_pause_kind"),
+    session_state("work_pause_kind"),
     state("work_retry_attempt"),
     state("work_retry_remaining_ms"),
     state("work_state"),
@@ -1619,11 +1654,12 @@ mod tests {
             "confirm_requested",
             Rc::new(ConfirmRequested {
                 handle_id: 42,
-                tool_name: "bash".into(),
-                summary: protocol::StyledLines::from_plain("ls"),
-                args: std::collections::HashMap::new(),
-                access: protocol::Access::Write,
-                ..Default::default()
+                call: std::sync::Arc::new(protocol::ask::ToolRequest {
+                    tool: "bash".into(),
+                    summary: protocol::StyledLines::from_plain("ls"),
+                    access: protocol::Access::Write,
+                    ..Default::default()
+                }),
             }),
         );
 
@@ -1767,11 +1803,12 @@ mod tests {
             "confirm_requested",
             Rc::new(ConfirmRequested {
                 handle_id: 1,
-                tool_name: "bash".into(),
-                summary: protocol::StyledLines::from_plain("ls"),
-                args: std::collections::HashMap::new(),
-                access: protocol::Access::Full,
-                ..Default::default()
+                call: std::sync::Arc::new(protocol::ask::ToolRequest {
+                    tool: "bash".into(),
+                    summary: protocol::StyledLines::from_plain("ls"),
+                    access: protocol::Access::Full,
+                    ..Default::default()
+                }),
             }),
         );
         signals.emit_dyn(

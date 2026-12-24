@@ -1,7 +1,8 @@
 //! Compact unified-patch index with random-access, foldable row projections.
 //! Patch text is stored once; only requested display rows are allocated/styled.
 
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
@@ -35,7 +36,10 @@ struct Line {
     kind: Kind,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum Section {
     #[default]
     Unstaged,
@@ -385,6 +389,15 @@ impl Diff {
             diff.patch.push('\n');
         }
         diff
+    }
+
+    /// The part of the patch that file `index` was read from.
+    fn file_text(&self, index: usize) -> &str {
+        let lines = &self.lines[self.file_lines(index)];
+        let text = lines.first().zip(lines.last());
+        text.map_or("", |(first, last)| {
+            smelt_buffer::text::slice(&self.patch, first.start..last.end)
+        })
     }
 
     fn source(&self, raw: usize, newline: bool) -> &str {
@@ -819,10 +832,49 @@ impl Projection {
     }
 }
 
+/// A diff view as data, for another process.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ViewData {
+    comparison: bool,
+    context: usize,
+    files: Vec<FileData>,
+    commits: Vec<tree::CommitSection>,
+    /// The first raw row of each open fold.
+    expanded: HashSet<usize>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct FileData {
+    section: Section,
+    status: String,
+    path: Vec<u8>,
+    /// The patch of the file, or the notes on why it has none.
+    text: String,
+}
+
+impl FileData {
+    fn index(self) -> Diff {
+        let known = ["A", "C", "D", "M", "R", "T", "U", "?"];
+        let status = known.into_iter().find(|known| *known == self.status);
+        let status = status.unwrap_or("M");
+        if self.text.starts_with("diff --git ") {
+            let mut part = Diff::part(self.section, self.text);
+            for file in &mut part.files {
+                file.status = status;
+            }
+            return part;
+        }
+        // The first line stands for the file.
+        let notes: Vec<_> = self.text.lines().skip(1).collect();
+        Diff::listed(self.path, self.section, status, &notes)
+    }
+}
+
 #[derive(Debug)]
 pub struct DiffView {
     pub diff: Arc<Diff>,
     tree: Arc<tree::TreeIndex>,
+    commits: Arc<[tree::CommitSection]>,
     context: usize,
     projection: Mutex<Projection>,
     syntax: Arc<SyntaxCache>,
@@ -830,11 +882,15 @@ pub struct DiffView {
 
 impl DiffView {
     pub fn new(diff: Arc<Diff>, context: usize) -> Self {
-        Self::with_commits(diff, context, &[])
+        Self::with_commits(diff, context, Vec::new())
     }
 
     /// A view whose file trees list `commits` after the file sections.
-    pub fn with_commits(diff: Arc<Diff>, context: usize, commits: &[tree::CommitSection]) -> Self {
+    pub fn with_commits(
+        diff: Arc<Diff>,
+        context: usize,
+        commits: Vec<tree::CommitSection>,
+    ) -> Self {
         let mut projection = Projection::default();
         let segments = &mut projection.segments;
         let mut begin = 0;
@@ -852,7 +908,8 @@ impl DiffView {
         projection.reindex();
         Self {
             syntax: Arc::new(SyntaxCache::new(Arc::clone(&diff))),
-            tree: Arc::new(tree::TreeIndex::new(&diff, commits)),
+            tree: Arc::new(tree::TreeIndex::new(&diff, &commits)),
+            commits: commits.into(),
             context,
             diff,
             projection: Mutex::new(projection),
@@ -864,10 +921,44 @@ impl DiffView {
         Self {
             diff: Arc::clone(&self.diff),
             tree: Arc::clone(&self.tree),
+            commits: Arc::clone(&self.commits),
             context: self.context,
             projection: Mutex::new(self.projection.lock().unwrap().clone()),
             syntax: Arc::clone(&self.syntax),
         }
+    }
+
+    pub fn to_data(&self) -> ViewData {
+        let files = self.diff.files.iter().enumerate();
+        let projection = self.projection.lock().unwrap();
+        let open = projection.segments.iter().filter(|s| s.expanded);
+        ViewData {
+            comparison: self.diff.comparison,
+            context: self.context,
+            files: files
+                .map(|(index, file)| FileData {
+                    section: file.section,
+                    status: file.status.to_owned(),
+                    path: file.raw_path.clone(),
+                    text: self.diff.file_text(index).to_owned(),
+                })
+                .collect(),
+            commits: self.commits.to_vec(),
+            expanded: open.map(|segment| segment.raw.start).collect(),
+        }
+    }
+
+    pub fn from_data(data: ViewData) -> Self {
+        let parts = data.files.into_iter().map(FileData::index).collect();
+        let diff = Arc::new(Diff::join(parts, data.comparison));
+        let view = Self::with_commits(diff, data.context, data.commits);
+        let mut projection = view.projection.lock().unwrap();
+        for segment in &mut projection.segments {
+            segment.expanded = segment.fold && data.expanded.contains(&segment.raw.start);
+        }
+        projection.reindex();
+        drop(projection);
+        view
     }
 
     pub fn tree(&self) -> tree::DiffTree {

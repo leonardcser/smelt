@@ -2,12 +2,14 @@
 //! keeps its own payload (for example, editor state for a withdrawn input).
 
 use protocol::{StartTurnInput, SteerId};
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
 pub const MAX_QUEUED_MESSAGES: usize = 64;
 
 /// What queued input waits for: the next model request or the next turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum QueueStage {
     Request,
     Turn,

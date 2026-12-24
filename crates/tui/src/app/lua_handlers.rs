@@ -28,7 +28,8 @@ impl TuiApp {
         &mut self,
         restore_vim_insert: bool,
     ) -> bool {
-        if self.queue().has_waiting() {
+        // A session elsewhere rewinds when it is told to cancel.
+        if self.viewer().is_some() || self.queue().has_waiting() {
             return false;
         }
         if let Some(input) = self.preparing_input_for_rewind() {
@@ -36,7 +37,7 @@ impl TuiApp {
             self.working
                 .finish(crate::app::working::TurnOutcome::Cancelled);
             self.cancel_pending_turn_submission();
-            self.restore_rewind_input(input, restore_vim_insert);
+            self.restore_rewind_input(input, restore_vim_insert, None);
             return true;
         }
         let history_idx = match self.conversation.active() {
@@ -71,6 +72,12 @@ impl TuiApp {
         history_idx: Option<usize>,
         restore_vim_insert: bool,
     ) {
+        if let Some(history_index) = history_idx {
+            let action = smelt_control::Action::Rewind { history_index };
+            if self.act_elsewhere("rewind the session", action) {
+                return;
+            }
+        }
         self.cancel_live_search(false);
         self.cancel_pending_rewind();
         self.abandon_turn();
@@ -91,13 +98,14 @@ impl TuiApp {
         &mut self,
         input: super::rewind::RewindInput,
         restore_vim_insert: bool,
+        sender: Option<super::remote_input::Sender>,
     ) {
         self.clear_prompt_prediction();
-        let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
-        self.prompt
-            .input
-            .restore_from_rewind(&mut pctx, input.text, input.images, input.placement);
-        let _ = self.queue_prompt_text_changed_if_dirty();
+        let text = crate::input::rewound(input.text, input.images, input.placement);
+        match sender {
+            Some(sender) => sender.give_back(&text),
+            None => self.put_back(text),
+        }
         self.finish_rewind(restore_vim_insert);
     }
 
@@ -162,7 +170,8 @@ impl TuiApp {
                 .core
                 .confirms
                 .get(handle_id)
-                .is_none_or(|entry| entry.scope.is_none())
+                .and_then(|entry| entry.shown.as_ref())
+                .is_none_or(|call| call.scope.is_none())
         {
             return false;
         }
@@ -177,8 +186,10 @@ impl TuiApp {
         choice: ConfirmChoice,
         message: Option<String>,
     ) -> bool {
-        let decision = crate::lua::api::confirm::decision_label(choice);
-        let Some(entry) = self.core.settle_confirm(handle_id, decision) else {
+        if self.asked_elsewhere(handle_id).is_some() {
+            return self.answer_elsewhere(handle_id, protocol::ask::Approval { choice, message });
+        }
+        let Some(entry) = self.core.settle_confirm(handle_id, choice.as_str()) else {
             return false;
         };
         if self.resolve_confirm((choice, message), &entry) {

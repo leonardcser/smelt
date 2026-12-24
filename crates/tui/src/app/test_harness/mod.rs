@@ -662,7 +662,7 @@ impl TestAppBuilder {
                 ..Default::default()
             },
         );
-        app.windows = crate::app::windows::Windows::for_tests();
+        app.screen = crate::app::screen::Screen::for_tests();
 
         // Match production startup by finishing generation-zero loading with a
         // live frontend host. Stories hold back the launch `ready` event on

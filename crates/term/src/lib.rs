@@ -5,7 +5,6 @@ mod cell;
 pub mod color_depth;
 pub mod colors;
 pub mod compositor;
-pub mod env;
 pub mod flush;
 pub mod geometry;
 pub mod grid;
@@ -36,8 +35,6 @@ pub use layout::{
 };
 pub use line::{Line, Span};
 pub use output::Output;
-#[cfg(unix)]
-pub use session::SavedTerminal;
 pub use session::{SuspendScreen, TerminalSession, TerminalSessionBuilder};
 pub use smelt_style::image::RasterImage;
 pub use smelt_style::style::Color;

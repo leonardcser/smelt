@@ -10,7 +10,7 @@
 use crate::app::cwd::{LuaPreparation, PreparedLuaInputs, StagedCwdTransition};
 use crate::app::{ContextWindowRequest, LuaBringUpError, NotificationOperation, TuiApp};
 use smelt_core::lua::{LoadSource, Wakeup};
-use smelt_core::signals::GenerationEvent;
+use smelt_core::signals::{EventStub, GenerationEvent};
 
 /// Budgeted Lua pumps a retiring generation gets to finish its queued work.
 const SETTLE_PUMPS: usize = 16;
@@ -83,6 +83,9 @@ pub(crate) struct CwdChange {
 #[derive(Default)]
 pub(crate) struct LuaTransition {
     reload: Option<ReloadScope>,
+    /// The reload commits before the running turn's next provider request
+    /// instead of after the turn.
+    during_turn: bool,
     cwd: Option<CwdChange>,
 }
 
@@ -90,20 +93,21 @@ impl LuaTransition {
     pub(crate) fn reload(scope: ReloadScope) -> Self {
         Self {
             reload: Some(scope),
-            cwd: None,
+            ..Self::default()
         }
     }
 
     pub(crate) fn cwd(change: CwdChange) -> Self {
         Self {
-            reload: None,
             cwd: Some(change),
+            ..Self::default()
         }
     }
 
     /// Merge `next` into this transition. Returns the cwd change it replaced.
     fn merge(&mut self, next: Self) -> Option<CwdChange> {
         self.reload = self.reload.max(next.reload);
+        self.during_turn |= next.during_turn;
         next.cwd.and_then(|cwd| self.cwd.replace(cwd))
     }
 
@@ -337,27 +341,59 @@ struct EngineSelection {
 }
 
 impl TuiApp {
-    /// Request a full reload: Lua config plus every agent input. It commits at
-    /// the next safe point. Returns `true` for a new reload request, `false`
-    /// when one was already pending or the process runs a Lua subcommand,
-    /// whose one-off tool never reloads.
-    pub(crate) fn schedule_lua_reload(&mut self) -> bool {
-        self.agent_session() && self.request_lua_reload(ReloadScope::Full)
+    /// Read the config again wherever it runs: in the session, and in this UI
+    /// or the ones on the session's machine. A running turn delays the session,
+    /// with `now` only until its next provider request. Returns whether the
+    /// reload here is a new one.
+    pub(crate) fn request_reload(&mut self, now: bool) -> bool {
+        let action = smelt_control::Action::Reload { now };
+        if !self.act_elsewhere("reload the session", action) {
+            self.core
+                .signals
+                .emit_dyn("reload", std::rc::Rc::new(EventStub));
+        }
+        self.schedule_lua_reload(now)
+    }
+
+    /// Request a full reload of this process: Lua config plus every agent
+    /// input. It commits at the next safe point. Returns `true` for a new
+    /// reload request, `false` when one was already pending or the process runs
+    /// a Lua subcommand, whose one-off tool never reloads.
+    pub(crate) fn schedule_lua_reload(&mut self, now: bool) -> bool {
+        self.shows_session()
+            && self.request_lua_reload(LuaTransition {
+                during_turn: now,
+                ..LuaTransition::reload(ReloadScope::Full)
+            })
     }
 
     /// Request a Lua-config-only reload for auto-reload. A pending full
     /// reload stays full.
     pub(crate) fn schedule_lua_config_reload(&mut self) -> bool {
-        self.request_lua_reload(ReloadScope::Config)
+        self.request_lua_reload(LuaTransition::reload(ReloadScope::Config))
     }
 
-    fn request_lua_reload(&mut self, scope: ReloadScope) -> bool {
+    fn request_lua_reload(&mut self, reload: LuaTransition) -> bool {
         let new = self
             .lua
             .transition()
             .is_none_or(|transition| transition.reload.is_none());
-        self.request_lua_transition(LuaTransition::reload(scope));
+        self.request_lua_transition(reload);
         new
+    }
+
+    /// Whether a reload replaces the config before the provider request that is
+    /// about to go out. One that would close something the user still has to
+    /// answer waits for a later request.
+    pub(super) fn reloads_before_request(&self) -> bool {
+        self.lua
+            .transition()
+            .is_some_and(|transition| transition.during_turn && transition.cwd.is_none())
+            && self.nothing_to_answer()
+    }
+
+    fn nothing_to_answer(&self) -> bool {
+        self.ui.active_modal().is_none() && self.core.questions.is_empty()
     }
 
     /// Merge `transition` into the pending one. A cwd change it replaces is
@@ -393,7 +429,7 @@ impl TuiApp {
     fn release_cwd_change(&mut self, change: CwdChange, reason: &str) {
         match change.owner {
             CwdOwner::Idle => {}
-            CwdOwner::Request => self.resume_project_request_after_cwd(Ok(())),
+            CwdOwner::Request => self.resume_project_request_after_lua(Ok(())),
             CwdOwner::Tool {
                 invocation,
                 completion: Some((call_id, completion)),
@@ -481,18 +517,25 @@ impl TuiApp {
     }
 
     /// The one safe point for a transition. A generation swap retires every
-    /// Lua callback, so no modal may be open. A model tool's cwd change
-    /// commits at the tool's completion and a request's before it continues;
-    /// everything else waits until neither a turn nor host work runs. Lua
-    /// work retires with its generation, so it never holds a transition.
+    /// Lua callback, so no modal may be open and no question may wait. A model
+    /// tool's cwd change commits at the tool's completion, and a request's or a
+    /// reload that a request waits for before it continues; everything else
+    /// waits until neither a turn nor host work runs. The turn of a session in
+    /// another process has its own config. Lua work retires with its
+    /// generation, so it never holds a transition.
     fn lua_transition_at_safe_point(&self, transition: &LuaTransition) -> bool {
-        if self.ui.active_modal().is_some() {
+        if !self.nothing_to_answer() {
             return false;
         }
+        let idle = || match self.viewer() {
+            Some(_) => !self.busy_stack.host_busy(),
+            None => !self.host_work_is_active(),
+        };
         match transition.cwd.as_ref().map(|change| &change.owner) {
             Some(CwdOwner::Tool { completion, .. }) => completion.is_some(),
             Some(CwdOwner::Request) => true,
-            Some(CwdOwner::Idle) | None => !self.host_work_is_active(),
+            Some(CwdOwner::Idle) => idle(),
+            None => self.request_waits_for_lua() || idle(),
         }
     }
 
@@ -594,8 +637,12 @@ impl TuiApp {
             }
         };
         self.record_lua_outcome(plan, result.as_ref().err());
-        if let Some(change) = transition.cwd.take() {
-            self.finish_cwd_owner(change, result.map_err(|error| error.to_string()));
+        match transition.cwd.take() {
+            Some(change) => {
+                self.finish_cwd_owner(change, result.map_err(|error| error.to_string()));
+            }
+            // The turn goes on with the config that is there.
+            None => self.resume_project_request_after_lua(Ok(())),
         }
     }
 
@@ -633,7 +680,7 @@ impl TuiApp {
     fn finish_cwd_owner(&mut self, change: CwdChange, result: Result<(), String>) {
         let result = match change.owner {
             CwdOwner::Request => {
-                self.resume_project_request_after_cwd(result);
+                self.resume_project_request_after_lua(result);
                 return;
             }
             CwdOwner::Idle | CwdOwner::Tool { .. } => result.map_err(|error| {
@@ -994,6 +1041,7 @@ impl TuiApp {
         let retiring = self.lua.id;
         self.core.signals.clear_lua_generation(retiring);
         self.core.timers.clear_generation(retiring);
+        self.core.questions.clear();
         self.busy_stack.retire_lua();
         self.queue_mut().update_preparing(|_| false);
         self.return_preparing_command_to_prompt();
@@ -1001,6 +1049,7 @@ impl TuiApp {
         self.lua.commit_generation(generation);
         self.lua.activate();
         self.core.lua_generation = self.lua.id;
+        self.offer_session_commands();
     }
 
     /// Fire the committed generation's `ready` event.
@@ -1136,7 +1185,7 @@ impl TuiApp {
     /// refreshes in an agent session, config watching, diff signals, context
     /// window, MCP and LSP.
     fn reconcile_runtime_effects(&mut self, context_window: ContextWindowRequest) {
-        if self.agent_session() {
+        if self.runs_session() {
             self.submit_managed_model_refreshes();
         }
         self.reconcile_auto_reload();

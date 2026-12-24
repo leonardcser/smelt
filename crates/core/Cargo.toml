@@ -42,7 +42,6 @@ smelt-cli.workspace = true
 rusqlite = { version = "0.43.0", default-features = false, features = ["hooks", "limits"] }
 smelt-store.workspace = true
 smelt-control.workspace = true
-smelt-term.workspace = true
 
 # musl's malloc maps and unmaps large blocks on every call. Overriding the C
 # allocator routes bundled C libraries such as SQLite through mimalloc too.

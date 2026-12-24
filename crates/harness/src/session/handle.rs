@@ -86,23 +86,7 @@ pub struct SessionInfo {
 /// A call the policy leaves to the user. Answer its `request_id` once.
 pub use smelt_core::ConfirmRequest as ApprovalRequest;
 
-pub use smelt_core::ConfirmChoice as ApprovalChoice;
-
-#[derive(Debug, Clone)]
-pub struct Approval {
-    pub choice: ApprovalChoice,
-    /// Why, for the model.
-    pub message: Option<String>,
-}
-
-impl Approval {
-    pub fn denied(message: impl Into<String>) -> Self {
-        Self {
-            choice: ApprovalChoice::No,
-            message: Some(message.into()),
-        }
-    }
-}
+pub use protocol::ask::{Approval, ConfirmChoice as ApprovalChoice};
 
 pub(crate) type ShellWriter = Box<dyn tokio::io::AsyncWrite + Send + Unpin>;
 

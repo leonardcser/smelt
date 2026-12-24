@@ -59,9 +59,7 @@ struct OpenCommand {
 }
 
 pub fn open_status() -> OpenStatus {
-    open_status_for(OpenPlatform::current(), |name| {
-        smelt_term::env::var_os(name)
-    })
+    open_status_for(OpenPlatform::current(), |name| std::env::var_os(name))
 }
 
 fn open_status_for<F>(platform: OpenPlatform, env: F) -> OpenStatus
@@ -131,7 +129,7 @@ fn spawn_first(commands: Vec<OpenCommand>, label: &str, cwd: &Path) -> Result<()
     }
     let mut last_err = None;
     for command in commands {
-        match smelt_term::env::inherit(&mut std::process::Command::new(command.program))
+        match std::process::Command::new(command.program)
             .args(command.args)
             .current_dir(cwd)
             .stdin(Stdio::null())

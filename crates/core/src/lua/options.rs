@@ -9,6 +9,18 @@ pub fn option_name(key: &mlua::Value) -> String {
     format!("`{name}`")
 }
 
+/// Whether a `home` option names the session, or `default` without one.
+pub(crate) fn home_is_session(home: Option<&str>, default: bool, context: &str) -> LuaResult<bool> {
+    match home {
+        None => Ok(default),
+        Some("session") => Ok(true),
+        Some("ui") => Ok(false),
+        Some(other) => Err(LuaError::runtime(format!(
+            "{context}: home must be `session` or `ui`, not `{other}`"
+        ))),
+    }
+}
+
 pub(crate) fn unknown_option(context: &str, key: &mlua::Value) -> LuaError {
     LuaError::external(format!("{context}: unknown option {}", option_name(key)))
 }

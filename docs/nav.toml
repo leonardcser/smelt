@@ -144,6 +144,9 @@ nav = [
       { "`smelt.text`" = "reference/api/text.md" },
       { "`smelt.time`" = "reference/api/time.md" },
     ]},
+    { "Other" = [
+      { "`smelt.question`" = "reference/api/question.md" },
+    ]},
     { "Shared types" = "reference/api/types.md" },
     # <<< LUA API NAV
     ]},

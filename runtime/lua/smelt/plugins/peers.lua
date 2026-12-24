@@ -1,22 +1,58 @@
 -- Discover and message independent live smelt sessions in this repository.
-if not smelt.frontend.is_interactive() then return end
-
 local json = smelt.json
 local MAX_BYTES = 4096
+-- How long another machine may take to say what runs there.
+local REACH_MS = 10000
+
+---@class smelt.plugins.peers
+local M = {}
+
+--- Options of the plugin.
+---@class smelt.plugins.peers.Options
+---@field hosts? string[] Other machines whose sessions are peers too, by the names `ssh` knows them by, if they work in a project of the same name. Defaults to none.
+---@field name? string What those machines call this one, so that peers there can answer.
+
+---@type smelt.plugins.peers.Options
+local options = { hosts = {} }
+
+--- Change the options. What `opts` leaves out keeps its value.
+---@param opts? smelt.plugins.peers.Options
+function M.setup(opts)
+  for name, value in pairs(opts or {}) do options[name] = value end
+  return M
+end
+
+if not (smelt.frontend.is_interactive() and smelt.frontend.runs_session()) then return M end
 
 local function error_result(message)
   return { is_error = true, content = message }
 end
 
--- The other sessions of this project by ID, this session's ID, and the
--- shortest display width of at least 8 that keeps all of them distinct.
+-- `address` with `width` characters of its session ID.
+local function short(address, width)
+  local host, id = address:match("^(.*/)([^/]*)$")
+  return (host or "") .. (id or address):sub(1, width)
+end
+
+-- The other sessions of this project by ID, this session's ID, the shortest
+-- display width of at least 8 that keeps all of them distinct, and why some
+-- machines did not answer.
 local function discover()
   local rows, err = smelt.sessions.live()
   if not rows then return nil, err end
+  local unreachable, asks = {}, {}
+  for _, host in ipairs(options.hosts) do
+    asks[#asks + 1] = function()
+      local answer = smelt.task.timeout(REACH_MS, function() return table.pack(smelt.sessions.live({ host = host })) end)
+      if not (answer and answer[1]) then unreachable[host] = answer and answer[2] or "no answer in time" end
+      for _, row in ipairs(answer and answer[1] or {}) do rows[#rows + 1] = row end
+    end
+  end
+  smelt.task.all(table.unpack(asks))
   local self = smelt.session.id()
   local peers, ids = {}, { [self] = true }
   for _, row in ipairs(rows) do
-    if row.same_project and row.id ~= self then
+    if row.messages and row.same_project and row.id ~= self then
       peers[row.id] = row
       ids[row.id] = true
     end
@@ -25,11 +61,11 @@ local function discover()
   while true do
     local seen, unique = {}, true
     for id in pairs(ids) do
-      local prefix = id:sub(1, width)
+      local prefix = short(id, width)
       if seen[prefix] then unique = false; break end
       seen[prefix] = true
     end
-    if unique then return peers, self, width end
+    if unique then return peers, self, width, unreachable end
     width = width + 1
   end
 end
@@ -41,20 +77,22 @@ smelt.agent.add_system_prompt('Peers cannot see your local responses. When a rep
 
 smelt.tools.register({
   name = 'list_peers', access = 'read',
-  description = 'List live smelt peers in this project, including linked worktrees.',
+  description = 'List live smelt peers in this project, including linked worktrees. The ID of one on another machine starts with the name of that machine.',
   parameters = { type = 'object', properties = {} },
   execute = function()
-    local peers, self, width = discover()
+    local peers, self, width, unreachable = discover()
     if not peers then return error_result('Peer discovery unavailable: ' .. self) end
     local listing = json.array()
     for id, peer in pairs(peers) do
       listing[#listing + 1] = {
-        id = id:sub(1, width), title = peer.title, path = peer.cwd,
+        id = short(id, width), title = peer.title, path = peer.cwd,
         branch = peer.branch, status = peer.state,
       }
     end
     table.sort(listing, function(a, b) return a.id < b.id end)
-    return json.encode({ self = self:sub(1, width), peers = listing })
+    return json.encode({
+      self = short(self, width), peers = listing, unreachable = next(unreachable) and unreachable or nil,
+    })
   end,
 })
 
@@ -77,7 +115,7 @@ smelt.tools.register({
   },
   execute = function(args)
     local to, text = args.to, args.message
-    if type(to) ~= 'string' or #to < 8 or type(text) ~= 'string' or not text:find('%S') or #text > MAX_BYTES then
+    if type(to) ~= 'string' or #to:match('[^/]*$') < 8 or type(text) ~= 'string' or not text:find('%S') or #text > MAX_BYTES then
       return error_result('Expected a peer ID prefix and a nonempty message up to 4096 bytes')
     end
     local peers, self, width = discover()
@@ -92,10 +130,14 @@ smelt.tools.register({
     end
     if not target then return error_result('Peer not found') end
     local result = smelt.task.timeout(3000, function()
-      return table.pack(smelt.sessions.get(target):message(text, { from = self:sub(1, width) }))
+      local from = short(self, width)
+      if target:find('/', 1, true) and options.name then from = options.name .. '/' .. from end
+      return table.pack(smelt.sessions.get(target):message(text, { from = from }))
     end)
     if not result then return error_result('Delivery unconfirmed; the message may have arrived') end
     if not result[1] then return error_result(result[2]) end
-    return 'Message queued for ' .. target:sub(1, width)
+    return 'Message queued for ' .. short(target, width)
   end,
 })
+
+return M

@@ -64,8 +64,8 @@ from any terminal:
 smelt --resume <SESSION_ID>
 ```
 
-- One terminal shows a session at a time. If another one does, yours takes over, even when the
-  other one lost its connection.
+- Several terminals can show a session at once. Each has its own prompt and scroll position. The
+  queue is shared, and the first answer to a question counts.
 - If you close the terminal without `/detach` while the agent works, it finishes first. The session
   ends once it has nothing left to do or needs an answer, and stays saved.
 - After `/detach`, the session runs until you `/exit` it, even when you close the next terminal. When
@@ -73,9 +73,30 @@ smelt --resume <SESSION_ID>
 - `/exit` ends the session. While the agent works, it asks you to repeat it.
 - If you resume another session from a detached one, both keep running.
 
-`smelt session list` shows the running sessions with [control](control.md) on, and `smelt status`
-shows all of them. To start one in the background, use
+`smelt session list` shows the running sessions. To start one in the background, use
 [`smelt session start`](control.md#in-the-background). This needs Linux or macOS.
+
+### Use a session on another machine
+
+`--host` shows a session that runs on another machine, which has smelt installed:
+
+```bash
+smelt --host dev-vm -C work/api           # start one in ~/work/api there
+smelt --resume dev-vm/<SESSION_ID>        # show one that runs or is saved there
+```
+
+The name is anything `ssh` understands, such as a host from your `~/.ssh/config`. Scripts, other
+programs and Lua [use the same addresses](control.md#from-another-machine).
+
+- **There:** the agent with its tools, files, models, keys, permissions, `AGENTS.md` and the
+  `init.lua` of that machine.
+- **Here:** the theme, layout, keys and other looks from your own `init.lua`. Links, the clipboard
+  and notifications work on this machine, and pasted images are sent along.
+- **Also there:** programs that you open. `/shell` is a shell on that machine, and `/edit`,
+  `/files`, `/search` and the commit editor of `/diff` run in its smelt.
+- **When the connection drops,** the agent works on. The UI connects again by itself and catches up.
+- **When you leave,** the session ends after a while without work. After `/detach`, it goes on until
+  you `/exit` it.
 
 ### More for sessions
 

@@ -2,8 +2,8 @@
 //! sandbox. Any of them may mark the work as completed. A command that got a
 //! key may start sessions too, and use those like any client.
 use crate::socket;
-use crate::wire::{Envelope, Reply};
-use crate::{ControlError, SessionError, Start, Started};
+use crate::wire::{Envelope, Reply, Started};
+use crate::{ControlError, SessionError, Start};
 use protocol::event::{CONTROL_SESSION_ENV, CONTROL_SOCKET_ENV, CONTROL_TURN_ENV, DOOR_KEY_ENV};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -31,27 +31,59 @@ pub enum Request {
 /// What a command that got a key goes through instead of reaching sessions
 /// itself.
 #[derive(Clone, Debug)]
-pub struct Door {
+pub(crate) struct Door {
     socket: PathBuf,
     key: String,
+    /// What the smelt behind the door calls the machine that is meant, if it
+    /// is another one.
+    beyond: Option<String>,
 }
 
 impl Door {
     /// The door of the smelt that runs this process, if it gave a key.
-    pub fn from_env() -> Option<Self> {
+    pub(crate) fn from_env() -> Option<Self> {
         Some(Self {
             socket: std::env::var_os(CONTROL_SOCKET_ENV)?.into(),
             key: std::env::var(DOOR_KEY_ENV).ok()?,
+            beyond: None,
         })
     }
 
-    pub async fn start(&self, start: Start) -> Result<Started, SessionError> {
+    pub(crate) fn beyond(&self) -> Option<&str> {
+        self.beyond.as_deref()
+    }
+
+    /// The machine that this one calls `name`.
+    pub(crate) fn host(&self, name: &str) -> Self {
+        let beyond = match &self.beyond {
+            Some(beyond) => format!("{beyond}/{name}"),
+            None => name.to_owned(),
+        };
+        Self {
+            beyond: Some(beyond),
+            ..self.clone()
+        }
+    }
+
+    /// The machine of the smelt behind the door, whose names every answer uses.
+    pub(crate) fn end(&self) -> Self {
+        Self {
+            beyond: None,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) async fn start(&self, mut start: Start) -> Result<Started, SessionError> {
+        start.host = self.beyond.clone();
         let key = self.key.clone();
         let started = ask(&self.socket, Request::Start { key, start }, true).await?;
         serde_json::from_value(started).map_err(|error| error.to_string().into())
     }
 
-    pub(crate) async fn call(&self, call: Envelope) -> Reply {
+    pub(crate) async fn call(&self, mut call: Envelope) -> Reply {
+        if let Some(beyond) = &self.beyond {
+            call.session = format!("{beyond}/{}", call.session);
+        }
         // A command that gives work waits until a session may take it.
         let waits = call.operation.waits_for_completion() || call.operation.gives_work();
         let key = self.key.clone();

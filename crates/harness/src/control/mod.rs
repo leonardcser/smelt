@@ -3,11 +3,14 @@
 //! that owner is waiting for a permission decision.
 
 use crate::session_host::{
+    act::{self, Done},
+    feed::{Follower, Next},
     inspect::{self, Providers},
     observe::Observer,
+    viewers::Presence,
 };
 use smelt_control::wire::{Envelope, Operation, Reply};
-use smelt_control::{approval, Decision, Request, SubmissionId, Usage};
+use smelt_control::{approval, Acted, Action, Decision, Request, SubmissionId, Usage};
 mod socket;
 #[cfg_attr(not(unix), path = "transport_unsupported.rs")]
 mod transport;
@@ -16,6 +19,7 @@ use crate::session_host::operations::{self, ExitIntent, Submitted};
 use crate::session_host::schedule::{self, Literal};
 
 use crate::session_host::SessionFrontend;
+use protocol::ask::{Approval, Ask, ConfirmChoice};
 use protocol::{DeliveryEvent, HistoryNote};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{json, Value};
@@ -23,12 +27,17 @@ use smelt_control::public_status::LiveControl;
 use smelt_core::host::{
     apply_controlled, ControlError, PendingReply, Review, SessionError, TurnReceipt, TurnReply,
 };
+use smelt_core::lua::ApiCaller;
 use smelt_core::Core;
 use smelt_session::conversation::{self, Query};
 use smelt_session::turns::Submission;
 use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit};
+use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit};
 
 const MAX_MESSAGE_BYTES: usize = 4096;
 const MESSAGES_PER_MINUTE: usize = 8;
@@ -41,13 +50,17 @@ pub struct Call {
     slot: Option<WaitSlot>,
     reply: oneshot::Sender<Result<Response, SessionError>>,
     flushed: Option<oneshot::Receiver<()>>,
+    /// It comes on the connection of a viewer that is present.
+    shows: bool,
+    /// Takes what a function it calls gives before the answer.
+    parts: Option<ApiCaller>,
 }
 
 /// What an endpoint takes from local processes.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Access {
-    /// Only another window for the user.
-    Windows,
+    /// Only the UIs of the user.
+    Viewers,
     /// Messages from other agents too.
     Messages,
     /// Everything. Whoever holds the key of `approver` answers permission
@@ -58,15 +71,14 @@ pub enum Access {
 /// Listens for as long as its process gives anyone access, whichever
 /// conversation is open.
 pub struct Endpoint {
-    /// Scopes request IDs to this process: a signed answer never fits another.
-    nonce: String,
     access: Access,
+    /// Whether it gives control, for the requests it answers now.
+    controlled: watch::Sender<bool>,
     approver_key: Option<[u8; 32]>,
     /// When the latest messages arrived.
     messages: VecDeque<Instant>,
     inbox: mpsc::Receiver<Call>,
     review: Option<Pending>,
-    reviews: u64,
     _socket: socket::Listener,
 }
 
@@ -86,7 +98,7 @@ impl Pending {
     }
 }
 
-fn random<const N: usize>() -> Result<[u8; N], String> {
+pub(crate) fn random<const N: usize>() -> Result<[u8; N], String> {
     let mut bytes = [0; N];
     SystemRandom::new()
         .fill(&mut bytes)
@@ -95,34 +107,51 @@ fn random<const N: usize>() -> Result<[u8; N], String> {
 }
 
 impl Endpoint {
-    /// Reuse an existing listener only while it gives the same access. A
-    /// failed change must not leave the old one in force.
+    /// Listens, or stops to, and gives `access`. The UIs that show the session
+    /// stay connected. After a failed change the endpoint is closed, so the old
+    /// access is not in force.
     pub fn sync(slot: &mut Option<Self>, access: Option<Access>) -> Result<(), String> {
-        if slot.as_ref().map(|endpoint| &endpoint.access) != access.as_ref() {
-            *slot = None;
-            *slot = access.map(Self::bind).transpose()?;
-        }
+        let current = slot.take();
+        let Some(access) = access else {
+            return Ok(());
+        };
+        let endpoint = match current {
+            Some(endpoint) if endpoint.access == access => endpoint,
+            Some(endpoint) => endpoint.give(access)?,
+            None => Self::bind()?.give(access)?,
+        };
+        endpoint.controlled.send_if_modified(|controlled| {
+            let controls = matches!(endpoint.access, Access::Control { .. });
+            std::mem::replace(controlled, controls) != controls
+        });
+        *slot = Some(endpoint);
         Ok(())
     }
 
-    fn bind(access: Access) -> Result<Self, String> {
-        let approver_key = match &access {
+    fn bind() -> Result<Self, String> {
+        let (tx, inbox) = mpsc::channel(32);
+        let (controlled, control) = watch::channel(false);
+        Ok(Self {
+            access: Access::Viewers,
+            controlled,
+            approver_key: None,
+            messages: VecDeque::new(),
+            inbox,
+            review: None,
+            _socket: socket::Listener::bind(tx, control).map_err(|e| e.to_string())?,
+        })
+    }
+
+    fn give(mut self, access: Access) -> Result<Self, String> {
+        self.approver_key = match &access {
             Access::Control { approver } if !approver.is_empty() => {
                 Some(approval::decode(approver)?)
             }
             _ => None,
         };
-        let (tx, inbox) = mpsc::channel(32);
-        Ok(Self {
-            nonce: approval::encode(&random::<8>()?),
-            access,
-            approver_key,
-            messages: VecDeque::new(),
-            inbox,
-            review: None,
-            reviews: 0,
-            _socket: socket::Listener::bind(tx).map_err(|e| e.to_string())?,
-        })
+        self.access = access;
+        self.review = None;
+        Ok(self)
     }
 
     pub async fn receive(endpoint: &mut Option<Self>) -> Call {
@@ -152,9 +181,10 @@ impl Endpoint {
         if self.has_review(generation) {
             return Err("an operation is already awaiting approval".into());
         }
-        self.reviews += 1;
+        static REVIEWS: AtomicU64 = AtomicU64::new(1);
+        let review_id = REVIEWS.fetch_add(1, Ordering::Relaxed);
         let pending = self.review.insert(Pending {
-            request: format!("{}:change:{}", self.nonce, self.reviews),
+            request: format!("{}:change:{review_id}", nonce()?),
             generation,
             review,
         });
@@ -166,18 +196,19 @@ impl Endpoint {
     }
 
     pub fn takes_messages(&self) -> bool {
-        self.access != Access::Windows
+        self.access != Access::Viewers
     }
 
     pub fn status(&self, core: &Core) -> Option<LiveControl> {
         self.controls().then(|| LiveControl {
             approvals: self.approver_key.is_some(),
-            requests: self
-                .waiting(core.lua_generation)
-                .requests(core)
-                .into_iter()
-                .map(|(_, request)| request.id().to_owned())
-                .collect(),
+            requests: requests(
+                core,
+                self.review(core.lua_generation).map(Pending::description),
+            )
+            .into_iter()
+            .map(|(_, request)| request.id().to_owned())
+            .collect(),
         })
     }
 
@@ -191,44 +222,58 @@ impl Endpoint {
         self.messages.push_back(now);
         Ok(())
     }
-
-    fn waiting(&self, generation: u64) -> Waiting {
-        Waiting {
-            nonce: self.nonce.clone(),
-            change: self.review(generation).map(Pending::description),
-        }
-    }
 }
 
-/// What an approver can decide now.
-struct Waiting {
-    nonce: String,
-    change: Option<Request>,
+/// What an approver can decide now: each request, with the handle of a tool
+/// call's dialog.
+fn requests(core: &Core, review: Option<Request>) -> Vec<(Option<u64>, Request)> {
+    let mut requests = Vec::new();
+    let Ok(nonce) = nonce() else {
+        return requests;
+    };
+    for handle in core.confirms.handles() {
+        let Some(entry) = core.confirms.get(handle) else {
+            continue;
+        };
+        let request = Request::Tool {
+            request: format!("{nonce}:tool:{handle}"),
+            tool: entry.req.tool_name.clone(),
+            args: entry.req.args.clone(),
+            provider: entry.req.provider.clone(),
+            access: entry.req.access,
+        };
+        requests.push((Some(handle), request));
+    }
+    requests.extend(review.map(|review| (None, review)));
+    requests
 }
 
-impl Waiting {
-    /// Each request, with the handle of a tool call's dialog.
-    fn requests(self, core: &Core) -> Vec<(Option<u64>, Request)> {
-        let mut requests = Vec::new();
-        for handle in core.confirms.handles() {
-            let Some(entry) = core.confirms.get(handle) else {
-                continue;
-            };
-            let request = Request::Tool {
-                request: format!("{}:tool:{handle}", self.nonce),
-                tool: entry.req.tool_name.clone(),
-                args: entry.req.args.clone(),
-                provider: entry.req.provider.clone(),
-                access: entry.req.access,
-            };
-            requests.push((Some(handle), request));
-        }
-        requests.extend(self.change.map(|change| (None, change)));
-        requests
+/// Scopes request IDs to this process: an answer never fits another.
+pub(crate) fn nonce() -> Result<&'static str, String> {
+    static NONCE: OnceLock<String> = OnceLock::new();
+    if NONCE.get().is_none() {
+        let _ = NONCE.set(approval::encode(&random::<8>()?));
     }
+    Ok(NONCE.get().expect("just set"))
+}
+
+/// The change that waits for its approver.
+pub(crate) fn review(owner: &mut impl SessionFrontend) -> Option<Ask> {
+    let generation = owner.core().lua_generation;
+    let review = owner.runtime().control.as_ref()?.review(generation)?;
+    Some(Ask::Change {
+        request: review.request.clone(),
+        operation: review.review.description(),
+    })
 }
 
 impl Call {
+    /// Whether the call only asks for what changes next. It changes nothing
+    /// that the session shows.
+    pub fn follows(&self) -> bool {
+        matches!(self.envelope.operation, Operation::Follow { .. })
+    }
+
     pub async fn serve(self, owner: &mut impl SessionFrontend) {
         let Self {
             envelope:
@@ -240,17 +285,22 @@ impl Call {
             slot,
             reply,
             flushed,
+            shows,
+            parts,
         } = self;
         if reply.is_closed() {
             return;
         }
         let caller = Caller {
+            session: session.clone(),
             from,
             slot,
+            shows,
+            parts,
             remote: true,
         };
-        let response =
-            admitted(owner, &session, &operation).and_then(|()| dispatch(operation, owner, caller));
+        let response = admitted(owner, &session, &operation, shows)
+            .and_then(|()| dispatch(operation, owner, caller));
         let accepted = response.is_ok();
         let _ = reply.send(response);
         // Bound the grace period for writing acceptance before listener teardown.
@@ -260,32 +310,61 @@ impl Call {
     }
 }
 
-/// Who asks for an operation.
+/// Who asks for an operation, and of which session.
 struct Caller {
+    session: String,
     /// The session it names itself.
     from: Option<String>,
     slot: Option<WaitSlot>,
+    /// It is the connection of a viewer that is present.
+    shows: bool,
+    parts: Option<ApiCaller>,
     /// It reached the session through its endpoint. Otherwise it is Lua of the
     /// session itself, which runs with the authority of its task.
     remote: bool,
 }
 
-/// Whether the endpoint takes `operation` for the open conversation.
+/// Whether `operation` is for controllers alone. A UI shows and does what the
+/// session's own terminal does.
+fn needs_control(operation: &Operation) -> bool {
+    !matches!(
+        operation,
+        Operation::Follow { .. } | Operation::Act { .. } | Operation::Message { .. }
+    )
+}
+
+/// Whether the endpoint takes `operation` for the open conversation. With
+/// `shows` it comes from a UI that shows whatever is open.
 fn admitted(
     owner: &impl SessionFrontend,
     session: &str,
     operation: &Operation,
+    shows: bool,
 ) -> Result<(), SessionError> {
     let endpoint = owner.runtime().control.as_ref();
     let endpoint = endpoint.ok_or("control disabled")?;
-    if owner.session_id() != session {
+    // Someone who follows the session that was open before learns that it moved.
+    let follows = matches!(operation, Operation::Follow { .. });
+    let goes_along = match operation {
+        Operation::Act { action, .. } if shows => {
+            let leaves = matches!(action, Action::Leave { .. } | Action::Present { .. });
+            if owner.runtime().feed.sends_on() && !leaves {
+                return Err("the terminal goes to another session".into());
+            }
+            // These are about the contents of the session the user saw.
+            !matches!(action, Action::Call { .. } | Action::Rewind { .. })
+        }
+        _ => follows,
+    };
+    if owner.session_id() != session && !goes_along {
+        if shows {
+            return Err("the session started over meanwhile".into());
+        }
         return Err(ControlError::UnknownSession.into());
     }
     let allowed = match operation {
-        #[cfg(unix)]
-        Operation::Attach(_) => true,
         Operation::Message { .. } => endpoint.takes_messages(),
-        _ => endpoint.controls(),
+        operation => !needs_control(operation) || endpoint.controls(),
     };
     allowed
         .then_some(())
@@ -295,8 +374,11 @@ fn admitted(
 /// Run an operation for Lua of the session itself.
 pub(crate) fn call(owner: &mut impl SessionFrontend, operation: Operation) -> PendingReply {
     let caller = Caller {
+        session: owner.session_id(),
         from: Some(owner.session_id()),
         slot: None,
+        shows: false,
+        parts: None,
         remote: false,
     };
     match dispatch(operation, owner, caller) {
@@ -337,7 +419,14 @@ fn dispatch(
     owner: &mut impl SessionFrontend,
     caller: Caller,
 ) -> Result<Response, SessionError> {
-    let Caller { from, slot, remote } = caller;
+    let Caller {
+        session,
+        from,
+        slot,
+        shows,
+        parts,
+        remote,
+    } = caller;
     let generation = owner.core().lua_generation;
     let now = protocol::clock::unix_time_ms(owner.core().clock.as_ref());
     let runtime = owner.runtime();
@@ -363,8 +452,22 @@ fn dispatch(
             Ok(Response::Usage(Providers::read(owner), usage, refresh))
         }
         Operation::Events => Ok(Response::Events(runtime.observe())),
-        #[cfg(unix)]
-        Operation::Attach(attach) => Ok(Response::Attach((attach, owner.windows()?))),
+        Operation::Follow {
+            since,
+            before,
+            viewer,
+        } => {
+            let viewer = viewer.filter(|_| session == owner.session_id());
+            let runtime = owner.runtime_mut();
+            let presence = viewer.map(|viewer| runtime.viewers.join(viewer));
+            let follower = Follower {
+                session,
+                since,
+                before,
+                shows: shows || presence.is_some(),
+            };
+            Ok(Response::Follow(runtime.feed.follow(follower)?, presence))
+        }
         Operation::Stop | Operation::Restart => {
             let intent = if matches!(operation, Operation::Restart) {
                 ExitIntent::Restart
@@ -413,12 +516,12 @@ fn dispatch(
             Ok(Response::Page(read))
         }
         Operation::Last => Ok(Response::Last(Query::last().live(runtime.open.document())?)),
-        Operation::Commands => ready(json!(inspect::commands(owner)?)),
+        Operation::Commands => ready(json!(inspect::commands(owner))),
         Operation::Requests => {
             let endpoint = runtime.control.as_ref().ok_or("control disabled")?;
-            let rows = endpoint.waiting(generation).requests(owner.core());
-            ready(json!(rows
-                .into_iter()
+            let review = endpoint.review(generation).map(Pending::description);
+            let requests = requests(owner.core(), review).into_iter();
+            ready(json!(requests
                 .map(|(_, request)| request)
                 .collect::<Vec<_>>()))
         }
@@ -430,6 +533,32 @@ fn dispatch(
         Operation::Cancel { .. } => {
             owner.cancel_turn();
             Ok(accepted())
+        }
+        Operation::Act {
+            action: Action::Operation { operation },
+            ..
+        } => {
+            if operation.streams() || matches!(*operation, Operation::Act { .. }) {
+                return Err("this operation is a request of its own".into());
+            }
+            let caller = Caller {
+                shows: false,
+                session,
+                from,
+                slot,
+                parts: None,
+                remote: false,
+            };
+            dispatch(*operation, owner, caller)
+        }
+        Operation::Act { action, key } => {
+            if owner.runtime_mut().keys.repeats(key) {
+                return ready(json!(Acted::default()));
+            }
+            Ok(match act::act(owner, action, parts)? {
+                Done::Now(acted) => Response::Ready(json!(acted)),
+                Done::Later(acted) => Response::Acting(acted),
+            })
         }
         _ if runtime.open.is_read_only() => Err("session is read-only".into()),
         Operation::Change(change) if !remote => {
@@ -474,8 +603,16 @@ fn dispatch(
             owner.scope(|| lua.run_control_command(command, args, busy, reply))?;
             Ok(Response::Callback(rx))
         }
-        Operation::Send { text, key } => {
-            let text = checked_text(text)?;
+        Operation::Send { text, images, key } => {
+            let prompt = smelt_control::Prompt {
+                text,
+                images,
+                pasted: false,
+            };
+            let content = protocol::Content::from(prompt);
+            if content.text_content().trim().is_empty() && content.image_count() == 0 {
+                return Err("expected nonblank text or an image".into());
+            }
             let acknowledge = |submission| {
                 Response::Ready(json!(smelt_control::Submission {
                     accepted: true,
@@ -485,7 +622,7 @@ fn dispatch(
             };
             let retry = key
                 .clone()
-                .map(|key| operations::retry_key(key, &text))
+                .map(|key| operations::retry_key(key, &content))
                 .transpose()?;
             if let Some(retry) = &retry {
                 if let Some(existing) = runtime.repeated(retry)? {
@@ -503,7 +640,7 @@ fn dispatch(
             };
             submissions.track(submission, receipt);
             let literal = Literal {
-                text,
+                content,
                 sent_at_ms: now,
                 reply: Some(reply),
             };
@@ -521,7 +658,7 @@ fn dispatch(
             schedule::submit(
                 owner,
                 Literal {
-                    text: checked_text(text)?,
+                    content: protocol::Content::text(checked_text(text)?),
                     sent_at_ms: now,
                     reply: None,
                 },
@@ -537,9 +674,8 @@ fn dispatch(
             let endpoint = owner.runtime().control.as_ref();
             let endpoint = endpoint.ok_or("control disabled")?;
             let key = endpoint.approver_key.ok_or("external approvals disabled")?;
-            let (handle, pending) = endpoint
-                .waiting(generation)
-                .requests(owner.core())
+            let review = endpoint.review(generation).map(Pending::description);
+            let (handle, pending) = requests(owner.core(), review)
                 .into_iter()
                 .find(|(_, pending)| pending.id() == request)
                 .ok_or("request is no longer pending")?;
@@ -553,11 +689,17 @@ fn dispatch(
                 return Ok(accepted());
             };
             let choice = if allow {
-                smelt_core::ConfirmChoice::Yes
+                ConfirmChoice::Yes
             } else {
-                smelt_core::ConfirmChoice::No
+                ConfirmChoice::No
             };
-            owner.answer_permission(handle, choice)?;
+            owner.answer_permission(
+                handle,
+                Approval {
+                    choice,
+                    message: None,
+                },
+            )?;
             Ok(accepted())
         }
     }
@@ -569,14 +711,16 @@ enum Response {
     /// Only a connection can follow them.
     #[cfg_attr(not(unix), allow(dead_code))]
     Events(Observer),
-    /// The terminal follows on the connection, and goes to the owner's loop.
+    /// The next update, once there is one.
     #[cfg_attr(not(unix), allow(dead_code))]
-    Attach(transport::Joining),
+    Follow(oneshot::Receiver<Next>, Option<Presence>),
     Usage(Providers, Usage, Option<String>),
     Ready(Value),
     Page(conversation::Read),
     Last(conversation::Read),
     Callback(oneshot::Receiver<Result<Value, String>>),
+    /// What a user did from a UI elsewhere.
+    Acting(Pin<Box<dyn Future<Output = Result<Acted, String>> + Send>>),
     Turn(TurnReceipt),
 }
 
@@ -585,7 +729,7 @@ impl Response {
         match self {
             Self::Ready(value) => PendingReply::Ready(Ok(value)),
             Self::Events(..) => PendingReply::Ready(Err("events are a subscription".into())),
-            Self::Attach(..) => PendingReply::Ready(Err("only a terminal can attach".into())),
+            Self::Follow(..) => PendingReply::Ready(Err("updates are a subscription".into())),
             Self::Page(read) => finish(read, |page| json!(page)),
             Self::Last(read) => finish(read, |page| json!(page.last_answer())),
             Self::Usage(providers, usage, refresh) => {
@@ -598,6 +742,7 @@ impl Response {
                     async move { Ok(rx.await.map_err(|_| "operation cancelled")??) },
                 )
             }
+            Self::Acting(acted) => PendingReply::waiting(async move { Ok(json!(acted.await?)) }),
             Self::Turn(receipt) => {
                 PendingReply::waiting(async move { Ok(json!(receipt.wait().await?)) })
             }

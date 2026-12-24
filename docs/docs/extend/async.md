@@ -256,6 +256,10 @@ end)
 - **It remembers who started it.** `smelt.sessions.list({ started_by = smelt.session.id() })` lists
   yours, and `/subagents` shows their transcripts and how their work stands.
 
+- **It can run on another machine.** `start({ host = "dev-vm", cwd = "~/api" })` runs it with the
+  config and files of that one. Its ID then starts with `dev-vm/`, and `get`, `resume` and every
+  method take it like any other. `list`, `live` and `search` take `host` too.
+
 Reading never disturbs a session, so one can watch another without it knowing:
 
 ```lua
@@ -273,7 +277,7 @@ end)
 
 ### Send messages
 
-`submit` speaks as the user and needs [local control](../guide/control.md) in the other
+`submit` speaks as the user and needs [control](../guide/control.md) in the other
 session. `message` speaks as an agent. A session also accepts messages after
 `smelt.session.accept_messages(true)`:
 
@@ -283,7 +287,7 @@ smelt.events.on("ready", function() smelt.session.accept_messages(true) end)
 smelt.cmd.register("announce", function(ctx)
   smelt.spawn(function()
     for _, row in ipairs(smelt.sessions.live() or {}) do
-      if row.same_project and row.id ~= smelt.session.id() then
+      if row.messages and row.same_project and row.id ~= smelt.session.id() then
         smelt.sessions.get(row.id):message(table.concat(ctx.args, " "))
       end
     end

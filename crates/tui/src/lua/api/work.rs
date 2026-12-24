@@ -40,7 +40,12 @@ live. Plugins that need richer state (top label, full stack, retry \
 countdown, archived outcome) subscribe to the reactive `work_*` signals \
 instead.",
         &[],
-        |_, ()| Ok(crate::lua::try_with_app(|app| app.busy_stack.is_busy()).unwrap_or(false)),
+        |_, ()| {
+            Ok(
+                crate::lua::try_with_app(|app| app.busy_stack.is_busy() || app.session_is_busy())
+                    .unwrap_or(false),
+            )
+        },
     )?;
     Ok(())
 }

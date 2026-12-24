@@ -1661,7 +1661,7 @@ fn direct_reload_clears_pending_scheduled_reload() {
     let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
     assert_eq!(app.lua_int_global("reload_count"), Some(1));
 
-    assert!(app.schedule_lua_reload());
+    assert!(app.schedule_lua_reload(false));
     app.reload_lua();
 
     app.wait_for_workspace();
@@ -2378,8 +2378,8 @@ fn manual_reload_upgrades_in_flight_config_preparation_once() {
 
     app.tui.schedule_lua_config_reload();
     assert!(app.lua_transition_pending());
-    assert!(!app.schedule_lua_reload());
-    assert!(!app.schedule_lua_reload());
+    assert!(!app.schedule_lua_reload(false));
+    assert!(!app.schedule_lua_reload(false));
     app.wait_for_workspace();
 
     assert_eq!(app.lua_probe().id, generation.wrapping_add(1));
@@ -2423,7 +2423,7 @@ fn manual_reload_waits_for_active_turn() {
             if entry == "api" {
                 assert_eq!(notice, None, "smelt.reload() schedules silently");
             } else {
-                assert_eq!(notice.as_deref(), Some("reload queued until agent is idle"));
+                assert!(notice.unwrap().contains("reloads after this turn"));
             }
         }
 
@@ -2437,6 +2437,40 @@ fn manual_reload_waits_for_active_turn() {
         app.wait_for_workspace();
         assert!(!app.lua_transition_pending());
         assert_eq!(app.lua_int_global("reload_version"), Some(2));
+    }
+}
+
+#[test]
+fn a_reload_now_replaces_the_config_before_the_next_request_of_the_turn() {
+    use smelt_kernel::{PreparedRequestMessages, RequestDecision};
+
+    for (config, version) in [("_G.version = 2", 2), ("error('broken')", 1)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let init = tmp.path().join("init.lua");
+        std::fs::write(&init, "_G.version = 1").unwrap();
+        let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
+        app.start_turn(1);
+        std::fs::write(&init, config).unwrap();
+        app.run_prompt_command("/reload now");
+        app.drain_idle_work();
+        assert_eq!(app.lua_int_global("version"), Some(1));
+
+        let (reply, mut response) = tokio::sync::oneshot::channel();
+        app.dispatch_host_call(engine::HostCall::PrepareRequest {
+            turn_id: 1,
+            messages: PreparedRequestMessages::model_only(Vec::new()),
+            estimated_tokens: 0,
+            reply,
+        });
+        app.wait_for_workspace();
+        assert!(app.agent_running());
+        assert!(!app.lua_transition_pending());
+        assert_eq!(app.lua_int_global("version"), Some(version));
+        let decision = response.try_recv().unwrap().decision;
+        assert!(
+            matches!(decision, RequestDecision::Continue),
+            "{decision:?}"
+        );
     }
 }
 
@@ -2543,7 +2577,7 @@ fn full_reload_stays_full_when_merged_with_auto_reload_or_cwd_change() {
         let project = if follow_up == "cwd" { &target } else { &start };
         std::fs::write(project.join("AGENTS.md"), "instructions after full reload").unwrap();
 
-        assert!(app.schedule_lua_reload());
+        assert!(app.schedule_lua_reload(false));
         match follow_up {
             "auto_reload" => assert!(!app.tui.schedule_lua_config_reload()),
             "cwd" => assert!(app.run_lua(&format!(
@@ -2731,7 +2765,7 @@ fn reload_follows_a_cwd_renamed_during_preparation() {
             .unwrap()
             .recv_timeout(std::time::Duration::from_secs(10))
             .unwrap();
-        assert!(app.schedule_lua_reload());
+        assert!(app.schedule_lua_reload(false));
         let (tx, rx) = std::sync::mpsc::channel();
         app.tui.set_lua_preparation(rx);
         std::fs::rename(&original, &renamed).unwrap();

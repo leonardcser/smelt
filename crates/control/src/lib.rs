@@ -1,9 +1,13 @@
-//! Control an opted-in local smelt session without loading the engine, Lua or storage.
-//! A [`Client`] names one session, and finds it again after its process restarts.
+//! Find, start, follow and drive smelt sessions, without loading the engine, Lua
+//! or storage. A [`Host`] is where sessions live: this machine or another one.
+//! Everything works the same on each. A [`Client`] is one session, and finds it
+//! again after its process restarts.
 //!
 //! ```no_run
+//! use smelt_control::Host;
 //! # async fn review(session: &str) -> Result<(), smelt_control::SessionError> {
-//! let client = smelt_control::Client::connect(session)?;
+//! // An address such as `dev-vm/<id>` names a session of another machine.
+//! let client = Host::here().find(session).await?;
 //! let job = client.submit("Review the parser").await?;
 //! let answer = job.wait().await?;
 //! println!("turn {}: {:?}", answer.turn, answer.text);
@@ -13,30 +17,63 @@
 //! [`Receipt::cancel`] targets one submission, even while queued. Dropping a
 //! waiter never cancels work. The session keeps the results of its latest turns
 //! with its history. Use [`Client::submit_keyed`] to retry without sending twice.
+//!
+//! A UI follows a session and applies each update to a mirror of it. What its
+//! user does is an [`Action`].
+//!
+//! ```no_run
+//! use smelt_control::{feed::Mirror, Action, Followed, Host};
+//! # async fn show(session: &str) -> Result<(), smelt_control::SessionError> {
+//! let client = Host::ssh("dev-vm").session(session);
+//! let mut follow = client.follow(None).await?;
+//! let prompt = "Review the parser".into();
+//! // The session gets it while the loop below runs.
+//! let sent = follow.handle().act(Action::Submit { prompt, steer: false });
+//! let mut mirror = Mirror::default();
+//! while let Some(next) = follow.next().await? {
+//!     let Followed::Update(update) = next else { continue };
+//!     if mirror.apply(update).is_err() {
+//!         follow.start_over();
+//!     }
+//!     println!("{} entries", mirror.entries().len());
+//! }
+//! # Ok(()) }
+//! ```
 
+mod action;
 pub mod approval;
+mod bridge;
 mod client;
 pub mod door;
+mod follow;
+mod host;
 mod inspection;
+mod local;
+mod program;
 pub mod public_status;
+mod remote;
 #[cfg_attr(not(unix), path = "socket_unsupported.rs")]
 mod socket;
 mod start;
-pub mod terminal_command;
-#[cfg(unix)]
-pub mod window;
+mod store;
+mod stream;
+mod viewer;
+mod watch;
 #[doc(hidden)]
 pub mod wire;
 
+pub use action::{Acted, Action, Afterwards, Image, Prompt};
 pub use approval::{public_key, sign};
-#[cfg(unix)]
-pub use client::attach;
-pub use client::{
-    attachable, list, reachable, running, stdio, watch, Client, CommandInfo, Decision, EventStream,
-    Receipt, Request, Saved, Submission, Watch,
-};
-pub use door::Door;
+pub use bridge::serve;
+pub use client::{Client, CommandInfo, Decision, EventStream, Receipt, Request, Submission};
+use door::Door;
+pub use follow::{Answered, Doing, Follow, FollowHandle, Followed};
+pub use host::Host;
 pub use inspection::*;
+pub use local::Here;
+pub use program::Program;
+pub use protocol::ask::{Approval, Ask, ConfirmChoice, ToolRequest};
+pub use protocol::feed;
 pub use protocol::managed_usage::{CachedUsage, ManagedUsageReport, PricingSource, Rates};
 pub use protocol::session::{
     ControlError, DirectoryAccess, Outcome, Page, Role, Row, SessionChange, SessionError,
@@ -45,4 +82,7 @@ pub use protocol::session::{
 };
 pub use protocol::{Access, AgentMode, ReasoningEffort};
 pub use start::{detach, Launcher, Start, Started};
+pub use store::{Match, SavedProject, SavedSession, Store};
+pub use viewer::Viewer;
+pub use watch::Watch;
 use wire::Operation;

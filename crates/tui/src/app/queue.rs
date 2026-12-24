@@ -158,7 +158,7 @@ impl QueuedInput {
     pub(crate) fn display(&self) -> String {
         match self {
             QueuedInput::Request(req) => req.display.clone(),
-            Self::Literal(literal) => literal.text.clone(),
+            Self::Literal(literal) => literal.content.text_content().into_owned(),
             Self::Command { display, .. }
             | Self::PreparingCommand(PreparingCommand { display, .. }) => display.clone(),
             QueuedInput::Delivery(note) => note.text().to_string(),
@@ -202,9 +202,7 @@ impl smelt_kernel::queue::QueueInput for QueuedInput {
                 .with_image_placement(req.image_placement())
             }
             QueuedInput::Request(req) => protocol::StartTurnInput::user(req.content.clone()),
-            Self::Literal(literal) => {
-                protocol::StartTurnInput::user(Content::text(literal.text.clone()))
-            }
+            Self::Literal(literal) => protocol::StartTurnInput::user(literal.content.clone()),
             QueuedInput::Command { display, line, .. } => {
                 protocol::StartTurnInput::user_command(Content::text(line.clone()), display.clone())
             }
@@ -232,6 +230,149 @@ impl SessionInput for QueuedInput {
         match self {
             Self::Literal(literal) => literal.reply.as_ref(),
             _ => None,
+        }
+    }
+
+    fn text(&self) -> String {
+        self.display()
+    }
+
+    fn sent_at_ms(&self) -> Option<u64> {
+        self.sent_at_ms()
+    }
+
+    const KEPT: bool = true;
+
+    fn save(&self) -> Option<serde_json::Value> {
+        serde_json::to_value(Saved::from(self)).ok()
+    }
+
+    fn restore(saved: serde_json::Value, reply: TurnReply) -> Option<Self> {
+        let saved: Saved = serde_json::from_value(saved).ok()?;
+        Some(saved.into_input(reply))
+    }
+}
+
+/// An input as its session keeps it for a later process.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Saved {
+    Literal {
+        content: Content,
+        sent_at_ms: u64,
+        /// It starts a turn of its own.
+        turn: bool,
+    },
+    Request {
+        display: String,
+        content: Content,
+        sent_at_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<Box<super::CommandScope>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        images: Option<protocol::history::ImagePlacement>,
+    },
+    Command {
+        display: String,
+        line: String,
+        sent_at_ms: u64,
+    },
+    Delivery {
+        note: protocol::HistoryNote,
+    },
+}
+
+impl From<&QueuedInput> for Saved {
+    fn from(input: &QueuedInput) -> Self {
+        match input {
+            QueuedInput::Literal(literal) => Self::Literal {
+                content: literal.content.clone(),
+                sent_at_ms: literal.sent_at_ms,
+                turn: literal.reply.is_some(),
+            },
+            QueuedInput::Request(request) => Self::Request {
+                display: request.display.clone(),
+                content: request.content.clone(),
+                sent_at_ms: request.sent_at_ms,
+                command: match &request.turn_options {
+                    QueuedTurnOptions::Default => None,
+                    QueuedTurnOptions::CustomCommand { scope } => Some(scope.clone()),
+                },
+                images: request.image_placement(),
+            },
+            // The later process prepares it again.
+            QueuedInput::PreparingCommand(command) => Self::Command {
+                display: command.display.clone(),
+                line: command.display.clone(),
+                sent_at_ms: command.sent_at_ms,
+            },
+            QueuedInput::Command {
+                display,
+                line,
+                sent_at_ms,
+            } => Self::Command {
+                display: display.clone(),
+                line: line.clone(),
+                sent_at_ms: *sent_at_ms,
+            },
+            QueuedInput::Delivery(note) => Self::Delivery { note: note.clone() },
+        }
+    }
+}
+
+impl Saved {
+    fn into_input(self, reply: TurnReply) -> QueuedInput {
+        match self {
+            Self::Literal {
+                content,
+                sent_at_ms,
+                turn,
+            } => QueuedInput::Literal(Literal {
+                content,
+                sent_at_ms,
+                reply: turn.then_some(reply),
+            }),
+            Self::Request {
+                display,
+                content,
+                sent_at_ms,
+                command,
+                images,
+            } => {
+                let replay = images.map(|placement| {
+                    let image_indices = placement.image_indices.clone();
+                    let images = content.images();
+                    let images = images.map(|(label, url)| (label.to_owned(), url.to_owned()));
+                    let text =
+                        crate::input::rewound(display.clone(), images.collect(), Some(placement));
+                    let (source, attachments) = text.into_parts();
+                    PromptReplay {
+                        source,
+                        attachments,
+                        image_indices,
+                    }
+                });
+                QueuedInput::Request(Box::new(QueuedRequest {
+                    display,
+                    content,
+                    sent_at_ms,
+                    turn_options: match command {
+                        None => QueuedTurnOptions::Default,
+                        Some(scope) => QueuedTurnOptions::CustomCommand { scope },
+                    },
+                    replay,
+                }))
+            }
+            Self::Command {
+                display,
+                line,
+                sent_at_ms,
+            } => QueuedInput::Command {
+                display,
+                line,
+                sent_at_ms,
+            },
+            Self::Delivery { note } => QueuedInput::Delivery(note),
         }
     }
 }

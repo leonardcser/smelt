@@ -1,0 +1,385 @@
+//! What a session tells the clients that follow it.
+//!
+//! There is one message, an [`Update`]. A snapshot is an update that starts
+//! from nothing. [`Mirror`] applies updates, so a client of any kind ends with
+//! what the session holds.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// Names what a client has seen. Only the session that made it can read it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Cursor(pub String);
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Update {
+    /// What the client has seen once it applied this.
+    pub cursor: Cursor,
+    /// Forget everything before applying this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset: bool,
+    /// Where the user of the session went. A UI goes along, unless another
+    /// process runs it. Otherwise it is the last update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<Moved>,
+    /// The process of the session ends. Only a session that restarts goes on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<Ended>,
+    /// Small documents by name, whole, for each that changed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parts: BTreeMap<String, Value>,
+    /// What happened since the last update, oldest first, such as `turn_end`.
+    /// An update that starts from nothing has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<Event>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<TranscriptUpdate>,
+    /// The entries right before the one that the client asked about, oldest
+    /// first. Absent while they can't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<Page>,
+}
+
+/// The session that takes the place of another in front of its user.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Moved {
+    pub session: String,
+    /// Another process runs it, or none does. Otherwise it took the place in
+    /// the same process, as when the user starts over or resumes another.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub elsewhere: bool,
+}
+
+/// How the process of a session ended.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ended {
+    /// Another process takes over. Following again finds it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restarts: bool,
+    /// The exit status for a UI that ends with it.
+    #[serde(default)]
+    pub code: i32,
+    /// What its user should read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// Something that happened in the session. It changes nothing by itself.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    pub name: String,
+    #[serde(default)]
+    pub payload: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Page {
+    pub before: u64,
+    pub entries: Vec<Entry>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TranscriptUpdate {
+    /// Saved entries of the whole transcript, including the ones that no
+    /// update carried.
+    pub records: u64,
+    pub changes: Vec<EntryChange>,
+}
+
+/// One entry of the transcript.
+///
+/// A client may know only the end of a transcript. Changes to entries that it
+/// does not know are about earlier ones, and it ignores them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Entry {
+    /// Never changes, and never names another entry.
+    pub id: u64,
+    /// What the entry is, such as `user`, `assistant` or `tool`.
+    pub kind: String,
+    /// More text may follow.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub streaming: bool,
+    /// Whether the entry counts as a record of the saved transcript. Drafts,
+    /// previews and input that waits do not.
+    pub saved: bool,
+    /// The item of the model's history that the entry shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<u64>,
+    /// The contents, as the transcript is saved.
+    pub block: Value,
+    /// The status and output of a tool call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum EntryChange {
+    Remove {
+        id: u64,
+    },
+    /// Adds an entry behind `after`, or before every other one.
+    Insert {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<u64>,
+        entry: Entry,
+    },
+    /// Replaces an entry in place.
+    Put {
+        entry: Entry,
+    },
+    /// Adds `text` to the string at the JSON pointer `path` of an entry, which
+    /// is `at` bytes long.
+    Append {
+        id: u64,
+        path: String,
+        at: u64,
+        text: String,
+    },
+    /// Whether more text may follow, when nothing else changed.
+    Streaming {
+        id: u64,
+        streaming: bool,
+    },
+}
+
+/// An update does not follow what the client holds. Following again without a
+/// cursor starts over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Desync(String);
+
+impl Desync {
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self(reason.into())
+    }
+}
+
+impl std::fmt::Display for Desync {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the update does not follow what is known: {}", self.0)
+    }
+}
+
+impl std::error::Error for Desync {}
+
+/// What a client knows of a session.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mirror {
+    cursor: Option<Cursor>,
+    parts: BTreeMap<String, Value>,
+    records: u64,
+    entries: Vec<Entry>,
+}
+
+impl Mirror {
+    /// Where to follow from after a lost connection.
+    pub fn cursor(&self) -> Option<&Cursor> {
+        self.cursor.as_ref()
+    }
+
+    pub fn part(&self, name: &str) -> Option<&Value> {
+        self.parts.get(name)
+    }
+
+    /// The known end of the transcript, oldest first.
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    /// Saved entries before the first known one.
+    pub fn earlier(&self) -> u64 {
+        let known = self.entries.iter().filter(|entry| entry.saved).count();
+        self.records.saturating_sub(known as u64)
+    }
+
+    /// The entry to ask about for what comes before the known ones. `None` when
+    /// all are known.
+    pub fn earliest(&self) -> Option<u64> {
+        let first = self.entries.first()?;
+        (self.earlier() > 0).then_some(first.id)
+    }
+
+    /// After an error the mirror knows nothing, so the next follow starts over.
+    pub fn apply(&mut self, update: Update) -> Result<(), Desync> {
+        let applied = self.try_apply(update);
+        if applied.is_err() {
+            *self = Self::default();
+        }
+        applied
+    }
+
+    fn try_apply(&mut self, update: Update) -> Result<(), Desync> {
+        if update.reset {
+            *self = Self::default();
+        } else if self.cursor.is_none() {
+            return Err(Desync::new("nothing is known yet"));
+        }
+        self.parts.extend(update.parts);
+        if let Some(transcript) = update.transcript {
+            let complete = update.reset || self.earlier() == 0;
+            for change in transcript.changes {
+                self.change(change, complete)?;
+            }
+            self.records = transcript.records;
+        }
+        if let Some(Page { before, entries }) = update.earlier {
+            if self.entries.first().is_some_and(|first| first.id == before) {
+                self.entries.splice(..0, entries);
+            }
+        }
+        self.cursor = Some(update.cursor);
+        Ok(())
+    }
+
+    /// `complete` means that no entry comes before the first known one.
+    fn change(&mut self, change: EntryChange, complete: bool) -> Result<(), Desync> {
+        match change {
+            EntryChange::Remove { id } => {
+                if let Some(index) = self.position(id) {
+                    self.entries.remove(index);
+                }
+            }
+            EntryChange::Insert { after, entry } => {
+                let index = match after {
+                    Some(id) => self.position(id).map(|index| index + 1),
+                    None => complete.then_some(0),
+                };
+                if let Some(index) = index {
+                    self.entries.insert(index, entry);
+                }
+            }
+            EntryChange::Put { entry } => {
+                if let Some(index) = self.position(entry.id) {
+                    self.entries[index] = entry;
+                }
+            }
+            EntryChange::Append { id, path, at, text } => {
+                if let Some(index) = self.position(id) {
+                    let field = self.entries[index].field_mut(&path);
+                    field
+                        .filter(|field| field.len() as u64 == at)
+                        .ok_or_else(|| {
+                            Desync::new(format!("entry {id} has no {at} bytes at {path}"))
+                        })?
+                        .push_str(&text);
+                }
+            }
+            EntryChange::Streaming { id, streaming } => {
+                if let Some(index) = self.position(id) {
+                    self.entries[index].streaming = streaming;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Changes happen near the end.
+    fn position(&self, id: u64) -> Option<usize> {
+        self.entries.iter().rposition(|entry| entry.id == id)
+    }
+}
+
+impl Entry {
+    /// The string at the JSON pointer `path`, which starts with the name of a
+    /// field of the entry.
+    fn field_mut(&mut self, path: &str) -> Option<&mut String> {
+        let (root, rest) = if let Some(rest) = path.strip_prefix("/block") {
+            (&mut self.block, rest)
+        } else {
+            (self.tool.as_mut()?, path.strip_prefix("/tool")?)
+        };
+        match root.pointer_mut(rest)? {
+            Value::String(text) => Some(text),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn entry(id: u64, text: &str) -> Entry {
+        Entry {
+            id,
+            kind: "assistant".into(),
+            streaming: false,
+            saved: true,
+            history: None,
+            block: json!({ "Text": { "content": text } }),
+            tool: None,
+        }
+    }
+
+    fn update(cursor: &str, reset: bool, changes: Vec<EntryChange>) -> Update {
+        Update {
+            cursor: Cursor(cursor.into()),
+            reset,
+            transcript: Some(TranscriptUpdate {
+                records: 5,
+                changes,
+            }),
+            ..Update::default()
+        }
+    }
+
+    #[test]
+    fn a_change_that_does_not_fit_makes_the_mirror_start_over() {
+        let mut mirror = Mirror::default();
+        assert!(mirror.apply(update("0", false, Vec::new())).is_err());
+
+        let insert = EntryChange::Insert {
+            after: None,
+            entry: entry(4, "héllo"),
+        };
+        mirror
+            .apply(update("1", true, vec![insert.clone()]))
+            .unwrap();
+        assert_eq!(mirror.earlier(), 4);
+
+        let append = |at| EntryChange::Append {
+            id: 4,
+            path: "/block/Text/content".into(),
+            at,
+            text: "!".into(),
+        };
+        mirror.apply(update("2", false, vec![append(6)])).unwrap();
+        assert_eq!(mirror.entries(), [entry(4, "héllo!")]);
+
+        assert!(mirror.apply(update("3", false, vec![append(6)])).is_err());
+        assert_eq!(mirror, Mirror::default());
+        mirror.apply(update("4", true, vec![insert])).unwrap();
+        assert_eq!(mirror.entries(), [entry(4, "héllo")]);
+    }
+
+    #[test]
+    fn changes_before_the_known_end_only_move_the_count() {
+        let mut mirror = Mirror::default();
+        let insert = |after, id| EntryChange::Insert {
+            after,
+            entry: entry(id, ""),
+        };
+        mirror
+            .apply(update("1", true, vec![insert(None, 7)]))
+            .unwrap();
+        let mut earlier = update(
+            "2",
+            false,
+            vec![
+                insert(None, 8),
+                insert(Some(8), 9),
+                EntryChange::Remove { id: 1 },
+                EntryChange::Put {
+                    entry: entry(2, "changed"),
+                },
+            ],
+        );
+        earlier.transcript.as_mut().unwrap().records = 6;
+        mirror.apply(earlier).unwrap();
+        assert_eq!(mirror.entries(), [entry(7, "")]);
+        assert_eq!(mirror.earlier(), 5);
+    }
+}

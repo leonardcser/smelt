@@ -214,6 +214,8 @@ pub struct Session {
     pub last_turn_id: u64,
     /// Shared until a turn starts or ends, so each save can compare it.
     pub turns: Arc<turns::TurnLog>,
+    /// The input that waits for a turn, in the form its frontend keeps it.
+    pub queue: Option<Arc<serde_json::Value>>,
 }
 
 pub use crate::error::{SessionStoreError, SessionStoreResult};
@@ -393,6 +395,7 @@ impl Session {
             session_usage: TokenUsage::default(),
             last_turn_id: 0,
             turns: Arc::default(),
+            queue: None,
         }
     }
 
@@ -806,6 +809,7 @@ impl Session {
             session_usage: self.session_usage.clone(),
             last_turn_id: self.last_turn_id,
             turns: Arc::default(),
+            queue: None,
         }
     }
 }
@@ -839,7 +843,8 @@ pub fn now_ms() -> u64 {
     protocol::clock::unix_ms(SystemTime::now())
 }
 
-fn new_session_id(now_ms: u64, pid: u32) -> String {
+/// Names a session that this process starts.
+pub fn new_session_id(now_ms: u64, pid: u32) -> String {
     let counter = SESSION_COUNTER.fetch_add(1, Ordering::Relaxed);
     let mut hasher = Sha256::new();
     hasher.update(now_ms.to_le_bytes());

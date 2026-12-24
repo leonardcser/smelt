@@ -15,7 +15,7 @@ What only the running session can do: its id, metadata, live status, events for 
 smelt.session.accept_messages(accept: boolean): nil
 ```
 
-Accept messages that other local agents send with the `message` of a `smelt.sessions` handle, even while local control is off. Lasts until this is called with `false` or smelt exits.
+Accept messages that other agents send with the `message` of a `smelt.sessions` handle, even while local control is off. Lasts until this is called with `false` or smelt exits.
 
 **UI only:** It raises in headless mode.
 

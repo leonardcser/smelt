@@ -4,6 +4,7 @@
 //! zero-state bridge that enters the TUI slot only for a synchronous Core
 //! callback, so no overlapping mutable frontend and Core borrows are installed.
 
+use crate::app::viewer::ViewerAccess;
 use crate::app::TuiApp;
 use crate::lua::ui_ops;
 use scoped_tls_hkt::scoped_thread_local;
@@ -101,7 +102,11 @@ impl smelt_core::host::LuaHost for TuiCoreBridge {
         &mut self,
         callback: &mut dyn FnMut(&mut dyn smelt_core::host::LuaSession),
     ) -> bool {
-        try_with_app(|app| callback(&mut LuaAccess(app))).is_some()
+        try_with_app(|app| match app.viewer() {
+            Some(_) => callback(&mut ViewerAccess(app)),
+            None => callback(&mut LuaAccess(app)),
+        })
+        .is_some()
     }
 
     fn show_notice(&mut self, notice: smelt_core::messages::Notice) {

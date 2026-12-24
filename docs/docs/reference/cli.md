@@ -66,6 +66,7 @@ These also work with a command, such as `smelt config check --clean`.
 | ----------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `--headless`            | Answer one message [without the UI](../guide/headless.md), then exit. Needs a message or `--prompt-file`.      |
 | `--control`             | Let [other programs](../guide/control.md) drive the session. Not with `--headless` or `--acp`.                 |
+| `--host <DESTINATION>`  | Run the session [on another machine](../guide/sessions.md#use-a-session-on-another-machine) and show it here   |
 | `--detached`            | Run the session [without a terminal](../guide/control.md#in-the-background) until one shows it with `--resume` |
 | `--idle-exit <SECONDS>` | End a detached session after this long without work and without a terminal                                     |
 | `--format <FORMAT>`     | Headless output: `text` (default) or `json`                                                                    |
@@ -147,26 +148,27 @@ it. It needs Unix.
 ### Live sessions
 
 These read and drive sessions with [control](../guide/control.md) on, through `smelt --control`
-or `/control on`. Add `--json` to print JSON.
+or `/control on`. Add `--json` to print JSON. `<SESSION>` is an ID, or `HOST/ID`
+[on another machine](../guide/control.md#from-another-machine).
 
-| Command                                                    | Description                                                                                                        |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `smelt session list`                                       | List them                                                                                                          |
-| `smelt session start [TASK] [--wait] [--key KEY]`          | Start one [in the background](../guide/control.md#in-the-background) and print its ID, or its answer with `--wait` |
-| `smelt session start --resume ID [TASK] [--wait]`          | Continue one in the background                                                                                     |
-| `smelt session watch [SESSION [--events]]`                 | Follow changes, as JSON Lines                                                                                      |
-| `smelt session get <SESSION> [RESOURCE]`                   | Show a session, or one resource of it                                                                              |
-| `smelt session last <SESSION>`                             | Show the last answer                                                                                               |
-| `smelt session send <SESSION> <TEXT> [--wait] [--key KEY]` | Send a message                                                                                                     |
-| `smelt session wait <SESSION> <SUBMISSION>`                | Wait for the result of a message                                                                                   |
-| `smelt session withdraw <SESSION> <SUBMISSION>`            | Take back a queued message                                                                                         |
-| `smelt session ask <SESSION> <TEXT>`                       | Ask a side question                                                                                                |
-| `smelt session steer <SESSION> <TEXT> [--turn ID]`         | Steer the running turn                                                                                             |
-| `smelt session cancel <SESSION> [--turn ID]`               | Stop the running turn                                                                                              |
-| `smelt session run <SESSION> <COMMAND> [ARG...]`           | Run a [command](commands.md)                                                                                       |
-| `smelt session approve <SESSION> <REQUEST>`, `deny`        | Answer a permission request                                                                                        |
-| `smelt session restart <SESSION>`, `stop`                  | Restart or end the session                                                                                         |
-| `smelt control --stdio`, `--public-key`                    | Speak [JSON-RPC](control-protocol.md), or print the approver key                                                   |
+| Command                                                         | Description                                                                                                        |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `smelt session list [--host HOST]`                              | List all running sessions                                                                                          |
+| `smelt session start [TASK] [--wait] [--key KEY] [--host HOST]` | Start one [in the background](../guide/control.md#in-the-background) and print its ID, or its answer with `--wait` |
+| `smelt session start --resume ID [TASK] [--wait]`               | Continue one in the background                                                                                     |
+| `smelt session watch [SESSION [--events]] [--host HOST]`        | Follow changes, as JSON Lines                                                                                      |
+| `smelt session get <SESSION> [RESOURCE]`                        | Show a session, or one resource of it                                                                              |
+| `smelt session last <SESSION>`                                  | Show the last answer                                                                                               |
+| `smelt session send <SESSION> <TEXT> [--wait] [--key KEY]`      | Send a message                                                                                                     |
+| `smelt session wait <SESSION> <SUBMISSION>`                     | Wait for the result of a message                                                                                   |
+| `smelt session withdraw <SESSION> <SUBMISSION>`                 | Take back a queued message                                                                                         |
+| `smelt session ask <SESSION> <TEXT>`                            | Ask a side question                                                                                                |
+| `smelt session steer <SESSION> <TEXT> [--turn ID]`              | Steer the running turn                                                                                             |
+| `smelt session cancel <SESSION> [--turn ID]`                    | Stop the running turn                                                                                              |
+| `smelt session run <SESSION> <COMMAND> [ARG...]`                | Run a [command](commands.md)                                                                                       |
+| `smelt session approve <SESSION> <REQUEST>`, `deny`             | Answer a permission request                                                                                        |
+| `smelt session restart <SESSION>`, `stop`                       | Restart or end the session                                                                                         |
+| `smelt control --stdio`, `--public-key`                         | Speak [JSON-RPC](control-protocol.md), or print the approver key                                                   |
 
 The resources are `models`, `providers`, `modes`, `usage`, `permissions`, `commands`, `requests`,
 `submissions`, `turns` and `messages`. Some take options:
@@ -245,13 +247,17 @@ This needs write access to the directory of `smelt`, as in `~/.local/bin`. For
 
 | Command           | Description                                                      |
 | ----------------- | ---------------------------------------------------------------- |
-| `/restart`        | Restart this session once it is idle                             |
+| `/restart`        | Restart this session, and go on with its running turn            |
 | `/restart now`    | Restart now, and stop its turn, commands, programs and agents    |
-| `/restart all`    | Restart every open session, each once it is idle                 |
+| `/restart all`    | The same as `/restart` in every open session                     |
 | `/restart cancel` | Stay on the running version                                      |
 | `/upgrade status` | Show the installed version and what this session still waits for |
 
-- A session resumes where it was, with its flags, the unsent prompt and the stash.
+- A session resumes where it was, with its flags, the unsent prompt, the stash and queued messages.
+- During a turn, `/restart` waits until the next model request and continues the turn from there.
+  An agent such as Claude Code can't stop halfway, so there it waits for the end of the turn.
+- After a crash, the turn counts as interrupted. Press `Enter` on an empty prompt to continue it. No
+  tool runs again by itself.
 - It waits for commands and agents that report back, and for
   [programs in windows](../extend/ui.md#programs-in-windows). Servers and other
   `background_no_followup` commands are stopped and run again.

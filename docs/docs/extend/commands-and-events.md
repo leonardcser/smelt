@@ -33,6 +33,8 @@ The [options](../reference/api/cmd.md) say when it can run:
 
 - `busy` is `"run"` by default. During a turn, `"reject"` blocks the command, and `"queue_request"`
   and `"queue_command"` queue what you type. Lua and other programs need `"run"`.
+- `home = "session"` runs it in the [session](index.md#the-session-and-its-uis) instead of the UI
+  where it was typed, for a command that uses what the plugin keeps there.
 - `hidden = true` hides it from `/help` and the picker.
 - `headless = true` allows it in [headless runs](../guide/headless.md), and `control = true` from
   [other programs](../guide/control.md).
@@ -123,6 +125,28 @@ and [signals](../reference/api/signal.md#smeltsignalname).
 For your own, call `smelt.events.emit("my_plugin:event", payload)`, or declare a signal
 with `smelt.signal.new("my_plugin:state", initial)` before you `set` it. Signals start
 over on reload. To keep a value, use [`smelt.state`](lifecycle.md#keep-state).
+
+### Share a value with the UI
+
+With `home = "session"`, the session writes a signal and every UI reads the same value, on any
+machine. This counts turns in the session and shows the count in the UI:
+
+```lua
+smelt.signal.new("my_plugin:turns", 0, { home = "session" })
+
+if smelt.frontend.runs_session() then
+  smelt.events.on("turn_end", function()
+    smelt.signal.set("my_plugin:turns", smelt.signal.get("my_plugin:turns") + 1)
+  end)
+end
+
+if smelt.frontend.shows_ui() then
+  smelt.signal.on("my_plugin:turns", function(turns) smelt.notify.info(turns .. " turns") end)
+end
+```
+
+The value must be plain data. Setting it in the UI raises an error: let a command with
+`home = "session"` do it.
 
 ## Keymaps
 

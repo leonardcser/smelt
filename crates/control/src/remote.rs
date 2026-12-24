@@ -1,0 +1,549 @@
+//! Another machine, reached through a command that runs
+//! `smelt control --stdio` there, such as `ssh`.
+//!
+//! The command starts with the first request and again with the first one after
+//! it ended, so a link outlives every connection to the machine.
+use crate::program::{login_shell, Program};
+use crate::public_status::Inventory;
+use crate::stream::Stream;
+use crate::wire::{self, Envelope, Operation, Reply, Say};
+use crate::{ControlError, Match, SavedSession, SessionError, Start};
+use rpc::ndjson::{Frame, FrameReader, FrameWriter};
+use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
+use smelt_jsonrpc as rpc;
+use std::collections::HashMap;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, BufReader};
+use tokio::process::Command;
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::{sleep, timeout};
+use tokio_util::sync::{CancellationToken, DropGuard};
+
+/// The newest version of the protocol this one speaks.
+pub(crate) const PROTOCOL_VERSION: u64 = 1;
+/// Opening a connection may wake a machine or ask for a key's passphrase.
+const OPEN: Duration = Duration::from_secs(60);
+/// How long to wait before trying to reach a lost host again.
+pub(crate) const RETRY_HOST: Duration = Duration::from_secs(1);
+/// The notification with a part of an answer.
+pub(crate) const PART: &str = "sessions/part";
+/// How many notifications wait for a slow subscriber before it loses the
+/// subscription, and follows again from what it has.
+const PENDING: usize = 256;
+
+/// A machine at the end of a link, or one that is reached from there.
+#[derive(Clone)]
+pub(crate) struct Remote {
+    link: Arc<Link>,
+    /// What the machine at the end of the link calls this one, if it is
+    /// another.
+    beyond: Option<String>,
+}
+
+struct Link {
+    name: String,
+    /// The name is what `ssh` calls the machine.
+    ssh: bool,
+    command: Box<dyn Fn() -> Command + Send + Sync>,
+    connection: tokio::sync::Mutex<Option<Arc<Connection>>>,
+}
+
+impl Remote {
+    pub(crate) fn ssh(destination: &str) -> Self {
+        let name = destination.to_owned();
+        let destination = name.clone();
+        Self::new(name, true, move || {
+            let mut ssh = Command::new("ssh");
+            // A connection that went silent ends, so it can open again.
+            ssh.args(["-T", "-o", "ServerAliveInterval=10", "--"])
+                .arg(&destination)
+                .arg(login_shell("exec smelt control --stdio"));
+            ssh
+        })
+    }
+
+    pub(crate) fn through(
+        name: String,
+        command: impl Fn() -> Command + Send + Sync + 'static,
+    ) -> Self {
+        Self::new(name, false, command)
+    }
+
+    fn new(name: String, ssh: bool, command: impl Fn() -> Command + Send + Sync + 'static) -> Self {
+        Self {
+            link: Arc::new(Link {
+                name,
+                ssh,
+                command: Box::new(command),
+                connection: Default::default(),
+            }),
+            beyond: None,
+        }
+    }
+
+    pub(crate) fn name(&self) -> String {
+        match &self.beyond {
+            Some(beyond) => format!("{}/{beyond}", self.link.name),
+            None => self.link.name.clone(),
+        }
+    }
+
+    /// The machine that this one calls `name`.
+    pub(crate) fn host(&self, name: &str) -> Self {
+        Self {
+            link: self.link.clone(),
+            beyond: Some(match &self.beyond {
+                Some(beyond) => format!("{beyond}/{name}"),
+                None => name.to_owned(),
+            }),
+        }
+    }
+
+    /// The machine at the end of the link, whose names every answer uses.
+    pub(crate) fn end(&self) -> Self {
+        Self {
+            link: self.link.clone(),
+            beyond: None,
+        }
+    }
+
+    /// The program to run here for `program` to run there.
+    pub(crate) fn program(&self, mut program: Program) -> Result<Program, SessionError> {
+        if !self.link.ssh {
+            let name = &self.link.name;
+            return Err(format!("only ssh runs programs on a terminal, not {name}").into());
+        }
+        for name in self.beyond.iter().flat_map(|beyond| beyond.rsplit('/')) {
+            program = program.over_ssh(name)?;
+        }
+        program.over_ssh(&self.link.name)
+    }
+
+    pub(crate) async fn find(&self, selector: &str) -> Result<String, SessionError> {
+        self.ask("sessions/find", json!({"session": selector}), "session")
+            .await
+    }
+
+    pub(crate) async fn list(&self) -> Result<Inventory, SessionError> {
+        answer(self.request("sessions/list", json!({})).await?)
+    }
+
+    pub(crate) async fn saved(
+        &self,
+        started_by: Option<&str>,
+    ) -> Result<Vec<SavedSession>, SessionError> {
+        self.ask(
+            "sessions/saved",
+            json!({"started_by": started_by}),
+            "sessions",
+        )
+        .await
+    }
+
+    pub(crate) async fn search(&self, text: &str) -> Result<Vec<Match>, SessionError> {
+        self.ask("sessions/search", json!({"text": text}), "matches")
+            .await
+    }
+
+    pub(crate) async fn start(&self, start: Start) -> Result<wire::Started, SessionError> {
+        answer(self.request("sessions/start", json!(start)).await?)
+    }
+
+    pub(crate) async fn call(&self, envelope: Envelope) -> Reply {
+        let waits = matches!(envelope.operation, Operation::Wait { .. });
+        let (method, params) = parts(envelope)?;
+        let method = format!("sessions/{method}");
+        if !waits {
+            return self.request(&method, params).await;
+        }
+        // The turn goes on without a connection, so the wait for it does too.
+        let mut connection = self.link.connection().await?;
+        loop {
+            let reply = connection
+                .request(&method, self.address(params.clone()))
+                .await;
+            if reply.is_ok() || !connection.ended.is_cancelled() {
+                return reply;
+            }
+            connection = loop {
+                match self.link.connection().await {
+                    Ok(open) => break open,
+                    Err(_) => sleep(RETRY_HOST).await,
+                }
+            };
+        }
+    }
+
+    /// What the operation keeps sending.
+    pub(crate) async fn stream(&self, envelope: Envelope) -> Result<Stream, SessionError> {
+        let updates = matches!(envelope.operation, Operation::Follow { .. });
+        let (_, mut params) = parts(envelope)?;
+        params[if updates { "updates" } else { "events" }] = true.into();
+        Ok(Stream::Remote(self.subscribe(params).await?))
+    }
+
+    pub(crate) async fn subscribe(&self, params: Value) -> Result<Subscription, SessionError> {
+        let connection = self.link.connection().await?;
+        connection.subscribe(self.address(params)).await
+    }
+
+    async fn ask<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: Value,
+        field: &str,
+    ) -> Result<T, SessionError> {
+        answer(self.request(method, params).await?[field].take())
+    }
+
+    async fn request(&self, method: &str, params: Value) -> Reply {
+        let connection = self.link.connection().await?;
+        connection.request(method, self.address(params)).await
+    }
+
+    fn address(&self, mut params: Value) -> Value {
+        if let Some(beyond) = &self.beyond {
+            params["host"] = beyond.as_str().into();
+        }
+        params
+    }
+}
+
+/// The method of the operation and its parameters.
+fn parts(envelope: Envelope) -> Result<(String, Value), SessionError> {
+    let mut params = json!(envelope.operation);
+    let fields = params.as_object_mut();
+    let method = fields.and_then(|fields| fields.remove("method"));
+    let Some(Value::String(method)) = method else {
+        return Err("the operation has no name".into());
+    };
+    params["session"] = envelope.session.into();
+    if let Some(caller) = envelope.from {
+        params["caller"] = caller.into();
+    }
+    Ok((method, params))
+}
+
+impl Link {
+    async fn connection(&self) -> Result<Arc<Connection>, SessionError> {
+        let mut slot = self.connection.lock().await;
+        if let Some(open) = slot.as_ref().filter(|open| !open.ended.is_cancelled()) {
+            return Ok(open.clone());
+        }
+        let open = Arc::new(self.open().await?);
+        Ok(slot.insert(open).clone())
+    }
+
+    async fn open(&self) -> Result<Connection, SessionError> {
+        let mut command = (self.command)();
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|error| {
+                let program = command.as_std().get_program().to_string_lossy();
+                format!("cannot run {program}: {error}")
+            })?;
+        let input = child.stdin.take().expect("piped");
+        let output = child.stdout.take().expect("piped");
+        let mut errors = child.stderr.take().expect("piped").take(64 * 1024);
+        let connection = Connection::new(output, input);
+        let initialized = timeout(OPEN, connection.initialize());
+        let error = match initialized.await {
+            Ok(Ok(())) => {
+                let ended = connection.ended.clone();
+                tokio::spawn(async move {
+                    // Unread errors would block the command.
+                    let drain = async {
+                        let _ = tokio::io::copy(errors.get_mut(), &mut tokio::io::sink()).await;
+                        std::future::pending::<()>().await;
+                    };
+                    tokio::select! {
+                        _ = ended.cancelled() => {}
+                        _ = child.wait() => {}
+                        _ = drain => {}
+                    }
+                });
+                return Ok(connection);
+            }
+            Ok(Err(error)) => error,
+            Err(_) => "the host did not answer in time".into(),
+        };
+        // The command knows better why it failed.
+        let _ = child.start_kill();
+        let mut printed = String::new();
+        let _ = timeout(Duration::from_secs(1), errors.read_to_string(&mut printed)).await;
+        Err(match printed.trim() {
+            "" => error,
+            printed => printed.into(),
+        })
+    }
+}
+
+fn answer<T: DeserializeOwned>(value: Value) -> Result<T, SessionError> {
+    serde_json::from_value(value).map_err(|error| format!("invalid answer: {error}").into())
+}
+
+/// One run of the command. Dropping it ends the command.
+struct Connection {
+    outgoing: mpsc::UnboundedSender<Value>,
+    waiting: Arc<Waiting>,
+    sequence: AtomicU64,
+    ended: CancellationToken,
+    _end: DropGuard,
+}
+
+#[derive(Default)]
+struct Waiting {
+    answers: Mutex<HashMap<u64, Waiter>>,
+    subscriptions: Mutex<HashMap<u64, mpsc::Sender<Arrived>>>,
+}
+
+/// Who gets an answer.
+enum Waiter {
+    Caller(oneshot::Sender<Reply>),
+    /// A subscription, which asked it as `id`.
+    Subscription {
+        subscription: u64,
+        id: u64,
+    },
+}
+
+/// What arrives for a subscription.
+pub(crate) enum Arrived {
+    Notification { method: String, params: Value },
+    Part { id: u64, part: Value },
+    Answer { id: u64, reply: Reply },
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+impl Connection {
+    fn new(
+        input: impl AsyncRead + Unpin + Send + 'static,
+        output: impl AsyncWrite + Unpin + Send + 'static,
+    ) -> Self {
+        let (outgoing, mut messages) = mpsc::unbounded_channel::<Value>();
+        let waiting = Arc::new(Waiting::default());
+        let ended = CancellationToken::new();
+        let mut writer = FrameWriter::new("host", output);
+        // Login shells may print before smelt does.
+        let mut reader = FrameReader::agent("host", BufReader::new(input));
+        let write = async move {
+            while let Some(message) = messages.recv().await {
+                if writer.write(&message).await.is_err() {
+                    break;
+                }
+            }
+        };
+        let routes = waiting.clone();
+        let read = async move {
+            while let Ok(Some(frame)) = reader.read().await {
+                if let Frame::Json(frame) = frame {
+                    routes.route(frame);
+                }
+            }
+        };
+        let (stop, routes) = (ended.clone(), waiting.clone());
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = write => {}
+                _ = read => {}
+                _ = stop.cancelled() => {}
+            }
+            // Marked first, so nobody joins a connection that lost its routes.
+            stop.cancel();
+            lock(&routes.answers).clear();
+            lock(&routes.subscriptions).clear();
+        });
+        Self {
+            outgoing,
+            waiting,
+            sequence: AtomicU64::new(1),
+            _end: ended.clone().drop_guard(),
+            ended,
+        }
+    }
+
+    async fn initialize(&self) -> Result<(), SessionError> {
+        let host = self.request("initialize", Value::Null).await?;
+        match host["version"].as_u64() {
+            Some(PROTOCOL_VERSION) => Ok(()),
+            _ => Err(ControlError::Unsupported.into()),
+        }
+    }
+
+    async fn request(&self, method: &str, params: Value) -> Reply {
+        let id = self.sequence.fetch_add(1, Ordering::Relaxed);
+        self.send(id, method, params).await
+    }
+
+    async fn send(&self, id: u64, method: &str, params: Value) -> Reply {
+        let (reply, answered) = oneshot::channel();
+        lock(&self.waiting.answers).insert(id, Waiter::Caller(reply));
+        let mut request = Pending {
+            connection: self,
+            id: Some(id),
+        };
+        let _ = self.outgoing.send(rpc::request(id, method, params));
+        let reply = tokio::select! {
+            reply = answered => reply.ok(),
+            _ = self.ended.cancelled() => None,
+        };
+        request.id = None;
+        reply.unwrap_or_else(|| Err(ControlError::Disconnected.into()))
+    }
+
+    async fn subscribe(self: &Arc<Self>, params: Value) -> Result<Subscription, SessionError> {
+        let id = self.sequence.fetch_add(1, Ordering::Relaxed);
+        let (notify, arrivals) = mpsc::channel(PENDING);
+        // Its first notification may be right behind the answer.
+        lock(&self.waiting.subscriptions).insert(id, notify);
+        let subscription = Subscription {
+            connection: self.clone(),
+            id,
+            arrivals,
+        };
+        self.send(id, "sessions/subscribe", params).await?;
+        Ok(subscription)
+    }
+}
+
+impl Waiting {
+    fn route(&self, frame: Value) {
+        match rpc::parse(frame) {
+            Some(rpc::Incoming::Response { id, result }) => {
+                let waiter = lock(&self.answers).remove(&id);
+                let reply = result.map_err(failure);
+                match waiter {
+                    Some(Waiter::Caller(caller)) => drop(caller.send(reply)),
+                    Some(Waiter::Subscription { subscription, id }) => {
+                        self.deliver(subscription, Arrived::Answer { id, reply });
+                    }
+                    None => {}
+                }
+            }
+            Some(rpc::Incoming::Notification { method, mut params }) if method == PART => {
+                let request = params["request"].as_u64();
+                let answers = lock(&self.answers);
+                let waiter = request.and_then(|request| answers.get(&request));
+                if let Some(&Waiter::Subscription { subscription, id }) = waiter {
+                    drop(answers);
+                    let part = params["part"].take();
+                    self.deliver(subscription, Arrived::Part { id, part });
+                }
+            }
+            Some(rpc::Incoming::Notification { method, params }) => {
+                let Some(id) = params["subscription"].as_u64() else {
+                    return;
+                };
+                self.deliver(id, Arrived::Notification { method, params });
+            }
+            _ => {}
+        }
+    }
+
+    fn deliver(&self, subscription: u64, arrived: Arrived) {
+        let mut subscriptions = lock(&self.subscriptions);
+        let Some(notify) = subscriptions.get(&subscription) else {
+            return;
+        };
+        if notify.try_send(arrived).is_err() {
+            subscriptions.remove(&subscription);
+        }
+    }
+}
+
+/// The error a host answered with, as its session gave it.
+fn failure(error: rpc::RpcError) -> SessionError {
+    let details = error.data.clone();
+    details
+        .and_then(|details| serde_json::from_value(details).ok())
+        .unwrap_or_else(|| SessionError::Message(error.to_string()))
+}
+
+/// A request whose caller may stop waiting for the answer.
+struct Pending<'a> {
+    connection: &'a Connection,
+    id: Option<u64>,
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.id {
+            lock(&self.connection.waiting.answers).remove(&id);
+            let cancel = rpc::notification("$/cancelRequest", json!({"id": id}));
+            let _ = self.connection.outgoing.send(cancel);
+        }
+    }
+}
+
+/// What arrives until the host closes it, the connection ends or they are
+/// read too slowly.
+pub(crate) struct Subscription {
+    connection: Arc<Connection>,
+    id: u64,
+    arrivals: mpsc::Receiver<Arrived>,
+}
+
+impl Subscription {
+    pub(crate) async fn next(&mut self) -> Option<Arrived> {
+        self.arrivals.recv().await
+    }
+
+    /// Says something to the session it follows.
+    pub(crate) fn say(&self, say: Say) {
+        let connection = &self.connection;
+        if let Say::Forget { id: forgotten } = say {
+            let mut answers = lock(&connection.waiting.answers);
+            let request = answers.iter().find_map(|(request, waiter)| match waiter {
+                Waiter::Subscription { subscription, id } => {
+                    (*subscription == self.id && *id == forgotten).then_some(*request)
+                }
+                Waiter::Caller(_) => None,
+            });
+            if let Some(request) = request {
+                answers.remove(&request);
+                let cancel = rpc::notification("$/cancelRequest", json!({"id": request}));
+                let _ = connection.outgoing.send(cancel);
+            }
+            return;
+        }
+        let request = connection.sequence.fetch_add(1, Ordering::Relaxed);
+        if let Say::Act { id, .. } = say {
+            let waiter = Waiter::Subscription {
+                subscription: self.id,
+                id,
+            };
+            lock(&connection.waiting.answers).insert(request, waiter);
+        }
+        let mut params = json!(say);
+        let name = params["say"].take();
+        let method = format!("sessions/{}", name.as_str().unwrap_or_default());
+        params["subscription"] = self.id.into();
+        let _ = connection
+            .outgoing
+            .send(rpc::request(request, &method, params));
+    }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        lock(&self.connection.waiting.subscriptions).remove(&self.id);
+        lock(&self.connection.waiting.answers).retain(|_, waiter| {
+            !matches!(waiter, Waiter::Subscription { subscription, .. } if *subscription == self.id)
+        });
+        let id = self.connection.sequence.fetch_add(1, Ordering::Relaxed);
+        let params = json!({"subscription": self.id});
+        let request = rpc::request(id, "sessions/unsubscribe", params);
+        let _ = self.connection.outgoing.send(request);
+    }
+}

@@ -68,16 +68,11 @@ pub fn color_depth() -> ColorDepth {
         depth if depth == ColorDepth::TrueColor as u8 => ColorDepth::TrueColor,
         depth if depth == ColorDepth::Palette256 as u8 => ColorDepth::Palette256,
         _ => {
-            let depth = detect_color_depth(|name| crate::env::var(name));
+            let depth = detect_color_depth(|name| std::env::var(name).ok());
             DEPTH.store(depth as u8, Ordering::Relaxed);
             depth
         }
     }
-}
-
-/// Detect the depth again: another terminal took over.
-pub(crate) fn forget() {
-    DEPTH.store(UNKNOWN, Ordering::Relaxed);
 }
 
 #[cfg(test)]

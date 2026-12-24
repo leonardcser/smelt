@@ -8,7 +8,7 @@
 local session = {}
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Accept messages that other local agents send with the `message` of a `smelt.sessions` handle, even while local control is off. Lasts until this is called with `false` or smelt exits.
+--- Accept messages that other agents send with the `message` of a `smelt.sessions` handle, even while local control is off. Lasts until this is called with `false` or smelt exits.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(accept: boolean): nil
 session.accept_messages = nil

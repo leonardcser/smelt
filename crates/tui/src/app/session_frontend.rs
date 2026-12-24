@@ -3,7 +3,7 @@
 use protocol::ToolOutcome;
 use smelt_core::lua::{Audience, ToolInvocationContext};
 use smelt_harness::session_host::operations::ExitIntent;
-use smelt_harness::session_host::{SessionFrontend, SessionRuntime};
+use smelt_harness::session_host::{act, SessionFrontend, SessionRuntime};
 
 use super::transcript::TranscriptDocument;
 use super::{EventOutcome, QueuedInput, TuiApp};
@@ -18,6 +18,9 @@ impl smelt_core::host::SessionOps for TuiApp {
     }
 
     fn engine_state(&self) -> smelt_core::host::EngineState {
+        if let Some(viewer) = self.viewer() {
+            return viewer.engine_state();
+        }
         self.conversation.runtime.turns.engine_state(
             self.turn_lifecycle_is_active(),
             self.conversation.command.name.clone(),
@@ -65,11 +68,22 @@ impl SessionFrontend for TuiApp {
     fn answer_permission(
         &mut self,
         handle: u64,
-        choice: smelt_core::ConfirmChoice,
+        approval: protocol::ask::Approval,
     ) -> Result<(), String> {
-        self.resolve_pending_confirm(handle, choice, None)
+        self.resolve_pending_confirm(handle, approval.choice, approval.message)
             .then_some(())
             .ok_or_else(|| "permission request is no longer pending".into())
+    }
+
+    fn take_input(&mut self, input: act::Input) -> Result<(), String> {
+        self.take_remote_input(input)
+    }
+
+    fn with_empty_prompt(
+        &mut self,
+        act: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<act::Returned, String> {
+        self.for_remote_user(act)
     }
 
     fn deliver(&mut self, note: protocol::HistoryNote) -> Result<(), String> {
@@ -85,7 +99,7 @@ impl SessionFrontend for TuiApp {
     }
 
     fn runs_turns(&self) -> bool {
-        self.agent_session()
+        self.runs_session()
     }
 
     fn queue_command(&mut self, command: smelt_core::lua::Invocation) -> Result<(), String> {
@@ -133,6 +147,10 @@ impl SessionFrontend for TuiApp {
         self.session_status()
     }
 
+    fn work(&self) -> smelt_control::Work {
+        self.work()
+    }
+
     fn runtime(&self) -> &SessionRuntime<TranscriptDocument, QueuedInput> {
         &self.conversation.runtime
     }
@@ -157,9 +175,18 @@ impl SessionFrontend for TuiApp {
         }
     }
 
-    #[cfg(unix)]
-    fn windows(&self) -> Result<tokio::sync::mpsc::UnboundedSender<crate::window::Window>, String> {
-        Ok(self.windows.joining())
+    fn viewer_left(&mut self, then: smelt_control::Afterwards) -> bool {
+        self.user_left(then);
+        self.quit_is_pending()
+    }
+
+    fn restart(&mut self, now: bool) -> Result<(), String> {
+        self.request_restart(now)
+    }
+
+    fn reload(&mut self, now: bool) -> Result<(), String> {
+        self.schedule_lua_reload(now);
+        Ok(())
     }
 
     fn completion_can_apply(&self) -> bool {

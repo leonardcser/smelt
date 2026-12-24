@@ -12,6 +12,7 @@ use crate::lua::reg::LuaReg;
 use crate::lua::LuaHandle;
 use crate::lua::LuaShared;
 use crate::signals::{SignalKind, Signals};
+use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
 use std::sync::Arc;
 
@@ -69,6 +70,14 @@ impl std::ops::Deref for LuaSignalName {
     fn deref(&self) -> &str {
         &self.0
     }
+}
+
+/// Options accepted by `smelt.signal.new`.
+#[derive(Default, Debug, LuaOpts)]
+#[lua(name = "smelt.signal.NewOpts")]
+struct SignalOpts {
+    /// Who writes the signal: `session`, for what every UI of the session shares, or `ui` (default).
+    home: Option<String>,
 }
 
 /// `handler(value, previous, name)` for a state signal.
@@ -148,19 +157,29 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         let shared = Arc::clone(shared);
         m.fn_(
             "new",
-            "Declare a signal named `name` with `initial` as its starting value. No-op if the signal already exists.",
-            &["name", "initial"],
-            move |lua, (name, initial): (LuaSignalName, mlua::Value)| -> LuaResult<()> {
+            "Declare a signal named `name` with `initial` as its starting value. No-op if the signal already exists. With `opts.home = \"session\"` the session writes it, and every UI that shows the session reads the same value, on any machine. Its values must be plain data, and `smelt.signal.set` raises an error in a UI elsewhere.",
+            &["name", "initial", "opts"],
+            move |lua, (name, initial, opts): (LuaSignalName, mlua::Value, Option<SignalOpts>)| -> LuaResult<()> {
                 require_kind(lua, &name.0, SignalKind::State)?;
+                let opts = opts.unwrap_or_default();
+                let of_session = crate::lua::options::home_is_session(
+                    opts.home.as_deref(),
+                    false,
+                    "signal.new",
+                )?;
                 let key = lua.create_registry_value(initial)?;
                 let generation = shared.generation_id();
                 with_signals(lua, |signals| {
+                    let declared = name.0.clone();
                     signals.declare_if_missing_for_generation(
                         name.0,
                         SignalKind::State,
                         LuaSignalValue { key, generation },
                         generation,
                     );
+                    if of_session {
+                        signals.belongs_to_session(&declared);
+                    }
                 });
                 Ok(())
             },
@@ -255,6 +274,11 @@ fn signal_get(lua: &Lua, name: &str, generation: u64) -> LuaResult<mlua::Value> 
 }
 
 fn signal_set(lua: &Lua, name: &str, value: mlua::Value, generation: u64) -> LuaResult<()> {
+    if with_signals(lua, |signals| signals.is_copy(name)) == Some(true) {
+        return Err(LuaError::RuntimeError(format!(
+            "signal `{name}` belongs to the session, which runs in another process"
+        )));
+    }
     let key = lua.create_registry_value(value)?;
     crate::host::try_with_core(|core| {
         if core.lua_generation == generation {

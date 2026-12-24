@@ -221,6 +221,8 @@ pub(super) struct PendingRewind {
     prompt_id: smelt_buffer::buffer::BufId,
     prompt_tick: u64,
     restore_vim_insert: bool,
+    /// Who asked for it from elsewhere. The prompt here does not matter then.
+    sender: Option<super::remote_input::Sender>,
 }
 
 /// A stored rewind reads the store's records by index, so it reads only while
@@ -467,7 +469,7 @@ impl TuiApp {
         let request = match self.prepare_rewind(history_idx) {
             Ok(RewindPreparation::Ready(prepared)) => {
                 let input = self.apply_prepared_rewind(prepared);
-                self.restore_rewind_input(input, restore_vim_insert);
+                self.restore_rewind_input(input, restore_vim_insert, None);
                 return;
             }
             Ok(RewindPreparation::Stored(request)) => request,
@@ -488,6 +490,7 @@ impl TuiApp {
             prompt_id: self.prompt_buf().id(),
             prompt_tick: self.prompt_buf().source_tick(),
             restore_vim_insert,
+            sender: self.prompt.sender.take(),
         });
         self.poll_pending_rewind();
         self.request_urgent_render();
@@ -551,8 +554,9 @@ impl TuiApp {
             && pending.session_id == self.conversation.session().id
             && pending.history == self.history_stamp()
             && pending.cancel_generation == self.conversation.runtime.turns.cancel_generation()
-            && pending.prompt_id == self.prompt_buf().id()
-            && pending.prompt_tick == self.prompt_buf().source_tick()
+            && (pending.sender.is_some()
+                || (pending.prompt_id == self.prompt_buf().id()
+                    && pending.prompt_tick == self.prompt_buf().source_tick()))
             && !self.turn_lifecycle_is_active()
     }
 
@@ -574,13 +578,15 @@ impl TuiApp {
         }
         // Records moved while the store was read: read again.
         if self.conversation.transcript().history().stored_layout() != Some(layout) {
+            self.prompt.sender = pending.sender;
             self.request_rewind(pending.history_idx, pending.restore_vim_insert);
+            self.prompt.sender = None;
             return;
         }
         match result.outcome {
             Ok(prepared) => {
                 let input = self.apply_prepared_rewind(prepared);
-                self.restore_rewind_input(input, pending.restore_vim_insert);
+                self.restore_rewind_input(input, pending.restore_vim_insert, pending.sender);
             }
             Err(error) => {
                 self.notify_session_error_sticky(format!("cannot rewind session: {error}"))

@@ -12,8 +12,8 @@ impl TestApp {
         self.drain_signals_pending();
     }
 
-    pub fn schedule_lua_reload(&mut self) -> bool {
-        self.tui.schedule_lua_reload()
+    pub fn schedule_lua_reload(&mut self, now: bool) -> bool {
+        self.tui.schedule_lua_reload(now)
     }
 
     pub fn drain_idle_work(&mut self) -> bool {

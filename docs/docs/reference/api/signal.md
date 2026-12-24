@@ -22,12 +22,16 @@ Types: [`smelt.signal.Name`](signal.md#smeltsignalname)
 ## `smelt.signal.new`
 
 ```lua
-smelt.signal.new(name: smelt.signal.Name, initial: any): nil
+smelt.signal.new(
+  name: smelt.signal.Name,
+  initial: any,
+  opts: smelt.signal.NewOpts?
+): nil
 ```
 
-Declare a signal named `name` with `initial` as its starting value. No-op if the signal already exists.
+Declare a signal named `name` with `initial` as its starting value. No-op if the signal already exists. With `opts.home = "session"` the session writes it, and every UI that shows the session reads the same value, on any machine. Its values must be plain data, and `smelt.signal.set` raises an error in a UI elsewhere.
 
-Types: [`smelt.signal.Name`](signal.md#smeltsignalname)
+Types: [`smelt.signal.Name`](signal.md#smeltsignalname), [`smelt.signal.NewOpts`](signal.md#smeltsignalnewopts)
 
 ## `smelt.signal.on`
 
@@ -55,6 +59,14 @@ Publish `value` for signal `name`. Unavailable while a generation loads: declare
 Types: [`smelt.signal.Name`](signal.md#smeltsignalname)
 
 ## Types
+
+### `smelt.signal.NewOpts`
+
+Options accepted by `smelt.signal.new`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `home` | `string` |  | Who writes the signal: `session`, for what every UI of the session shares, or `ui` (default). |
 
 ### `smelt.signal.Name`
 

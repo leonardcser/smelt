@@ -22,9 +22,7 @@ impl<F: SessionFrontend> LuaSession for LuaAccess<'_, F> {
     }
 
     fn info(&mut self) -> SessionInfo {
-        let core = self.0.core();
-        let (project, env) = (core.projects.active().clone(), core.env.clone());
-        SessionInfo::read(self.0.open_session(), &project, env.home())
+        super::inspect::info(self.0)
     }
 
     fn call(&mut self, operation: Operation) -> PendingReply {
@@ -33,6 +31,10 @@ impl<F: SessionFrontend> LuaSession for LuaAccess<'_, F> {
 
     fn observe(&self) -> Observer {
         self.0.runtime().observe()
+    }
+
+    fn answer(&mut self, request: &str, answer: serde_json::Value) -> Result<(), String> {
+        super::act::answer(self.0, request, answer)
     }
 
     fn deliver(&mut self, note: protocol::HistoryNote) -> Result<(), String> {

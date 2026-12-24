@@ -50,7 +50,12 @@ local started = { rows = {} }
 local function read_started()
   local before = {}
   for _, row in ipairs(started.rows) do before[row.id] = row end
-  local list = started_sessions.list()
+  local list, unreachable = started_sessions.list()
+  -- Those on a machine that is out of reach stay as they were.
+  for _, row in pairs(list and before or {}) do
+    local host = row.id:match("^(.*)/")
+    if host and unreachable[host] then list[#list + 1] = row end
+  end
   for _, row in ipairs(list or {}) do
     local known = before[row.id]
     -- What ended stays as it was until the session changes again.

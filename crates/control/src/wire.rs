@@ -1,12 +1,15 @@
-//! Local socket contract shared by the client and the session owner.
-use super::{default_message_limit, SessionChange, SessionError, View};
+//! What clients, sessions and bridges send each other.
+use super::{
+    default_message_limit, Action, Image, SessionChange, SessionError, SubmissionId, View, Viewer,
+};
+use protocol::feed::Cursor;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use strum::VariantNames;
 
 /// Everything a session answers. Each variant is one `sessions/*` method, the
 /// way every client reaches it: Rust, JSON-RPC and Lua.
-#[derive(Clone, Serialize, Deserialize, VariantNames)]
+#[derive(Clone, Debug, Serialize, Deserialize, VariantNames)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 #[strum(serialize_all = "snake_case")]
 pub enum Operation {
@@ -29,9 +32,18 @@ pub enum Operation {
         refresh: Option<String>,
     },
     Events,
-    /// Show the session in the caller's terminal, which follows the answer.
-    #[cfg(unix)]
-    Attach(crate::window::Attach),
+    /// Send what comes after `since`, and keep sending until the caller leaves.
+    Follow {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<Cursor>,
+        /// Send the entries before this one first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<u64>,
+        /// The caller is a UI in front of a user. The session counts on it for
+        /// as long as it follows.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        viewer: Option<Viewer>,
+    },
     Restart,
     Stop,
     Messages {
@@ -60,7 +72,9 @@ pub enum Operation {
     Requests,
     Send {
         text: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<Image>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
     },
     Ask {
@@ -83,6 +97,13 @@ pub enum Operation {
         allow: bool,
         signature: String,
     },
+    /// Do what a user does in a UI that shows the session.
+    Act {
+        action: Action,
+        /// Makes a retry of the same request do nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+    },
     #[serde(untagged)]
     Change(SessionChange),
 }
@@ -95,7 +116,7 @@ impl Operation {
             .chain(SessionChange::VARIANTS)
             .copied()
             // Changes are methods of their own. The others keep the connection.
-            .filter(|name| !matches!(*name, "change" | "events" | "attach"))
+            .filter(|name| !matches!(*name, "change" | "events" | "follow"))
     }
 
     /// The operation `method` names, or `None` for an unknown one.
@@ -129,6 +150,11 @@ impl Operation {
         matches!(self, Self::Send { .. })
     }
 
+    /// Whether the answer goes on for as long as the caller listens.
+    pub fn streams(&self) -> bool {
+        matches!(self, Self::Events | Self::Follow { .. })
+    }
+
     /// Whether the answer waits for work that has no time limit.
     pub fn waits_for_completion(&self) -> bool {
         matches!(
@@ -137,11 +163,12 @@ impl Operation {
                 | Self::Ask { .. }
                 | Self::Wait { .. }
                 | Self::Run { .. }
+                | Self::Act { .. }
         )
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Envelope {
     pub session: String,
     pub operation: Operation,
@@ -150,6 +177,63 @@ pub struct Envelope {
     pub from: Option<String>,
 }
 pub type Reply = Result<Value, SessionError>;
+
+/// What a follower says on the connection that shows it the session.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "say", rename_all = "snake_case")]
+pub enum Say {
+    /// Do what its user did in `session`. An [`Answer`] comes back once it is
+    /// done, which may be after those to later ones.
+    Act {
+        #[serde(default)]
+        id: u64,
+        session: String,
+        action: Action,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+    },
+    /// Nobody waits for the answer to the request `id` any more. A call to a
+    /// function stops.
+    Forget { id: u64 },
+    /// Send the entries before the entry `before`.
+    Earlier { before: u64 },
+    /// Send everything again.
+    StartOver,
+}
+
+/// What the function that the request `part_of` calls gives to one of its
+/// callbacks, before the [`Answer`].
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Part {
+    pub part_of: u64,
+    pub part: Value,
+}
+
+/// The answer to the request with the ID `answer`, among the updates.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Answer {
+    pub answer: u64,
+    pub reply: Reply,
+}
+
+/// What a start left behind.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Started {
+    /// The address of the session, as the machine that was asked sees it.
+    pub session: String,
+    /// The task it got.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submission: Option<SubmissionId>,
+}
+
+impl From<crate::Started> for Started {
+    fn from(started: crate::Started) -> Self {
+        Self {
+            session: started.session.address(),
+            submission: started.task.map(|task| task.id().clone()),
+        }
+    }
+}
 
 #[test]
 fn every_change_is_a_method_and_parses_like_one() {

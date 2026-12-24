@@ -1,0 +1,877 @@
+//! The transcript as the clients that follow its session receive it.
+//!
+//! An update is built from the change log and the blocks as they are now, so
+//! nothing is kept for a client and one that falls behind gets fewer, larger
+//! updates.
+
+use crate::transcript_content::{ContentId, SharedContentSlice, TranscriptContent};
+use crate::transcript_model::{
+    Block, BlockHistory, BlockId, BlockOrigin, Change, ContentChannel, Status, ToolState,
+    TranscriptBlockRecordWithId,
+};
+use protocol::feed::{Desync, Entry, EntryChange, TranscriptUpdate, Update};
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet, VecDeque};
+
+/// What happened to a block that a client knows.
+#[derive(Default)]
+struct Touched {
+    replaced: bool,
+    status: bool,
+    /// Where the text that each content gained starts.
+    appended: Vec<(ContentId, ContentChannel, usize)>,
+}
+
+impl BlockHistory {
+    /// The latest entries, up to about `bytes` of them.
+    pub fn latest_entries(&self, bytes: usize) -> TranscriptUpdate {
+        let records = self.record_count() as u64;
+        let mut blocks = self.latest_blocks().peekable();
+        let mut latest = Vec::new();
+        let (mut size, mut saved) = (0, 0);
+        // Whether anything comes before the first entry shows in the count of
+        // saved ones, so blocks that are not saved never stay out alone.
+        while let Some(id) = blocks.next_if(|_| size < bytes || saved == records) {
+            size += self.entry_bytes(id);
+            saved += u64::from(self.is_persisted_block(id));
+            latest.push(id);
+        }
+        let mut after = None;
+        let changes = latest
+            .into_iter()
+            .rev()
+            .map(|id| EntryChange::Insert {
+                after: after.replace(id.get()),
+                entry: self.entry(id),
+            })
+            .collect();
+        TranscriptUpdate { records, changes }
+    }
+
+    /// The changes since [`Self::change_revision`] was `revision`. `None` when
+    /// they can no longer be told, and the client has to start over.
+    pub fn entry_changes(&self, revision: u64) -> Option<TranscriptUpdate> {
+        let mut inserted = HashSet::new();
+        let mut removed = Vec::new();
+        let mut touched = HashMap::<BlockId, Touched>::new();
+        for change in self.changes_since(revision)? {
+            match change {
+                Change::Inserted(id) => {
+                    inserted.insert(id);
+                }
+                Change::Removed(id) => {
+                    touched.remove(&id);
+                    if !inserted.remove(&id) {
+                        removed.push(id);
+                    }
+                }
+                Change::Appended {
+                    id,
+                    content_id,
+                    channel,
+                    at,
+                } => {
+                    let appended = &mut touched.entry(id).or_default().appended;
+                    if !appended.iter().any(|(known, ..)| *known == content_id) {
+                        appended.push((content_id, channel, at));
+                    }
+                }
+                Change::Replaced(id) => touched.entry(id).or_default().replaced = true,
+                Change::Status(id) => touched.entry(id).or_default().status = true,
+            }
+        }
+
+        let mut changes = removed
+            .into_iter()
+            .map(|id| EntryChange::Remove { id: id.get() })
+            .collect::<Vec<_>>();
+        let mut placed = inserted
+            .iter()
+            .map(|id| {
+                self.placement(*id)
+                    .map(|(order, after)| (order, after, *id))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        // In order, so the entry before each one is known when it arrives.
+        placed.sort_unstable();
+        changes.extend(
+            placed
+                .into_iter()
+                .map(|(_, after, id)| EntryChange::Insert {
+                    after: after.map(BlockId::get),
+                    entry: self.entry(id),
+                }),
+        );
+        let mut touched = touched
+            .into_iter()
+            .filter(|(id, _)| !inserted.contains(id))
+            .collect::<Vec<_>>();
+        touched.sort_unstable_by_key(|(id, _)| *id);
+        for (id, touched) in touched {
+            // A block that left memory can no longer be told.
+            self.block(id)?;
+            let Some(appended) = self.appended_text(id, &touched) else {
+                changes.push(EntryChange::Put {
+                    entry: self.entry(id),
+                });
+                continue;
+            };
+            changes.extend(appended);
+            if touched.status {
+                changes.push(EntryChange::Streaming {
+                    id: id.get(),
+                    streaming: self.is_streaming(id),
+                });
+            }
+        }
+        Some(TranscriptUpdate {
+            records: self.record_count() as u64,
+            changes,
+        })
+    }
+
+    /// The text that block `id` gained, or `None` when it has to be sent whole.
+    fn appended_text(&self, id: BlockId, touched: &Touched) -> Option<Vec<EntryChange>> {
+        if touched.replaced {
+            return None;
+        }
+        let appended = touched.appended.iter();
+        appended
+            .map(|(content_id, channel, at)| {
+                let (path, content) = self.content_path(id, *content_id, *channel)?;
+                // Text that starts a field may also have added the field.
+                if *at == 0 || *at > content.len() {
+                    return None;
+                }
+                Some(EntryChange::Append {
+                    id: id.get(),
+                    path,
+                    at: *at as u64,
+                    text: content.read().slice(*at..content.len()).into_owned(),
+                })
+            })
+            .collect()
+    }
+
+    /// Where an entry holds the content `content_id` of block `id`.
+    fn content_path(
+        &self,
+        id: BlockId,
+        content_id: ContentId,
+        channel: ContentChannel,
+    ) -> Option<(String, &TranscriptContent)> {
+        let block = self.block(id)?;
+        let (path, content) = match (channel, block) {
+            (ContentChannel::Primary, Block::Text { content }) => {
+                ("/block/Text/content".into(), content)
+            }
+            (ContentChannel::Primary, Block::Thinking { content, .. }) => {
+                ("/block/Thinking/content".into(), content)
+            }
+            (ContentChannel::ExecOutput, Block::Exec { output, .. }) => {
+                ("/block/Exec/output".into(), output)
+            }
+            (ContentChannel::DraftArguments, Block::ToolDraft(draft)) => {
+                let path = "/block/ToolDraft/raw_arguments";
+                (path.into(), &draft.raw_arguments)
+            }
+            (ContentChannel::DraftField, Block::ToolDraft(draft)) => {
+                let mut fields = draft.string_fields().iter();
+                let field = fields.find(|field| field.content.id() == content_id)?;
+                let name = field.name.replace('~', "~0").replace('/', "~1");
+                let path = format!("/block/ToolDraft/arguments/{name}");
+                (path, &field.content)
+            }
+            (ContentChannel::ToolOutput, _) => {
+                let output = self.tool_state(id)?.output.as_deref()?;
+                ("/tool/output/content".into(), &output.content)
+            }
+            _ => return None,
+        };
+        (content.id() == content_id).then_some((path, content))
+    }
+
+    fn is_streaming(&self, id: BlockId) -> bool {
+        self.status(id) == Some(Status::Streaming)
+    }
+
+    fn entry_bytes(&self, id: BlockId) -> usize {
+        let block = self.block(id).map_or(0, |block| {
+            crate::transcript_model::block_retained_bytes(block)
+        });
+        let tool = self.tool_state(id).map_or(0, |state| {
+            crate::transcript_model::tool_state_retained_bytes(state)
+        });
+        block + tool
+    }
+
+    fn entry(&self, id: BlockId) -> Entry {
+        let block = self.block(id).expect("an entry shows a resident block");
+        let entry = entry(id, block, self.block_origin(id), self.tool_state(id));
+        Entry {
+            streaming: self.is_streaming(id),
+            saved: self.is_persisted_block(id),
+            ..entry
+        }
+    }
+
+    /// The entries right before `before`, up to about `bytes` of them, as the
+    /// session holds them now. What left memory is read from the store with
+    /// [`EarlierEntries::read`].
+    pub fn earlier_entries(&self, before: u64, bytes: usize) -> EarlierEntries {
+        let before = BlockId::new(before);
+        let resident = self.resident_blocks().collect::<Vec<_>>();
+        let position = resident.iter().position(|(_, id, _)| *id == before);
+        let mut earlier = EarlierEntries {
+            before,
+            start: None,
+            entries: VecDeque::new(),
+            bytes,
+            kept: Vec::new(),
+            stored: self.stored_layout().is_some(),
+        };
+        let mut rest = &resident[..];
+        if let Some(position) = position {
+            let (record, _, persisted) = resident[position];
+            // Newest first, for as long as memory has every one.
+            let mut start = (record, persisted.then_some(before));
+            rest = &resident[..position];
+            while let Some((&(record, id, persisted), older)) = rest.split_last() {
+                let next = start.0 - usize::from(persisted);
+                // What is never saved shows in no count, so it can't stay out alone.
+                if (earlier.bytes == 0 && start.0 > 0) || record != next {
+                    break;
+                }
+                earlier.push(self.entry(id), self.entry_bytes(id));
+                if persisted {
+                    start = (record, Some(id));
+                }
+                rest = older;
+            }
+            earlier.start = Some(start);
+        }
+        if !earlier.is_complete() {
+            earlier.kept = rest
+                .iter()
+                .filter(|(_, id, persisted)| !persisted || self.is_unsaved(*id))
+                .map(|(record, id, persisted)| (*record, *persisted, self.entry(*id)))
+                .collect();
+        }
+        earlier
+    }
+}
+
+/// `block` as a finished, saved entry.
+fn entry(
+    id: BlockId,
+    block: &Block,
+    origin: Option<BlockOrigin>,
+    tool: Option<&ToolState>,
+) -> Entry {
+    let json =
+        |value: Result<serde_json::Value, _>| value.expect("transcript blocks are saved as JSON");
+    Entry {
+        id: id.get(),
+        kind: block.kind().into(),
+        streaming: false,
+        saved: true,
+        history: match origin {
+            Some(BlockOrigin::History(index)) => Some(index as u64),
+            _ => None,
+        },
+        block: json(serde_json::to_value(block)),
+        tool: tool.map(|state| {
+            let mut tool = json(serde_json::to_value(state));
+            if state.in_background {
+                tool["in_background"] = true.into();
+            }
+            tool
+        }),
+    }
+}
+
+/// Keeps a [`BlockHistory`] equal to the one of a session that it follows, as
+/// [`Mirror`](protocol::feed::Mirror) does for plain data.
+#[derive(Debug, Default)]
+pub struct Replica {
+    /// Whether an update arrived since it last had to start over.
+    started: bool,
+    /// Saved entries of the whole transcript.
+    records: u64,
+}
+
+impl Replica {
+    /// Saved entries before the first one in `history`.
+    pub fn earlier(&self, history: &BlockHistory) -> u64 {
+        self.records.saturating_sub(history.record_count() as u64)
+    }
+
+    /// The entry to ask for more before, while there are any.
+    pub fn earliest(&self, history: &BlockHistory) -> Option<u64> {
+        let first = history.resident_blocks().next()?.1;
+        (self.earlier(history) > 0).then_some(first.get())
+    }
+
+    /// After an error, follow again without a cursor.
+    pub fn apply(&mut self, history: &mut BlockHistory, update: &Update) -> Result<(), Desync> {
+        let applied = self.try_apply(history, update);
+        if applied.is_err() {
+            *self = Self::default();
+        }
+        applied
+    }
+
+    fn try_apply(&mut self, history: &mut BlockHistory, update: &Update) -> Result<(), Desync> {
+        if update.reset {
+            history.clear();
+            *self = Self {
+                started: true,
+                records: 0,
+            };
+        } else if !self.started {
+            return Err(Desync::new("nothing is known yet"));
+        }
+        if let Some(transcript) = &update.transcript {
+            let complete = self.earlier(history) == 0;
+            for change in &transcript.changes {
+                apply_change(history, change, complete)?;
+            }
+            self.records = transcript.records;
+        }
+        if let Some(page) = &update.earlier {
+            let first = history.resident_blocks().next().map(|(_, id, _)| id.get());
+            if first == Some(page.before) {
+                let mut after = None;
+                for entry in &page.entries {
+                    insert(history, after, entry);
+                    after = Some(BlockId::new(entry.id));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `complete` means that no entry comes before the first one in `history`.
+fn apply_change(
+    history: &mut BlockHistory,
+    change: &EntryChange,
+    complete: bool,
+) -> Result<(), Desync> {
+    match change {
+        EntryChange::Remove { id } => history.remove_block(BlockId::new(*id)),
+        EntryChange::Insert { after, entry } => {
+            let after = after.map(BlockId::new);
+            if after.map_or(complete, |after| history.contains(after)) {
+                insert(history, after, entry);
+            }
+        }
+        EntryChange::Put { entry } => {
+            let id = BlockId::new(entry.id);
+            if history.contains(id) {
+                let (block, origin, tool) = received(entry);
+                history.replace_copy(id, block, origin, tool);
+                set_streaming(history, id, entry.streaming);
+            }
+        }
+        EntryChange::Append { id, path, at, text } => {
+            let block = BlockId::new(*id);
+            if history.contains(block) && !append(history, block, path, *at as usize, text) {
+                return Err(Desync::new(format!(
+                    "entry {id} has no {at} bytes at {path}"
+                )));
+            }
+        }
+        EntryChange::Streaming { id, streaming } => {
+            set_streaming(history, BlockId::new(*id), *streaming);
+        }
+    }
+    Ok(())
+}
+
+fn insert(history: &mut BlockHistory, after: Option<BlockId>, entry: &Entry) {
+    let id = BlockId::new(entry.id);
+    let (block, origin, tool) = received(entry);
+    history.insert_copy(id, after, block.clone(), origin);
+    if tool.is_some() {
+        history.replace_copy(id, block, origin, tool);
+    }
+    set_streaming(history, id, entry.streaming);
+}
+
+fn set_streaming(history: &mut BlockHistory, id: BlockId, streaming: bool) {
+    if history.contains(id) && history.is_streaming(id) != streaming {
+        let status = if streaming {
+            Status::Streaming
+        } else {
+            Status::Done
+        };
+        history.set_status(id, status);
+    }
+}
+
+/// Adds `text` to a field that is `at` bytes long. False when it is not.
+fn append(history: &mut BlockHistory, id: BlockId, path: &str, at: usize, text: &str) -> bool {
+    let channel = match path {
+        "/block/Text/content" | "/block/Thinking/content" => ContentChannel::Primary,
+        "/block/Exec/output" => ContentChannel::ExecOutput,
+        "/tool/output/content" => ContentChannel::ToolOutput,
+        "/block/ToolDraft/raw_arguments" => ContentChannel::DraftArguments,
+        // A draft reads its fields from its raw arguments.
+        _ => return path.starts_with("/block/ToolDraft/arguments/"),
+    };
+    if history.content(id, channel).map(TranscriptContent::len) != Some(at) {
+        return false;
+    }
+    match channel {
+        ContentChannel::Primary => {
+            history.append_live_text_segments(id, [text]);
+        }
+        ContentChannel::DraftArguments => {
+            history.append_tool_draft(id, None, None, text.to_owned());
+        }
+        channel => {
+            let chunk = SharedContentSlice::from_owned(text.to_owned());
+            history.append_live_output_slice(id, channel, chunk, false);
+        }
+    }
+    true
+}
+
+/// `entry` as a block of its kind. A kind from a newer version of smelt shows
+/// as a line that says so.
+fn received(entry: &Entry) -> (Block, Option<BlockOrigin>, Option<ToolState>) {
+    let block = Block::deserialize(&entry.block).unwrap_or_else(|_| Block::Text {
+        content: format!(
+            "*This version of smelt cannot show this `{}` entry.*",
+            entry.kind
+        )
+        .into(),
+    });
+    let origin = match entry.history {
+        Some(index) => Some(BlockOrigin::History(index as usize)),
+        None if entry.saved => None,
+        None => Some(BlockOrigin::Accepted),
+    };
+    let tool = entry.tool.as_ref().and_then(|tool| {
+        let mut state = ToolState::deserialize(tool).ok()?;
+        state.in_background = tool["in_background"] == true;
+        Some(state)
+    });
+    (block, origin, tool)
+}
+
+/// How many records one read takes from the store.
+const STORED_CHUNK: usize = 64;
+
+/// A page of entries, of which some may have to come from the store.
+pub struct EarlierEntries {
+    before: BlockId,
+    /// The first record in the page or behind it, with its block. `None` while
+    /// only the store knows where `before` is.
+    start: Option<(usize, Option<BlockId>)>,
+    entries: VecDeque<Entry>,
+    /// How much more the page may hold.
+    bytes: usize,
+    /// Entries before `start` that the store lacks or holds an older version
+    /// of, by their place.
+    kept: Vec<(usize, bool, Entry)>,
+    /// Whether the store numbers records as memory does.
+    stored: bool,
+}
+
+/// About how much memory the entry of `row` takes.
+fn row_bytes(row: &smelt_store::StoredTranscriptBlock) -> usize {
+    row.block_json.len() + row.tool_state_json.as_ref().map_or(0, String::len)
+}
+
+impl EarlierEntries {
+    /// Whether the page needs nothing from the store.
+    pub fn is_complete(&self) -> bool {
+        self.bytes == 0 || self.start.is_some_and(|(record, _)| record == 0)
+    }
+
+    fn push(&mut self, entry: Entry, bytes: usize) {
+        self.bytes = self.bytes.saturating_sub(bytes.max(1));
+        self.entries.push_front(entry);
+    }
+
+    /// The page, oldest first. `None` when it can't be read now, or when the
+    /// transcript no longer has the entry it was asked for.
+    pub fn read(mut self, reader: Option<&smelt_store::SessionReader>) -> Option<Vec<Entry>> {
+        if !self.is_complete() {
+            let reader = reader.filter(|_| self.stored)?;
+            reader
+                .read_snapshot(|reader| self.read_stored(reader))
+                .ok()??;
+        }
+        Some(self.entries.into())
+    }
+
+    fn read_stored(
+        &mut self,
+        reader: &smelt_store::SessionReader,
+    ) -> smelt_store::Result<Option<()>> {
+        let start = match self.start {
+            Some((start, block)) => {
+                // Records may have moved since the page was asked for.
+                let stored = reader.transcript_block_idx_at_record(start)?;
+                if block.is_some_and(|block| stored != Some(block.get())) {
+                    return Ok(None);
+                }
+                start
+            }
+            None => match reader.transcript_record_index_for_block_idx(self.before.get())? {
+                Some(start) => start,
+                None => return Ok(None),
+            },
+        };
+        let mut kept = std::mem::take(&mut self.kept);
+        kept.retain(|(record, persisted, _)| (*record, *persisted) < (start, true));
+        let mut end = start;
+        while end > 0 && self.bytes > 0 {
+            let chunk = end.saturating_sub(STORED_CHUNK);
+            let rows = reader.transcript_range(chunk as u64, end as u64)?;
+            if rows.len() != end - chunk {
+                return Ok(None);
+            }
+            for (record, row) in (chunk..end).zip(rows).rev() {
+                // What sits between this record and the one after it.
+                while let Some((_, _, local)) =
+                    kept.pop_if(|(at, persisted, _)| *at > record && !*persisted)
+                {
+                    self.push(local, 0);
+                }
+                if self.bytes == 0 {
+                    return Ok(Some(()));
+                }
+                if let Some((_, _, newer)) = kept.pop_if(|(at, ..)| *at == record) {
+                    self.push(newer, row_bytes(&row));
+                    continue;
+                }
+                let bytes = row_bytes(&row);
+                let Ok(TranscriptBlockRecordWithId { block_id, record }) = row.try_into() else {
+                    return Ok(None);
+                };
+                let tool = record.tool_state.as_ref();
+                self.push(entry(block_id, &record.block, record.origin, tool), bytes);
+            }
+            end = chunk;
+        }
+        if end == 0 {
+            // Entries that are never saved may come before every record.
+            while let Some((_, _, local)) = kept.pop() {
+                self.push(local, 0);
+            }
+        }
+        Ok(Some(()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::content::stream_parser::{StreamParser, ToolStart};
+    use crate::content::transcript::Transcript;
+    use crate::transcript_model::{ToolOutput, ToolStatus};
+    use protocol::feed::{Cursor, Mirror};
+    use std::time::Instant;
+
+    /// The same numbers on every run.
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, limit: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % limit
+        }
+
+        fn text(&mut self) -> String {
+            let words = [
+                "héllo ",
+                "a\n",
+                "\n\n",
+                "```rust\n",
+                "# title\n",
+                "x",
+                "- 界\n",
+            ];
+            (0..=self.below(5))
+                .map(|_| words[self.below(words.len() as u64) as usize])
+                .collect()
+        }
+    }
+
+    /// A conversation as events change it.
+    struct Conversation {
+        transcript: Transcript,
+        parser: StreamParser,
+        calls: u64,
+        running: Vec<protocol::InvocationId>,
+        drafts: Vec<String>,
+    }
+
+    impl Conversation {
+        fn new() -> Self {
+            Self {
+                transcript: Transcript::new(),
+                parser: StreamParser::new(),
+                calls: 0,
+                running: Vec::new(),
+                drafts: Vec::new(),
+            }
+        }
+
+        fn start(&mut self) -> (ToolStart, protocol::InvocationId) {
+            self.calls += 1;
+            let invocation_id = protocol::InvocationId::new(self.calls);
+            let start = ToolStart {
+                invocation_id,
+                call_id: format!("call-{}", self.calls),
+                name: "bash".into(),
+                summary: protocol::StyledLines::from_plain("bash"),
+                args: [("command".into(), "ls".into())].into(),
+                preview_output: None,
+                called_at_ms: 1,
+            };
+            (start, invocation_id)
+        }
+
+        fn step(&mut self, random: &mut Random) {
+            let now = Instant::now();
+            let text = random.text();
+            let window = self.transcript.history.window().to_vec();
+            let any =
+                (!window.is_empty()).then(|| window[random.below(window.len() as u64) as usize]);
+            let running = (!self.running.is_empty())
+                .then(|| random.below(self.running.len() as u64) as usize);
+            let history = &mut self.transcript.history;
+            match random.below(23) {
+                0..=4 => self.parser.append_streaming_text(history, &text),
+                5 => self.parser.append_streaming_thinking(history, &text),
+                6 => self.parser.flush_streaming_text(history),
+                7 => self.parser.flush_streaming_thinking(history),
+                8 => {
+                    let (start, invocation) = self.start();
+                    let history = &mut self.transcript.history;
+                    self.parser.start_tool(history, start, now);
+                    self.running.push(invocation);
+                }
+                9 | 10 => {
+                    if let Some(index) = running {
+                        let invocation = self.running[index];
+                        self.parser
+                            .append_active_output_line(history, invocation, text);
+                    }
+                }
+                11 => {
+                    if let Some(index) = running {
+                        let invocation = self.running.remove(index);
+                        let output = ToolOutput::new(text, false, None);
+                        self.parser.finish_tool(
+                            history,
+                            invocation,
+                            ToolStatus::Ok,
+                            Some(Box::new(output)),
+                            None,
+                            now,
+                        );
+                    }
+                }
+                12 => {
+                    let shown = random.below(2) == 0;
+                    self.parser
+                        .set_active_in_background(history, |_| shown, now);
+                }
+                13 => {
+                    self.calls += 1;
+                    let stream = format!("draft-{}", self.calls);
+                    self.parser.start_tool_draft(
+                        history,
+                        stream.clone(),
+                        None,
+                        Some("write".into()),
+                        false,
+                    );
+                    self.parser.append_tool_draft(
+                        history,
+                        stream.clone(),
+                        None,
+                        None,
+                        r#"{"n": 1, "a/b~c": ""#.into(),
+                    );
+                    self.drafts.push(stream);
+                }
+                14 | 15 => {
+                    if let Some(stream) = self.drafts.last().cloned() {
+                        let text = text.replace('\n', "\\n");
+                        self.parser
+                            .append_tool_draft(history, stream, None, None, text);
+                    }
+                }
+                16 => {
+                    self.drafts.clear();
+                    self.parser.clear_tool_drafts(history);
+                }
+                17 => {
+                    let note = Block::Text {
+                        content: text.into(),
+                    };
+                    self.transcript.set_pending([note]);
+                }
+                18 => {
+                    if let Some(id) = any {
+                        self.transcript.insert_before(
+                            id,
+                            Block::CodeLine {
+                                content: text,
+                                lang: "rust".into(),
+                            },
+                        );
+                    }
+                }
+                // The user scrolls to another part of the transcript.
+                19 => {
+                    let records = history.record_count();
+                    let resident = history
+                        .latest_blocks()
+                        .filter(|id| history.is_persisted_block(*id));
+                    let resident = resident.count() as u64;
+                    if resident > 0 {
+                        let start = records - 1 - random.below(resident) as usize;
+                        let end = start + 1 + random.below(8) as usize;
+                        history.install_window(start..end, Vec::new(), None);
+                    }
+                }
+                // A save lets blocks off the screen leave memory.
+                20 => {
+                    let generation = history.capture_records(None).generation;
+                    history.acknowledge_records(generation);
+                    history.evict_outside_window(0..0);
+                }
+                21 => {
+                    let records = history.record_count() as u64;
+                    let keep = records - random.below(records.min(3) + 1);
+                    self.parser = StreamParser::new();
+                    self.running.clear();
+                    self.drafts.clear();
+                    self.transcript.truncate_records(keep as usize);
+                }
+                _ => {
+                    self.transcript.push_with_origin(
+                        Block::CodeLine {
+                            content: text,
+                            lang: String::new(),
+                        },
+                        BlockOrigin::Accepted,
+                    );
+                }
+            }
+        }
+
+        fn update(&self, cursor: Option<&Cursor>, bytes: usize) -> Update {
+            let history = &self.transcript.history;
+            let changes =
+                cursor.and_then(|cursor| history.entry_changes(cursor.0.parse().unwrap()));
+            Update {
+                cursor: Cursor(history.change_revision().to_string()),
+                reset: changes.is_none(),
+                transcript: Some(changes.unwrap_or_else(|| history.latest_entries(bytes))),
+                ..Update::default()
+            }
+        }
+    }
+
+    fn entries(history: &BlockHistory) -> Vec<Entry> {
+        let blocks = history.resident_blocks();
+        blocks.map(|(_, id, _)| history.entry(id)).collect()
+    }
+
+    fn assert_same_entries(left: &[Entry], right: &[Entry], context: &str) {
+        let differ = left.iter().zip(right).find(|(left, right)| left != right);
+        assert!(differ.is_none(), "{context}: {differ:#?}");
+        assert_eq!(left.len(), right.len(), "{context}");
+    }
+
+    #[test]
+    fn a_client_that_keeps_disconnecting_ends_with_what_the_session_holds() {
+        let mut resets = 0;
+        let mut updates = 0;
+        for seed in 1..=300 {
+            let mut random = Random(0x9e37_79b9_7f4a_7c15 ^ seed);
+            let mut conversation = Conversation::new();
+            // Some clients know only the end of the transcript.
+            let bytes = if seed % 2 == 0 { usize::MAX } else { 2_000 };
+            let mut mirror = Mirror::default();
+            let (mut replica, mut copy) = (Replica::default(), BlockHistory::new());
+            for step in 0..400 {
+                conversation.step(&mut random);
+                match random.below(8) {
+                    0..=2 => {
+                        let update = conversation.update(mirror.cursor(), bytes);
+                        updates += 1;
+                        resets += usize::from(update.reset);
+                        let sent = serde_json::to_string(&update).unwrap();
+                        let update: Update = serde_json::from_str(&sent).unwrap();
+                        let context = format!("seed {seed}, step {step}");
+                        let applied = replica.apply(&mut copy, &update);
+                        applied.unwrap_or_else(|error| panic!("{context}: {error}"));
+                        mirror
+                            .apply(update)
+                            .unwrap_or_else(|error| panic!("{context}: {error}"));
+                        assert_same_entries(&entries(&copy), mirror.entries(), &context);
+                        assert_eq!(replica.earlier(&copy), mirror.earlier(), "{context}");
+                    }
+                    // The session sent an update that never arrived.
+                    3 => drop(conversation.update(mirror.cursor(), bytes)),
+                    _ => {}
+                }
+            }
+            let update = conversation.update(mirror.cursor(), bytes);
+            mirror.apply(update).unwrap();
+
+            let mut latest = Mirror::default();
+            latest.apply(conversation.update(None, usize::MAX)).unwrap();
+            let common = mirror.entries().len().min(latest.entries().len());
+            let end =
+                |mirror: &Mirror| mirror.entries()[mirror.entries().len() - common..].to_vec();
+            assert_same_entries(&end(&mirror), &end(&latest), &format!("seed {seed}"));
+            let known = mirror.entries().iter().filter(|entry| entry.saved).count();
+            assert_eq!(
+                mirror.earlier() + known as u64,
+                conversation.transcript.history.record_count() as u64,
+                "seed {seed}"
+            );
+        }
+        assert!(resets * 4 < updates, "{resets} of {updates} started over");
+    }
+
+    #[test]
+    fn a_growing_answer_sends_only_its_new_text() {
+        let mut conversation = Conversation::new();
+        let history = &mut conversation.transcript.history;
+        conversation.parser.append_streaming_text(history, "Hello");
+        let known = history.change_revision();
+        conversation.parser.append_streaming_text(history, ", you");
+        conversation.parser.append_streaming_text(history, " two");
+        conversation.parser.flush_streaming_text(history);
+        let id = history.window()[0].get();
+        assert_eq!(
+            history.entry_changes(known).unwrap().changes,
+            [
+                EntryChange::Append {
+                    id,
+                    path: "/block/Text/content".into(),
+                    at: 5,
+                    text: ", you two".into(),
+                },
+                EntryChange::Streaming {
+                    id,
+                    streaming: false,
+                },
+            ]
+        );
+    }
+}

@@ -24,6 +24,7 @@ fn open_present_plan_dialog(ctx: &mut AppStoryCtx) {
             ),
         ]),
     });
+    ctx.pump_lua();
 }
 
 app_story!(present_plan_dialog, |ctx| {

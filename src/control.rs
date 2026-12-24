@@ -2,8 +2,7 @@
 use crate::startup::{prepare_launch, Launch};
 use smelt_cli::{Command, Flag, Matches, Operand};
 use smelt_control::SessionError;
-use smelt_control::{self as control, Client, Decision, Door, Role, Start};
-use smelt_core::sessions;
+use smelt_control::{self as control, Client, Decision, Host, Role, Start};
 use smelt_session::SessionStorage;
 use std::io::{IsTerminal, Write};
 use std::path::Path;
@@ -13,7 +12,7 @@ const LIVE: &[(&str, &str)] = &[
         "start",
         "Start a session in the background and print its ID, or its answer with --wait",
     ),
-    ("list", "List live sessions accepting control"),
+    ("list", "List running sessions"),
     ("watch", "Stream inventory or live events as JSON lines"),
     ("get", "Inspect a session or one of its resources"),
     ("last", "Read the latest assistant text"),
@@ -59,10 +58,15 @@ pub fn session_commands(mut parent: Command) -> Command {
             .about(about)
             .flag(Flag::new("json").help("Print JSON"));
         if !matches!(name, "start" | "list" | "watch") {
-            cmd = cmd.operand(
-                Operand::new("session", "SESSION")
-                    .required()
-                    .help("Session ID, or 8 or more characters of it"),
+            cmd =
+                cmd.operand(Operand::new("session", "SESSION").required().help(
+                    "Session ID, or 8 or more characters of it, as HOST/ID on another machine",
+                ));
+        } else {
+            cmd = cmd.flag(
+                Flag::new("host")
+                    .value("DESTINATION")
+                    .help("Use another machine, reached with ssh"),
             );
         }
         if matches!(name, "send" | "ask" | "steer") {
@@ -286,11 +290,12 @@ fn launch() -> Launch {
 
 async fn run(name: &str, args: &Matches, exe: Option<&Path>) -> Result<(), SessionError> {
     let json = args.flag("json");
-    let storage = SessionStorage::in_state_dir();
+    // Only starting needs the launch flags. Others may be arguments of `run`.
+    let here = || smelt_core::sessions::host(SessionStorage::in_state_dir(), None);
     match name {
         "control" if args.flag("stdio") => {
-            let launcher = launch().launcher(exe)?;
-            return Ok(control::stdio(sessions::saved(storage), launcher).await?);
+            let (input, output) = (tokio::io::stdin(), tokio::io::stdout());
+            return Ok(control::serve(input, output, launch().host(exe)).await?);
         }
         "control" if args.flag("public-key") => {
             return line(&control::public_key(&seed()?)?);
@@ -302,65 +307,76 @@ async fn run(name: &str, args: &Matches, exe: Option<&Path>) -> Result<(), Sessi
             if wait && task.is_none() {
                 return Err("--wait needs a TASK".into());
             }
+            let launch = launch();
+            let host = args.value("host").map(str::to_owned);
+            let resume = args.value("resume");
+            let away = host.is_some() || resume.is_some_and(|session| session.contains('/'));
             let start = Start {
                 task: task.transpose()?,
+                host,
                 key: args.value("key").map(str::to_owned),
                 started_by: std::env::var(protocol::event::CONTROL_SESSION_ENV).ok(),
-                resume: args.value("resume").map(str::to_owned),
+                resume: resume.map(str::to_owned),
                 model: args.value("model").map(str::to_owned),
                 mode: args.value("mode").map(str::to_owned),
                 reasoning: args.value("reasoning-effort").map(str::to_owned),
                 unattended: args.flag("unattended"),
                 approver: args.value("approver").map(str::to_owned),
                 idle_exit: args.get("idle-exit").or(wait.then_some(IDLE_AFTER_ANSWER)),
-                // The global `-C` and `--lua` already apply.
-                cwd: None,
-                lua: None,
+                // Here the global `-C` and `--lua` already apply.
+                cwd: launch.host_cwd.clone().filter(|_| away),
+                lua: Some(launch.lua.join("\n")).filter(|lua| away && !lua.is_empty()),
             };
-            let door = Door::from_env();
-            let started = match &door {
-                Some(door) => door.start(start).await?,
-                None => launch().launcher(exe)?.start(start).await?,
-            };
+            let host = Host::door().unwrap_or_else(|| launch.host(exe));
+            let started = host.start(start).await?;
+            let address = started.session.address();
             if !wait {
                 return if json {
-                    json_line(&started)
+                    json_line(&control::wire::Started::from(started))
                 } else {
-                    line(&started.session)
+                    line(&address)
                 };
             }
-            let client = match door {
-                Some(door) => Client::through(door, started.session.clone()),
-                None => sessions::client(started.session.clone(), &storage),
-            };
-            let task = started
-                .submission
-                .as_ref()
-                .ok_or("the session took no task")?;
-            let answer = client.wait(task.as_str()).await?;
+            let task = started.task.ok_or("the session took no task")?;
+            let answer = task.wait().await?;
             if !json {
                 return print_answer(answer);
             }
             let mut fields = serde_json::json!(answer);
-            fields["session"] = started.session.into();
+            fields["session"] = address.into();
             return json_line(&fields);
         }
         "list" => {
-            let inventory = control::list()?;
+            let host = machine(here(), args);
+            let mut inventory = host.list().await?;
+            for status in &mut inventory.sessions {
+                status.report.session.id = host.address(&status.report.session.id);
+            }
             if json {
                 return json_line(&inventory);
             }
             crate::status::warn(&inventory.incompatible);
             if inventory.sessions.is_empty() {
                 if std::io::stdout().is_terminal() {
-                    line("no controlled sessions found")?;
+                    line("no running sessions found")?;
                 }
             } else {
+                let mut rows = serde_json::json!(inventory.sessions);
+                for (row, status) in rows
+                    .as_array_mut()
+                    .into_iter()
+                    .flatten()
+                    .zip(&inventory.sessions)
+                {
+                    let on = status.report.control.is_some();
+                    row["control"] = if on { "on" } else { "off" }.into();
+                }
                 output(&crate::status::format_table(
-                    &serde_json::json!(inventory.sessions),
+                    &rows,
                     [
                         ("SESSION", "/session/id"),
                         ("STATE", "/state"),
+                        ("CONTROL", "/control"),
                         ("CWD", "/workspace/cwd"),
                         ("TITLE", "/session/title"),
                     ],
@@ -369,7 +385,11 @@ async fn run(name: &str, args: &Matches, exe: Option<&Path>) -> Result<(), Sessi
             return Ok(());
         }
         "watch" => {
-            let client = args.value("session").map(Client::connect).transpose()?;
+            let host = machine(here(), args);
+            let client = match args.value("session") {
+                Some(session) => Some(host.find(session).await?),
+                None => None,
+            };
             if args.flag("events") {
                 let mut events = client
                     .ok_or("--events requires a session")?
@@ -380,10 +400,14 @@ async fn run(name: &str, args: &Matches, exe: Option<&Path>) -> Result<(), Sessi
                 }
                 return Ok(());
             }
-            let mut inventory = client.as_ref().map_or_else(control::watch, Client::watch);
+            let host = client.as_ref().map_or(&host, Client::host).clone();
+            let mut inventory = client.as_ref().map_or_else(|| host.watch(), Client::watch);
             loop {
-                let current = inventory.changed().await?;
-                json_line(current)?;
+                let mut current = inventory.changed().await?.clone();
+                for status in &mut current.sessions {
+                    status.report.session.id = host.address(&status.report.session.id);
+                }
+                json_line(&current)?;
                 if client.is_some() && current.sessions.is_empty() {
                     return Ok(());
                 }
@@ -393,10 +417,8 @@ async fn run(name: &str, args: &Matches, exe: Option<&Path>) -> Result<(), Sessi
     }
 
     let required = |key| args.value(key).expect("required operand");
-    let client = match Door::from_env() {
-        Some(door) => Client::through(door, required("session")),
-        None => sessions::connect(required("session"), &storage)?,
-    };
+    let host = Host::door().unwrap_or_else(here);
+    let client = host.find(required("session")).await?;
     if name == "get" {
         return get(client, args).await;
     }
@@ -489,6 +511,12 @@ async fn run(name: &str, args: &Matches, exe: Option<&Path>) -> Result<(), Sessi
         }
     }
     Ok(())
+}
+
+/// The machine that `--host` names, or this one.
+fn machine(here: Host, args: &Matches) -> Host {
+    args.value("host")
+        .map_or(here.clone(), |name| here.host(name))
 }
 
 fn print_answer(answer: control::TurnAnswer) -> Result<(), SessionError> {

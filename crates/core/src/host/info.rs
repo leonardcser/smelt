@@ -1,9 +1,11 @@
 //! What a session is, as Lua reads it.
+use serde::{Deserialize, Serialize};
 use smelt_session::{OpenSession, RecordLog};
 use smelt_worktree::ProjectContext;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionInfo {
     pub id: String,
     pub artifact_dir: PathBuf,
@@ -23,6 +25,7 @@ pub struct SessionInfo {
     pub worktree: WorktreeInfo,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WorktreeInfo {
     pub managed: bool,
     pub project: String,

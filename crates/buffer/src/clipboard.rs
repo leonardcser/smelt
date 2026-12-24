@@ -63,13 +63,13 @@ fn copy_to_clipboard(text: &str) -> Result<(), String> {
 
     let (cmd, args): (&str, &[&str]) = if cfg!(target_os = "macos") {
         ("pbcopy", &[])
-    } else if smelt_term::env::var_os("WAYLAND_DISPLAY").is_some() {
+    } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         ("wl-copy", &[])
     } else {
         ("xclip", &["-selection", "clipboard"])
     };
 
-    let mut child = smelt_term::env::inherit(&mut Command::new(cmd))
+    let mut child = Command::new(cmd)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -97,13 +97,13 @@ fn paste_from_clipboard() -> Option<String> {
 
     let (cmd, args): (&str, &[&str]) = if cfg!(target_os = "macos") {
         ("pbpaste", &[])
-    } else if smelt_term::env::var_os("WAYLAND_DISPLAY").is_some() {
+    } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         ("wl-paste", &["--no-newline"])
     } else {
         ("xclip", &["-selection", "clipboard", "-o"])
     };
 
-    let output = smelt_term::env::inherit(&mut Command::new(cmd))
+    let output = Command::new(cmd)
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

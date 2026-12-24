@@ -12,16 +12,37 @@ use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrontendKind {
-    /// Interactive terminal (`TuiApp`).
+    /// A terminal UI and the session it shows, in one process.
     Tui,
+    /// A session that UIs in other processes show.
+    Session,
+    /// A terminal UI for a session of another process on this machine.
+    Viewer,
+    /// The same for a session on another machine.
+    RemoteViewer,
     /// Channel-driven session without a terminal UI.
     Headless,
 }
 
 impl FrontendKind {
-    /// `true` for `Tui`; `false` for headless.
+    /// Whether a user can be in front of it, here or in a UI elsewhere.
     pub fn is_interactive(self) -> bool {
-        matches!(self, FrontendKind::Tui)
+        self != Self::Headless
+    }
+
+    /// Whether this process runs the agent.
+    pub fn runs_session(self) -> bool {
+        !matches!(self, Self::Viewer | Self::RemoteViewer)
+    }
+
+    /// Whether this process draws the UI.
+    pub fn shows_ui(self) -> bool {
+        !matches!(self, Self::Session | Self::Headless)
+    }
+
+    /// Whether the session works on this machine.
+    pub fn on_session_machine(self) -> bool {
+        self != Self::RemoteViewer
     }
 }
 
@@ -37,6 +58,9 @@ pub struct CoreOptions {
     /// The files and processes the session works on; the same one its Lua
     /// runtime uses.
     pub workspace: Arc<dyn Workspace>,
+    /// The launch flags that select the config again, for sessions that this
+    /// one starts.
+    pub config_args: Vec<String>,
 }
 
 impl CoreOptions {
@@ -49,6 +73,7 @@ impl CoreOptions {
         Self {
             frontend: shared.frontend(),
             workspace: shared.workspace(),
+            config_args: shared.config_args(),
             startup_overrides: StartupOverrides::default(),
             project,
             prompt_inputs,
@@ -71,6 +96,7 @@ pub struct Core {
     /// against this before performing runtime-only effects.
     pub lua_generation: u64,
     pub confirms: Confirms,
+    pub questions: crate::questions::Questions,
     pub clipboard: crate::Clipboard,
     pub timers: Timers,
     pub signals: Signals,
@@ -104,6 +130,8 @@ pub struct Core {
     pub recent: crate::state::RecentStore,
     /// Canonical session storage and its derived catalog, rooted in the runtime state path.
     pub sessions: smelt_session::SessionStorage,
+    /// This machine, to use other sessions of it and of machines it reaches.
+    pub host: smelt_control::Host,
     /// Process-level env snapshot: pid, home, xdg dirs, working directory,
     /// available parallelism. Callers read here instead of touching
     /// `std::env` / `std::process` directly.
@@ -184,6 +212,7 @@ impl Core {
             skills,
             mcp,
             workspace,
+            config_args,
         } = options;
         let cwd = env.cwd().to_str().map(String::from).unwrap_or_default();
         let signals = signals::build_with_builtins(signals::SignalSeeds {
@@ -201,6 +230,10 @@ impl Core {
         let workspace_files = crate::workspace_files::WorkspaceFiles::new(env.state_dir().clone());
         let recent = crate::state::RecentStore::from_env(&env);
         let sessions = smelt_session::SessionStorage::new(env.state_dir().clone());
+        let launcher = env
+            .exe()
+            .map(|exe| crate::sessions::launcher(exe, env.state_dir(), config_args));
+        let host = crate::sessions::host(sessions.clone(), launcher);
         // Read before the struct literal moves `config` into the field below.
         let clipboard =
             crate::Clipboard::new(clipboard_sink(frontend, config.settings.system_clipboard));
@@ -218,6 +251,7 @@ impl Core {
             startup_overrides,
             lua_generation: 0,
             confirms,
+            questions: crate::questions::Questions::default(),
             clipboard,
             timers: Timers::new(Arc::clone(&clock)),
             signals,
@@ -236,6 +270,7 @@ impl Core {
             clock,
             recent,
             sessions,
+            host,
             env,
         }
     }
@@ -312,9 +347,9 @@ impl Core {
 /// off `system_clipboard`. Headless always uses the subprocess clipboard.
 fn clipboard_sink(frontend: FrontendKind, system_clipboard: bool) -> Box<dyn crate::Sink + Send> {
     match frontend {
-        FrontendKind::Tui if system_clipboard => Box::new(Osc52Sink),
-        FrontendKind::Tui => Box::new(NullSink),
         FrontendKind::Headless => Box::new(SystemSink),
+        _ if system_clipboard => Box::new(Osc52Sink),
+        _ => Box::new(NullSink),
     }
 }
 

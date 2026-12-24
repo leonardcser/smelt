@@ -328,7 +328,7 @@ function M.schedule_quota(ev)
 end
 
 function M.setup()
-  if setup_done then return end
+  if setup_done or not smelt.frontend.runs_session() then return end
   setup_done = true
   smelt.events.on({ "stream_delta", "tool_start" }, note_output)
   smelt.events.on("turn_end", function(ev)

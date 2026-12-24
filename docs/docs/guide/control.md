@@ -1,12 +1,12 @@
 ---
-title: Local session control
-description: Inspect, ask questions and submit work to live smelt sessions, in a terminal or in the background, from another program.
+title: Session control
+description: Inspect, ask questions and submit work to live smelt sessions, on this machine or another one, from another program.
 ---
 
-# Local session control
+# Session control
 
-Control a live session from another terminal or program on the same Unix host,
-or [over SSH](#from-another-machine).
+Control a live session from another terminal or program under your Unix account,
+or [from another machine](#from-another-machine) over SSH.
 
 **Only enable control in a trusted environment.** Processes under your account,
 including unsandboxed tools and plugins, can read the conversation, spend
@@ -40,12 +40,16 @@ smelt session send <id> --wait 'Summarize the changes'
 | `stop`     | Ask an idle session to shut down gracefully.                                                   |
 | `restart`  | Ask an idle session to restart and resume its saved conversation.                              |
 
-`ask`, `send` and `steer` take literal text up to 64 KiB, or `-` for stdin.
+`ask`, `send` and `steer` take literal text, or `-` for stdin. `ask` and `steer`
+take up to 64 KiB.
 Slash commands, shell escapes and `@file` references are not expanded. `ask`
 uses the active model and costs tokens.
 
 Add `--json` for scripts. Finite commands write one result on stdout and exit
 nonzero on errors, with `{message, data}` on stderr.
+
+`list`, `watch` and `start` take `--host NAME` for another machine. The others
+take the address of a session there, `NAME/<id>`, as `<id>`.
 
 ## The queue
 
@@ -105,9 +109,10 @@ smelt session get <id> models --json | jq 'map(select(.pricing.input != null)) |
 git diff | smelt session send <id> --wait -
 ```
 
-`list` reads the local inventory. It warns about running processes of another
-smelt version whose status it can't read. Restart them to run the installed
-version. With `--json`, they are in `incompatible`. `get` asks the session for
+`list` shows every running session and whether its control is on. With
+`--json`, `control` is absent while it is off. `list` warns about running
+processes of another smelt version whose status it can't read. Restart them to
+run the installed version. With `--json`, they are in `incompatible`. `get` asks the session for
 a fresh snapshot. `get <id> <resource>` returns the same JSON as the method in
 the [protocol reference](../reference/control-protocol.md#methods).
 
@@ -220,18 +225,32 @@ If you launch smelt directly, match the child's PID to `pid` in
 `smelt session watch` to learn its session ID. Stop waiting on child exit or
 timeout.
 
-`--headless` and `--acp` don't open a control socket, and no terminal can show
-them.
+`--headless` doesn't open a control socket, and no terminal can show it.
 
 ### From another machine
 
-`smelt control --stdio` serves the whole
-[protocol](../reference/control-protocol.md) on its standard input and output,
-so SSH provides login and encryption:
+A session has an address: its ID, with the machine in front if that is another
+one. Every command takes it, and `--resume` shows it in your terminal:
 
 ```bash
-ssh host smelt control --stdio
+agent=$(smelt session start --host dev-vm -C work/api 'Fix the failing test')  # dev-vm/<id>
+smelt session list --host dev-vm
+smelt session last "$agent"
+smelt --resume "$agent"
 ```
+
+The name is anything `ssh` understands. That machine needs smelt installed, and
+nothing else: SSH provides login and encryption, and no port or service has to
+run. Log in with keys, since smelt has no place to ask for a password. Files, models, keys and
+permissions are those of that machine, which sees you as its own user.
+
+- **When the connection drops,** the session works on. A `wait` goes on once the machine is back. The outcome of a `send` can be unknown, so [use a key](#results) to repeat it.
+- **Further away:** `gateway/dev-vm/<id>` is the session that `gateway` calls `dev-vm/<id>`.
+- **Not over SSH:** Run `smelt control --stdio` there any other way, such as with `docker exec -i`, and speak the [protocol](../reference/control-protocol.md). It serves everything on its standard input and output.
+
+Agents reach other machines only if you list those for
+[delegate](../extend/bundled-plugins.md#delegate) or
+[peers](../extend/bundled-plugins.md#peers).
 
 ### What agents can reach
 
@@ -272,11 +291,57 @@ Use `smelt-control` to drive a live session without loading the engine, Lua or
 storage. To run an agent in your own process instead, use `smelt-sdk`.
 
 ```rust
-let client = smelt_control::Client::connect(session)?;
+use smelt_control::{Host, Start};
+
+let host = Host::ssh("dev-vm");
+let start = Start { cwd: Some("work/api".into()), ..Start::default() };
+let client = host.start(start).await?.session;
 let job = client.submit_keyed("Review the parser", "review-1").await?;
 let answer = job.wait().await?;
 ```
 
-`Launcher::start` starts a session in the background. Clone the receipt to share a wait, or call `job.cancel()` to withdraw just
-that submission. After a restart of either side, `client.receipt(id)` follows
-the same submission again.
+A `Host` is a place where sessions live. It can `list`, `watch`, `find`, `start`,
+and read or search what is saved. `session(address)` returns a `Client` without
+asking anybody. `program(..)` gives the command that runs a program on that machine from
+this one, in your terminal. Every host has the same methods:
+
+| Host                           | Sessions of                                                             |
+| ------------------------------ | ----------------------------------------------------------------------- |
+| `Host::here()`                 | This machine, as far as they run                                        |
+| `Host::from(Here { .. })`      | This machine, with your own reader of saved ones and your own launcher  |
+| `Host::ssh("dev-vm")`          | Another machine                                                         |
+| `Host::through(name, command)` | Wherever `command` runs `smelt control --stdio`, also on this machine   |
+| `host.host("dev-vm")`          | The machine that `host` calls `dev-vm`                                  |
+
+An app that needs everything on this machine too, without linking the storage,
+uses `Host::through` with `smelt control --stdio`.
+
+Clone the receipt to share a wait, or call `job.cancel()` to withdraw just that
+submission. After a restart of either side, `client.receipt(id)` follows the
+same submission again.
+
+To build a UI, follow the session. `Mirror` then holds what the session holds:
+
+```rust
+use smelt_control::{feed::Mirror, Action, Followed, Host};
+
+let client = Host::ssh("dev-vm").session(&id);
+let mut follow = client.follow(None).await?;
+let user = follow.handle(); // Clone it into whatever handles the input.
+let mut mirror = Mirror::default();
+while let Some(next) = follow.next().await? {
+    let Followed::Update(update) = next else { continue };
+    if mirror.apply(update).is_err() {
+        follow.start_over();
+    }
+    draw(mirror.entries(), mirror.part("status"));
+}
+```
+
+`user.act(Action::Submit { .. })` does what a person does in a UI. Actions reach the
+session in order, while something awaits `follow.next()`. To act without following, use
+`client.act(..)`. `user.call_function("process.list", args)` calls a
+[Lua function](../reference/api/index.md) of the session. Its `next()` gives what the
+callbacks in `args` get and then the answer, and dropping it stops the call. The
+[protocol reference](../reference/control-protocol.md#show-a-session) describes
+the updates and actions.

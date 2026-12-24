@@ -5,6 +5,9 @@ smelt.cmd.register("shell", function(ctx)
   if command then
     smelt.program.open({ "sh", "-c", command }, { title = command })
   else
-    smelt.program.open({ smelt.os.getenv("SHELL") or "sh" }, { keep = "never" })
+    -- Another machine knows its own shell.
+    local shell = smelt.frontend.on_session_machine() and { smelt.os.getenv("SHELL") or "sh" }
+      or { "sh", "-c", 'exec "${SHELL:-sh}"' }
+    smelt.program.open(shell, { keep = "never" })
   end
 end, { description = "open a shell, or run a command in one", args = { "<command>" }, busy = "run" })

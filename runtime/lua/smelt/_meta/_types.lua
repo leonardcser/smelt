@@ -17,6 +17,14 @@
 ---@class smelt.Reg
 ---@field remove fun(self: smelt.Reg): boolean Undo the registration. Returns `true` the first time; `false` on subsequent calls or when the underlying target is already gone.
 
+--- Options of `smelt.reload`.
+---@class smelt.ReloadOpts
+---@field now? boolean Reload the session before the turn's next model request, instead of after the turn.
+
+--- Options of `smelt.restart`.
+---@class smelt.RestartOpts
+---@field now? boolean Restart at once and cancel a running turn, instead of continuing it.
+
 --- Styled text for buffer lines, titles, bar runs, transcript layout and tool summaries.
 ---@class smelt.Span
 ---@field text string Text to show.
@@ -259,6 +267,7 @@
 ---@field complete? table Path completion by 1-based position, or `rest` after `--`. Each entry is `file`, `dir`, `path` (both), or a function `(query, limit, args)` returning a `smelt.picker.Page`. Requires `spec`.
 ---@field args_fn? fun(): string[] Return live argument labels for this command's hint. Overrides `args`; errors or invalid results fall back to `args`.
 ---@field busy? string Busy behavior during a turn: `run` (default), `reject`, `queue_request`, or `queue_command`. Only terminal input queues. Lua and control calls require `run`.
+---@field home? string Where the command runs when the UI shows a session of another process: `session` for work of the agent, such as sending it a prompt, or `ui` for anything on the screen. Defaults to `session` for commands that queue, else to `ui`.
 ---@field busy_fn? fun(value: string?): string? Synchronously choose busy behavior from the trailing terminal text or first programmatic word. Returning nil uses `busy`; errors or invalid results reject the command.
 ---@field headless? boolean Allow execution without a terminal UI. Defaults to false.
 ---@field control? boolean Allow a local controller to invoke this handler. Defaults to false. Only expose trusted actions.
@@ -1436,6 +1445,10 @@
 ---@class smelt.sessions.ConversationOpts
 ---@field view? "display"|"content"|"full" `display` shows what the user typed and the assistant answered. `content` shows user input as the model read it, such as the prompt a command expanded to. `full` adds reasoning, tool calls and their results. Defaults to `display`.
 
+--- Where `smelt.sessions` looks.
+---@class smelt.sessions.HostOpts
+---@field host? string Look on this machine instead, by the name `ssh` knows it by.
+
 --- Options of `smelt.sessions.list`.
 ---@class smelt.sessions.ListOpts
 ---@field started_by? string List only what this session started, by its ID.
@@ -1444,14 +1457,17 @@
 ---@class smelt.sessions.LiveSession
 ---@field id string Session ID, as `smelt.sessions.get` takes it.
 ---@field title? string Session title, once it has one.
+---@field host? string Its machine, if it is another one.
 ---@field cwd string Working directory.
+---@field project string Name of the project it works in.
 ---@field branch string Empty outside Git.
 ---@field state "idle"|"busy"|"waiting"|"completed"|"needs_attention" What the session is doing.
 ---@field started_by? string The session that started it, as it named itself.
 ---@field created_at_ms integer When the session was created.
 ---@field since_ms integer When it entered its `state`.
----@field control boolean It accepts work and commands. Otherwise it takes only messages.
----@field same_project boolean It works in this session's repository, including linked worktrees, or in the same directory outside Git.
+---@field control boolean It accepts work and commands.
+---@field messages boolean It accepts messages of other agents.
+---@field same_project boolean It works in this session's repository, including linked worktrees, or in the same directory outside Git. On another machine, in a project of the same name.
 
 --- Options of a session's `message`.
 ---@class smelt.sessions.MessageOpts
@@ -1504,12 +1520,13 @@
 ---@field user_match boolean Whether any user prompt matched, even if the latest hit was a reply.
 
 --- One session by its ID, whether it is this one, runs in another process or
---- is only saved. It holds no connection, so it stays valid while the session
---- restarts. Methods that wait must run in a yieldable task and return
---- `nil, err, details?` on failure. Reading never wakes or disturbs a session.
---- What it saved stays readable when nobody runs it; anything else then fails.
+--- is only saved, on any machine. It holds no connection, so it stays valid
+--- while the session restarts. Methods that wait must run in a yieldable task
+--- and return `nil, err, details?` on failure. Reading never wakes or disturbs
+--- a session. What it saved stays readable when nobody runs it; anything else
+--- then fails.
 ---@class smelt.sessions.Session
----@field id string Its ID, the same live and saved.
+---@field id string Its ID, the same live and saved. On another machine the name of that one comes first, as in `dev-vm/<id>`.
 ---@field submit fun(self: smelt.sessions.Session, text: string, opts?: smelt.sessions.SubmitOpts): smelt.sessions.Receipt?, string? Queue literal text as a user turn, without slash commands, shell escapes or file expansion. Returns once the session accepted it. Raises for this session in a tool.
 ---@field receipt fun(self: smelt.sessions.Session, id: string): smelt.sessions.Receipt An earlier submission by its ID. Does not yield.
 ---@field ask fun(self: smelt.sessions.Session, question: string): string?, string? Ask a private question against the current model context. Runs no tools and adds nothing to the history.
@@ -1532,8 +1549,9 @@
 ---@class smelt.sessions.StartOpts
 ---@field task? string Its first prompt, or the next one of a session that continues.
 ---@field key? string Retry key, like the one of `submit`. Starting again with the same key continues the session it started before, and gives it the same task only once. Not together with `resume`.
----@field cwd? string Its working directory, relative to this session's. Defaults to this session's.
----@field resume? string Continue this session, in the directory it worked in. Not together with `cwd`. If it already runs, it is returned as it is and the other options do nothing.
+---@field host? string Start it on this machine, by the name `ssh` knows it by. Its files, tools, keys and config are those of that machine.
+---@field cwd? string Its working directory, relative to this session's. Defaults to this session's. With `host` both are the one a login starts in.
+---@field resume? string Continue this session, in the directory it worked in. Not together with `cwd` or `host`. If it already runs, it is returned as it is and the other options do nothing.
 ---@field mode? string Defaults to this session's mode, also for a resumed session.
 ---@field model? string Model key.
 ---@field reasoning? string Reasoning effort.
@@ -1550,6 +1568,10 @@
 ---@class smelt.sessions.TurnsOpts
 ---@field after? integer Only turns after this one.
 ---@field limit? integer From 1 to 128. Defaults to 32.
+
+--- Options accepted by `smelt.signal.new`.
+---@class smelt.signal.NewOpts
+---@field home? string Who writes the signal: `session`, for what every UI of the session shares, or `ui` (default).
 
 --- A SQLite connection. Operations except close yield and raise on error.
 --- Use `local db <close> = smelt.sqlite.smelt()` for automatic cleanup.
@@ -2297,7 +2319,7 @@
 ---@alias smelt.cli.FlagKind "boolean"|"string"|"integer"
 
 --- Name of an event. Open alias - plugin-defined event names are accepted alongside the built-in events listed here.
----@alias smelt.events.Name string|"block_done"|"cmd_post"|"cmd_pre"|"confirm_resolved"|"cwd_changed"|"history"|"input_activity"|"input_submit"|"notice"|"notice_invalidated"|"prompt_submit"|"ready"|"session_ended"|"session_started"|"split_resized"|"stream_delta"|"stream_phase"|"tool_end"|"tool_start"|"turn_complete"|"turn_end"|"turn_error"|"turn_start"|"unload"
+---@alias smelt.events.Name string|"block_done"|"cmd_post"|"cmd_pre"|"confirm_resolved"|"cwd_changed"|"history"|"input_activity"|"input_submit"|"notice"|"notice_invalidated"|"prompt_submit"|"ready"|"reload"|"session_ended"|"session_started"|"split_resized"|"stream_delta"|"stream_phase"|"tool_end"|"tool_start"|"turn_complete"|"turn_end"|"turn_error"|"turn_start"|"unload"
 
 --- What a file rule does: `"skip"` leaves a path out with everything beneath it, `"show"` looks at it even where Git ignores it.
 ---@alias smelt.files.Rule "skip"|"show"

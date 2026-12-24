@@ -328,6 +328,12 @@ pub(crate) fn open_overlay(
         .get::<Option<crate::lua::api::win::LuaWin>>("input")?
         .map(|win| win.id);
     let modal = opts.boolean("modal")?.unwrap_or(false);
+    // It would wait for a user who cannot see it.
+    if modal && !app.lua.core_shared().frontend().shows_ui() {
+        return Err(LuaError::external(
+            "a session has no screen for this dialog; ask with `smelt.question.ask`, or open it where `smelt.frontend.shows_ui()`",
+        ));
+    }
     if let Some(win) = input {
         if modal || !app.ui.win(win).is_some_and(|w| w.accepts_focus()) {
             return Err(LuaError::external(

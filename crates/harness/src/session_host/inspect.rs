@@ -5,22 +5,35 @@ use smelt_control::{
     Capabilities, CommandInfo, Context, ModeInfo, ModelInfo, Permissions, ProviderInfo, Snapshot,
     Usage,
 };
+use smelt_core::host::SessionInfo;
+use smelt_core::lua::RegisteredCommand;
 use smelt_core::{ActiveModel, Core};
 use std::collections::BTreeMap;
 
-pub fn commands(owner: &impl SessionFrontend) -> Result<Vec<CommandInfo>, String> {
+/// The commands that other processes may run.
+pub fn commands(owner: &impl SessionFrontend) -> Vec<CommandInfo> {
     if owner.open_session().is_read_only() {
-        return Ok(Vec::new());
+        return Vec::new();
     }
+    commands_where(owner, |command| command.control)
+}
+
+/// The commands that the session runs for its UIs.
+pub(super) fn session_commands(owner: &impl SessionFrontend) -> Vec<CommandInfo> {
+    commands_where(owner, |command| command.in_session)
+}
+
+fn commands_where(
+    owner: &impl SessionFrontend,
+    include: impl Fn(&RegisteredCommand) -> bool,
+) -> Vec<CommandInfo> {
     let lua = owner.lua();
-    let registry = lua
-        .shared()
-        .commands
-        .lock()
-        .map_err(|_| "command registry unavailable")?;
+    let frontend = lua.shared().frontend();
+    let registry = lua.shared().commands.lock();
+    let registry = registry.unwrap_or_else(|error| error.into_inner());
     let mut rows = registry
         .iter()
-        .filter(|(_, cmd)| cmd.control && cmd.available(lua.shared().frontend()) && !cmd.hidden)
+        .filter(|(_, cmd)| cmd.available(frontend) && !cmd.hidden && include(cmd))
         .map(|(name, cmd)| CommandInfo {
             name: name.to_string(),
             desc: cmd.description.clone(),
@@ -31,7 +44,7 @@ pub fn commands(owner: &impl SessionFrontend) -> Result<Vec<CommandInfo>, String
         })
         .collect::<Vec<_>>();
     rows.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-    Ok(rows)
+    rows
 }
 
 pub fn snapshot(owner: &mut impl SessionFrontend) -> Snapshot {
@@ -39,6 +52,8 @@ pub fn snapshot(owner: &mut impl SessionFrontend) -> Snapshot {
     let requested_model = selection.requested_key.clone();
     let (availability, unavailable_reason) = selection.status();
     let status = owner.session_status();
+    let projects = owner.core().projects.attached_roots();
+    let queue_is_kept = owner.runtime().queue_is_kept();
     let open = owner.open_session();
     let model = status
         .active_model
@@ -65,8 +80,16 @@ pub fn snapshot(owner: &mut impl SessionFrontend) -> Snapshot {
         tokens: open.session().session_usage.clone(),
         ephemeral: open.is_ephemeral(),
         read_only: open.is_read_only(),
-        unflushed: open.has_unflushed_work(),
+        unflushed: open.has_unflushed_work() || !queue_is_kept,
+        projects,
     }
+}
+
+/// What the session is, for the Lua of every process that shows it.
+pub fn info(owner: &mut impl SessionFrontend) -> SessionInfo {
+    let core = owner.core();
+    let (project, env) = (core.projects.active().clone(), core.env.clone());
+    SessionInfo::read(owner.open_session(), &project, env.home())
 }
 
 fn model_info(model: &ActiveModel, window: Option<u32>) -> ModelInfo {

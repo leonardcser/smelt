@@ -1,7 +1,6 @@
 //! What a client or another program queues for a session, in order.
 use super::handle::{Open, Prompt, SessionInfo, ShellWriter};
 use crate::session_host::schedule::{Literal, SessionInput};
-use protocol::Content;
 use smelt_core::host::TurnReply;
 use smelt_kernel::queue::QueueInput;
 use tokio::sync::oneshot;
@@ -28,7 +27,7 @@ pub enum Work {
 impl From<Literal> for Work {
     fn from(literal: Literal) -> Self {
         Self::Prompt {
-            prompt: Content::text(literal.text).into(),
+            prompt: literal.content.into(),
             reply: literal.reply,
             from_client: false,
         }
@@ -71,5 +70,39 @@ impl SessionInput for Work {
             Self::Prompt { reply, .. } => reply.as_ref(),
             _ => None,
         }
+    }
+
+    fn text(&self) -> String {
+        match self {
+            Self::Prompt {
+                prompt: Prompt::Content(content),
+                ..
+            } => content.text_content().into_owned(),
+            Self::Prompt {
+                prompt: Prompt::Note(note),
+                ..
+            } => note.text().to_owned(),
+            Self::Prompt {
+                prompt: Prompt::Typed(text),
+                ..
+            } => text.clone(),
+            Self::Shell { command, .. } => format!("!{command}"),
+            Self::Open(..) | Self::Rewind(..) | Self::Close(..) => String::new(),
+        }
+    }
+
+    fn sent_at_ms(&self) -> Option<u64> {
+        None
+    }
+
+    /// Whoever sent it waits on this process.
+    const KEPT: bool = false;
+
+    fn save(&self) -> Option<serde_json::Value> {
+        None
+    }
+
+    fn restore(_: serde_json::Value, _: TurnReply) -> Option<Self> {
+        None
     }
 }

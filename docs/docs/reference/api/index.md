@@ -44,7 +44,7 @@ Everything a config or plugin can call, under the global `smelt` table. New to i
 - [`smelt.reasoning`](reasoning.md) (some UI only): Reasoning-effort selector.
 - [`smelt.sandbox`](sandbox.md): The OS sandbox (bubblewrap on Linux, Seatbelt on macOS) that confines commands to what their access allows, so a mistake cannot change files outside the project.
 - [`smelt.session`](session.md) (some UI only): What only the running session can do: its id, metadata, live status, events for the model and context checkpoints.
-- [`smelt.sessions`](sessions.md) (some UI only): Every session by its ID, whether it is this one, runs elsewhere on this machine or is only saved.
+- [`smelt.sessions`](sessions.md) (some UI only): Every session by its ID, whether it is this one, runs in another process or is only saved.
 - [`smelt.skills`](skills.md): List and load skill content from the SkillLoader populated at startup.
 - [`smelt.tips`](tips.md) (UI only): Discovery tips shown in the prompt bar and banner.
 - [`smelt.tools`](tools.md): Register, call, and list tools for the model.
@@ -109,4 +109,8 @@ Everything a config or plugin can call, under the global `smelt` table. New to i
 - [`smelt.perf`](perf.md): Perf instrumentation: scope timers, the collection toggle, and snapshots of the samples.
 - [`smelt.text`](text.md): Terminal-cell measurement and pure text formatting.
 - [`smelt.time`](time.md): Clock reads, parsing and formatting.
+
+## Other
+
+- [`smelt.question`](question.md): Ask the user something from a tool or plugin.
 

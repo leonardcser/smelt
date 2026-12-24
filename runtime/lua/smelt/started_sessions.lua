@@ -1,5 +1,6 @@
 -- The sessions that this one started, whether a plugin did it or a command of
--- its agent. Everything here waits, so call it in a task.
+-- its agent, on this machine and others. Everything here waits, so call it in a
+-- task.
 
 local M = {}
 
@@ -21,41 +22,88 @@ end
 ---@param job smelt.sessions.Receipt
 function M.outcome(job) return status_of(job:state()) end
 
--- Every one, oldest first, as `{ id, title?, task?, mode?, created_at_ms,
--- updated_at_ms?, live? }`. `live` is its row in `smelt.sessions.live` while a
--- process runs it.
----@return table[]?, string?
-function M.list()
+-- The other machines that each session started some on, as sets by its ID. The
+-- signal has those of this session, also for UIs elsewhere.
+local stored = smelt.state.persistent("agent_hosts")
+smelt.signal.new("agent_hosts", {}, { home = "session" })
+
+if smelt.frontend.runs_session() then
+  local function publish() smelt.signal.set("agent_hosts", stored:get(smelt.session.id()) or {}) end
+  smelt.events.on("ready", publish)
+  smelt.events.on("session_started", publish)
+end
+
+-- `smelt.sessions.start` for one that belongs here.
+---@param opts smelt.sessions.StartOpts
+---@return smelt.sessions.Session?, smelt.sessions.Receipt|string|nil
+function M.start(opts)
+  local session, job = smelt.sessions.start(opts)
+  if session and opts.host then
+    local hosts = stored:update(smelt.session.id(), function(hosts)
+      hosts = hosts or {}
+      hosts[opts.host] = true
+      return hosts
+    end)
+    smelt.signal.set("agent_hosts", hosts)
+  end
+  return session, job
+end
+
+-- Those on the machine `host`, or on this one.
+local function list_on(host)
   local me = smelt.session.id()
-  local saved, err = smelt.sessions.list({ started_by = me })
+  local saved, err = smelt.sessions.list({ host = host, started_by = me })
   if not saved then return nil, err end
-  local rows, by_id = {}, {}
+  local live
+  live, err = smelt.sessions.live({ host = host })
+  if not live then return nil, err end
+  local by_id = {}
   for _, row in ipairs(saved) do
     by_id[row.id] = {
       id = row.id, title = row.title, task = row.subtitle, mode = row.mode,
       created_at_ms = row.created_at_ms, updated_at_ms = row.updated_at_ms,
     }
   end
-  for _, live in ipairs(smelt.sessions.live() or {}) do
-    if live.started_by == me then
-      local row = by_id[live.id] or { id = live.id, created_at_ms = live.created_at_ms }
-      row.title, row.live = live.title or row.title, live
-      by_id[live.id] = row
+  for _, running in ipairs(live) do
+    if running.started_by == me then
+      local row = by_id[running.id] or { id = running.id, created_at_ms = running.created_at_ms }
+      row.title, row.live = running.title or row.title, running
+      by_id[running.id] = row
     end
   end
+  return by_id
+end
+
+-- Every one, oldest first, as `{ id, title?, task?, mode?, created_at_ms,
+-- updated_at_ms?, live? }`. `live` is its row in `smelt.sessions.live` while a
+-- process runs it. The second table tells by machine why one could not say.
+---@return table[]?, table<string, string>|string
+function M.list()
+  local by_id, err = list_on()
+  if not by_id then return nil, err end
+  local rows, unreachable, asks = {}, {}, {}
+  for host in pairs(smelt.signal.get("agent_hosts")) do
+    asks[#asks + 1] = function()
+      local found, why = list_on(host)
+      if not found then unreachable[host] = why end
+      for id, row in pairs(found or {}) do by_id[id] = row end
+    end
+  end
+  smelt.task.all(table.unpack(asks))
   for _, row in pairs(by_id) do rows[#rows + 1] = row end
   table.sort(rows, function(a, b)
     if a.created_at_ms ~= b.created_at_ms then return a.created_at_ms < b.created_at_ms end
     return a.id < b.id
   end)
-  return rows
+  return rows, unreachable
 end
 
 ---@param id string
+---@return table?, string?
 function M.find(id)
-  for _, row in ipairs(M.list() or {}) do
-    if row.id == id then return row end
-  end
+  local by_id, err = list_on(id:match("^(.*)/"))
+  if not by_id then return nil, err end
+  return by_id[id]
 end
 
 -- What it works on, else how its last work ended.

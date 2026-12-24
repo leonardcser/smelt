@@ -15,6 +15,10 @@ in a fresh Lua state. The old config stays until the new one has loaded without 
 error, and then ends with everything it made: commands, keys, hooks, timers, tasks
 and windows.
 
+The [session and each UI](index.md#the-session-and-its-uis) do this on their own. A UI reloads as
+soon as no dialog is open, and the session once its turn ends, or before the next model request
+with `/reload now`.
+
 So your files have two kinds of code:
 
 - **At the top level, declare:** commands, keys, tools, settings, themes, windows,
@@ -71,10 +75,10 @@ handlers cannot wait. In `unload`, new tasks and timers never run, and only
 
 ## Keep state
 
-| To keep it...      | Use                                |
-| ------------------ | ---------------------------------- |
-| Until smelt closes | `smelt.state.get("name")`          |
-| For good           | `smelt.state.persistent("name")`   |
+| To keep it...      | Use                                                              |
+| ------------------ | ---------------------------------------------------------------- |
+| Until smelt closes | `smelt.state.get("name")`, one in the session and one in each UI |
+| For good           | `smelt.state.persistent("name")`                                 |
 
 ```lua
 local s = smelt.state.get("my_plugin")

@@ -586,9 +586,24 @@ local function opener(open)
 end
 local files, search = opener(open_files), opener(open_search)
 
-smelt.cmd.register("files", function(ctx) files(options(ctx.args[1], ctx.flags)) end,
+-- Run the command `name`, which `open` shows here, in the smelt of the
+-- session's machine if that is another one.
+local function command(name, open)
+  return function(ctx)
+    if smelt.frontend.on_session_machine() then return open(options(ctx.args[1], ctx.flags)) end
+    local argv = { "smelt", name }
+    for flag, on in pairs(ctx.flags) do
+      if on then argv[#argv + 1] = "--" .. flag end
+    end
+    argv[#argv + 1] = "--"
+    argv[#argv + 1] = ctx.args[1]
+    smelt.program.open(argv, { title = name, keep = "failed" })
+  end
+end
+
+smelt.cmd.register("files", command("files", files),
   { description = "find workspace or Git-tracked files", spec = require("smelt.subcommands.files"), busy = "run" })
-smelt.cmd.register("search", function(ctx) search(options(ctx.args[1], ctx.flags)) end,
+smelt.cmd.register("search", command("search", search),
   { description = "search workspace or Git-tracked file contents", spec = require("smelt.subcommands.search"), busy = "run" })
 smelt.cli.on_command("files", function(args, flags) files(options(args[1], flags), true) end)
 smelt.cli.on_command("search", function(args, flags) search(options(args[1], flags), true) end)

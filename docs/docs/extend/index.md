@@ -95,14 +95,38 @@ on Windows). Point Lua Language Server at it for completions and checks:
 
 In a source checkout, use `runtime/lua` as the library path.
 
-## Run without a terminal UI
+## The session and its UIs
 
-Your config also runs in [headless mode](../guide/headless.md). Most of the API works
-there, such as `smelt.fs`, `smelt.process`, `smelt.events` and `smelt.tools`. What
-draws on screen, such as `smelt.win` and `smelt.dialog`, raises an error. The
-[reference](../reference/api/index.md) marks it **UI only**.
+smelt runs as two processes. The **session** runs the agent and its tools. A **UI** shows it, in
+this terminal, in another one or [from another machine](../guide/sessions.md#use-a-session-on-another-machine).
+Both load your whole config, and each uses its own part of it:
 
-Keep the logic apart from the interface, and one plugin works in both.
+| Part        | Uses                                                                                      |
+| ----------- | ----------------------------------------------------------------------------------------- |
+| **Session** | Tools, permissions, hooks, providers, the system prompt                                   |
+| **UI**      | Keymaps, themes, windows, dialogs, bars, how the transcript looks                         |
+| **Both**    | Commands, events, signals, settings, timers and plain Lua                                 |
+
+Most plugins need nothing special. Four rules help with the others:
+
+- **Your variables exist once in each process.** Share a value with a
+  [signal of the session](commands-and-events.md#share-a-value-with-the-ui) or with
+  `smelt.state.persistent`.
+- **A handler for an event runs in both.** One that acts for the agent, such as after each turn,
+  belongs in `if smelt.frontend.runs_session() then ... end`. One that acts for the person, into
+  `if smelt.frontend.shows_ui() then ... end`.
+- **A tool cannot open a window.** It runs in the session, so let it
+  [ask a question](dialogs.md#ask-from-a-tool), which every UI shows.
+- **UI code works on the session's files.** For a session on another machine, `smelt.fs`,
+  `smelt.git` and `smelt.process` act over there. `smelt.here` has the same functions for the
+  machine of the UI. `smelt.program.open` runs the program over there and shows it here. What
+  else stays open, such as `smelt.process.spawn` or `smelt.fs.watch`, only works through
+  `smelt.here` then. `smelt.path.canonical` and `smelt.sqlite.open` always use the machine of the
+  UI. What has to ask the session needs a [task](async.md#where-you-can-wait).
+
+In [headless mode](../guide/headless.md), with `--ephemeral` and on Windows, a single process does
+it all. Functions that draw raise an error where no UI is. The
+[reference](../reference/api/index.md) marks them **UI only**.
 
 ## Next steps
 

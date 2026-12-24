@@ -92,11 +92,7 @@ impl SessionFrontend for Session {
             .ok_or_else(|| "input queue full".into())
     }
 
-    fn answer_permission(
-        &mut self,
-        handle: u64,
-        choice: smelt_core::ConfirmChoice,
-    ) -> Result<(), String> {
+    fn answer_permission(&mut self, handle: u64, approval: Approval) -> Result<(), String> {
         let request_id = self
             .core
             .confirms
@@ -104,13 +100,7 @@ impl SessionFrontend for Session {
             .ok_or("permission request is no longer pending")?
             .req
             .request_id;
-        self.answer_approval(
-            request_id,
-            Approval {
-                choice,
-                message: None,
-            },
-        );
+        self.answer_approval(request_id, approval);
         Ok(())
     }
 
@@ -129,10 +119,12 @@ impl SessionFrontend for Session {
         self.runtime.status_report(
             &self.core,
             self.core.env.cwd().display().to_string(),
-            None,
-            false,
-            self.runtime
-                .public_state(&self.core, self.runtime.turns.last_outcome(), None),
+            self.runtime.view(),
+            self.runtime.public_state(
+                &self.core,
+                self.runtime.turns.last_outcome(),
+                self.runtime.view(),
+            ),
         )
     }
 
@@ -877,9 +869,10 @@ impl Session {
             Verdict::Allow => (true, None),
             Verdict::Deny(reason) => (false, reason),
             Verdict::Ask(target) => {
+                let shown = permissions::describe(self, &request, target.as_ref());
                 self.core
                     .confirms
-                    .register(request.clone(), target.and_then(|target| target.scope));
+                    .register(request.clone(), target, shown.into());
                 self.emit(SessionEvent::Approval(request));
                 return;
             }
@@ -1232,6 +1225,7 @@ impl Session {
             if !self.serving && self.runtime.queue.has_waiting() {
                 return Activity::Ready;
             }
+            crate::session_host::feed::publish(self);
             let output = tokio::select! {
                 call = crate::control::Endpoint::receive(&mut self.runtime.control), if attached => {
                     call.serve(self).await;

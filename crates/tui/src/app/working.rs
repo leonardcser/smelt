@@ -189,6 +189,15 @@ impl WorkingState {
         turn_meta_for(outcome, elapsed, avg_tps, display_tps)
     }
 
+    /// Take up a turn of an earlier process as the latest one here.
+    pub fn restore(&mut self, outcome: TurnOutcome, elapsed: Duration) {
+        self.last = Some(LastTurn {
+            outcome,
+            elapsed,
+            avg_tps: None,
+        });
+    }
+
     pub fn clear(&mut self) {
         self.live = None;
         self.last = None;

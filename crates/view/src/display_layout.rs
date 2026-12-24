@@ -72,7 +72,7 @@ pub fn set_kitty_cell_pixels(geometry: Option<(u32, u32)>) {
 pub fn update_kitty_geometry() {
     // tmux may report zero or synthesized pixel dimensions via ioctl. There
     // only its answer to the cell-size query is authoritative.
-    if smelt_term::env::var_os("TMUX").is_some() {
+    if std::env::var_os("TMUX").is_some() {
         return;
     }
     if let Some(geometry) = smelt_term::window_size()

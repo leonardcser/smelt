@@ -134,12 +134,9 @@ impl PromptReplay {
     }
 }
 
-/// Rewound text with its visible image labels turned back into markers.
+/// Text with its visible image labels turned back into markers.
 /// Images whose label is gone go at the end.
-fn rewind_source_and_attachments(
-    text: String,
-    images: Vec<(String, String)>,
-) -> (String, Vec<Attachment>) {
+pub(crate) fn attach_labelled(text: String, images: Vec<(String, String)>) -> AttachedText {
     let images: Vec<_> = images
         .into_iter()
         .map(|(label, data_url)| Attachment::image(label, data_url))
@@ -153,7 +150,42 @@ fn rewind_source_and_attachments(
         text.push(ATTACHMENT_MARKER);
         attachments.push(attachment);
     }
-    (text, attachments)
+    AttachedText::new(text, attachments)
+}
+
+/// The text and images of a submission as the prompt held them.
+pub(crate) fn rewound(
+    text: String,
+    images: Vec<(String, String)>,
+    placement: Option<protocol::history::ImagePlacement>,
+) -> AttachedText {
+    let exact = placement.and_then(|placement| {
+        (placement.source.matches(ATTACHMENT_MARKER).count() == placement.image_indices.len())
+            .then(|| {
+                // An image repeated under its label is one attachment.
+                let pool: Vec<_> = images
+                    .iter()
+                    .map(|(label, data_url)| Attachment::image(label.clone(), data_url.clone()))
+                    .collect();
+                placement
+                    .image_indices
+                    .iter()
+                    .enumerate()
+                    .map(|(marker, &index)| {
+                        let image = pool.get(index)?;
+                        let label = placement.label(marker, image.label());
+                        Some(if label == image.label() {
+                            image.clone()
+                        } else {
+                            Attachment::image(label.to_owned(), image.data_url().to_owned())
+                        })
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .map(|attachments| AttachedText::new(placement.source, attachments))
+            })
+            .flatten()
+    });
+    exact.unwrap_or_else(|| attach_labelled(text, images))
 }
 
 impl Default for PromptState {
@@ -435,47 +467,6 @@ impl PromptState {
         });
     }
 
-    /// Restore rewound text, with visible attachment labels turned back into
-    /// prompt markers. Text already in the prompt stays, below it.
-    pub(crate) fn restore_from_rewind(
-        &mut self,
-        ctx: &mut EditCtx<'_>,
-        text: String,
-        images: Vec<(String, String)>,
-        placement: Option<protocol::history::ImagePlacement>,
-    ) {
-        let exact = placement.and_then(|placement| {
-            (placement.source.matches(ATTACHMENT_MARKER).count() == placement.image_indices.len())
-                .then(|| {
-                    // An image repeated under its label is one attachment.
-                    let pool: Vec<_> = images
-                        .iter()
-                        .map(|(label, data_url)| Attachment::image(label.clone(), data_url.clone()))
-                        .collect();
-                    placement
-                        .image_indices
-                        .iter()
-                        .enumerate()
-                        .map(|(marker, &index)| {
-                            let image = pool.get(index)?;
-                            let label = placement.label(marker, image.label());
-                            Some(if label == image.label() {
-                                image.clone()
-                            } else {
-                                Attachment::image(label.to_owned(), image.data_url().to_owned())
-                            })
-                        })
-                        .collect::<Option<Vec<_>>>()
-                        .map(|attachments| (placement.source, attachments))
-                })
-                .flatten()
-        });
-        let (text, attachments) =
-            exact.unwrap_or_else(|| rewind_source_and_attachments(text, images));
-        let cpos = text.len();
-        self.restore_attached(ctx, AttachedText::new(text, attachments), cpos);
-    }
-
     fn submission_from_range(
         &self,
         buf: &crate::smelt_edit::Buffer,
@@ -596,6 +587,27 @@ impl PromptState {
             cut: scope.cut,
             stage,
         }
+    }
+
+    /// Submits `text` at `stage` as if it had been typed or, with `pasted`,
+    /// pasted into the prompt.
+    pub(crate) fn submit_text(
+        &mut self,
+        ctx: &mut EditCtx<'_>,
+        pasted: bool,
+        text: AttachedText,
+        stage: QueueStage,
+    ) -> Action {
+        let (text, attachments) = text.into_parts();
+        let cpos = text.len();
+        self.install_source(ctx, text, cpos, attachments);
+        self.from_paste = pasted;
+        self.submit_action(ctx, stage)
+    }
+
+    /// Whether what the prompt holds counts as pasted.
+    pub(crate) fn set_pasted(&mut self, pasted: bool) {
+        self.from_paste = pasted;
     }
 
     /// Remove what an action took from the prompt.
@@ -993,10 +1005,11 @@ mod tests {
 
     #[test]
     fn rewind_restore_replaces_visible_attachment_label_with_marker() {
-        let (source, attachments) = rewind_source_and_attachments(
+        let (source, attachments) = attach_labelled(
             "look [shot.png]".into(),
             vec![("shot.png".into(), "data:image/png;base64,AAA".into())],
-        );
+        )
+        .into_parts();
 
         assert_eq!(source, format!("look {ATTACHMENT_MARKER}"));
         assert_eq!(attachments.len(), 1);
@@ -1004,13 +1017,14 @@ mod tests {
 
     #[test]
     fn rewind_restore_pairs_each_marker_with_the_image_of_its_label() {
-        let (source, attachments) = rewind_source_and_attachments(
+        let (source, attachments) = attach_labelled(
             "[b.png] then [a.png]".into(),
             vec![
                 ("a.png".into(), "data:image/png;base64,AAA".into()),
                 ("b.png".into(), "data:image/png;base64,BBB".into()),
             ],
-        );
+        )
+        .into_parts();
 
         assert_eq!(
             source,
@@ -1023,10 +1037,11 @@ mod tests {
     #[test]
     fn rewind_restore_replaces_complete_attachment_label_graphemes() {
         for text in ["[shot.png]\u{301}", "\u{600}[shot.png]"] {
-            let (source, attachments) = rewind_source_and_attachments(
+            let (source, attachments) = attach_labelled(
                 text.into(),
                 vec![("shot.png".into(), "data:image/png;base64,AAA".into())],
-            );
+            )
+            .into_parts();
 
             assert_eq!(source, ATTACHMENT_MARKER.to_string());
             assert_eq!(attachments.len(), 1);
@@ -1065,38 +1080,23 @@ mod tests {
 
     #[test]
     fn rewind_restore_keeps_attachment_when_text_lacks_label() {
-        let (source, attachments) = rewind_source_and_attachments(
+        let (source, attachments) = attach_labelled(
             "look".into(),
             vec![("shot.png".into(), "data:image/png;base64,AAA".into())],
-        );
+        )
+        .into_parts();
 
         assert_eq!(source, format!("look {ATTACHMENT_MARKER}"));
         assert_eq!(attachments.len(), 1);
     }
 
     #[test]
-    fn rewind_restore_installs_prompt_attachment_id_when_label_missing() {
-        let mut input = Harness::new();
-        input.state.restore_from_rewind(
-            &mut EditCtx {
-                buf: &mut input.buf,
-                win: &mut input.win,
-            },
-            "look".into(),
-            vec![("shot.png".into(), "data:image/png;base64,AAA".into())],
-            None,
-        );
-
-        assert_eq!(input.buf.source(), &format!("look {ATTACHMENT_MARKER}"));
-        assert_eq!(input.buf.attachments.len(), 1);
-    }
-
-    #[test]
     fn rewind_restore_matches_sanitized_display_label() {
-        let (source, attachments) = rewind_source_and_attachments(
+        let (source, attachments) = attach_labelled(
             "look [bad�label]".into(),
             vec![("bad\nlabel".into(), "data:image/png;base64,AAA".into())],
-        );
+        )
+        .into_parts();
 
         assert_eq!(source, format!("look {ATTACHMENT_MARKER}"));
         assert_eq!(attachments.len(), 1);
@@ -2068,18 +2068,17 @@ mod tests {
     }
 
     #[test]
-    fn restore_from_rewind_clears_anchor() {
+    fn restoring_text_clears_anchor() {
         let mut input = Harness::new();
         input.buf.set_source("long buffer".to_string());
         input.win.set_selection_anchor(Some(7));
-        input.state.restore_from_rewind(
+        input.state.restore_attached(
             &mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             },
-            "hi".to_string(),
-            Vec::new(),
-            None,
+            AttachedText::plain("hi"),
+            2,
         );
         assert_eq!(input.win.selection_anchor(), None);
         assert_eq!(input.buf.source(), "hi\nlong buffer");

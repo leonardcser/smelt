@@ -10,11 +10,11 @@ use protocol::session::TurnPause;
 use smelt_core::host::{TurnReceipt, TurnReply};
 use smelt_kernel::queue::{QueueInput, QueueStage};
 
-/// Text a program submits. Commands and file references in it stay literal.
+/// What a program submits. Commands and file references in it stay literal.
 pub struct Literal {
-    pub text: String,
+    pub content: protocol::Content,
     pub sent_at_ms: u64,
-    /// Settles with the turn the text starts. Without one the text steers the
+    /// Settles with the turn it starts. Without one it steers the
     /// running turn, and starts its own only when it arrives too late.
     pub reply: Option<TurnReply>,
 }
@@ -31,6 +31,16 @@ impl Literal {
 /// An input a session can queue, in the form its frontend keeps it.
 pub trait SessionInput: QueueInput + From<Literal> {
     fn reply(&self) -> Option<&TurnReply>;
+    /// The input as a person reads it.
+    fn text(&self) -> String;
+    fn sent_at_ms(&self) -> Option<u64>;
+    /// Whether the session keeps its queue for a later process.
+    const KEPT: bool;
+    /// The input as the session keeps it.
+    fn save(&self) -> Option<serde_json::Value>;
+    /// What [`save`](Self::save) made of an input. A turn it starts answers
+    /// `reply`.
+    fn restore(saved: serde_json::Value, reply: TurnReply) -> Option<Self>;
 }
 
 /// Accept text from a program. The frontend decides when idle work starts.

@@ -1,9 +1,11 @@
 //! Approval requests the engine raises, settled against the policy first.
 
 use super::SessionFrontend;
+use protocol::ask::ToolRequest;
 use smelt_core::confirms::ConfirmEntry;
 use smelt_core::lua::PermissionTarget;
 use smelt_core::{ConfirmChoice, ConfirmRequest, Core};
+use std::path::Path;
 
 /// Only a pending request can grant access. Path grants use the scope the
 /// policy recorded when asking, never a path supplied by a client.
@@ -14,7 +16,7 @@ pub fn resolve(
     message: Option<String>,
 ) {
     let req = &entry.req;
-    match (choice, &entry.scope) {
+    match (choice, entry.scope()) {
         (ConfirmChoice::Session, _) => core.permissions.allow(&req.tool_name, req.access),
         (ConfirmChoice::SessionPath, Some(scope)) => core.permissions.allow_path(scope, req.access),
         _ => {}
@@ -79,5 +81,46 @@ pub fn recheck<F: SessionFrontend>(
             request.tool_name
         ))),
         protocol::Decision::Ask => Verdict::Ask(target),
+    }
+}
+
+/// What the user is asked about `request`.
+pub fn describe<F: SessionFrontend>(
+    frontend: &mut F,
+    request: &ConfirmRequest,
+    target: Option<&PermissionTarget>,
+) -> ToolRequest {
+    let lua = frontend.lua();
+    let preview = frontend.lend(|| lua.tool_preview(request));
+    let core = &*frontend.core();
+    let path = |path: &Path| shown_path(core, path);
+    ToolRequest {
+        call_id: request.call_id.clone(),
+        tool: protocol::displayed_tool_name(request.provider.as_deref(), &request.tool_name),
+        summary: request.summary.clone(),
+        args: request.args.clone(),
+        access: request.access,
+        path: target.map(|target| path(&target.path)),
+        intent: target.map(|target| target.intent.as_str().to_owned()),
+        protected: target.is_some_and(|target| target.protected),
+        scope: target.and_then(|target| target.scope.as_deref()).map(path),
+        preview,
+    }
+}
+
+/// `path` as the user reads it: relative to the cwd or home, with a trailing
+/// `/` for a directory.
+fn shown_path(core: &Core, path: &Path) -> String {
+    let cwd = core.env.cwd();
+    let cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+    let shown = smelt_tools::path_display::display_path_from(
+        &path.to_string_lossy(),
+        &cwd,
+        core.env.home(),
+    );
+    match (shown.as_str(), path.is_dir()) {
+        (".", _) => "./".into(),
+        (_, true) if !shown.ends_with('/') => format!("{shown}/"),
+        _ => shown,
     }
 }

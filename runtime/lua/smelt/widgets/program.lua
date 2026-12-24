@@ -75,16 +75,10 @@ function View:ended()
   end
 end
 
---- Run `argv`, such as `{ "nvim", "notes.md" }`, in a terminal over the
---- session, and return its handle. smelt keeps working behind it. The
---- program gets every key; `Ctrl+\ Ctrl+N` browses its output instead.
---- Keymap scope `program.view` holds the keys. A config reload waits until
---- the view closes. See `smelt.program.new` to place the window yourself.
----@tier ui_host
----@type fun(argv: string[], opts?: smelt.program.OpenOpts): smelt.program.Program
-function smelt.program.open(argv, opts)
+-- Show what `new`, one of the `smelt.program.new`, returns.
+local function open(new, argv, opts)
   opts = __smelt_internal.options("smelt.program.OpenOpts", opts)
-  local program = smelt.program.new(argv, { cwd = opts.cwd, env = opts.env })
+  local program = new(argv, { cwd = opts.cwd, env = opts.env })
   local self = setmetatable({ program = program, argv = argv, opts = opts }, View)
   self.surface = Surface.new(target, false, {
     title = function() return self:title() end,
@@ -109,3 +103,13 @@ function smelt.program.open(argv, opts)
   win:focus()
   return program
 end
+__smelt_internal.program = { open = open }
+
+--- Run `argv`, such as `{ "nvim", "notes.md" }`, in a terminal over the
+--- session, and return its handle. smelt keeps working behind it. The
+--- program gets every key; `Ctrl+\ Ctrl+N` browses its output instead.
+--- Keymap scope `program.view` holds the keys. A config reload waits until
+--- the view closes. See `smelt.program.new` to place the window yourself.
+---@tier ui_host
+---@type fun(argv: string[], opts?: smelt.program.OpenOpts): smelt.program.Program
+function smelt.program.open(argv, opts) return open(smelt.program.new, argv, opts) end

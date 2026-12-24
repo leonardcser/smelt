@@ -1,7 +1,7 @@
 -- Reports smelt's status and resume command to herdr in a herdr pane.
 -- Does nothing elsewhere. See https://herdr.dev/docs/add-herdr-support/
 
-if not smelt.frontend.is_interactive() or smelt.os.getenv("HERDR_ENV") ~= "1" then return end
+if not smelt.frontend.shows_ui() or smelt.os.getenv("HERDR_ENV") ~= "1" then return end
 local bin = smelt.os.getenv("HERDR_BIN_PATH")
 local pane = smelt.os.getenv("HERDR_PANE_ID")
 if not bin or bin == "" or not pane or pane == "" then return end
@@ -53,7 +53,7 @@ local function flush()
   local key = state .. "\0" .. table.concat(resume or {}, "\0")
   if key == sent then return end
   smelt.spawn(function()
-    local ok, result, err = pcall(smelt.process.run, bin, report_args(state, resume), { timeout_ms = 5000 })
+    local ok, result, err = pcall(smelt.here.process.run, bin, report_args(state, resume), { timeout_ms = 5000 })
     in_flight = false
     if not ok then
       -- Cancelled by a session switch; a cancelled task cannot spawn.

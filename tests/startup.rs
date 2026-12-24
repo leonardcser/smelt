@@ -16,19 +16,57 @@ use std::time::{Duration, Instant};
 /// Outlasts the moment in which a dialog the agent opened ignores keys.
 const DIALOG_KEY_GUARD: Duration = Duration::from_millis(600);
 
+/// A process, everything it runs, and the sessions next to it.
 struct ChildProcessGroup {
     child: Child,
     id: i32,
+    /// Where processes of a terminal of its own meet.
+    runtime: Option<std::path::PathBuf>,
+}
+
+impl ChildProcessGroup {
+    /// `child` leads a process group.
+    fn new(child: Child) -> Self {
+        Self {
+            id: child.id() as i32,
+            child,
+            runtime: None,
+        }
+    }
+
+    /// The processes whose session this one shows, or nobody any more.
+    fn sessions(&self) -> Vec<libc::pid_t> {
+        let status = self.runtime.as_ref().map(|dir| dir.join("smelt/status"));
+        let entries = status.and_then(|dir| std::fs::read_dir(dir).ok());
+        let records = entries.into_iter().flatten().flatten().filter_map(|entry| {
+            let record = std::fs::read(entry.path()).ok()?;
+            serde_json::from_slice::<serde_json::Value>(&record).ok()
+        });
+        records
+            .filter(|record| {
+                let window = &record["report"]["window"];
+                let window = window.as_i64().or(record["window"].as_i64());
+                window.is_none_or(|pid| pid == i64::from(self.id))
+            })
+            .filter_map(|record| record["pid"].as_i64()?.try_into().ok())
+            .filter(|pid| *pid != self.id)
+            .collect()
+    }
 }
 
 impl Drop for ChildProcessGroup {
     fn drop(&mut self) {
+        let sessions = self.sessions();
         if !matches!(self.child.try_wait(), Ok(Some(_))) {
             unsafe {
                 libc::kill(-self.id, libc::SIGKILL);
             }
         }
         let _ = self.child.wait();
+        for pid in sessions {
+            // It leads a group of its own.
+            unsafe { libc::kill(-pid, libc::SIGKILL) };
+        }
     }
 }
 
@@ -80,6 +118,17 @@ fn open_pty() -> (File, File) {
 }
 
 fn spawn_in_pty(mut command: Command) -> (File, ChildProcessGroup) {
+    let env = |name: &str| {
+        let value = command.get_envs().find(|(key, _)| *key == name);
+        value
+            .and_then(|(_, value)| value)
+            .map(std::path::PathBuf::from)
+    };
+    // Sessions of other tests and of the user stay out of sight.
+    let runtime = env("XDG_RUNTIME_DIR").or_else(|| env("HOME"));
+    let runtime = runtime.expect("a test has a home of its own");
+    std::fs::create_dir_all(&runtime).unwrap();
+    command.env("XDG_RUNTIME_DIR", &runtime);
     let (master, slave) = open_pty();
     let stdin = slave.try_clone().expect("clone PTY slave for stdin");
     let stdout = slave.try_clone().expect("clone PTY slave for stdout");
@@ -100,10 +149,8 @@ fn spawn_in_pty(mut command: Command) -> (File, ChildProcessGroup) {
     }
 
     let child = command.spawn().expect("launch smelt in a PTY");
-    let process = ChildProcessGroup {
-        id: child.id() as i32,
-        child,
-    };
+    let mut process = ChildProcessGroup::new(child);
+    process.runtime = Some(runtime);
     (master, process)
 }
 
@@ -1747,7 +1794,7 @@ smelt.settings.vim = {vim}
 local cleared = false
 smelt.events.on("prompt_submit", function(ev) cleared = ev.empty end)
 smelt.prompt.win:on("text_changed", function(ev)
-  if cleared and not smelt.engine.state().turn_active and ev.text == "first request" then
+  if smelt.frontend.shows_ui() and cleared and ev.text == "first request" then
     assert(smelt.fs.write("prompt-restored", "ready"))
   end
 end)
@@ -2221,6 +2268,7 @@ smelt.cli.register_flag({ name = "theme", long = "ui-theme", kind = "string", de
         r#"
 smelt.settings.autoupgrade = "off"
 smelt.settings.vim = true
+if not smelt.frontend.runs_session() then return end
 smelt.events.on("ready", function()
   if not smelt.fs.read("started") then
     assert(smelt.fs.write("started", "yes"))
@@ -2272,13 +2320,11 @@ local function starts() return select(2, (smelt.fs.read("starts") or ""):gsub("\
 local function wait_for_starts(n)
   while starts() < n do smelt.sleep(10) end
 end
-local at_ready
-smelt.events.on("ready", function()
-  local jobs = smelt.process.list()
-  at_ready = table.concat({ #jobs, jobs[1] and jobs[1].id or "", smelt.prompt.text() }, ":")
-end)
+if smelt.frontend.runs_session() then return end
 smelt.events.on("session_started", function()
   smelt.spawn(function()
+    local jobs = smelt.process.list()
+    local at_start = table.concat({ #jobs, jobs[1] and jobs[1].id or "", smelt.prompt.text() }, ":")
     if not smelt.fs.read("starts") then
       smelt.prompt.set_text("stashed")
       smelt.prompt.stash()
@@ -2292,7 +2338,7 @@ smelt.events.on("session_started", function()
     wait_for_starts(2)
     smelt.prompt.set_text("")
     smelt.prompt.unstash()
-    smelt.fs.write("after", at_ready .. ":" .. smelt.prompt.text())
+    smelt.fs.write("after", at_start .. ":" .. smelt.prompt.text())
     smelt.quit()
   end)
 end)
@@ -2325,7 +2371,7 @@ fn resumed_session_loads_project_lua_in_generation_zero() {
     let data_home = root.path().join("data");
     let initial_cwd = root.path().join("initial");
     let restored_cwd = root.path().join("restored");
-    let ready_marker = root.path().join("project-ready-kind");
+    let ready = ["ui", "session"].map(|half| root.path().join(half));
     for path in [
         &home,
         &config_home,
@@ -2352,14 +2398,15 @@ smelt.provider.register("local", {
 "#,
     )
     .expect("write global config");
-    let ready_path = serde_json::to_string(ready_marker.to_str().unwrap()).unwrap();
+    let ready_dir = serde_json::to_string(root.path().to_str().unwrap()).unwrap();
     std::fs::write(
         restored_cwd.join(".smelt/init.lua"),
         format!(
             r#"
 smelt.events.on("ready", function(ctx)
-  local previous = smelt.fs.read({ready_path}) or ""
-  local ok, err = smelt.fs.write({ready_path}, previous .. ctx.kind .. "\n")
+  local half = smelt.frontend.runs_session() and "session" or "ui"
+  local path = {ready_dir} .. "/" .. half
+  local ok, err = smelt.fs.write(path, (smelt.fs.read(path) or "") .. ctx.kind .. "\n")
   assert(ok, err)
 end)
 "#
@@ -2417,9 +2464,10 @@ end)
 
     loop {
         drain_pty(&mut master, &mut captured);
-        let session_rendered = contains(&captured, transcript_marker.as_bytes());
-        let ready_kind = std::fs::read_to_string(&ready_marker).ok();
-        if session_rendered && ready_kind.is_some() {
+        let mut terminal = pty_terminal();
+        terminal.process(&captured);
+        let session_rendered = terminal.screen().contents().contains(transcript_marker);
+        if session_rendered && ready.iter().all(|path| path.exists()) {
             break;
         }
         if let Some(status) = process.child.try_wait().expect("inspect smelt process") {
@@ -2430,17 +2478,20 @@ end)
         }
         assert!(
             Instant::now() < deadline,
-            "canonical resume did not finish:\n{}",
+            "canonical resume did not finish ({:?}):\n{}",
+            ready.each_ref().map(|path| path.exists()),
             String::from_utf8_lossy(&captured)
         );
         std::thread::sleep(Duration::from_millis(10));
     }
 
-    assert_eq!(
-        std::fs::read_to_string(&ready_marker).expect("project ready marker"),
-        "launch\n",
-        "restored project Lua must load once in generation zero"
-    );
+    for path in ready {
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "launch\n",
+            "restored project Lua must load once in generation zero: {path:?}"
+        );
+    }
     #[cfg(target_os = "linux")]
     assert_eq!(
         std::fs::read_link(format!("/proc/{}/cwd", process.child.id())).expect("process cwd"),
@@ -3305,10 +3356,7 @@ smelt.tools.register({{
         .process_group(0);
     launch(home, &mut command);
     let child = command.spawn().unwrap();
-    let mut process = ChildProcessGroup {
-        id: child.id() as i32,
-        child,
-    };
+    let mut process = ChildProcessGroup::new(child);
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut requests = 0;
     let mut request_bodies = Vec::new();
@@ -5480,10 +5528,7 @@ impl RpcPeer {
             }
         });
         Self {
-            process: ChildProcessGroup {
-                id: child.id() as i32,
-                child,
-            },
+            process: ChildProcessGroup::new(child),
             stdin,
             messages,
             next_id: 0,
@@ -5597,9 +5642,15 @@ fn acp_session_asks_approval_once_and_loads_back() {
             let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
         }
     });
-    let config = cwd.join("init.lua");
+    let config = cwd.join("profile");
+    std::fs::create_dir(&config).unwrap();
     std::fs::write(
-        &config,
+        config.join("early.lua"),
+        "smelt.builtins.disable({plugins={'title', 'predict'}})",
+    )
+    .unwrap();
+    std::fs::write(
+        config.join("init.lua"),
         format!(
             r#"
 smelt.settings.autoupgrade = "off"
@@ -5644,7 +5695,7 @@ smelt.tools.register({{
     let asked = seen
         .iter()
         .find(|message| message["method"] == "session/request_permission")
-        .expect("permission request");
+        .unwrap_or_else(|| panic!("no permission request: {seen:?}"));
     assert_eq!(asked["params"]["sessionId"], id.as_str());
     assert_eq!(asked["params"]["toolCall"]["toolCallId"], "probe");
     assert!(acp_updates(&seen, "tool_call_update")

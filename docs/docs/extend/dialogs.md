@@ -5,7 +5,8 @@ description: "Ask questions, show views and let users pick from a list in a smel
 
 # Dialogs and pickers
 
-All of this needs the terminal UI.
+All of this runs in the terminal UI. A tool runs in the
+[session](index.md#the-session-and-its-uis), and [asks from there](#ask-from-a-tool).
 
 ## Dialogs
 
@@ -15,7 +16,7 @@ All of this needs the terminal UI.
 | Ask a question without interrupting typing or another view | `smelt.ui.request(function(ask) ... end)` |
 | Let users choose where a named view opens                  | `smelt.ui.show(spec)`                     |
 
-Tools and tasks should use `ui.request`: a stray keystroke cannot answer it. Each
+Tasks should use `ui.request`: a stray keystroke cannot answer it. Each
 `ask(spec)` waits for an answer. Call it again for another page.
 
 ```lua
@@ -38,6 +39,36 @@ end)
 To load rows in the background, pass `ui.text` a function: `lines = function() ... end`.
 For small charts, use `ui.progress(ratio)`, `ui.meters(rows)` and
 `ui.sparkline(values)`.
+
+### Ask from a tool
+
+A tool, or anything else in the session, asks with a name and plain data. The dialog of that name
+opens in every UI that shows the session, and the first answer closes them all:
+
+```lua
+smelt.question.on("deploy.target", function(data)
+  return smelt.ui.request(function(ask)
+    local menu = smelt.dialog.menu(data.targets)
+    local picked = ask({ title = "deploy where?", panels = { { menu:win() } } })
+    return picked and data.targets[picked.index]
+  end)
+end)
+
+smelt.tools.register({
+  name = "deploy",
+  description = "Deploy the current branch.",
+  execute = function()
+    local target = smelt.question.ask("deploy.target", { targets = { "staging", "production" } })
+    if not target then return { content = "The user cancelled.", is_error = true } end
+    return "Deployed to " .. target
+  end,
+})
+```
+
+- `ask` returns `nil` when the user dismisses the question. It waits while no UI is there, unless
+  the session is `unattended`.
+- The answer is plain data too. A UI that has no dialog of that name can still show the data, so
+  put all it needs to be understood in there.
 
 ### Get the answer
 

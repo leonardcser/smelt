@@ -37,6 +37,7 @@ fn open_ask_user_question_dialog(ctx: &mut AppStoryCtx) {
             }]),
         )]),
     });
+    ctx.pump_lua();
 }
 
 app_story!(composed_dialog_picker_views, |ctx| {
@@ -580,14 +581,9 @@ app_story!(btw_dialog_streams_table_in_tiny_deltas, |ctx| {
 
 app_story!(ask_user_question_dialog, |ctx| {
     ctx.set_viewport(80, 22);
-    // ask_user_question's `execute` opens a dialog and waits on it; driving
-    // a real `ToolDispatch` event makes the tool registry run that
-    // execute on the task runtime. The coroutine yields in
-    // `dialog:wait()`; pumping `LuaWakeup` events lets it advance to the
-    // yield. The snapshot then captures the production dialog (header
-    // = question, markdown panel, options panel, free-text "Other").
+    // A real `ToolDispatch` event runs the tool, which asks the question. The
+    // UI opens its dialog for it: header, question, options and "Other".
     open_ask_user_question_dialog(ctx);
-    // Coroutine has yielded in `dialog:wait()`; render captures it.
     ctx.assert_snapshot();
 });
 
@@ -651,6 +647,7 @@ app_story!(ask_user_question_multiple_questions, |ctx| {
             ]),
         )]),
     });
+    ctx.pump_lua();
     ctx.pass_dialog_key_guard();
     ctx.press_key(
         crossterm::event::KeyCode::Char('1'),

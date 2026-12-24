@@ -1,31 +1,17 @@
-//! The terminal that shows the session. A session can start without one, lose
-//! it, or move to another while it works.
+//! The terminal that shows the app.
 
-#[cfg(unix)]
-use std::collections::VecDeque;
 use std::io;
 use std::path::Path;
 
 use crossterm::event::Event;
 #[cfg(unix)]
-use smelt_control::{
-    terminal_command::{Finished, TerminalCommand},
-    window::{FromSession, FromWindow, Link},
-};
-#[cfg(unix)]
-use std::os::{fd::OwnedFd, unix::net::UnixStream};
+use std::os::fd::OwnedFd;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::program_resume::{self, ProgramResume};
 use crate::term_input::{KittyProbe, TerminalInput, TerminalReplies, TerminalReply};
 use crate::term_setup::TuiTerminal;
 use crate::terminal_colors::ColorProbe;
-
-#[cfg(unix)]
-pub use smelt_control::window::Window;
-
-/// The process itself holds the terminal.
-#[cfg(not(unix))]
-pub struct Window;
 
 /// A terminal in use: its modes, its input and what smelt asked it.
 pub(crate) struct Attachment {
@@ -48,13 +34,11 @@ pub(crate) enum AttachmentEvent {
 }
 
 impl Attachment {
-    /// Take over the terminal on the standard streams. `pid` is the process
-    /// that belongs to it, and `resume_token` lets the session tell it how to
-    /// reopen the session.
+    /// Take over the terminal on the standard streams. `resume_token` lets the
+    /// app tell it how to reopen the session.
     pub(crate) async fn claim(
         state_root: &Path,
         logs: &Path,
-        pid: u32,
         resume_token: Option<String>,
     ) -> io::Result<Self> {
         smelt_view::display_layout::restore_kitty_detection(state_root);
@@ -74,7 +58,8 @@ impl Attachment {
             replies,
             kitty,
             colors,
-            program_resume: resume_token.and_then(|token| ProgramResume::new(token, pid)),
+            program_resume: resume_token
+                .and_then(|token| ProgramResume::new(token, std::process::id())),
             answers_due,
             _stderr: stderr,
         })
@@ -102,7 +87,10 @@ impl Attachment {
     /// Lend the terminal to `run`, away from smelt's input reader.
     pub(crate) fn suspend<R>(&mut self, run: impl FnOnce() -> io::Result<R>) -> io::Result<R> {
         let _paused = self.input.pause_handle().pause()?;
-        self.terminal.suspended(run)
+        LENT.store(true, Ordering::Relaxed);
+        let result = self.terminal.suspended(run);
+        LENT.store(false, Ordering::Relaxed);
+        result
     }
 
     /// Whether the terminal's graphics support or cell size may differ from
@@ -167,69 +155,23 @@ impl Attachment {
     }
 }
 
-/// The link to the window process, which outlives the use of its terminal: the
-/// session still prints there when it ends.
-#[cfg(unix)]
-pub struct Held {
-    pid: u32,
-    link: Link<FromSession, FromWindow>,
-    /// Handed to the process that takes over after a restart.
-    stream: UnixStream,
-    /// What arrived while a command ran.
-    missed: VecDeque<FromWindow>,
+/// Whether another program has the terminal now.
+static LENT: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn is_lent() -> bool {
+    LENT.load(Ordering::Relaxed)
 }
 
-#[cfg(unix)]
-impl Held {
-    pub(crate) fn new(pid: u32, stream: UnixStream) -> io::Result<Self> {
-        Ok(Self {
-            pid,
-            link: Link::new(stream.try_clone()?)?,
-            stream,
-            missed: VecDeque::new(),
-        })
-    }
-
-    pub(crate) fn pid(&self) -> u32 {
-        self.pid
-    }
-
-    /// `None` once the window process is gone.
-    pub(crate) async fn receive(&mut self) -> Option<FromWindow> {
-        if let Some(message) = self.missed.pop_front() {
-            return Some(message);
-        }
-        self.link.receive().await
-    }
-
-    /// A window that is gone shows as the end of its messages.
-    pub(crate) fn send(&self, message: &FromSession) {
-        let _ = self.link.send(message);
-    }
-
-    /// Wait for the window process to run `command`.
-    pub(crate) fn run(&mut self, command: TerminalCommand) -> io::Result<Finished> {
-        self.link.send(&FromSession::Run(command))?;
-        tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(async {
-                loop {
-                    match self.link.receive().await {
-                        Some(FromWindow::Ran { result }) => {
-                            return result.map_err(io::Error::other);
-                        }
-                        Some(message) => self.missed.push_back(message),
-                        None => return Err(io::ErrorKind::ConnectionReset.into()),
-                    }
-                }
-            })
-        })
-    }
-
-    /// The link and the window's process, for the process that replaces this
-    /// one.
-    pub fn into_parts(self) -> (UnixStream, u32) {
-        (self.stream, self.pid)
-    }
+/// Undo what the app did to the terminal, when nothing else can any more.
+pub fn restore_after_crash() {
+    use crossterm::{cursor, event, terminal, ExecutableCommand};
+    let mut out = io::stdout();
+    let _ = out.execute(event::DisableMouseCapture);
+    let _ = out.execute(terminal::LeaveAlternateScreen);
+    let _ = terminal::disable_raw_mode();
+    let _ = out.execute(event::DisableBracketedPaste);
+    let _ = out.execute(event::DisableFocusChange);
+    let _ = out.execute(cursor::Show);
 }
 
 /// Keys come from the terminal, also when something is piped to smelt.
@@ -245,15 +187,6 @@ pub fn read_from_terminal() -> io::Result<Option<OwnedFd>> {
     let piped = io::stdin().as_fd().try_clone_to_owned()?;
     redirect(&terminal, libc::STDIN_FILENO)?;
     Ok(Some(piped))
-}
-
-/// Make `stdio` the standard streams of this process.
-#[cfg(unix)]
-pub(crate) fn use_stdio(stdio: &[OwnedFd; 3]) -> io::Result<()> {
-    for (stream, fd) in stdio.iter().enumerate() {
-        redirect(fd, stream as libc::c_int)?;
-    }
-    Ok(())
 }
 
 /// Keeps stray output from corrupting the display: stderr goes to the log

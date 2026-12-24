@@ -33,8 +33,9 @@ enum ProjectRefresh {
         runtime_revision: u64,
         preparation: super::cwd::ProjectPreparation,
     },
-    /// The process cwd was renamed: a cwd transition moves the session there.
-    Cwd { previous_context: String },
+    /// A Lua transition loads every input again: the process cwd was renamed,
+    /// or the user wants a reload before the turn goes on.
+    Lua { previous_context: String },
 }
 
 /// An actual context recalculation, independent of request-hook waiting.
@@ -168,12 +169,17 @@ impl TuiApp {
                 estimated_tokens,
                 reply,
             } if self.active_agent_turn_id() == Some(turn_id) => {
-                self.prepare_project_request(PendingRequest {
+                let request = PendingRequest {
                     turn_id,
                     messages,
                     estimated_tokens,
                     reply,
-                });
+                };
+                if self.holds_for_restart() {
+                    self.hold_turn(request);
+                } else {
+                    self.prepare_project_request(request);
+                }
             }
             call => requests::dispatch(self, call),
         }
@@ -190,20 +196,23 @@ impl TuiApp {
         let target_cwd = self.current_project_cwd();
         let cancel_generation = self.conversation.runtime.turns.cancel_generation();
         // A renamed process cwd moves the session there before the request
-        // continues; it loads every input again.
-        if target_cwd != self.core.env.cwd() {
+        // continues.
+        let renamed = target_cwd != self.core.env.cwd();
+        if renamed || self.reloads_before_request() {
             self.host_work.project_request = Some(ProjectRequest {
                 cancel_generation,
                 request,
-                refresh: ProjectRefresh::Cwd {
+                refresh: ProjectRefresh::Lua {
                     previous_context: self.current_context_note_text(),
                 },
             });
-            self.request_lua_transition(LuaTransition::cwd(CwdChange {
-                target: target_cwd,
-                cause: CwdCause::Rename,
-                owner: CwdOwner::Request,
-            }));
+            if renamed {
+                self.request_lua_transition(LuaTransition::cwd(CwdChange {
+                    target: target_cwd,
+                    cause: CwdCause::Rename,
+                    owner: CwdOwner::Request,
+                }));
+            }
             return;
         }
         let root = std::path::Path::new(&self.core.config.settings.worktree_root);
@@ -240,7 +249,7 @@ impl TuiApp {
 
     /// A request that stops waiting for its cwd transition withdraws it.
     fn discard_request_cwd_change(&mut self, project: &ProjectRequest) {
-        if matches!(project.refresh, ProjectRefresh::Cwd { .. })
+        if matches!(project.refresh, ProjectRefresh::Lua { .. })
             && matches!(
                 self.lua.pending_cwd_change().map(|change| &change.owner),
                 Some(CwdOwner::Request)
@@ -300,12 +309,18 @@ impl TuiApp {
         true
     }
 
-    /// Continue the request that waited for its cwd transition.
-    pub(super) fn resume_project_request_after_cwd(&mut self, result: Result<(), String>) {
+    /// Whether a provider request waits for a Lua transition.
+    pub(super) fn request_waits_for_lua(&self) -> bool {
+        let request = self.host_work.project_request.as_ref();
+        request.is_some_and(|project| matches!(project.refresh, ProjectRefresh::Lua { .. }))
+    }
+
+    /// Continue the request that waited for its Lua transition.
+    pub(super) fn resume_project_request_after_lua(&mut self, result: Result<(), String>) {
         let Some(project) = self.host_work.project_request.take() else {
             return;
         };
-        let ProjectRefresh::Cwd { previous_context } = &project.refresh else {
+        let ProjectRefresh::Lua { previous_context } = &project.refresh else {
             self.host_work.project_request = Some(project);
             return;
         };

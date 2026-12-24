@@ -654,9 +654,10 @@ end
 function M.setup()
   if setup_done then return end
   setup_done = true
-  smelt.signal.new("goal", session_goal())
-  register_tools()
+  smelt.signal.new("goal", session_goal(), { home = "session" })
   register_headerline()
+  if not smelt.frontend.runs_session() then return end
+  register_tools()
   sync_context_note()
 
   smelt.signal.on("session_epoch", function()

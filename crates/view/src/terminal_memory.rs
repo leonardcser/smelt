@@ -33,8 +33,8 @@ fn path(state_root: &Path, topic: &str) -> PathBuf {
 /// Tells terminals apart as well as the environment allows. Over ssh, the
 /// client's address stands in for the terminal's name.
 fn identity() -> String {
-    let var = |name| smelt_term::env::var(name).unwrap_or_default();
-    let tmux = smelt_term::env::var_os("TMUX").is_some();
+    let var = |name| std::env::var(name).ok().unwrap_or_default();
+    let tmux = std::env::var_os("TMUX").is_some();
     let client = var("SSH_CLIENT");
     let client = client.split(' ').next().unwrap_or_default();
     format!(

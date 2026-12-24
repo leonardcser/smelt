@@ -90,6 +90,7 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::host("bootstrap/cli.lua"),
     BootstrapChunk::host("bootstrap/async.lua"),
     BootstrapChunk::host("bootstrap/sessions.lua"),
+    BootstrapChunk::host("bootstrap/question.lua"),
     BootstrapChunk::host("bootstrap/rpc.lua"),
     BootstrapChunk::host("bootstrap/fs.lua"),
     BootstrapChunk::host("bootstrap/sqlite.lua"),
@@ -131,6 +132,8 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::ui("ui/screen.lua"),
     BootstrapChunk::host("permissions.lua"),
     BootstrapChunk::host("modes.lua"),
+    // Moves functions the chunks above define.
+    BootstrapChunk::host("bootstrap/remote.lua"),
 ];
 
 /// Subdirectories whose files are `require`'d at startup as side-effect registrations.
@@ -142,6 +145,25 @@ const HOST_PLUGINS: &[&str] = &[
     "smelt.commands.model",
     "smelt.commands.toggles",
     "smelt.commands.workspace",
+];
+
+/// Bundled plugins that act for the person in front of the UI. A session that
+/// UIs elsewhere show leaves them to those.
+const UI_PLUGINS: &[&str] = &[
+    "smelt.plugins.auto_unstash",
+    "smelt.plugins.banner",
+    "smelt.plugins.barrelroll",
+    "smelt.plugins.block_nav",
+    "smelt.plugins.editor",
+    "smelt.plugins.esc_chord",
+    "smelt.plugins.file_finder",
+    "smelt.plugins.herdr",
+    "smelt.plugins.image_viewer",
+    "smelt.plugins.predict",
+    "smelt.plugins.scroll_pills",
+    "smelt.plugins.snake",
+    "smelt.plugins.terminal_title",
+    "smelt.plugins.turn_notifications",
 ];
 
 /// Lua helper for filesystem-backed markdown slash commands. The regular
@@ -506,6 +528,19 @@ pub struct Invocation {
     pub(crate) controlled: bool,
 }
 
+impl Invocation {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The command as a user types it.
+    pub fn line(&self) -> String {
+        let words = std::iter::once(&self.name).chain(&self.args);
+        let words: Vec<_> = words.map(String::as_str).collect();
+        format!("/{}", words.join(" "))
+    }
+}
+
 enum CommandInput {
     Terminal(Option<String>),
     Words {
@@ -522,6 +557,14 @@ enum CommandInput {
 /// runtime controller stored inside that host.
 pub struct LuaExecution {
     runtime: LuaRuntime,
+}
+
+/// The UI elsewhere that calls a function and waits for its results.
+pub struct ApiCaller {
+    /// Takes what its callbacks get, as `{callback, args}`.
+    pub parts: Box<dyn Fn(serde_json::Value) + Send>,
+    /// Cancelled once it does not wait any more.
+    pub cancel: tokio_util::sync::CancellationToken,
 }
 
 impl std::ops::Deref for LuaExecution {
@@ -1069,7 +1112,10 @@ impl LuaRuntime {
     }
 
     fn load_autoload_from(&mut self, directories: &[&str], load_commands: bool) {
-        let disabled = self.disabled_modules();
+        let mut disabled = self.disabled_modules();
+        if !self.shared.frontend().shows_ui() {
+            disabled.extend(UI_PLUGINS.iter().map(|name| name.to_string()));
+        }
         self.load_modules(autoload_modules(directories, &disabled));
         if load_commands && self.load_error.is_none() {
             self.load_global_commands();
@@ -1446,6 +1492,77 @@ impl LuaRuntime {
         }
     }
 
+    /// Runs the public function `smelt.<path>` as a task. `reply` gets the
+    /// array of its results. Only a `caller` can have callbacks.
+    pub fn call_api(
+        &self,
+        path: &str,
+        args: Vec<serde_json::Value>,
+        caller: Option<ApiCaller>,
+        reply: impl FnOnce(Result<serde_json::Value, String>) + 'static,
+    ) -> Result<(), String> {
+        let reply = std::cell::Cell::new(Some(reply));
+        let ended = caller.as_ref().map(|caller| caller.cancel.clone());
+        let start = || -> LuaResult<()> {
+            let packed = self.lua.create_table()?;
+            packed.set("n", args.len())?;
+            for (index, arg) in args.iter().enumerate() {
+                packed.raw_set(index + 1, super::value::from_json(&self.lua, arg)?)?;
+            }
+            let reply = self.lua.create_function(
+                move |lua, (ok, results): (bool, mlua::Variadic<mlua::Value>)| {
+                    let Some(reply) = reply.take() else {
+                        return Ok(());
+                    };
+                    // Nothing is left to cancel, so nobody watches for it.
+                    if let Some(ended) = &ended {
+                        ended.cancel();
+                    }
+                    let results = results.into_iter();
+                    let results: LuaResult<Vec<_>> = results
+                        .map(|result| super::value::to_json(lua, &result))
+                        .collect();
+                    reply(match (ok, results) {
+                        (true, Ok(results)) => Ok(results.into()),
+                        (true, Err(error)) => Err(error.to_string()),
+                        (false, Ok(error)) => Err(error
+                            .first()
+                            .and_then(|error| error.as_str())
+                            .unwrap_or("it failed")
+                            .to_owned()),
+                        (false, Err(error)) => Err(error.to_string()),
+                    });
+                    Ok(())
+                },
+            )?;
+            let mut callback = None;
+            let mut cancelled = None;
+            if let Some(ApiCaller { parts, cancel }) = caller {
+                callback = Some(self.lua.create_function(
+                    move |lua, (callback, args): (u64, mlua::Variadic<mlua::Value>)| {
+                        let args = args.into_iter();
+                        let args = args.map(|arg| super::value::to_json(lua, &arg));
+                        let args = args.collect::<LuaResult<Vec<_>>>()?;
+                        parts(serde_json::json!({ "callback": callback, "args": args }));
+                        Ok(())
+                    },
+                )?);
+                let sink = self.shared.resume_sink();
+                cancelled = Some(self.lua.create_function(move |_, id: u64| {
+                    let (sink, cancel) = (sink.clone(), cancel.clone());
+                    tokio::spawn(async move {
+                        cancel.cancelled().await;
+                        sink.resolve_json(id, serde_json::Value::Null);
+                    });
+                    Ok(())
+                })?);
+            }
+            super::module::internal_api_function(&self.lua, "smelt.remote", "serve")?
+                .call((path, packed, reply, callback, cancelled))
+        };
+        start().map_err(|error| error.to_string())
+    }
+
     fn run_words(
         &self,
         command: Invocation,
@@ -1772,6 +1889,44 @@ impl LuaRuntime {
         lock(&self.shared.commands).contains(name)
     }
 
+    /// Whether command `name` belongs to the session rather than to the UI.
+    pub fn command_in_session(&self, name: &str) -> bool {
+        lock(&self.shared.commands)
+            .get(name)
+            .is_some_and(|command| command.in_session)
+    }
+
+    /// Opens the dialog for question `request` of a session elsewhere.
+    pub fn show_question(&self, request: &str, name: &str, data: &serde_json::Value) {
+        let shown = super::value::from_json(&self.lua, data).and_then(|data| {
+            super::module::internal_api_function(&self.lua, "smelt.question", "show")?
+                .call::<()>((request, name, data))
+        });
+        if let Err(error) = shown {
+            self.record_error(format!("question `{name}`: {error}"));
+        }
+    }
+
+    /// Registers those of `commands` that only a session elsewhere has.
+    pub fn offer_commands(&self, commands: &serde_json::Value) {
+        let offered = super::value::from_json(&self.lua, commands).and_then(|commands| {
+            super::module::internal_api_function(&self.lua, "smelt.remote", "offer_commands")?
+                .call::<()>(commands)
+        });
+        if let Err(error) = offered {
+            self.record_error(format!("commands of the session: {error}"));
+        }
+    }
+
+    /// Closes the dialog of question `request`, which is settled.
+    pub fn hide_question(&self, request: &str) {
+        let hidden = super::module::internal_api_function(&self.lua, "smelt.question", "hide")
+            .and_then(|hide| hide.call::<()>(request));
+        if let Err(error) = hidden {
+            self.record_error(format!("question: {error}"));
+        }
+    }
+
     /// Send+Sync handle to this generation's registered `/command` names.
     /// Host code can recognize commands without touching the `!Send` Lua
     /// handlers stored in `commands`.
@@ -2078,52 +2233,59 @@ impl LuaRuntime {
             })
     }
 
-    /// Invoke a preview callback using explicit Lua state rather than ambient host access.
-    /// UI bindings use this after releasing their mutable app borrow so preview code may
-    /// call host APIs safely.
-    pub fn call_tool_preview(
-        lua: &mlua::Lua,
-        shared: &LuaShared,
+    /// What the pending `request` would do, as the layout of its tool.
+    pub fn tool_preview(
+        &self,
+        request: &smelt_transcript::transcript_model::ConfirmRequest,
+    ) -> Option<serde_json::Value> {
+        let layout = self.tool_layout(
+            &request.tool_name,
+            &request.args,
+            Some(request.invocation_id),
+        );
+        layout
+            .and_then(|layout| {
+                layout
+                    .map(|layout| serde_json::to_value(layout).map_err(|error| error.to_string()))
+                    .transpose()
+            })
+            .unwrap_or_else(|error| {
+                self.record_error(format!("tool preview `{}`: {error}", request.tool_name));
+                None
+            })
+    }
+
+    fn tool_layout(
+        &self,
         tool_name: &str,
         args: &HashMap<String, serde_json::Value>,
         invocation_id: Option<protocol::InvocationId>,
     ) -> Result<Option<smelt_transcript::content::block_layout::BlockLayout>, String> {
-        let preview_fn = {
-            let handlers = shared
-                .tools
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            let Some(handler) = handlers.get(tool_name) else {
+        let preview = {
+            let handlers = lock(&self.shared.tools);
+            let handler = handlers.get(tool_name);
+            let Some(preview) = handler.and_then(|handler| handler.preview.as_ref()) else {
                 return Ok(None);
             };
-            let Some(preview) = handler.preview.as_ref() else {
-                return Ok(None);
-            };
-            lua.registry_value::<mlua::Function>(&preview.key)
-                .map_err(|error| format!("tool preview `{tool_name}`: {error}"))?
+            self.lua
+                .registry_value::<mlua::Function>(&preview.key)
+                .map_err(|error| error.to_string())?
         };
-        let args_table = args_to_lua_table(lua, args)
-            .map_err(|error| format!("tool preview: build args: {error}"))?;
-
+        let args = self
+            .args_to_lua_table(args)
+            .map_err(|error| error.to_string())?;
         let _perf = smelt_perf::perf::begin("lua:tool");
-        let result: mlua::Value = preview_fn
-            .call((
-                args_table,
-                Self::tool_preparation(shared, tool_name, invocation_id)?,
-            ))
-            .map_err(|error| format!("tool preview `{tool_name}`: {error}"))?;
-
-        match result {
+        let prepared = Self::tool_preparation(&self.shared, tool_name, invocation_id)?;
+        match preview
+            .call((args, prepared))
+            .map_err(|error| error.to_string())?
+        {
             mlua::Value::Nil => Ok(None),
-            mlua::Value::UserData(userdata) => userdata
+            mlua::Value::UserData(layout) => layout
                 .borrow::<crate::lua::api::layout::LuaBlockLayout>()
                 .map(|layout| Some(layout.0.clone()))
-                .map_err(|error| {
-                    format!("tool preview `{tool_name}`: expected smelt.layout value: {error}")
-                }),
-            _ => Err(format!(
-                "tool preview `{tool_name}`: expected smelt.layout value or nil"
-            )),
+                .map_err(|error| format!("expected smelt.layout value: {error}")),
+            _ => Err("expected smelt.layout value or nil".into()),
         }
     }
 

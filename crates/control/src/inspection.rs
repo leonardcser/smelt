@@ -31,6 +31,56 @@ pub struct Snapshot {
     pub ephemeral: bool,
     pub read_only: bool,
     pub unflushed: bool,
+    /// Roots of the projects added to the session.
+    pub projects: Vec<String>,
+}
+
+/// An input that waits for the next model request or the next turn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Queued {
+    /// `request` or `turn`.
+    pub stage: String,
+    pub text: String,
+    pub sent_at_ms: Option<u64>,
+}
+
+/// What a session does now, as its status line tells it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Work {
+    /// `idle`, `working`, `retrying`, `paused`, `busy`, `done` or
+    /// `interrupted`.
+    pub state: String,
+    /// What it works on, such as `compacting`.
+    pub label: String,
+    /// How the last turn ended, `done` or `interrupted`, until another runs.
+    pub outcome: Option<String>,
+    /// How long the work takes so far, or took.
+    pub elapsed_ms: u64,
+    /// The time goes on.
+    pub running: bool,
+    pub retry: Option<Retry>,
+    pub tokens_per_second: Option<f64>,
+}
+
+/// A failed model request that waits for its next attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Retry {
+    pub attempt: u32,
+    pub remaining_ms: u64,
+}
+
+impl Work {
+    /// The same work at any time of its progress.
+    pub fn timeless(&self) -> Self {
+        Self {
+            elapsed_ms: if self.running { 0 } else { self.elapsed_ms },
+            retry: self.retry.map(|retry| Retry {
+                remaining_ms: 0,
+                ..retry
+            }),
+            ..self.clone()
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

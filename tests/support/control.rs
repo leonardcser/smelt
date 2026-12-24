@@ -1,6 +1,8 @@
 use super::*;
 use serde_json::{json, Value};
 
+#[path = "viewer.rs"]
+mod viewer;
 #[path = "windows.rs"]
 mod windows;
 
@@ -8,6 +10,42 @@ fn next(peer: &RpcPeer) -> Value {
     peer.messages
         .recv_timeout(Duration::from_secs(15))
         .expect("expected control response")
+}
+
+/// A machine of its own for a test. The sessions that still run in it end with
+/// it, as they would stay for a while.
+struct Home(tempfile::TempDir);
+
+impl Home {
+    fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let status = self.path().join("smelt/status");
+        for entry in std::fs::read_dir(status).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let pid = path
+                .file_stem()
+                .and_then(|name| name.to_str()?.parse().ok());
+            let Some(pid) = pid.filter(|_| path.extension().is_some_and(|ext| ext == "lock"))
+            else {
+                continue;
+            };
+            // Each process holds its lock as long as it runs.
+            let runs = File::open(&path).is_ok_and(|lock| lock.try_lock().is_err());
+            if runs {
+                // SAFETY: only signals a smelt that this test started.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        }
+    }
 }
 
 fn command(home: &Path) -> Command {
@@ -99,15 +137,12 @@ fn worker(mut cmd: Command) -> ChildProcessGroup {
 
 fn spawn_owner(cmd: &mut Command) -> ChildProcessGroup {
     let child = cmd.process_group(0).spawn().unwrap();
-    ChildProcessGroup {
-        id: child.id() as i32,
-        child,
-    }
+    ChildProcessGroup::new(child)
 }
 
 #[test]
 fn discover_child_by_pid_and_reconcile_missed_turns() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (mut cmd, request) = model(home, "", 2);
     let other = worker(command(home));
@@ -180,7 +215,7 @@ fn discover_child_by_pid_and_reconcile_missed_turns() {
 #[test]
 fn commands_respect_target_frontend_and_change_the_next_request() {
     for terminal in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = Home::new();
         let home = dir.path();
         let (mut cmd, request) = model(
             home,
@@ -391,7 +426,7 @@ end, {spec={args='FIRST SECOND'}, control=true, headless=true})
 
 #[test]
 fn persistent_headless_accepts_an_initial_prompt_and_stays_available() {
-    let home = tempfile::tempdir().unwrap();
+    let home = Home::new();
     let (mut cmd, request) = model(home.path(), "", 2);
     cmd.args(["--ephemeral", "first prompt"]);
     let _owner = worker(cmd);
@@ -412,7 +447,7 @@ fn persistent_headless_accepts_an_initial_prompt_and_stays_available() {
 #[test]
 fn a_change_that_needs_approval_applies_once_when_signed() {
     use smelt_control::{public_key, sign};
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let seed = "43".repeat(32);
     let (cmd, request) = model(
@@ -500,7 +535,7 @@ fn a_change_that_needs_approval_applies_once_when_signed() {
 
 #[test]
 fn disconnected_questions_count_until_the_model_answers() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (cmd, request) = model(home, "", 12);
     let _owner = worker(cmd);
@@ -539,7 +574,7 @@ fn disconnected_questions_count_until_the_model_answers() {
 #[test]
 fn lua_submits_literal_turns_and_asks_without_changing_history() {
     for terminal in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = Home::new();
         let home = dir.path();
         let (mut cmd, request) = model(
             home,
@@ -608,7 +643,7 @@ end, {headless=true, control=true})
 
 #[test]
 fn acp_shows_and_approves_a_turn_a_plugin_starts_between_prompts() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = std::fs::canonicalize(dir.path()).unwrap();
     let (mut cmd, request) = model(
         &home,
@@ -669,8 +704,111 @@ end)
 }
 
 #[test]
+fn a_config_saved_during_a_turn_changes_the_ui_at_once_and_the_session_on_request() {
+    let dir = Home::new();
+    let home = std::fs::canonicalize(dir.path()).unwrap();
+    let (mut cmd, request) = model(
+        &home,
+        r#"
+smelt.tools.register({
+  name = 'step', description = 'Take a step', access = 'read',
+  parameters = {type='object', properties={}},
+  execute = function() return { content = 'stepped' } end,
+})
+"#,
+        3,
+    );
+    cmd.env("TERM", "xterm-256color").env("NO_COLOR", "1");
+    let (mut pty, _owner) = spawn_in_pty(cmd);
+    let mut screen = pty_terminal();
+    wait_screen(&mut pty, &mut screen, "test-model");
+    pty.write_all(b"start\r").unwrap();
+    let (first, body) = request();
+    let tools = |body: &Value| body["tools"].to_string();
+    assert!(!tools(&body).contains("added_later"));
+
+    let init = home.join("config/smelt/init.lua");
+    let mut config = std::fs::read_to_string(&init).unwrap();
+    config.push_str(
+        r#"
+smelt.tools.register({
+  name = 'added_later', description = 'New', access = 'read',
+  parameters = {type='object', properties={}},
+  execute = function() return { content = 'new' } end,
+})
+"#,
+    );
+    std::fs::write(&init, config).unwrap();
+    wait_screen(&mut pty, &mut screen, "lua reloaded");
+    call_tool(first, "step", json!({}));
+    let (second, body) = request();
+    assert!(!tools(&body).contains("added_later"));
+    pty.write_all(b"/reload now\r").unwrap();
+    wait_screen(
+        &mut pty,
+        &mut screen,
+        "reloads before the next model request",
+    );
+    call_tool(second, "step", json!({}));
+    let (third, body) = request();
+    assert!(tools(&body).contains("added_later"));
+    answer(third, "all done");
+    wait_screen(&mut pty, &mut screen, "all done");
+}
+
+#[test]
+fn acp_joins_a_session_that_is_open_in_a_terminal() {
+    let dir = Home::new();
+    let home = std::fs::canonicalize(dir.path()).unwrap();
+    let (mut cmd, request) = model(&home, "", 3);
+    cmd.env("TERM", "xterm-256color").env("NO_COLOR", "1");
+    let mut editor = command(&home);
+    editor.args(cmd.get_args()).arg("--acp");
+    for (name, value) in cmd.get_envs() {
+        value.map(|value| editor.env(name, value));
+    }
+    let (mut pty, _owner) = spawn_in_pty(cmd);
+    let mut screen = pty_terminal();
+    wait_screen(&mut pty, &mut screen, "test-model");
+    pty.write_all(b"from the terminal\r").unwrap();
+    answer(request().0, "first answer");
+    wait_screen(&mut pty, &mut screen, "first answer");
+
+    let mut acp = RpcPeer::start(&home, &mut editor);
+    acp.call("initialize", json!({"protocolVersion": 1}));
+    let session = loop {
+        let listed = acp.call("session/list", json!({"cwd": home})).0;
+        // Its first save may still be on the way.
+        if let Some(session) = listed["sessions"].get(0) {
+            break session["sessionId"].clone();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let (_, seen) = acp.call(
+        "session/load",
+        json!({"sessionId": session, "cwd": home, "mcpServers": []}),
+    );
+    assert_eq!(acp_text(&seen, "user_message_chunk"), "from the terminal");
+    assert_eq!(acp_text(&seen, "agent_message_chunk"), "first answer");
+    acp.send(
+        json!({"jsonrpc":"2.0","id":700,"method":"session/prompt","params":{
+            "sessionId":session, "prompt":[{"type":"text", "text":"from the editor"}]
+        }}),
+    );
+    let (stream, body) = request();
+    assert!(body["messages"].to_string().contains("first answer"));
+    answer(stream, "second answer");
+    wait_screen(&mut pty, &mut screen, "from the editor");
+    wait_screen(&mut pty, &mut screen, "second answer");
+    assert!(acp.finish().success());
+    pty.write_all(b"again from the terminal\r").unwrap();
+    answer(request().0, "third answer");
+    wait_screen(&mut pty, &mut screen, "third answer");
+}
+
+#[test]
 fn control_queues_the_waited_prompt_and_asks_outside_history() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (cmd, request) = model(home, "", 3);
     let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
@@ -770,7 +908,7 @@ fn wait_screen(master: &mut File, terminal: &mut vt100::Parser, text: &str) {
 
 #[test]
 fn terminal_control_is_temporary_and_preserves_the_draft() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (mut cmd, request) = model(home, "", 1);
     cmd.env("TERM", "xterm-256color").env("NO_COLOR", "1");
@@ -779,18 +917,26 @@ fn terminal_control_is_temporary_and_preserves_the_draft() {
     wait_screen(&mut master, &mut terminal, "test-model");
     let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
     let subscription = subscribe(&mut rpc, json!({}));
-    assert_eq!(next(&rpc)["params"]["sessions"], json!([]));
-    master.write_all(b"/control on\r").unwrap();
-    let status = next(&rpc)["params"]["sessions"][0].clone();
+    let status = loop {
+        let status = next(&rpc)["params"]["sessions"][0].clone();
+        if status["window"] == process.child.id() {
+            break status;
+        }
+    };
+    assert!(status["control"].is_null(), "{status}");
     let session = status["session"]["id"].as_str().unwrap();
-    assert_eq!(status["window"], process.child.id());
+    master.write_all(b"/control on\r").unwrap();
+    while next(&rpc)["params"]["sessions"][0]["control"].is_null() {}
     rpc.call("sessions/unsubscribe", subscription);
     master.write_all(b"unfinished draft").unwrap();
     wait_screen(&mut master, &mut terminal, "unfinished draft");
+    // The session hears of the draft just after the screen shows it.
+    std::thread::sleep(Duration::from_millis(300));
     rpc.send(
         json!({"jsonrpc":"2.0","id":400,"method":"sessions/stop","params":{"session":session}}),
     );
-    assert!(next(&rpc)["error"].is_object());
+    let refused = next(&rpc);
+    assert!(refused["error"].is_object(), "{refused}");
     let text = "/new !echo @init.lua";
     let mut client = command(home)
         .args(["session", "send", session, "--wait", text])
@@ -818,22 +964,27 @@ fn terminal_control_is_temporary_and_preserves_the_draft() {
     );
     subscribe(&mut rpc, json!({}));
     assert_eq!(listed(&next(&rpc)).as_deref(), Some(session));
+    let control = || next(&rpc)["params"]["sessions"][0]["control"].clone();
     master.write_all(b"\x15/control off\r").unwrap();
-    assert_eq!(next(&rpc)["params"]["sessions"], json!([]));
+    while !control().is_null() {}
     master.write_all(b"/control on\r").unwrap();
-    assert_eq!(listed(&next(&rpc)).as_deref(), Some(session));
+    while control().is_null() {}
     master.write_all(b"/new\r").unwrap();
     while listed(&next(&rpc)).as_deref() == Some(session) {}
     rpc.send(
         json!({"jsonrpc":"2.0","id":500,"method":"sessions/get","params":{"session":session}}),
     );
-    assert!(next(&rpc)["error"].is_object());
+    let mut refused = next(&rpc);
+    while refused["id"] != 500 {
+        refused = next(&rpc);
+    }
+    assert!(refused["error"].is_object(), "{refused}");
     assert!(rpc.finish().success());
 }
 
 #[test]
 fn peers_message_each_other_while_the_terminal_refuses_control() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (mut cmd, request) = model(home, "require('smelt.plugins.peers')", 6);
     let _worker = worker({
@@ -955,7 +1106,7 @@ fn listed(update: &Value) -> Option<String> {
 
 #[test]
 fn inspection_projects_the_same_safe_resources_for_cli_and_rpc() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (cmd, _request) = model(
         home,
@@ -1037,7 +1188,7 @@ fn inspection_projects_the_same_safe_resources_for_cli_and_rpc() {
 
 #[test]
 fn stop_waits_for_controlled_work_even_after_the_command_replies() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (cmd, _request) = model(
         home,
@@ -1071,7 +1222,7 @@ end, {headless=true, control=true})
 
 #[test]
 fn repeated_remote_stop_cannot_override_a_local_quit_check() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (mut cmd, _request) = model(
         home,
@@ -1098,7 +1249,7 @@ fn repeated_remote_stop_cannot_override_a_local_quit_check() {
 #[test]
 fn observers_follow_one_live_owner_and_restart_resumes_without_replaying_input() {
     for terminal in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = Home::new();
         let home = dir.path();
         let (mut cmd, request) = model(home, "", 1);
         let (mut master, mut owner) = if terminal {
@@ -1170,10 +1321,12 @@ fn observers_follow_one_live_owner_and_restart_resumes_without_replaying_input()
         assert!(restart.status.success(), "{terminal}: {restart:?}");
         assert_eq!(next(&observer)["method"], "sessions/closed");
         let restored = loop {
+            let follows = !terminal || windows::resumes(&owner, &session);
             rpc.send(json!({"jsonrpc":"2.0","id":900,"method":"sessions/get","params":params}));
             let answer = next(&rpc);
-            if answer["result"].is_object() {
-                break answer["result"].clone();
+            let status = &answer["result"];
+            if follows && status.is_object() && status["window"].is_u64() == terminal {
+                break status.clone();
             }
             if let Some(pty) = master.as_mut() {
                 drain_pty(pty, &mut Vec::new());
@@ -1186,7 +1339,6 @@ fn observers_follow_one_live_owner_and_restart_resumes_without_replaying_input()
         };
         while listed(&next(&inventory)).as_ref() != Some(&session) {}
         assert_eq!(restored["session"]["id"], status["session"]["id"]);
-        assert_eq!(restored["window"].is_u64(), terminal);
         assert_eq!(rpc.call("sessions/last", params.clone()).0, "retained");
         let jobs = rpc.call("sessions/submissions", params.clone()).0;
         assert_eq!(jobs[0]["submission"], job["submission"]);
@@ -1213,7 +1365,7 @@ fn observers_follow_one_live_owner_and_restart_resumes_without_replaying_input()
 
 #[test]
 fn new_conversation_retires_the_target_and_releases_a_pending_question() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (mut cmd, request) = model(home, "smelt.settings.control = true", 1);
     cmd.env("TERM", "xterm-256color").env("NO_COLOR", "1");
@@ -1235,17 +1387,18 @@ fn new_conversation_retires_the_target_and_releases_a_pending_question() {
 
 #[tokio::test]
 async fn rust_receipts_survive_reconnection_and_cancel_only_their_submission() {
-    use smelt_control::{Client, SubmissionState};
-    let dir = tempfile::tempdir().unwrap();
+    use smelt_control::{Host, SubmissionState};
+    let dir = Home::new();
     let environment = smelt_test_support::ProcessEnvironmentGuard::capture();
     environment.set_var("XDG_RUNTIME_DIR", dir.path());
     let (cmd, request) = model(dir.path(), "", 1);
     let _owner = worker(cmd);
-    let mut inventory = smelt_control::watch();
+    let here = Host::here();
+    let mut inventory = here.watch();
     let client = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             if let Some(status) = inventory.changed().await.unwrap().sessions.first() {
-                return Client::connect(&status.report.session.id).unwrap();
+                return here.session(&status.report.session.id);
             }
         }
     })
@@ -1268,7 +1421,8 @@ async fn rust_receipts_survive_reconnection_and_cancel_only_their_submission() {
     ));
     let saved = serde_json::to_string(running.id()).unwrap();
     let id = serde_json::from_str(&saved).unwrap();
-    let reopened = Client::connect(running.session()).unwrap().receipt(id);
+    let found = here.find(&running.session()[..8]).await.unwrap();
+    let reopened = found.receipt(id);
     drop(running);
     answer(pending, "done");
     assert_eq!(reopened.wait().await.unwrap().text.as_deref(), Some("done"));
@@ -1279,9 +1433,129 @@ async fn rust_receipts_survive_reconnection_and_cancel_only_their_submission() {
     assert!(retry.cancel().await.is_err());
 }
 
+/// Applies updates until `done`, and tells how many of them started over.
+async fn follow_until(
+    follow: &mut smelt_control::Follow,
+    mirror: &mut smelt_control::feed::Mirror,
+    done: impl Fn(&smelt_control::feed::Mirror) -> bool,
+) -> usize {
+    use smelt_control::Followed;
+    let mut resets = 0;
+    let followed = async {
+        while !done(mirror) {
+            let next = follow.next().await.unwrap();
+            if let Followed::Update(update) = next.expect("the session runs") {
+                resets += usize::from(update.reset);
+                mirror.apply(update).unwrap();
+            }
+        }
+    };
+    let timeout = tokio::time::timeout(Duration::from_secs(20), followed).await;
+    timeout.unwrap_or_else(|_| panic!("{mirror:#?}"));
+    resets
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_follows_a_session_through_lost_connections_and_restarts() {
+    use smelt_control::feed::{Entry, Mirror};
+    use smelt_control::{Followed, Host};
+    let dir = Home::new();
+    let home = dir.path().to_owned();
+    let (cmd, request) = model(&home, "", 2);
+    let _owner = worker(cmd);
+    let bridge = home.join("bridge");
+    let host = Host::through("box", {
+        let (home, bridge) = (home.clone(), bridge.clone());
+        move || {
+            let smelt = command(&home);
+            let mut shell = Command::new("/bin/sh");
+            let env = smelt.get_envs();
+            shell
+                .env_clear()
+                .envs(env.filter_map(|(name, value)| Some((name, value?))))
+                .args([
+                    "-c",
+                    r#"echo "welcome"; echo $$ > "$1"; exec "$0" control --stdio"#,
+                ])
+                .arg(smelt.get_program())
+                .arg(&bridge);
+            shell.into()
+        }
+    });
+    let mut inventory = host.watch();
+    let session = loop {
+        if let Some(status) = inventory.changed().await.unwrap().sessions.first() {
+            break status.report.session.id.clone();
+        }
+    };
+    let client = host.session(&session);
+    let mut follow = client.follow(None).await.unwrap();
+    let mut mirror = Mirror::default();
+    let shown = |mirror: &Mirror, text: &str| {
+        let mut entries = mirror.entries().iter();
+        entries.any(|entry| entry.block.to_string().contains(text))
+    };
+    let idle = |mirror: &Mirror| mirror.part("status").unwrap()["state"] == "idle";
+
+    client.submit("first question").await.unwrap();
+    let (stream, _) = request();
+    follow_until(&mut follow, &mut mirror, |mirror| {
+        shown(mirror, "first question")
+    })
+    .await;
+    answer(stream, "first answer");
+    follow_until(&mut follow, &mut mirror, |mirror| {
+        shown(mirror, "first answer") && idle(mirror)
+    })
+    .await;
+
+    let pid = std::fs::read_to_string(&bridge).unwrap();
+    // SAFETY: the bridge is a child of this process that nobody reaped.
+    unsafe { libc::kill(pid.trim().parse().unwrap(), libc::SIGKILL) };
+    let lost = follow.next().await.unwrap().unwrap();
+    assert!(matches!(lost, Followed::Lost), "{lost:?}");
+    client.submit("second question").await.unwrap();
+    answer(request().0, "second answer");
+    let resets = follow_until(&mut follow, &mut mirror, |mirror| {
+        shown(mirror, "second answer") && idle(mirror)
+    })
+    .await;
+    assert_eq!(resets, 0, "the session still knew what the client had");
+
+    let before = mirror.entries().to_vec();
+    let settled = |mirror: &Mirror| mirror.part("status").unwrap()["unflushed"] == false;
+    follow_until(&mut follow, &mut mirror, settled).await;
+    client.restart().await.unwrap();
+    let restarted = async {
+        loop {
+            if let Some(Followed::Update(update)) = follow.next().await.unwrap() {
+                let reset = update.reset;
+                mirror.apply(update).unwrap();
+                if reset {
+                    break;
+                }
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), restarted)
+        .await
+        .unwrap();
+    let text = |entries: &[Entry]| {
+        let blocks = entries.iter().map(|entry| entry.block.clone());
+        blocks.collect::<Vec<_>>()
+    };
+    assert_eq!(text(mirror.entries()), text(&before));
+
+    client.stop().await.unwrap();
+    let ended = async { while follow.next().await.unwrap().is_some() {} };
+    tokio::time::timeout(Duration::from_secs(20), ended)
+        .await
+        .unwrap();
+}
+
 #[test]
 fn keyed_send_recovers_after_disconnect_without_queueing_twice() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (cmd, request) = model(home, "", 1);
     let _owner = worker(cmd);
@@ -1360,7 +1634,7 @@ fn keyed_send_recovers_after_disconnect_without_queueing_twice() {
 #[test]
 fn submission_survives_the_client_and_cannot_cancel_another_turn() {
     for terminal in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = Home::new();
         let home = dir.path();
         let (mut cmd, request) = model(home, "", 2);
         let (_master, _owner) = if terminal {
@@ -1448,7 +1722,7 @@ fn submission_survives_the_client_and_cannot_cancel_another_turn() {
 
 #[test]
 fn side_question_retries_use_the_original_context() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (cmd, request) = model(home, "", 3);
     let _worker = worker(cmd);
@@ -1478,7 +1752,7 @@ fn side_question_retries_use_the_original_context() {
 
 #[test]
 fn worker_commits_a_late_steer_once_before_the_next_waited_turn() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (mut cmd, request) = model(home, "", 3);
     cmd.arg("first");
@@ -1523,7 +1797,7 @@ fn worker_commits_a_late_steer_once_before_the_next_waited_turn() {
 
 #[test]
 fn worker_retains_an_uncommitted_steer_on_cancellation() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (mut cmd, request) = model(home, "", 2);
     cmd.arg("first");
@@ -1556,7 +1830,7 @@ fn worker_retains_an_uncommitted_steer_on_cancellation() {
 
 #[test]
 fn questions_and_cancellation_during_an_active_turn() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (cmd, request) = model(home, "", 3);
     let _worker = worker(cmd);
@@ -1613,7 +1887,7 @@ fn terminal_signed_choice_dismisses_the_permission_dialog() {
 
 fn signed_choice(terminal: bool) {
     use smelt_control::{public_key, sign};
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let seed = "21".repeat(32);
     let config = format!(
@@ -1698,6 +1972,7 @@ smelt.tools.register({{
     answer(stream, "recorded");
     assert_eq!(next(&rpc)["result"]["text"], "recorded");
     if let Some(master) = &mut master {
+        wait_screen(master, &mut screen, "● done");
         master.write_all(b"back to editing").unwrap();
         wait_screen(master, &mut screen, "back to editing");
         master.write_all(b"\x15/control off\r").unwrap();
@@ -1731,7 +2006,7 @@ fn wait_ended(home: &Path, session: &str) {
 
 #[test]
 fn a_started_session_outlives_its_starter_exits_idle_and_keeps_its_answers() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (_, request) = model(home, "", 2);
     let project = home.join("project");
@@ -1835,7 +2110,7 @@ fn wait_turns(rpc: &mut RpcPeer, session: &str, count: usize) {
 /// when another session wants to continue it.
 #[test]
 fn a_session_resumes_only_sessions_whose_projects_it_may_work_in() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (_, request) = model(
         home,
@@ -1900,7 +2175,7 @@ smelt.tools.register({
 /// session, a live one and a saved one with the same calls.
 #[test]
 fn a_background_session_runs_a_panel_and_reads_every_session_alike() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (cmd, request) = model(
         home,
@@ -1972,7 +2247,7 @@ smelt.tools.register({
 /// Workers in processes of their own take jobs from one shared list.
 #[test]
 fn pool_workers_each_take_a_job_once_until_none_is_left() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (mut cmd, request) = model(
         home,
@@ -2046,7 +2321,7 @@ smelt.tools.register({
 /// A reviewer reads a busy session, which neither notices nor changes.
 #[test]
 fn a_reviewer_reads_a_busy_session_without_disturbing_it() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (mut cmd, request) = model(
         home,
@@ -2124,7 +2399,7 @@ fn a_sandboxed_command_cannot_reach_another_session() {
     if !sandboxed {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (mut cmd, request) = model(home, "", 2);
     let _owner = worker({
@@ -2150,7 +2425,7 @@ fn a_sandboxed_command_cannot_reach_another_session() {
 
 #[test]
 fn delegated_agents_keep_context_stop_alone_and_report_in_the_background() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (mut cmd, request) = model(
         home,
@@ -2274,7 +2549,7 @@ fn delegated_agents_keep_context_stop_alone_and_report_in_the_background() {
 
 #[test]
 fn agents_stay_within_the_limit_and_every_background_task_reports() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (mut cmd, request) = model(
         home,
@@ -2342,7 +2617,7 @@ fn agents_stay_within_the_limit_and_every_background_task_reports() {
 /// the plugin and the mode allow, and reaches no other session.
 #[test]
 fn a_command_starts_agents_only_when_allowed_and_takes_them_along() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (mut cmd, request) = model(
         home,

@@ -324,6 +324,8 @@ impl Runner<'_> {
             if !context_recovery_attempted {
                 self.stats.rounds += 1;
             }
+            // The host may have changed its tools while it prepared the request.
+            let tool_defs = self.tool_definitions();
             let prepared_messages =
                 (prepared.history_revision == self.history_revision).then_some(prepared.messages);
             let LlmCall {

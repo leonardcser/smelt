@@ -1,6 +1,7 @@
 //! Compact file-tree projection. Folder changes move node indices, never rendered
 //! strings or syntax spans; only viewport rows are formatted and styled.
 
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
@@ -378,7 +379,8 @@ impl TreeIndex {
 }
 
 /// Which side of the upstream comparison a commit list shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CommitList {
     /// Commits on `HEAD` that its upstream lacks.
     Unpushed,
@@ -424,7 +426,7 @@ impl TreeSection {
 }
 
 /// One commit listed below the file sections.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CommitRow {
     pub id: String,
     pub subject: String,
@@ -432,7 +434,7 @@ pub struct CommitRow {
 
 /// Unpushed or unpulled commits relative to `upstream`. `total` counts every
 /// such commit; `commits` may hold only the newest of them.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CommitSection {
     pub list: CommitList,
     pub upstream: String,

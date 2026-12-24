@@ -153,6 +153,9 @@ impl TuiApp {
                 true
             }
             EventOutcome::CancelAgent => {
+                if self.act_elsewhere("cancel the turn", smelt_control::Action::Cancel) {
+                    return false;
+                }
                 protocol::log::entry(
                     protocol::log::Level::Info,
                     "agent_stop",
@@ -177,8 +180,17 @@ impl TuiApp {
                 cut,
                 stage,
             } => {
+                if self.viewer().is_some() {
+                    self.submit_to_session(submission, cut, stage);
+                    return self.quit_is_pending();
+                }
                 if self.prompt_work_state() == PromptWorkState::Idle {
-                    return self.submit_now(submission, cut);
+                    let text = submission.content.text_content();
+                    let starts_turn =
+                        !submission.content.is_empty() && self.prompt_command(&text).is_none();
+                    if !(starts_turn && self.wait_for_mcp_tools()) {
+                        return self.submit_now(submission, cut);
+                    }
                 }
                 let outcome = self.submit_while_busy(submission, cut, stage);
                 self.apply_event_outcome(outcome)
@@ -276,7 +288,7 @@ impl TuiApp {
         self.apply_event_outcome(outcome);
     }
 
-    fn commit_prompt_submission(&mut self, cut: crate::input::PromptCut) {
+    pub(super) fn commit_prompt_submission(&mut self, cut: crate::input::PromptCut) {
         let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
         self.prompt.input.apply_cut(&mut pctx, cut);
         // Publish the edit before the submission runs, so a picker it opens
@@ -285,7 +297,7 @@ impl TuiApp {
     }
 
     /// Run post-submit edits before another key or deferred submit can change the draft.
-    fn emit_prompt_submit(&mut self, queued: Option<QueueStage>) {
+    pub(super) fn emit_prompt_submit(&mut self, queued: Option<QueueStage>) {
         let event = smelt_core::signals::PromptSubmit {
             kind: queued.map_or("send", QueueStage::as_str),
             empty: self.prompt_is_empty(),
@@ -663,6 +675,9 @@ impl TuiApp {
     }
 
     fn handle_empty_submit(&mut self) -> EventOutcome {
+        if self.act_elsewhere("continue the turn", smelt_control::Action::Continue) {
+            return EventOutcome::Noop;
+        }
         if self.queue().has_waiting() {
             self.conversation.runtime.turns.queue_released();
         }
@@ -912,13 +927,13 @@ impl TuiApp {
 
     // ── Input processing (commands, settings, rewind, shell) ─────────────
 
-    fn remember_prompt(&mut self, text: String) {
+    pub(super) fn remember_prompt(&mut self, text: String) {
         if let Some(entry) = self.prompt.history.push(text) {
             self.conversation.open_mut().record_prompt(entry);
         }
     }
 
-    fn prompt_command<'a>(&self, input: &'a str) -> Option<&'a str> {
+    pub(super) fn prompt_command<'a>(&self, input: &'a str) -> Option<&'a str> {
         let trimmed = smelt_buffer::text::trim_whitespace(input);
         let is_from_paste = self.prompt.input.skip_shell_escape();
         let is_command = match crate::commands::parse_command_line(trimmed) {

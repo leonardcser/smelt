@@ -10,11 +10,16 @@ use std::path::PathBuf;
 /// What a command line starts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LaunchKind {
-    /// A session, or the view of a Lua subcommand, in this terminal.
+    /// A session, or the view of a Lua subcommand, in this terminal. The
+    /// session runs in a process of its own where it can.
     #[default]
     Window,
-    /// A session without a window until one attaches.
+    /// The view of a session on another machine, in this terminal.
+    Viewer,
+    /// A session in the background, which any UI can show.
     Detached,
+    /// A session for the UI that starts it.
+    Attended,
     /// The answer to one prompt.
     OneShot,
     /// An Agent Client Protocol agent.
@@ -25,8 +30,9 @@ pub enum LaunchKind {
 
 impl LaunchKind {
     /// The flags that choose one, by name.
-    pub const FLAGS: [(&str, Self); 3] = [
+    pub const FLAGS: [(&str, Self); 4] = [
         ("detached", Self::Detached),
+        ("attended", Self::Attended),
         ("headless", Self::OneShot),
         ("acp", Self::Acp),
     ];
@@ -34,8 +40,15 @@ impl LaunchKind {
     pub fn frontend(self) -> smelt_core::FrontendKind {
         match self {
             Self::OneShot | Self::Acp => smelt_core::FrontendKind::Headless,
-            Self::Window | Self::Detached | Self::Command => smelt_core::FrontendKind::Tui,
+            Self::Window | Self::Command => smelt_core::FrontendKind::Tui,
+            Self::Detached | Self::Attended => smelt_core::FrontendKind::Session,
+            Self::Viewer => smelt_core::FrontendKind::RemoteViewer,
         }
+    }
+
+    /// Whether it needs a terminal from the start.
+    pub fn takes_terminal(self) -> bool {
+        matches!(self, Self::Window | Self::Viewer)
     }
 }
 
@@ -63,6 +76,8 @@ pub struct Args {
     /// Flags the user supplied, including Lua flags, before defaults.
     pub explicit_flags: Vec<(String, Option<OsString>)>,
     pub control: bool,
+    /// Another machine, as `ssh` knows it, that runs the session.
+    pub host: Option<String>,
     /// Seconds a detached session may stay without work.
     pub idle_exit: Option<u64>,
     /// What `smelt session start` decides about the session it starts.
@@ -84,10 +99,14 @@ impl Args {
                 labels.map(str::to_string).collect()
             })
         };
-        let kind = LaunchKind::FLAGS
-            .into_iter()
-            .find(|(flag, _)| matches.flag(flag))
-            .map_or_else(LaunchKind::default, |(_, kind)| kind);
+        let host = text("host");
+        let kind = match &host {
+            Some(_) => LaunchKind::Viewer,
+            None => LaunchKind::FLAGS
+                .into_iter()
+                .find(|(flag, _)| matches.flag(flag))
+                .map_or_else(LaunchKind::default, |(_, kind)| kind),
+        };
         Self {
             kind,
             command: matches
@@ -111,6 +130,7 @@ impl Args {
             no_system_prompt: matches.flag("no-system-prompt"),
             log_level: text("log-level").unwrap_or_default(),
             control: matches.flag("control"),
+            host,
             idle_exit: matches.get("idle-exit"),
             origin: smelt_session::SessionOrigin {
                 id: text("session-id"),
@@ -366,14 +386,24 @@ pub fn command() -> Command {
                 .help("Answer one prompt without a terminal UI, then exit"),
         )
         .flag(Flag::new("detached").help(
-            "Run the session without a window until one attaches with --resume; `smelt session start` does this in the background",
+            "Run the session without a terminal, for a UI that shows it with --resume; `smelt session start` does this in the background",
         ))
+        .flag(
+            Flag::new("attended")
+                .help("Run the session for the smelt that shows it")
+                .hidden(),
+        )
         .flag(Flag::new("control").help("Accept local control"))
+        .flag(
+            Flag::new("host")
+                .value("DESTINATION")
+                .help("Run the session on another machine, reached with ssh, and show it here"),
+        )
         .flag(
             Flag::new("idle-exit")
                 .value("SECONDS")
                 .parsed::<std::num::NonZeroU64>()
-                .help("End a detached session after this long without work and without a window"),
+                .help("End a detached session after this long without work and without a UI that shows it"),
         )
         .flag(
             Flag::new("session-id")
@@ -419,8 +449,14 @@ pub fn command() -> Command {
         .conflict("control", "headless")
         .conflict("detached", "headless")
         .conflict("detached", "acp")
+        .conflict("detached", "attended")
+        .conflict("host", "detached")
+        .conflict("host", "headless")
+        .conflict("host", "acp")
+        .conflict("host", "control")
+        .conflict("host", "ephemeral")
+        .conflict("host", "worktree")
         .requires("idle-exit", "detached")
-        .requires("session-id", "detached")
         .requires("started-by", "detached")
         .conflict("idle-exit", "ephemeral")
         .conflict("detached", "format")
@@ -543,11 +579,26 @@ pub fn parse(
         let spec = commands.iter().find(|spec| spec.name == name)?;
         Some(spec.read(matches))
     });
-    let values = flags
+    let mut values: HashMap<_, _> = flags
         .iter()
         .map(|spec| (spec.name.clone(), spec.value(&matches)))
         .collect();
-    Ok((Args::read(matches, &cli), values, command))
+    let mut args = Args::read(matches, &cli);
+    if let Some(tui::FlagValue::String(session)) = values.get_mut(RESUME_FLAG) {
+        // The address of a session names its machine too.
+        if let Some((host, id)) = session.rsplit_once('/') {
+            let host = match args.host.take() {
+                Some(near) => format!("{near}/{host}"),
+                None => host.to_owned(),
+            };
+            args.host = Some(host);
+            *session = id.to_owned();
+            if args.kind == LaunchKind::Window {
+                args.kind = LaunchKind::Viewer;
+            }
+        }
+    }
+    Ok((args, values, command))
 }
 
 /// The Lua flag that opens a saved session at launch.

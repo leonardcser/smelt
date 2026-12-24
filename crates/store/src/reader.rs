@@ -152,6 +152,7 @@ impl SessionReader {
         let checkpoint = self.json_value("checkpoint")?;
         let turns = self.turns()?;
         let projects = self.json_value("projects")?;
+        let queue = self.json_value("queue")?;
         let identity = SessionIdentity {
             started_by: self.value("started_by")?,
             ..identity
@@ -163,6 +164,7 @@ impl SessionReader {
             checkpoint,
             turns,
             projects,
+            queue,
             head,
             turn_metas: self.side_rows(SideTable::TurnMetas)?,
             metadata_snapshots: self.side_rows(SideTable::MetadataSnapshots)?,

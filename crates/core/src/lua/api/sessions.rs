@@ -1,13 +1,16 @@
-//! `smelt.sessions`: every session by its ID, whether this process runs it,
-//! another one does, or it is only saved.
+//! `smelt.sessions`: every session by its address, whether this process runs it,
+//! another one does, on any machine, or it is only saved.
 use crate::host::{try_with_core, try_with_session, with_core, with_session, PendingReply};
 use crate::lua::event_stream::EventStream;
 use crate::lua::index::LuaIndex;
 use crate::lua::{doc::Tier, module::LuaMod, value, LuaJson, LuaShared};
 use mlua::prelude::*;
 use serde_json::json;
+use smelt_control::public_status::{PublicState, PublicStatus};
 use smelt_control::wire::{Operation, Reply};
-use smelt_control::{public_status::PublicStatus, Client, Event};
+use smelt_control::{Client, Event, Host, SavedProject, SavedSession, SessionError};
+use smelt_session::SessionStorage;
+use smelt_worktree::Placer;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -16,10 +19,19 @@ fn is_current(id: &str) -> bool {
     try_with_session(|session| session.session_id() == id).unwrap_or(false)
 }
 
+/// Where addresses start: the machine of the session, or with `here` the one of
+/// this process.
+fn root(here: bool) -> LuaResult<Host> {
+    let elsewhere = try_with_session(|session| session.host()).flatten();
+    match elsewhere.filter(|_| !here) {
+        Some(host) => Ok(host),
+        None => with_core(|core| core.host.clone()),
+    }
+}
+
 /// Another session, as this one reaches it.
-fn client(id: &str) -> LuaResult<Client> {
-    let storage = with_core(|core| core.sessions.clone())?;
-    let client = crate::sessions::client(id, &storage);
+fn client(address: &str, here: bool) -> LuaResult<Client> {
+    let client = root(here)?.session(address);
     Ok(match try_with_session(|session| session.session_id()) {
         Some(from) => client.from_session(from),
         None => client,
@@ -49,7 +61,7 @@ fn answer(reply: Reply) -> impl FnOnce(&Lua) -> LuaResult<LuaValue> {
 fn call(
     lua: &Lua,
     shared: &LuaShared,
-    (id, method, params): (String, String, LuaTable),
+    (id, method, params, here): (String, String, LuaTable, Option<bool>),
 ) -> LuaResult<u64> {
     let operation = Operation::parse(&method, value::table_to_json(lua, &params)?)
         .ok_or_else(|| LuaError::runtime(format!("unknown session method '{method}'")))?
@@ -60,7 +72,7 @@ fn call(
         }
         with_session(|session| session.call(operation))?
     } else {
-        let client = client(&id)?;
+        let client = client(&id, here.unwrap_or(false))?;
         PendingReply::waiting(async move { client.call(operation).await })
     };
     let (task, sink) = (shared.next_external_id(), shared.resume_sink());
@@ -102,13 +114,13 @@ impl LuaUserData for Events {
 /// How many events wait for a slow handler before the session reports a gap.
 const PENDING_EVENTS: usize = 256;
 
-fn events(shared: &LuaShared, id: &str) -> LuaResult<Events> {
+fn events(shared: &LuaShared, id: &str, here: bool) -> LuaResult<Events> {
     let stream = EventStream::new(shared.resume_sink());
     let subscription = CancellationToken::new();
     let own = is_current(id)
         .then(|| with_session(|session| session.observe()))
         .transpose()?;
-    let client = client(id)?;
+    let client = client(id, here)?;
     let (output, ended) = (stream.clone(), subscription.clone());
     tokio::spawn(ended.run_until_cancelled_owned(async move {
         let push = |event: Event| output.push_bounded(json!(event), PENDING_EVENTS);
@@ -140,76 +152,90 @@ fn events(shared: &LuaShared, id: &str) -> LuaResult<Events> {
     })
 }
 
-fn live_row(status: PublicStatus, places: &mut smelt_worktree::Placer) -> serde_json::Value {
-    let report = status.report;
-    let (_, same_project) = places.lookup(Path::new(&report.workspace.cwd));
-    json!({
-        "id": report.session.id,
-        "title": report.session.title,
-        "cwd": report.workspace.cwd,
-        "branch": report.workspace.branch,
-        "state": report.state,
-        "control": report.control.is_some(),
-        "started_by": report.session.started_by,
-        "created_at_ms": report.session.created_at_ms,
-        "since_ms": status.state_since_ms,
-        "same_project": same_project,
-    })
+/// A running session as `smelt.sessions.live` returns it.
+#[derive(serde::Serialize)]
+struct LiveEntry {
+    id: String,
+    host: Option<String>,
+    title: Option<String>,
+    cwd: String,
+    project: String,
+    branch: String,
+    state: PublicState,
+    control: bool,
+    messages: bool,
+    started_by: Option<String>,
+    created_at_ms: u64,
+    since_ms: u64,
+    same_project: bool,
 }
 
 /// A saved session as `smelt.sessions.list` returns it.
 #[derive(serde::Serialize)]
-struct SessionEntry {
-    id: String,
-    title: Option<String>,
-    slug: Option<String>,
-    subtitle: Option<String>,
-    mode: Option<String>,
-    cwd: Option<String>,
+struct SavedEntry {
+    #[serde(flatten)]
+    session: SavedSession,
+    host: Option<String>,
     project: Option<ProjectEntry>,
-    worktree: Option<String>,
-    /// The directory, or the worktree, the session ran in is gone.
-    gone: bool,
-    parent_id: Option<String>,
-    started_by: Option<String>,
-    updated_at_ms: u64,
-    created_at_ms: u64,
-    size_bytes: Option<u64>,
 }
 
 /// The project a listed session ran in.
-#[derive(Clone, serde::Serialize)]
+#[derive(serde::Serialize)]
 struct ProjectEntry {
-    name: String,
-    root: String,
+    #[serde(flatten)]
+    project: SavedProject,
     /// Whether it is the project of the current working directory.
     current: bool,
 }
 
-impl SessionEntry {
-    fn new(meta: smelt_session::SessionListMeta, places: &mut smelt_worktree::Placer) -> Self {
-        let place = meta.cwd.as_deref().map(|cwd| places.lookup(cwd.as_ref()));
-        let project = place.map(|(place, current)| ProjectEntry {
-            name: place.project_name.clone(),
-            root: place.project.display().to_string(),
-            current,
-        });
-        Self {
-            id: meta.id,
-            title: meta.title,
-            slug: meta.slug,
-            subtitle: meta.first_user_message.as_deref().map(str::to_owned),
-            mode: meta.mode,
-            cwd: meta.cwd,
-            project,
-            worktree: place.and_then(|(place, _)| place.worktree.clone()),
-            gone: place.is_some_and(|(place, _)| !place.exists),
-            parent_id: meta.parent_id,
-            started_by: meta.started_by,
-            updated_at_ms: meta.updated_at_ms,
-            created_at_ms: meta.created_at_ms,
-            size_bytes: meta.text_bytes,
+/// Tells which sessions work in the project of the current directory. On
+/// another machine that is the one of the same name.
+struct Places {
+    cwd: PathBuf,
+    places: Placer,
+}
+
+impl Places {
+    fn new(cwd: PathBuf, worktree_root: Option<PathBuf>) -> Self {
+        let places = Placer::new(&cwd, worktree_root.as_deref());
+        Self { cwd, places }
+    }
+
+    fn has(&mut self, name: &str) -> bool {
+        self.places.lookup(&self.cwd).0.project_name == name
+    }
+
+    fn live(&mut self, status: PublicStatus, host: &Host) -> LiveEntry {
+        let report = status.report;
+        let same_project = match host.is_here() {
+            true => self.places.lookup(Path::new(&report.workspace.cwd)).1,
+            false => self.has(&report.workspace.project),
+        };
+        LiveEntry {
+            id: host.address(&report.session.id),
+            host: host.name(),
+            title: report.session.title,
+            cwd: report.workspace.cwd,
+            project: report.workspace.project,
+            branch: report.workspace.branch,
+            state: report.state,
+            control: report.control.is_some(),
+            messages: report.messages,
+            started_by: report.session.started_by,
+            created_at_ms: report.session.created_at_ms,
+            since_ms: status.state_since_ms,
+            same_project,
         }
+    }
+}
+
+fn saved_entry(mut session: SavedSession, current: bool, host: &Host) -> SavedEntry {
+    session.id = host.address(&session.id);
+    session.parent_id = session.parent_id.map(|id| host.address(&id));
+    SavedEntry {
+        project: (session.project.take()).map(|project| ProjectEntry { project, current }),
+        session,
+        host: host.name(),
     }
 }
 
@@ -219,24 +245,84 @@ fn placement(shared: &LuaShared) -> (PathBuf, Option<PathBuf>) {
     (shared.evaluation_cwd(), root)
 }
 
+/// The machine that this one calls `name`, or this one.
+fn machine(name: Option<String>) -> LuaResult<Host> {
+    let here = with_core(|core| core.host.clone())?;
+    Ok(name.map_or(here.clone(), |name| here.host(&name)))
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, SessionError> {
+    let done = tokio::task::spawn_blocking(work).await;
+    done.map_err(|error| error.to_string().into())
+}
+
+async fn live(
+    host: Host,
+    cwd: PathBuf,
+    worktree_root: Option<PathBuf>,
+) -> Result<Vec<LiveEntry>, SessionError> {
+    let running = host.list().await?.sessions;
+    blocking(move || {
+        let mut places = Places::new(cwd, worktree_root);
+        let running = running.into_iter();
+        running.map(|status| places.live(status, &host)).collect()
+    })
+    .await
+}
+
+async fn saved(
+    host: Host,
+    storage: SessionStorage,
+    started_by: Option<String>,
+    cwd: PathBuf,
+    worktree_root: Option<PathBuf>,
+) -> Result<Vec<SavedEntry>, SessionError> {
+    if host.is_here() {
+        return blocking(move || {
+            let mut places = Placer::new(&cwd, worktree_root.as_deref());
+            let saved = crate::sessions::list(&storage, started_by.as_deref(), &mut places)?;
+            let entries = saved.into_iter();
+            Ok(entries
+                .map(|(session, current)| saved_entry(session, current, &host))
+                .collect())
+        })
+        .await?;
+    }
+    let saved = host.saved(started_by.as_deref()).await?;
+    blocking(move || {
+        let mut places = Places::new(cwd, worktree_root);
+        let entries = saved.into_iter().map(|session| {
+            let project = session.project.as_ref();
+            let current = project.is_some_and(|project| places.has(&project.name));
+            saved_entry(session, current, &host)
+        });
+        entries.collect()
+    })
+    .await
+}
+
 pub(super) fn register(lua: &Lua, smelt: &LuaTable, shared: &Arc<LuaShared>) -> LuaResult<()> {
     let m = LuaMod::public(
         lua,
         smelt,
         "sessions",
-        "Every session by its ID, whether it is this one, runs elsewhere on this machine or is only saved. Start sessions, submit work, read results, list and search. The terminal UI adds loading, previews and deletion.",
+        "Every session by its ID, whether it is this one, runs in another process or is only saved. `dev-vm/<id>` is one of another machine, by the name that `ssh` knows it by. Start sessions, submit work, read results, list and search. The terminal UI adds loading, previews and deletion.",
         Tier::Host,
     )?;
     let calls = Arc::clone(shared);
-    m.private_live_only_fn("__call", &["id", "method", "params"], move |lua, args| {
-        call(lua, &calls, args)
-    })?;
+    m.private_live_only_fn(
+        "__call",
+        &["id", "method", "params", "here"],
+        move |lua, args| call(lua, &calls, args),
+    )?;
     let observed = Arc::clone(shared);
     m.private_live_only_fn(
         "__events",
-        &["id"],
-        move |lua, id: String| -> LuaResult<LuaValue> {
-            let events = events(&observed, &id)?;
+        &["id", "here"],
+        move |lua, (id, here): (String, Option<bool>)| -> LuaResult<LuaValue> {
+            let events = events(&observed, &id, here.unwrap_or(false))?;
             lua.create_userdata(events).map(LuaValue::UserData)
         },
     )?;
@@ -244,37 +330,30 @@ pub(super) fn register(lua: &Lua, smelt: &LuaTable, shared: &Arc<LuaShared>) -> 
     m.private_live_only_fn("__start", &["opts"], move |lua, options| {
         super::start::start(lua, &started, options)
     })?;
-    let live = Arc::clone(shared);
-    m.private_live_only_fn("__live", &[], move |_, ()| -> LuaResult<u64> {
-        let (cwd, root) = placement(&live);
-        Ok(live.start_blocking(move || {
-            let mut places = smelt_worktree::Placer::new(&cwd, root.as_deref());
-            let rows: Vec<_> = smelt_control::reachable()?
-                .into_iter()
-                .map(|status| live_row(status, &mut places))
-                .collect();
-            LuaJson::new(rows)
-        }))
-    })?;
+    let running = Arc::clone(shared);
+    m.private_live_only_fn(
+        "__live",
+        &["host"],
+        move |_, name: Option<String>| -> LuaResult<u64> {
+            let (cwd, root) = placement(&running);
+            let entries = live(machine(name)?, cwd, root);
+            Ok(running.start_cancellable(async move {
+                LuaJson::new(entries.await.map_err(|error| error.to_string())?)
+            }))
+        },
+    )?;
     let list = Arc::clone(shared);
     m.private_live_only_fn(
         "__list",
-        &["started_by"],
-        move |_, starter: Option<String>| -> LuaResult<u64> {
+        &["host", "started_by"],
+        move |_, (name, starter): (Option<String>, Option<String>)| -> LuaResult<u64> {
             let storage = with_core(|core| core.sessions.clone())?;
             let current = try_with_session(|session| session.session_id());
             let (cwd, root) = placement(&list);
-            Ok(list.start_blocking(move || {
-                let sessions = storage
-                    .list_all_sessions()
-                    .map_err(|error| error.to_string())?;
-                let mut places = smelt_worktree::Placer::new(&cwd, root.as_deref());
-                let entries: Vec<SessionEntry> = sessions
-                    .into_iter()
-                    .filter(|meta| Some(&meta.id) != current.as_ref())
-                    .filter(|meta| starter.is_none() || meta.started_by == starter)
-                    .map(|meta| SessionEntry::new(meta, &mut places))
-                    .collect();
+            let entries = saved(machine(name)?, storage, starter, cwd, root);
+            Ok(list.start_cancellable(async move {
+                let mut entries = entries.await.map_err(|error| error.to_string())?;
+                entries.retain(|entry| Some(&entry.session.id) != current.as_ref());
                 LuaJson::new(entries)
             }))
         },
@@ -282,23 +361,19 @@ pub(super) fn register(lua: &Lua, smelt: &LuaTable, shared: &Arc<LuaShared>) -> 
     let search = Arc::clone(shared);
     m.private_live_only_fn(
         "__search",
-        &["query"],
-        move |_, query: String| -> LuaResult<u64> {
-            let storage = with_core(|core| core.sessions.clone())?;
-            Ok(search.start_blocking(move || {
-                let matches: Vec<_> = storage
-                    .search_matches(&query)
-                    .map_err(|error| error.to_string())?
-                    .into_iter()
-                    .map(|hit| {
-                        json!({
-                            "id": hit.id,
-                            "history_index": LuaIndex(hit.history_idx as usize),
-                            "user_match": hit.user_match,
-                        })
+        &["query", "host"],
+        move |_, (query, name): (String, Option<String>)| -> LuaResult<u64> {
+            let host = machine(name)?;
+            Ok(search.start_cancellable(async move {
+                let found = host.search(&query).await.map_err(|e| e.to_string())?;
+                let matches = found.into_iter().map(|hit| {
+                    json!({
+                        "id": host.address(&hit.session),
+                        "history_index": LuaIndex(hit.history_index),
+                        "user_match": hit.user_match,
                     })
-                    .collect();
-                LuaJson::new(matches)
+                });
+                LuaJson::new(matches.collect::<Vec<_>>())
             }))
         },
     )

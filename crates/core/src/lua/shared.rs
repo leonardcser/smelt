@@ -82,6 +82,11 @@ impl CommandBusyBehavior {
             CommandBusyBehavior::QueueCommand => "queue_command",
         }
     }
+
+    /// Whether the command waits for the agent instead of running at once.
+    pub fn queues(self) -> bool {
+        matches!(self, Self::QueueRequest | Self::QueueCommand)
+    }
 }
 
 pub struct RegisteredCommand {
@@ -98,6 +103,8 @@ pub struct RegisteredCommand {
     pub control: bool,
     /// If true, hidden from the completer but still dispatchable by name.
     pub hidden: bool,
+    /// It acts for the agent, so a UI elsewhere has the session run it.
+    pub in_session: bool,
     /// How the handler reads operands and flags.
     pub spec: Option<CommandSpec>,
 }
@@ -474,9 +481,9 @@ pub struct SessionServices {
     workspace: Arc<dyn smelt_tools::workspace::Workspace>,
     /// Launch declarations, frozen once argv was parsed against them.
     launch: Arc<std::sync::OnceLock<LaunchInputs>>,
-    /// Frontend that hosts the session. Fixed when the launcher builds the
-    /// runtime, so `smelt.frontend` is correct before any config loads.
-    frontend: crate::FrontendKind,
+    /// What this process is to the session. The launcher knows it before any
+    /// config loads.
+    frontend: Arc<Mutex<crate::FrontendKind>>,
 }
 
 impl Default for SessionServices {
@@ -513,7 +520,7 @@ impl SessionServices {
             http_client: Arc::new(smelt_tools::http::Client::default()),
             workspace,
             launch: Arc::new(std::sync::OnceLock::new()),
-            frontend,
+            frontend: Arc::new(Mutex::new(frontend)),
         }
     }
 }
@@ -968,7 +975,12 @@ impl LuaShared {
     }
 
     pub fn frontend(&self) -> crate::FrontendKind {
-        self.session.frontend
+        *lock(&self.session.frontend)
+    }
+
+    /// Decide what this process is, before `init.lua` can ask.
+    pub fn set_frontend(&self, frontend: crate::FrontendKind) {
+        *lock(&self.session.frontend) = frontend;
     }
 
     /// The files and processes the session works on.
@@ -1205,7 +1217,7 @@ impl LuaShared {
         id
     }
 
-    pub(crate) fn next_external_id(&self) -> u64 {
+    pub fn next_external_id(&self) -> u64 {
         self.next_external_id.fetch_add(1, Ordering::Relaxed)
     }
 
@@ -1374,6 +1386,20 @@ impl LuaResumeSink {
         self.spawn_with(task_id, async move {
             let payload = work.await;
             move |lua: &mlua::Lua| crate::lua::value::from_json(lua, &payload)
+        });
+    }
+
+    /// Run `work` on the async runtime and resolve `task_id`, which
+    /// `internal.await` waits for.
+    pub fn spawn_result<F>(self, task_id: u64, work: F)
+    where
+        F: Future<Output = Result<serde_json::Value, String>> + Send + 'static,
+    {
+        self.spawn_resolve(task_id, async move {
+            match work.await {
+                Ok(value) => serde_json::json!({ "value": value }),
+                Err(error) => serde_json::json!({ "err": error }),
+            }
         });
     }
 

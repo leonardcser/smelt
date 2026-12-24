@@ -2,6 +2,8 @@
 --
 -- Decides when to compact and what to do with the summary, which the engine
 -- writes (`smelt.engine.compact`).
+if not smelt.frontend.runs_session() then return {} end
+
 local TARGET = smelt.ui.declare("compact")
 local recovery_open = false
 local pending_recovery
@@ -13,7 +15,7 @@ local function offer_context_recovery()
 	local guard = smelt.guard("session")
 	smelt.spawn(function()
 		local ok, picked = pcall(function()
-			return require("smelt.widgets.choices").choose({
+			return smelt.question.ask("choice", {
 				name = TARGET, title = "context full", context = smelt.signal.get("model"),
 				subject = {
 					lines = { { { text = "this model cannot compact the history", style = { fg = false, bold = true } } } },
@@ -469,6 +471,7 @@ smelt.cmd.register("compact", manual, {
 	headless = true, control = true,
 	args = { "<instructions>" },
 	busy = "reject",
+	home = "session",
 })
 smelt.engine.on_prepare_request(prepare_request)
 smelt.engine.on_context_limit(context_limit)

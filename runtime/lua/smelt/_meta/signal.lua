@@ -11,8 +11,9 @@ local signal = {}
 ---@type fun(name: smelt.signal.Name): any
 signal.get = nil
 
---- Declare a signal named `name` with `initial` as its starting value. No-op if the signal already exists.
----@type fun(name: smelt.signal.Name, initial: any): nil
+--- Declare a signal named `name` with `initial` as its starting value. No-op if the signal already exists. With `opts.home = "session"` the session writes it, and every UI that shows the session reads the same value, on any machine. Its values must be plain data, and `smelt.signal.set` raises an error in a UI elsewhere.
+---@see smelt.signal.set
+---@type fun(name: smelt.signal.Name, initial: any, opts: smelt.signal.NewOpts?): nil
 signal.new = nil
 
 --- Register `handler(value, previous, name)` for signal `name`, or for each signal in a list of names: `on({ "model", "mode" }, handler)`. Returns a `Reg` whose `:remove()` drops every subscription.

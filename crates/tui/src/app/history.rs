@@ -510,6 +510,7 @@ impl TuiApp {
             return;
         }
         self.core.reset_session_access(Default::default());
+        self.lifetime.held_turn = None;
         self.queue_mut().clear();
         self.working.clear();
         if let Some(w) = self.ui.win_mut(crate::app::PROMPT_WIN) {
@@ -617,6 +618,9 @@ impl TuiApp {
         } = prepared;
         let old_id = self.conversation.session().id.clone();
         let preserve_prompt = old_id == loaded.id && self.session_is_read_only();
+        if old_id != loaded.id {
+            self.lifetime.held_turn = None;
+        }
 
         self.restore_session_selections(&loaded);
 
@@ -660,6 +664,7 @@ impl TuiApp {
         if let Err(cause) = self.conversation.open_mut().claim_writer_access(writer) {
             self.notify_writer_startup_failure(&cause);
         }
+        self.conversation.runtime.restore_waiting();
         self.core
             .signals
             .emit_dyn("session_ended", std::rc::Rc::new(old_id));
@@ -776,6 +781,7 @@ impl TuiApp {
 
     pub(crate) fn save_session(&mut self) {
         self.pending_session_save = false;
+        self.keep_queue();
         let _perf = smelt_perf::perf::begin("session:save");
         let metadata = self.runtime_session_metadata();
         match self.conversation.save(metadata) {
@@ -793,6 +799,27 @@ impl TuiApp {
                 self.notify_session_save_failure(&self.conversation.session().id.clone(), &message);
             }
         }
+    }
+
+    fn keep_queue(&mut self) {
+        // What is being submitted left the queue but is not in the history yet.
+        if self.runs_session() && !self.turn_submission_is_pending() {
+            self.conversation.runtime.keep_queue();
+        }
+    }
+
+    /// Save a changed queue at once, also during a turn.
+    pub(super) fn save_changed_queue(&mut self) {
+        if self.conversation.runtime.queue_is_kept()
+            || !self.runs_session()
+            || self.session_is_empty()
+            || self.session_is_read_only()
+            || self.turn_submission_is_pending()
+            || self.conversation.open().automatic_save_blocked()
+        {
+            return;
+        }
+        self.save_session();
     }
 
     fn runtime_session_metadata(&self) -> smelt_session::RuntimeSessionMetadata {

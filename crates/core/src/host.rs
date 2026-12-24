@@ -88,8 +88,33 @@ pub trait LuaSession {
     /// running task.
     fn call(&mut self, operation: Operation) -> PendingReply;
 
+    /// The machine of the session, unless it is that of this process.
+    fn host(&self) -> Option<smelt_control::Host> {
+        None
+    }
+
+    /// Changes the session under the authority of the running task.
+    fn change(&mut self, change: SessionChange) -> Result<(), String> {
+        crate::lua::apply_change(self.operations(), change)
+    }
+
     /// What happens in the session from now on.
     fn observe(&self) -> smelt_control::Observer;
+
+    /// Settles the question or approval `request` with the user's answer.
+    fn answer(&mut self, request: &str, answer: serde_json::Value) -> Result<(), String>;
+
+    /// Starts the function `smelt.<path>` of a session in another process, whose
+    /// result is the array of its results.
+    fn call_elsewhere(
+        &mut self,
+        path: String,
+        _args: Vec<serde_json::Value>,
+    ) -> Result<smelt_control::Doing, String> {
+        Err(format!(
+            "smelt.{path}: this process runs the session itself"
+        ))
+    }
 
     /// Tells the model about an event, starting a turn if idle.
     fn deliver(&mut self, note: protocol::HistoryNote) -> Result<(), String>;
@@ -172,7 +197,8 @@ impl SessionStatus {
 }
 
 /// The engine state `smelt.engine.state` reports.
-#[derive(Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct EngineState {
     /// A turn is being prepared, persisted, executed or finalized.
     pub turn_active: bool,

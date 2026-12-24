@@ -346,39 +346,6 @@ impl<W: Write> TerminalSession<W> {
     }
 }
 
-/// The modes of a terminal before another process uses it, for whoever stays
-/// when that process ends without restoring them.
-#[cfg(unix)]
-pub struct SavedTerminal(RawMode);
-
-#[cfg(unix)]
-impl SavedTerminal {
-    /// A background job stops here until it comes to the foreground.
-    pub fn save() -> io::Result<Self> {
-        let modes = RawMode::current()?;
-        modes.leave()?;
-        Ok(Self(modes))
-    }
-
-    /// Undo raw mode only.
-    pub fn leave_raw_mode(&self) -> io::Result<()> {
-        self.0.leave()
-    }
-
-    /// Undo every mode that a [`TerminalSession`] on this terminal may have
-    /// left active.
-    pub fn restore(&self) -> io::Result<()> {
-        let mut modes = TerminalModes {
-            keyboard_enhancements: Some(KeyboardEnhancementFlags::empty()),
-            bracketed_paste: true,
-            focus_events: true,
-            line_wrap: false,
-            ..TerminalModes::default()
-        };
-        restore_terminal(&mut io::stdout(), &mut modes, &mut Some(self.0))
-    }
-}
-
 /// Undo every active mode, then leave the alternate screen and raw mode.
 /// Each flag clears once its sequence is queued, so a failed write can retry.
 fn restore_terminal(

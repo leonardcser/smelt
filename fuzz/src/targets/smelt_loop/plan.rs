@@ -591,7 +591,7 @@ pub(crate) fn try_dispatch_side_channel(app: &mut TestApp, op: FuzzOp) -> Result
         FuzzOp::ScheduleReload => {
             let was_running = app.agent_running();
             let already_pending = app.lua_transition_pending();
-            app.schedule_lua_reload();
+            app.schedule_lua_reload(false);
             app.drain_idle_work();
             if was_running {
                 assert!(

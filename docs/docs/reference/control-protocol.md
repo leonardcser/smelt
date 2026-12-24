@@ -5,9 +5,9 @@ description: JSON-RPC methods, notifications and errors for driving live smelt s
 
 # Control protocol
 
-`smelt control --stdio` serves every session of one user that has
-[local control](../guide/control.md) on. No model, project config or terminal
-is needed. Send one JSON-RPC 2.0 request per line and match replies by ID, not
+`smelt control --stdio` serves the sessions of one user. Work and reading need
+[control](../guide/control.md) on in the session. No model, project config or
+terminal is needed. Send one JSON-RPC 2.0 request per line and match replies by ID, not
 order. Requests run side by side.
 
 ```json
@@ -21,8 +21,8 @@ order. Requests run side by side.
 `methods` it serves, as names after `sessions/`. New methods, fields and events
 can appear in any version. Ignore those you don't know.
 
-`sessions/list` returns `{sessions, incompatible}`. `incompatible` has the
-`pid`, `version` and `session` ID of each running smelt whose status this
+`sessions/list` returns `{sessions, incompatible}` with every running session,
+whatever it accepts. `incompatible` has the `pid`, `version` and `session` ID of each running smelt whose status this
 version can't read, with or without control. Requests to it fail with
 `unsupported`, except for [saved results](#saved-results). Restart it to run the installed version.
 
@@ -30,6 +30,27 @@ version can't read, with or without control. Requests to it fail with
 conversation, not the process: it still works after the session restarts, and
 fails with `unknown_session` while no controllable process has it open. The
 methods that read [saved results](#saved-results) work without one.
+
+## Other machines
+
+Every method and subscription takes `host`, a machine that this one reaches as
+`ssh <host>`. `a/b` is the machine that `a` calls `b`. IDs in the answer are as
+that machine names them, without `host`. If it can't be reached, the request
+fails with what `ssh` printed.
+
+Any request about a session also takes `caller`, the ID of the session that
+asks. It is only a label.
+
+## Find a session
+
+| Method            | Parameters            | Result                                                                                                 |
+| ----------------- | --------------------- | ------------------------------------------------------------------------------------------------------ |
+| `sessions/list`   | None                  | `{sessions, incompatible}`: what runs                                                                  |
+| `sessions/find`   | `session`             | `{session}`: the full ID for one cut to 8 or more characters, running or saved                         |
+| `sessions/saved`  | Optional `started_by` | `{sessions}`: saved ones, newest first, or only those that this session started                        |
+| `sessions/search` | `text`                | `{matches}`: `{session, history_index, user_match}` for each saved session whose conversation has it   |
+
+## Requests
 
 To cancel a request, send the notification `$/cancelRequest` with its `id`.
 The request answers with error `-32800`. This stops waiting. It doesn't undo
@@ -50,7 +71,7 @@ disconnects without cancelling work.
 | `key`        | Retry key. Starting again with it continues the same session and gives it `task` once. Not with `resume`.                   |
 | `started_by` | ID of the session that starts it. A label: it also scopes `key`.                                                            |
 | `resume`     | ID of a session to continue in its directory. Not with `cwd`. One that already runs stays as it is, whatever else you pass. |
-| `cwd`        | Working directory. Defaults to that of the bridge.                                                                          |
+| `cwd`        | Working directory. Defaults to that of the bridge, which a relative one starts from. `~` is the home directory.             |
 | `model`      | Model key                                                                                                                   |
 | `mode`       | Agent mode                                                                                                                  |
 | `reasoning`  | Reasoning effort                                                                                                            |
@@ -72,6 +93,7 @@ opened it. A connection can hold several. Each notification carries its
 | None                       | `sessions/changed` | The result of `sessions/list`, first now, then after each change           |
 | `session`                  | `sessions/changed` | Only that session. `sessions` is empty while it isn't running              |
 | `session`, `events: true`  | `sessions/event`   | `session`, `turn`, `event` and its fields                                  |
+| `session`, `updates: true` | `sessions/update`  | `update`: [all the session shows](#show-a-session), then every change      |
 
 `sessions/unsubscribe` takes `subscription`. `sessions/closed` reports that a
 subscription ended, for example because the session switched conversations or
@@ -89,6 +111,7 @@ Session records include `pid`, `state`, `workspace`, `session` and:
 - `control`: `approvals` (whether an approver is configured) and `requests`, the IDs that wait for a decision.
 - `window`: PID of the process whose terminal shows the session, or `null` in the background. It differs from `pid`, the session itself.
 - `attachable`: Whether `smelt --resume <id>` can show the running session in another terminal.
+- `ending`: `true` while the process saves what is left and exits. Absent otherwise.
 
 ## Methods
 
@@ -100,7 +123,7 @@ Every method here requires `session`.
 | `sessions/messages`                 | Optional `limit` (default 20), `before`, `view`   | `{rows, before, skipped}` with `{role, text}` rows, oldest first                             |
 | `sessions/last`                     | None                                              | String or `null`                                                                             |
 | `sessions/ask`                      | `text`                                            | String                                                                                       |
-| `sessions/send`                     | `text`, optional `key`                            | `{accepted: true, submission, key?}`. Pass `submission` to `sessions/wait` for the answer    |
+| `sessions/send`                     | `text`, optional `images`, `key`                  | `{accepted: true, submission, key?}`. Pass `submission` to `sessions/wait` for the answer    |
 | `sessions/message`                  | `from`, `text` (up to 4 KiB)                      | Accepted                                                                                     |
 | `sessions/steer`                    | `turn`, `text`                                    | Accepted                                                                                     |
 | `sessions/cancel`                   | `turn`                                            | Accepted                                                                                     |
@@ -120,6 +143,9 @@ Every method here requires `session`.
 | `sessions/restart`, `sessions/stop` | None                                              | Accepted for graceful shutdown                                                               |
 
 Accepted means `{"accepted":true}`.
+
+`images` is a list of `{label, url}` with a `data:` URL each. The text names an
+image where it belongs, as `[label]`.
 
 `view` is `display` (default), `content` for user input as the model read it,
 or `full`. Rows of the full view can have the role `tool` and add `reasoning`,
@@ -180,6 +206,141 @@ smelt/approval/v1:<session>:<allow or deny>:<digest>
 `sessions/requests` returned it, encoded as compact JSON with the keys of
 every object sorted. A signature is therefore only valid for the arguments you
 saw. Never send a private key over RPC.
+
+## Show a session
+
+A UI subscribes with `updates: true`. This works for every running session of
+your account, also with control off. The first update has all the session shows,
+and each later one what changed. A slow reader gets fewer, larger updates and
+misses nothing.
+
+```json
+{"jsonrpc":"2.0","id":7,"method":"sessions/subscribe","params":{"session":"<id>","updates":true}}
+{"jsonrpc":"2.0","method":"sessions/update","params":{"subscription":7,"update":{
+  "cursor":"9c1e….41.3.1207",
+  "parts":{"queue":[]},
+  "transcript":{"records":812,"changes":[
+    {"op":"append","id":812,"path":"/block/Text/content","at":40,"text":"…"}]}}}}
+```
+
+| Parameter | Meaning                                                                                                                                                                              |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `since`   | The last `cursor` you got. You get only what came after it, also on a new connection.                                                                                                |
+| `before`  | An entry ID. The first update also has the page of entries before it, in `earlier`.                                                                                                  |
+| `viewer`  | `{id, focused, holds?, pid?}` if a person looks at your UI. An attended session stays for as long as one shows it. `holds` says what ending the session would lose, such as a draft. |
+
+An update has these fields. All but `cursor` can be absent:
+
+| Field        | Meaning                                                                                         |
+| ------------ | ----------------------------------------------------------------------------------------------- |
+| `cursor`     | Names what you have seen. Opaque.                                                               |
+| `reset`      | Forget everything before you apply this update                                                  |
+| `parts`      | The small documents that changed, each whole                                                    |
+| `events`     | What happened, as `{name, payload}`, such as `turn_end` or `notice`. Changes nothing by itself. |
+| `transcript` | `records`, the number of saved entries, and `changes`                                           |
+| `earlier`    | `{before, entries}`, oldest first. Without entries, the page could not be read.                 |
+| `moved`      | `{session, elsewhere?}`: the user [went on to another session](#when-the-user-moves-on).        |
+| `ended`      | `{restarts?, code, message?}`: the process ends. If it `restarts`, updates go on by themselves. |
+
+| Part       | Content                                                                                  |
+| ---------- | ---------------------------------------------------------------------------------------- |
+| `status`   | The same as `sessions/get`                                                               |
+| `info`     | What `smelt.session.info()` returns there                                                |
+| `work`     | What the agent does now, and since when                                                  |
+| `turn`     | `turn_active`, and `pause` if the last turn stopped early                                |
+| `requests` | What waits for the user                                                                  |
+| `queue`    | Input that waits, as `{stage, text, sent_at_ms}`                                         |
+| `signals`  | Values that plugins share with every UI, by name                                         |
+| `commands` | The same as `sessions/commands`                                                          |
+
+The transcript is a list of entries `{id, kind, streaming, saved, history, block, tool}`.
+IDs never change. `block` is the content, such as `{"Text":{"content":"…"}}`, and `tool` the status and output of a
+call. Kinds are `user`, `assistant`, `thinking`, `code`, `tool`, `exec`, `delivery`,
+`compacted` and `mode`. The changes, by `op`:
+
+| `op`        | Fields                                                                         |
+| ----------- | ------------------------------------------------------------------------------ |
+| `insert`    | `entry`, behind the entry `after`, or first without it                         |
+| `put`       | `entry` replaces the one with the same ID                                      |
+| `append`    | `text` for the string at the JSON pointer `path`, which is `at` bytes long now |
+| `streaming` | Whether more text may follow in `id`                                           |
+| `remove`    | `id`                                                                           |
+
+The first update has the end of a long transcript. Ignore changes to entries
+you don't have. If `append` doesn't fit, subscribe again without `since`.
+
+### While you show it
+
+These take the `subscription`. They reach the session in the order you send them, on the
+connection that shows it:
+
+| Method                | Parameters                                  | Effect                                               |
+| --------------------- | ------------------------------------------- | ---------------------------------------------------- |
+| `sessions/act`        | `subscription`, `session`, `action`, `key?` | [Act as the user](#act-as-the-user)                  |
+| `sessions/earlier`    | `subscription`, `before`                    | An update brings the page of entries before that one |
+| `sessions/start_over` | `subscription`                              | The next update has everything again, with `reset`   |
+
+### Call a function with callbacks
+
+A `call` on the connection that shows the session can take callbacks. Write each as
+`{"$callback": n}` in `args`, with a number of your own. What the function passes to one arrives
+before the result:
+
+```json
+{"jsonrpc":"2.0","method":"sessions/part","params":{"request":8,"part":{"callback":1,"args":["…"]}}}
+```
+
+To stop the call, send `$/cancelRequest` with its `id`.
+
+A `smelt.diff.Diff` in a result is `{"$diff": "…"}`. Pass it back as it is.
+
+### When the user moves on
+
+`/clear` or `/resume` in one UI takes the others along. `moved` names the new session. If you
+subscribed with a `viewer`, updates of the new session follow on the same subscription, starting
+with a `reset`. What you sent for the old one in the meantime goes to the new one, except a
+`rewind` or `call`, which fails.
+
+With `elsewhere`, another process runs the new session or none does yet, so the subscription ends.
+Open the new one yourself. Without a `viewer` it always ends.
+
+### What waits for the user
+
+Each entry of `requests` has a `request` ID and a `kind`:
+
+- **`tool`:** `call` has the `tool`, its `args`, `summary`, `access` and `path`. `call_id` is that
+  of the entry in the transcript. Answer `{choice, message?}`. `choice` is `yes`, `no`, `session`
+  to allow the tool from now on, or `session_path` to allow its directory.
+- **`question`:** `name` and `data`. Answer with whatever the name calls for, or `null` to dismiss
+  it. A UI that doesn't know the name can show `data` as it is.
+- **`change`:** An approver [signs](#sign-a-decision) it.
+
+The first answer counts. The request then leaves the list for everyone.
+
+### Act as the user
+
+`sessions/act` takes `session`, an `action` and an optional `key`. The same key again
+does nothing, so you can repeat a request that lost its connection. With a `subscription`, smelt
+repeats it for you. An action
+has the authority of the person in front of a terminal, and no approver is asked.
+
+| `do`        | Fields                                       | Effect                                                                                                                    |
+| ----------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `submit`    | `prompt: {text, images?, pasted?}`, `steer?` | Send a message, or run a slash command or `!shell`. `steer` joins the running turn.                                       |
+| `continue`  | None                                         | Resume a stopped turn, or bring the next queued message forward                                                           |
+| `cancel`    | None                                         | Cancel what runs                                                                                                          |
+| `unqueue`   | None                                         | Take the queued messages back                                                                                             |
+| `rewind`    | `history_index`                              | Go back to before that message                                                                                            |
+| `answer`    | `request`, `answer`                          | Answer a request                                                                                                          |
+| `restart`   | `now?`                                       | Continue in the installed smelt. A running turn goes on there, unless `now`.                                              |
+| `reload`    | `now?`                                       | Reload the config after the turn, or with `now` before its next model request                                             |
+| `present`   | `viewer`                                     | Your `viewer` changed, such as its focus                                                                                  |
+| `leave`     | `viewer` ID, `then`                          | Your UI closes. `then` is `end`, `finish` what runs first, or `keep` running. `value` tells whether the session ends now. |
+| `operation` | `operation: {method, ...}`                   | Any other method, without the limits of control                                                                           |
+| `call`      | `function`, `args`                           | Call a [Lua function](api/index.md) of the session, such as `process.list`                                                |
+
+The result is `{prompt?, value?}`: text that goes back to the prompt, such as that of a
+cancelled message, and what a `call` returned.
 
 ## Errors
 

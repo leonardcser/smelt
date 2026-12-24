@@ -5,6 +5,7 @@
 pub mod code_search;
 pub mod content;
 pub mod diff;
+pub mod feed;
 pub mod file_preview;
 pub mod hash;
 pub mod image;

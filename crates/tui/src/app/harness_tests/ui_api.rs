@@ -1689,3 +1689,49 @@ fn statusline_sources_get_the_width_and_clip_what_overflows() {
     assert_eq!(app.eval_lua::<u16>("return _G.__width").unwrap(), 30);
     assert_eq!(frame.rows[10], "=".repeat(30), "{}", frame.text());
 }
+
+/// A UI in another process has to know which functions concern its session.
+#[test]
+fn every_public_function_has_a_home() {
+    let mut app = TestApp::builder().build();
+    assert!(app.run_bundled_lua("_G.homes = __smelt_internal.remote.homes"));
+    let problems = app
+        .eval_lua::<Vec<String>>(
+            r#"
+      local known, shared, problems = {}, {}, {}
+      local function add(path)
+        if known[path] then problems[#problems + 1] = path .. " has two homes" end
+        known[path] = true
+        shared[path:match("^[^.]+")] = true
+        local at = smelt
+        for name in path:gmatch("[^.]+") do at = type(at) == "table" and at[name] or nil end
+        if type(at) ~= "function" then problems[#problems + 1] = path .. " does not exist" end
+      end
+      for _, list in ipairs(homes.functions) do for _, path in ipairs(list) do add(path) end end
+      for _, list in ipairs(homes.by_name) do for path in pairs(list) do add(path) end end
+      local own = {}
+      for _, name in ipairs(homes.modules) do
+        own[name] = true
+        if type(smelt[name]) ~= "table" then problems[#problems + 1] = name .. " is no module" end
+        if shared[name] then problems[#problems + 1] = name .. " has functions of the session" end
+      end
+      for name, module in pairs(smelt) do
+        if type(module) == "table" and shared[name] then
+          for fn, value in pairs(module) do
+            local path = name .. "." .. tostring(fn)
+            if type(value) == "function" and not known[path] then problems[#problems + 1] = path .. " has no home" end
+          end
+        elseif not own[name] and not known[name] and (type(module) == "table" or type(module) == "function") then
+          problems[#problems + 1] = name .. " has no home"
+        end
+      end
+      table.sort(problems)
+      return problems
+    "#,
+        )
+        .unwrap();
+    assert!(
+        problems.is_empty(),
+        "decide in bootstrap/remote.lua where these run: {problems:#?}"
+    );
+}

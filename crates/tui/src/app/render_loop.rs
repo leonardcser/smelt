@@ -534,6 +534,7 @@ impl TuiApp {
     }
 
     fn dispatch_pending_transcript_window_load(&mut self) {
+        self.fetch_earlier_entries();
         let context_id = self.conversation.transcript().load_context_id();
         if let Some(loader) = self.transcript_window_loader.as_ref() {
             loader.set_context(context_id);
@@ -829,7 +830,7 @@ impl TuiApp {
     /// Mount the session's root layout. A Lua subcommand has no session
     /// screen, so its root stays empty.
     fn ensure_main_layout(&mut self) -> (layout::Rect, u16) {
-        if !self.agent_session() {
+        if !self.shows_session() {
             return (self.layout.prompt, self.layout.viewport_rows());
         }
         if smelt_core::host::host_access_active() {
@@ -939,7 +940,7 @@ impl TuiApp {
         }
         // Streaming output can paint before the next animation deadline.
         let now = self.core.clock.instant_now();
-        let shown = self.windows.visible();
+        let shown = self.screen.visible();
         if !shown || !self.terminal_takes_output() {
             self.frame_scheduler.begin_frame(now);
             self.settle_frame();
@@ -1001,7 +1002,7 @@ impl TuiApp {
         self.ui
             .set_cursor_shape(crate::smelt_edit::CursorShape::Hidden);
 
-        let prepared_transcript = if self.agent_session() {
+        let prepared_transcript = if self.shows_session() {
             self.compose_session_layout()
         } else {
             self.compose_tool_layout();
@@ -1064,7 +1065,7 @@ impl TuiApp {
         // its layer order.
         let clock = self
             .paint_timeline
-            .advance(self.core.monotonic_ms(), self.windows.focused());
+            .advance(self.core.monotonic_ms(), self.screen.focused());
         let mut frame = self.ui.begin_frame(prepared_frame);
         while let Some(leaf) = frame.paint_to_next_leaf(&self.ui) {
             let Some(slot) = self.paint_registry.leaf(leaf.id) else {
@@ -1268,7 +1269,7 @@ impl TuiApp {
         }
         let clock = clock.unwrap_or_else(|| {
             self.paint_timeline
-                .advance(self.core.monotonic_ms(), self.windows.focused())
+                .advance(self.core.monotonic_ms(), self.screen.focused())
         });
         let frame_paints = self.paint_registry.frame_paints();
         let changes = frame_paints
@@ -1425,10 +1426,10 @@ impl TuiApp {
     fn compute_cursor_ownership(&self) -> (bool, bool) {
         let suppress = self.ui.focused_overlay().is_some() || self.ui.focused_modal().is_some();
         let has_prompt_cursor = !suppress
-            && self.windows.focused()
+            && self.screen.focused()
             && matches!(self.app_focus, crate::app::AppFocus::Prompt);
         let has_transcript_cursor = !suppress
-            && self.windows.focused()
+            && self.screen.focused()
             && matches!(self.app_focus, crate::app::AppFocus::Content);
         (has_prompt_cursor, has_transcript_cursor)
     }

@@ -241,9 +241,9 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "chrono"
-version = "0.4.45"
+version = "0.4.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
+checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
 dependencies = [
  "iana-time-zone",
  "js-sys",
@@ -2497,7 +2497,9 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 name = "smelt-agent"
 version = "0.0.0-dev"
 dependencies = [
+ "chrono",
  "crossterm",
+ "futures-util",
  "insta",
  "libc",
  "reqwest",
@@ -2511,6 +2513,7 @@ dependencies = [
  "smelt-core",
  "smelt-engine",
  "smelt-harness",
+ "smelt-jsonrpc",
  "smelt-kernel",
  "smelt-llm",
  "smelt-paths",
@@ -2526,6 +2529,7 @@ dependencies = [
  "smelt-worktree",
  "tempfile",
  "tokio",
+ "tokio-util",
  "vt100",
  "wiremock",
 ]
@@ -2546,7 +2550,6 @@ dependencies = [
  "sha2",
  "smelt-perf",
  "smelt-style",
- "smelt-term",
  "smelt-text",
 ]
 
@@ -2608,7 +2611,6 @@ dependencies = [
  "smelt-sandbox",
  "smelt-session",
  "smelt-store",
- "smelt-term",
  "smelt-test-support",
  "smelt-text",
  "smelt-tools",
@@ -2698,7 +2700,7 @@ dependencies = [
 name = "smelt-harness"
 version = "0.0.0-dev"
 dependencies = [
- "chrono",
+ "futures-util",
  "mlua",
  "ring",
  "serde",
@@ -2718,6 +2720,7 @@ dependencies = [
  "smelt-worktree",
  "tempfile",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -3061,7 +3064,6 @@ name = "smelt-view"
 version = "0.0.0-dev"
 dependencies = [
  "base64 0.23.1",
- "crossterm",
  "image",
  "mlua",
  "ratex-layout",

@@ -1,14 +1,17 @@
 use crate::cli::{Args, LaunchKind};
 use protocol::{AgentMode, ReasoningEffort};
-use smelt_control::Launcher;
+use smelt_control::Host;
 use smelt_core::sessions;
 use smelt_harness::startup::StartupInputs;
+use smelt_session::SessionStorage;
 
 /// What startup learns from argv before Lua runs or argv is parsed.
 pub struct Launch {
     pub cwd: std::path::PathBuf,
     /// The `--prompt-file` contents. Read errors surface after the full CLI parse.
     pub initial_message: Result<Option<String>, String>,
+    /// The directory `-C` names on the machine that `--host` does.
+    pub host_cwd: Option<std::path::PathBuf>,
     pub kind: LaunchKind,
     /// The user config `--config` or `--clean` selects.
     pub config: smelt_paths::UserConfig,
@@ -17,22 +20,18 @@ pub struct Launch {
 }
 
 impl Launch {
-    /// Starts sessions of their own with the same config.
-    pub fn launcher(&self, exe: Option<&std::path::Path>) -> Result<Launcher, String> {
+    /// This machine, where sessions start with the same config.
+    pub fn host(&self, exe: Option<&std::path::Path>) -> Host {
         let mut config = self.config.args();
         config.extend(
             self.lua
                 .iter()
                 .flat_map(|code| ["--lua".into(), code.clone()]),
         );
-        sessions::launcher(exe, &smelt_paths::state_dir(), config)
+        let state_dir = smelt_paths::state_dir();
+        let launcher = exe.map(|exe| sessions::launcher(exe, &state_dir, config));
+        sessions::host(SessionStorage::in_state_dir(), launcher)
     }
-}
-
-/// What this process's command line starts.
-#[cfg(unix)]
-pub fn launch_kind() -> LaunchKind {
-    scan_bootstrap_args(std::env::args_os()).kind
 }
 
 pub fn prepare_launch<I, S>(args: I, mut cwd: std::path::PathBuf) -> Launch
@@ -43,8 +42,11 @@ where
     let bootstrap = scan_bootstrap_args(args);
     // A relative `--config` names a path from where smelt was started.
     let config = user_config(bootstrap.config.as_deref(), bootstrap.clean);
-    if let Some(ref dir) = bootstrap.cwd {
-        enter_startup_cwd(&mut cwd, dir);
+    let mut host_cwd = bootstrap.cwd;
+    if !bootstrap.host {
+        if let Some(dir) = host_cwd.take() {
+            enter_startup_cwd(&mut cwd, &dir);
+        }
     }
     let prompt = bootstrap
         .prompt_file
@@ -63,6 +65,7 @@ where
     Launch {
         cwd,
         initial_message: prompt,
+        host_cwd,
         kind: bootstrap.kind,
         config,
         lua: bootstrap.lua,
@@ -226,6 +229,8 @@ struct BootstrapArgs {
     worktree_root: Option<String>,
     prompt_file: Option<std::path::PathBuf>,
     kind: LaunchKind,
+    /// Another machine is meant, so `cwd` is a directory there.
+    host: bool,
     config: Option<std::path::PathBuf>,
     clean: bool,
     lua: Vec<String>,
@@ -263,6 +268,7 @@ where
     let mut worktree = None;
     let mut worktree_root = None;
     let mut prompt_file = None;
+    let mut host = false;
     let mut config = None;
     let mut clean = false;
     let mut lua = Vec::new();
@@ -281,6 +287,28 @@ where
         {
             if kind != LaunchKind::Command {
                 kind = chosen;
+            }
+            continue;
+        }
+        if s == "--host" || s.starts_with("--host=") {
+            host = true;
+            if kind != LaunchKind::Command {
+                kind = LaunchKind::Viewer;
+            }
+            continue;
+        }
+        // The address of a session names its machine too.
+        let resumed = match s.as_ref() {
+            "--resume" | "-r" => iter.peek().map(|next| next.to_string_lossy()),
+            _ => {
+                let attached = s.strip_prefix("--resume=").or(s.strip_prefix("-r"));
+                attached.map(Into::into)
+            }
+        };
+        if resumed.is_some_and(|id| !id.starts_with('-') && id.contains('/')) {
+            host = true;
+            if kind == LaunchKind::Window {
+                kind = LaunchKind::Viewer;
             }
             continue;
         }
@@ -360,6 +388,7 @@ where
         worktree_root,
         prompt_file,
         kind,
+        host,
         config,
         clean,
         lua,
@@ -507,7 +536,17 @@ mod tests {
     /// Parse argv, program name included, as smelt does after the launch.
     fn cli(argv: &[&str], commands: &[tui::CommandSpec]) -> (Args, Option<tui::CommandArgs>) {
         let argv = cli_args(argv.iter().skip(1).copied());
-        let (args, _, command) = crate::cli::parse(argv, &[], commands).unwrap();
+        // The bundled Lua registers it.
+        let resume = tui::FlagSpec {
+            name: crate::cli::RESUME_FLAG.into(),
+            kind: tui::FlagKind::String,
+            default: tui::FlagValue::None,
+            description: None,
+            short: Some('r'),
+            long: None,
+            value_optional: true,
+        };
+        let (args, _, command) = crate::cli::parse(argv, &[resume], commands).unwrap();
         (args, command)
     }
 
@@ -553,9 +592,19 @@ mod tests {
             &["smelt", "--acp"],
             &["smelt", "--control"],
             &["smelt", "--detached", "--control"],
+            &["smelt", "--resume"],
+            &["smelt", "--resume", "abc"],
+            &["smelt", "--host", "box"],
+            &["smelt", "--host=box", "--resume", "abc"],
+            &["smelt", "--resume", "box/abc"],
+            &["smelt", "--resume=box/abc"],
+            &["smelt", "-r", "box/abc"],
+            &["smelt", "-rbox/abc"],
         ] {
             let (args, _) = cli(argv, &[]);
-            assert_eq!(bootstrap(argv).kind, args.kind, "{argv:?}");
+            let scanned = bootstrap(argv);
+            assert_eq!(scanned.kind, args.kind, "{argv:?}");
+            assert_eq!(scanned.host, args.host.is_some(), "{argv:?}");
         }
         for argv in [
             &["smelt", "--headless", "--help"][..],

@@ -87,7 +87,7 @@ impl IntoLua for LuaTerminalSize {
 }
 
 fn env_var(name: &str) -> Option<String> {
-    smelt_term::env::var(name).filter(|value| !value.is_empty())
+    std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
 fn set_or_stage_title(shared: &Arc<LuaShared>, title: Option<String>) -> LuaResult<bool> {

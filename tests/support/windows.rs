@@ -2,14 +2,23 @@
 use super::*;
 
 /// A terminal with smelt in it.
-struct Screen {
+pub(super) struct Screen {
     master: File,
     parser: vt100::Parser,
     process: ChildProcessGroup,
 }
 
+/// Whether the UI in the terminal was replaced by one that shows `session`,
+/// as it is when the session restarts.
+pub(super) fn resumes(ui: &ChildProcessGroup, session: &str) -> bool {
+    let mut ps = Command::new("ps");
+    ps.args(["-ww", "-o", "args=", "-p", &ui.id.to_string()]);
+    let args = ps.output().unwrap().stdout;
+    String::from_utf8_lossy(&args).contains(&format!("--resume {session}"))
+}
+
 impl Screen {
-    fn open(mut cmd: Command) -> Self {
+    pub(super) fn open(mut cmd: Command) -> Self {
         cmd.env("TERM", "xterm-256color").env("NO_COLOR", "1");
         let (master, process) = spawn_in_pty(cmd);
         Self {
@@ -25,11 +34,37 @@ impl Screen {
         Self::open(cmd)
     }
 
-    fn wait_for(&mut self, text: &str) {
+    pub(super) fn wait_for(&mut self, text: &str) {
         wait_screen(&mut self.master, &mut self.parser, text);
     }
 
-    fn type_text(&mut self, text: &str) {
+    /// Waits until the UI runs again in a new process, which shows `session`
+    /// and `text`.
+    pub(super) fn wait_restarted(&mut self, session: &str, text: &str) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !resumes(&self.process, session) {
+            assert!(Instant::now() < deadline, "{}", self.contents());
+            self.read();
+        }
+        // The old process drew what is left.
+        self.read();
+        self.parser = pty_terminal();
+        self.wait_for(text);
+    }
+
+    /// Takes what smelt drew since the last look.
+    pub(super) fn read(&mut self) {
+        let mut output = Vec::new();
+        drain_pty(&mut self.master, &mut output);
+        self.parser.process(&output);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    pub(super) fn contents(&self) -> String {
+        self.parser.screen().contents()
+    }
+
+    pub(super) fn type_text(&mut self, text: &str) {
         self.master.write_all(text.as_bytes()).unwrap();
     }
 
@@ -37,32 +72,18 @@ impl Screen {
     fn closed(&mut self) -> std::process::ExitStatus {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let mut output = Vec::new();
-            drain_pty(&mut self.master, &mut output);
-            self.parser.process(&output);
+            self.read();
             if let Some(status) = self.process.child.try_wait().unwrap() {
+                // What it wrote last.
+                self.read();
                 return status;
             }
-            assert!(Instant::now() < deadline, "the window did not close");
-            std::thread::sleep(Duration::from_millis(10));
+            assert!(
+                Instant::now() < deadline,
+                "the window did not close:\n{}",
+                self.contents()
+            );
         }
-    }
-}
-
-/// A session that can outlive its terminals, until the test ends.
-struct Owner(libc::pid_t);
-
-impl Owner {
-    fn of(rpc: &mut RpcPeer, session: &str) -> Self {
-        let status = rpc.call("sessions/get", json!({"session":session})).0;
-        Self(status["pid"].as_i64().unwrap() as libc::pid_t)
-    }
-}
-
-impl Drop for Owner {
-    fn drop(&mut self) {
-        // It leads a group of its own, with everything it runs.
-        unsafe { libc::kill(-self.0, libc::SIGKILL) };
     }
 }
 
@@ -78,9 +99,41 @@ fn wait_window(rpc: &mut RpcPeer, session: &str, window: Option<u32>) -> Value {
     }
 }
 
+fn wait_other_pid(rpc: &mut RpcPeer, session: &str, pid: &Value) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let get =
+        json!({"jsonrpc":"2.0","id":"pid","method":"sessions/get","params":{"session":session}});
+    loop {
+        rpc.send(get.clone());
+        let now = &next(rpc)["result"]["pid"];
+        if !now.is_null() && now != pid {
+            return now.clone();
+        }
+        assert!(Instant::now() < deadline, "{now}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Waits until nothing of the session would be lost.
+pub(super) fn wait_saved(rpc: &mut RpcPeer, session: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rpc.call("sessions/get", json!({"session":session})).0["unflushed"] != false {
+        assert!(Instant::now() < deadline, "the session was not saved");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Ends the process of the session at once and returns its ID.
+fn kill_session(rpc: &mut RpcPeer, session: &str) -> Value {
+    let pid = rpc.call("sessions/get", json!({"session":session})).0["pid"].clone();
+    // SAFETY: only signals the process of this session.
+    unsafe { libc::kill(pid.as_i64().unwrap() as libc::pid_t, libc::SIGKILL) };
+    pid
+}
+
 #[test]
 fn a_turn_goes_on_without_a_window_and_shows_in_the_next_one() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (mut cmd, request) = model(home, "", 3);
     cmd.arg("--control");
@@ -88,7 +141,6 @@ fn a_turn_goes_on_without_a_window_and_shows_in_the_next_one() {
     first.wait_for("test-model");
     let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
     let session = discover(&mut rpc);
-    let _owner = Owner::of(&mut rpc, &session);
     let status = wait_window(&mut rpc, &session, Some(first.process.child.id()));
 
     first.type_text("hello\r");
@@ -101,8 +153,7 @@ fn a_turn_goes_on_without_a_window_and_shows_in_the_next_one() {
         json!({"session":session,"events":true}),
     );
     first.type_text("/restart\r");
-    while next(&rpc)["method"] != "sessions/closed" {}
-    first.wait_for("hi there");
+    first.wait_restarted(&session, "hi there");
     let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
     assert_eq!(discover(&mut rpc), session);
     wait_window(&mut rpc, &session, Some(first.process.child.id()));
@@ -110,7 +161,8 @@ fn a_turn_goes_on_without_a_window_and_shows_in_the_next_one() {
     let (stream, _) = request();
     first.type_text("/detach\r");
     assert!(first.closed().success());
-    assert!(first.parser.screen().contents().contains(&session));
+    let left = first.contents();
+    assert!(left.contains(&session), "{left}");
     let detached = wait_window(&mut rpc, &session, None);
     assert_eq!(detached["pid"], status["pid"]);
     assert_eq!(detached["state"], "busy");
@@ -122,39 +174,156 @@ fn a_turn_goes_on_without_a_window_and_shows_in_the_next_one() {
     wait_window(&mut rpc, &session, Some(second.process.child.id()));
     let mut third = Screen::attach(home, &session);
     third.wait_for("finished unseen");
-    assert!(second.closed().success());
 
+    // Both show the session, which ends with the last of them.
     third.type_text("still here\r");
-    answer(request().0, "yes");
-    third.wait_for("yes");
+    second.wait_for("still here");
+    answer(request().0, "yes to both");
+    second.wait_for("yes to both");
+    third.wait_for("yes to both");
+    // Leaving a running turn would take a second exit.
+    second.wait_for("● done");
+    third.wait_for("● done");
+    let exits = Instant::now();
     third.type_text("/exit\r");
     assert!(third.closed().success());
-    rpc.send(json!({"jsonrpc":"2.0","id":7,"method":"sessions/get","params":{"session":session}}));
-    assert!(next(&rpc)["error"].is_object());
+    // It does not wait for the session, which stays for the other window.
+    assert!(exits.elapsed() < Duration::from_secs(4));
+    wait_window(&mut rpc, &session, Some(second.process.child.id()));
+    second.type_text("/exit\r");
+    assert!(second.closed().success());
+    wait_ended(&mut rpc, &session);
 }
 
 #[test]
-fn a_crash_leaves_the_terminal_usable() {
-    let dir = tempfile::tempdir().unwrap();
+fn a_session_that_crashed_runs_again_in_its_window() {
+    let dir = Home::new();
     let home = dir.path();
-    let (mut cmd, _request) = model(home, "", 1);
+    let (mut cmd, request) = model(home, "", 1);
     cmd.arg("--control");
     let mut screen = Screen::open(cmd);
     screen.wait_for("test-model");
     let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
     let session = discover(&mut rpc);
-    let status = wait_window(&mut rpc, &session, Some(screen.process.child.id()));
-    assert!(screen.parser.screen().alternate_screen());
-    let pid = status["pid"].as_i64().unwrap() as libc::pid_t;
-    unsafe { libc::kill(pid, libc::SIGKILL) };
-    assert_eq!(screen.closed().code(), Some(128 + libc::SIGKILL));
+    screen.type_text("hello\r");
+    answer(request().0, "hi there");
+    screen.wait_for("hi there");
+    wait_saved(&mut rpc, &session);
+    screen.type_text("a draft");
+    let pid = kill_session(&mut rpc, &session);
+    screen.wait_for("stopped unexpectedly");
+    wait_other_pid(&mut rpc, &session, &pid);
+    screen.wait_for("hi there");
+    screen.wait_for("a draft");
+
+    // One that does not stay up leaves a usable terminal.
+    kill_session(&mut rpc, &session);
+    assert_eq!(screen.closed().code(), Some(1));
     let shown = screen.parser.screen();
     assert!(!shown.alternate_screen() && !shown.hide_cursor() && !shown.bracketed_paste());
+    assert!(shown.contents().contains("stopped unexpectedly"));
+}
+
+#[test]
+fn a_restart_goes_on_with_the_running_turn_and_what_is_queued() {
+    let dir = Home::new();
+    let home = dir.path();
+    let (mut cmd, request) = model(
+        home,
+        r#"
+if smelt.frontend.runs_session() then
+  smelt.events.on('ready', function()
+    smelt.fs.write('starts', (smelt.fs.read('starts') or '') .. 'x')
+  end)
+end
+smelt.tools.register({
+  name = 'slow_probe', description = 'Run until a restart waits for it', access = 'read',
+  parameters = {type='object', properties={}},
+  execute = function()
+    repeat
+      smelt.sleep(10)
+      local restart = smelt.signal.get('restart')
+    until restart and restart.waiting == 'before the next model request'
+    return 'the probe ran'
+  end,
+})
+"#,
+        3,
+    );
+    cmd.arg("--control");
+    let mut screen = Screen::open(cmd);
+    screen.wait_for("test-model");
+    let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
+    let session = discover(&mut rpc);
+    let send = |text| json!({"session":session, "text":text});
+    let first = rpc.call("sessions/send", send("probe it")).0;
+    call_tool(request().0, "slow_probe", json!({}));
+    screen.wait_for("slow_probe");
+    let second = rpc.call("sessions/send", send("the queued one")).0;
+    screen.wait_for("the queued one");
+    screen.type_text("/restart\r");
+    screen.wait_for("restarts before the next model request");
+
+    // The tool still ends in the process that started it. The next request
+    // comes from another one.
+    let (stream, body) = request();
+    let messages = body["messages"].to_string();
+    assert!(messages.contains("the probe ran"), "{messages}");
+    assert!(!messages.contains("the queued one"), "{messages}");
+    assert_eq!(std::fs::read_to_string(home.join("starts")).unwrap(), "xx");
+    answer(stream, "probed after the restart");
+    screen.wait_for("probed after the restart");
+    let (stream, body) = request();
+    assert!(body["messages"].to_string().contains("the queued one"));
+    answer(stream, "both are done");
+    screen.wait_for("both are done");
+
+    let mut wait = |sent: &Value| {
+        let submission = json!({"session":session, "submission":sent["submission"]});
+        rpc.call("sessions/wait", submission).0
+    };
+    let (first, second) = (wait(&first), wait(&second));
+    assert_eq!(first["text"], "probed after the restart");
+    assert_eq!(second["text"], "both are done");
+    let turns = rpc.call("sessions/turns", json!({"session":session})).0;
+    let turns = turns["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 2, "{turns:?}");
+    assert!(turns.iter().all(|turn| turn["outcome"] == "complete"));
+}
+
+#[test]
+fn a_crash_leaves_the_turn_and_the_queue_to_the_user() {
+    let dir = Home::new();
+    let home = dir.path();
+    let (mut cmd, request) = model(home, "", 3);
+    cmd.arg("--control");
+    let mut screen = Screen::open(cmd);
+    screen.wait_for("test-model");
+    let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
+    let session = discover(&mut rpc);
+    screen.type_text("hello\r");
+    let _unanswered = request();
+    screen.wait_for("working");
+    screen.type_text("typed meanwhile\r");
+    screen.wait_for("typed meanwhile");
+    wait_saved(&mut rpc, &session);
+
+    let pid = kill_session(&mut rpc, &session);
+    screen.wait_for("stopped unexpectedly");
+    wait_other_pid(&mut rpc, &session, &pid);
+    screen.wait_for("typed meanwhile");
+
+    screen.type_text("\r");
+    let (stream, body) = request();
+    let messages = body["messages"].to_string();
+    assert!(messages.contains("hello"), "{messages}");
+    answer(stream, "hello again");
+    screen.wait_for("hello again");
 }
 
 #[test]
 fn an_unattended_session_denies_what_nobody_can_approve() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (mut cmd, request) = model(
         home,
@@ -182,7 +351,7 @@ smelt.tools.register({
 
 #[test]
 fn a_window_moves_to_an_agent_while_the_session_waits_for_it() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (mut cmd, request) = model(
         home,
@@ -194,7 +363,6 @@ fn a_window_moves_to_an_agent_while_the_session_waits_for_it() {
     screen.wait_for("test-model");
     let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
     let parent = discover(&mut rpc);
-    let _owner = Owner::of(&mut rpc, &parent);
     let window = screen.process.child.id();
 
     screen.type_text("ask an agent\r");
@@ -223,29 +391,22 @@ fn a_window_moves_to_an_agent_while_the_session_waits_for_it() {
     }
 }
 
-/// Let the session in a window draw until the terminal, which nobody reads any
-/// more, as when its connection drops, takes nothing. The session waits for it
-/// once, then goes on. Returns how many turns that took.
-fn stall(rpc: &mut RpcPeer, session: &str, request: &impl Fn() -> (TcpStream, Value)) -> usize {
-    let mut slowest = Duration::ZERO;
-    let mut turn = 0;
-    while slowest < Duration::from_secs(1) {
-        turn += 1;
-        let started = Instant::now();
+/// Send the session answers that fill more than a terminal nobody reads
+/// takes, as when its connection drops.
+fn flood(rpc: &mut RpcPeer, session: &str, request: &impl Fn() -> (TcpStream, Value)) {
+    for turn in 1..=3 {
         rpc.call("sessions/send", json!({"session":session, "text":"go on"}));
-        let text: String = (0..200)
+        let text: String = (0..600)
             .map(|line| format!("{} {}\n\n", turn * line, "word ".repeat(18)))
             .collect();
         answer(request().0, &format!("{text}end of {turn}"));
         wait_turns(rpc, session, turn);
-        slowest = slowest.max(started.elapsed());
     }
-    turn
 }
 
 #[test]
 fn a_terminal_that_stopped_taking_output_does_not_hold_up_the_session() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (mut cmd, request) = model(home, "", 60);
     cmd.arg("--control");
@@ -253,34 +414,18 @@ fn a_terminal_that_stopped_taking_output_does_not_hold_up_the_session() {
     stalled.wait_for("test-model");
     let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
     let session = discover(&mut rpc);
-    let _owner = Owner::of(&mut rpc, &session);
-    let turn = stall(&mut rpc, &session, &request);
-    let started = Instant::now();
-    rpc.call("sessions/get", json!({"session":session}));
-    assert!(started.elapsed() < Duration::from_secs(1));
+    flood(&mut rpc, &session, &request);
     let mut other = Screen::attach(home, &session);
-    other.wait_for(&format!("end of {turn}"));
+    other.wait_for("end of 3");
     // The connection is back.
-    assert!(stalled.closed().success());
-    assert!(!stalled.parser.screen().alternate_screen());
-}
+    stalled.wait_for("end of 3");
 
-#[test]
-fn a_session_that_ends_while_its_terminal_is_stalled_leaves_it_usable() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path();
-    let (mut cmd, request) = model(home, "", 60);
-    cmd.arg("--control");
-    let mut stalled = Screen::open(cmd);
-    stalled.wait_for("test-model");
-    let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
-    let session = discover(&mut rpc);
-    let _owner = Owner::of(&mut rpc, &session);
-    stall(&mut rpc, &session, &request);
     rpc.call("sessions/stop", json!({"session":session}));
-    assert!(stalled.closed().success());
-    let shown = stalled.parser.screen();
-    assert!(!shown.alternate_screen() && !shown.hide_cursor() && !shown.bracketed_paste());
+    for mut screen in [stalled, other] {
+        assert!(screen.closed().success());
+        let shown = screen.parser.screen();
+        assert!(!shown.alternate_screen() && !shown.hide_cursor() && !shown.bracketed_paste());
+    }
 }
 
 /// Close the terminal itself, as its window or a lost connection does.
@@ -309,7 +454,7 @@ fn wait_ended(rpc: &mut RpcPeer, session: &str) {
 
 #[test]
 fn a_session_finishes_its_turn_after_its_terminal_closed_and_then_ends() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (mut cmd, request) = model(home, "", 2);
     cmd.arg("--control");
@@ -317,7 +462,6 @@ fn a_session_finishes_its_turn_after_its_terminal_closed_and_then_ends() {
     screen.wait_for("test-model");
     let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
     let session = discover(&mut rpc);
-    let _owner = Owner::of(&mut rpc, &session);
     screen.type_text("hello\r");
     let (stream, _) = request();
     close_terminal(&mut screen);
@@ -334,7 +478,7 @@ fn a_session_finishes_its_turn_after_its_terminal_closed_and_then_ends() {
 
 #[test]
 fn a_session_that_needs_its_user_ends_with_its_terminal() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (mut cmd, request) = model(home, "", 1);
     cmd.args(["--control", "--mode", "read"]);
@@ -342,7 +486,6 @@ fn a_session_that_needs_its_user_ends_with_its_terminal() {
     screen.wait_for("test-model");
     let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
     let session = discover(&mut rpc);
-    let _owner = Owner::of(&mut rpc, &session);
     screen.type_text("write it\r");
     let (stream, _) = request();
     close_terminal(&mut screen);
@@ -359,13 +502,14 @@ fn a_session_that_needs_its_user_ends_with_its_terminal() {
 
 #[test]
 fn leaving_a_running_turn_takes_a_second_exit() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (cmd, request) = model(home, "", 1);
     let mut screen = Screen::open(cmd);
     screen.wait_for("test-model");
     screen.type_text("hello\r");
     let _stream = request();
+    screen.wait_for("working");
     screen.type_text("/exit\r");
     screen.wait_for("/detach keeps it running");
     screen.type_text("/exit\r");
@@ -374,7 +518,7 @@ fn leaving_a_running_turn_takes_a_second_exit() {
 
 #[test]
 fn a_closing_terminal_lets_the_session_end_in_order() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (cmd, _request) = model(
         home,
@@ -397,7 +541,7 @@ fn a_closing_terminal_lets_the_session_end_in_order() {
 
 #[test]
 fn a_prompt_can_be_piped_to_a_session_in_a_terminal() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Home::new();
     let home = dir.path();
     let (cmd, request) = model(home, "", 2);
     let mut shell = Command::new("sh");

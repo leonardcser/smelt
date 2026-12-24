@@ -40,9 +40,8 @@ local function preview(skill, width)
 end
 
 local function detail(skill)
-  local body = smelt.skills.body(skill.name)
   local buf = smelt.buf.new({ mode = "markdown", readonly = true })
-  buf:set_source(body or "_No content._")
+  smelt.spawn(function() buf:set_source(smelt.skills.body(skill.name) or "_No content._") end)
   local win = smelt.ui.text({ buf = buf, interactive = true }):configure({ hide_cursor = true })
   return {
     name = SKILL,

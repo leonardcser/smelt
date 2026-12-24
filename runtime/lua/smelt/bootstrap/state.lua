@@ -1,4 +1,5 @@
 local internal = __smelt_internal
+local watch_file = smelt.fs.watch
 
 -- Process-local state lives in the VM-private capability tree, where Rust
 -- installs the slots carried from the previous generation before bootstrap
@@ -52,7 +53,7 @@ function Store:on_change(key, fn)
     fn(value)
   end
   local dir, file = internal.state.__location(self.name)
-  local watch = smelt.fs.watch(dir, check, { recursive = false, name = file })
+  local watch = watch_file(dir, check, { recursive = false, name = file })
   -- Read after the watch started, so no change falls in between. In a module
   -- body it starts right before `ready`.
   revision = select(2, internal.state.__get(self.name, key))

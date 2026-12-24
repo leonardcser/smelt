@@ -737,9 +737,8 @@ async fn load_working_diff(
     tracking.unpushed = unpushed;
     tracking.unpulled = unpulled;
     let commits = tracking.commit_sections();
-    let view =
-        blocking(move || Arc::new(DiffView::with_commits(Arc::new(diff), context, &commits)))
-            .await?;
+    let view = blocking(move || Arc::new(DiffView::with_commits(Arc::new(diff), context, commits)))
+        .await?;
     Ok(DiffSnapshot {
         root,
         view,
@@ -1432,6 +1431,25 @@ mod tests {
         };
         assert_eq!(statuses(&diff), statuses(&working()));
         assert_eq!(all_rows(diff), all_rows(working()));
+
+        // Another process shows the same view and selects the same changes.
+        let view = snapshot.view;
+        let shown = |view: &DiffView| {
+            let rows = view.rows(0..u64::MAX, &crate::theme::Theme::default());
+            rows.into_iter().map(|row| row.text).collect::<Vec<_>>()
+        };
+        let folded = shown(&view).len() as u64;
+        assert!((0..folded).any(|row| view.toggle_fold(row).is_some()));
+        let rows = shown(&view);
+        assert!(rows.len() as u64 > folded);
+        let data = serde_json::to_string(&view.to_data()).unwrap();
+        let other = DiffView::from_data(serde_json::from_str(&data).unwrap());
+        assert_eq!(statuses(&view.diff), statuses(&other.diff));
+        assert_eq!(rows, shown(&other));
+        let selected = |view: &DiffView, row| view.selection(row..=row);
+        for row in 0..rows.len() as u64 {
+            assert_eq!(selected(&view, row), selected(&other, row), "row {row}");
+        }
 
         run(root, &["commit", "-qm", "changed"]);
         let comparison = review::comparison(

@@ -42,6 +42,8 @@ impl ActiveTool {
     }
 }
 
+pub use protocol::ask::ConfirmChoice;
+
 #[derive(Clone, Debug)]
 pub struct ConfirmRequest {
     pub invocation_id: protocol::InvocationId,
@@ -771,20 +773,6 @@ fn thinking_markdown_source_len(
     title_bytes
         .saturating_add(content_len)
         .saturating_add(section_count.saturating_sub(1))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-pub enum ConfirmChoice {
-    /// Run this call.
-    Yes,
-    /// Block this call.
-    No,
-    /// Run this call, and let the tool run at up to this call's access
-    /// without asking until the session ends.
-    Session,
-    /// Run this call, and let calls beneath its path run at up to this
-    /// call's access without asking until the session ends.
-    SessionPath,
 }
 
 /// Stable monotonic per-session handle. Mutating a block in place preserves its
@@ -2202,9 +2190,12 @@ impl BlockEntry {
     }
 }
 
+mod change_log;
 mod record_journal;
 mod residence;
 
+pub(crate) use change_log::Change;
+use change_log::ChangeLog;
 use record_journal::RecordJournal;
 pub use record_journal::{CapturedRecordChanges, RecordShift};
 use residence::{BlockRun, PinnedBlocks};
@@ -2286,6 +2277,7 @@ pub struct BlockHistory {
     /// Records of the transcript, stored or not.
     record_count: usize,
     journal: RecordJournal,
+    changes: ChangeLog,
     patch_floor_revision: u64,
     patch_revision: u64,
     patch_retained_bytes: usize,
@@ -2313,6 +2305,7 @@ impl BlockHistory {
             pinned: PinnedBlocks::default(),
             record_count: 0,
             journal: RecordJournal::default(),
+            changes: ChangeLog::default(),
             patch_floor_revision: 0,
             patch_revision: 0,
             patch_retained_bytes: 0,
@@ -2348,9 +2341,38 @@ impl BlockHistory {
         )
     }
 
+    /// Counts every change to the transcript, in the window or not.
+    pub fn change_revision(&self) -> u64 {
+        self.changes.revision()
+    }
+
+    /// The changes after `revision`. `None` when a reader has to start over.
+    pub(crate) fn changes_since(&self, revision: u64) -> Option<impl Iterator<Item = Change> + '_> {
+        self.changes.since(revision)
+    }
+
+    /// Records a change to the transcript, and its patch of the window.
+    fn record_patch(
+        &mut self,
+        operations: Vec<TranscriptPatchOperation>,
+        navigation_changed: bool,
+        search_changed: bool,
+        persistable_changed: bool,
+    ) {
+        for change in operations.iter().filter_map(Change::of) {
+            self.changes.push(change);
+        }
+        self.record_window_patch(
+            operations,
+            navigation_changed,
+            search_changed,
+            persistable_changed,
+        );
+    }
+
     /// Records a patch of the window. Changes to blocks outside it are not
     /// displayed, so they record nothing.
-    fn record_patch(
+    fn record_window_patch(
         &mut self,
         operations: Vec<TranscriptPatchOperation>,
         navigation_changed: bool,
@@ -2565,7 +2587,7 @@ impl BlockHistory {
     /// Every resident block in transcript order, with the records before it
     /// and whether it is a record. The window, the tail and the pins each
     /// run in that order already, so merging them is linear.
-    fn resident_blocks(&self) -> impl Iterator<Item = (usize, BlockId, bool)> + '_ {
+    pub(crate) fn resident_blocks(&self) -> impl Iterator<Item = (usize, BlockId, bool)> + '_ {
         // A block that is never saved sits before the record it precedes.
         let order = |(record, _, persisted): &(usize, BlockId, bool)| (*record, *persisted);
         merge_by(
@@ -2813,7 +2835,7 @@ impl BlockHistory {
         self.pinned = pinned;
         if !patches.is_empty() {
             self.bump_order_generation();
-            self.record_patch(patches, true, true, false);
+            self.record_window_patch(patches, true, true, false);
         }
     }
 
@@ -2896,6 +2918,11 @@ impl BlockHistory {
         for record in evicted {
             let id = self.pinned.remove(record).expect("an evicted pinned block");
             self.drop_resident(id);
+        }
+        // A block that is never saved has to reach the tail when the window
+        // leaves it, so nothing behind it may go.
+        if self.window.records() < self.window.len() {
+            return;
         }
         // The tail must stay a run to the end, so it loses blocks from its
         // front. A front block that must stay is pinned instead.
@@ -3564,6 +3591,46 @@ impl BlockHistory {
             .find(|id| !self.is_pending(*id))
     }
 
+    /// The blocks in memory from the end of the transcript back to the first
+    /// one that is not.
+    pub(crate) fn latest_blocks(&self) -> impl Iterator<Item = BlockId> + '_ {
+        let window: &[BlockId] = if self.tail_start() == self.window_end() {
+            &self.window
+        } else {
+            &[]
+        };
+        self.tail.iter().rev().chain(window.iter().rev()).copied()
+    }
+
+    /// Where block `id` sits among the blocks in the window and after it, in
+    /// transcript order, and the block before it: `Some(None)` for the first
+    /// of the transcript, `None` when the one before is not in memory.
+    pub(crate) fn placement(&self, id: BlockId) -> Option<(usize, Option<BlockId>)> {
+        let window = self.window.len();
+        let (order, run_start, previous) = match self.residence(id)? {
+            Residence::Window(index) => {
+                let previous = index.checked_sub(1).map(|index| self.window[index]);
+                (index, self.window_start, previous)
+            }
+            Residence::Tail(index) => {
+                let previous = index.checked_sub(1).map(|index| self.tail[index]);
+                let previous = previous.or_else(|| {
+                    let joined = self.tail_start() == self.window_end();
+                    self.window.last().copied().filter(|_| joined)
+                });
+                (window + index, self.tail_start(), previous)
+            }
+            Residence::Pinned(_) => return None,
+        };
+        if previous.is_some() {
+            return Some((order, previous));
+        }
+        match run_start.checked_sub(1) {
+            None => Some((order, None)),
+            Some(above) => Some((order, Some(self.block_at_record(above)?))),
+        }
+    }
+
     /// The blocks that wait to join history, in transcript order. They end
     /// the transcript.
     pub fn pending_ids(&self) -> &[BlockId] {
@@ -3645,17 +3712,27 @@ impl BlockHistory {
     }
 
     fn add_block(&mut self, at: Insertion, block: Block, origin: Option<BlockOrigin>) -> BlockId {
+        self.add_entry(BlockId(self.next_id), at, block, origin)
+    }
+
+    fn add_entry(
+        &mut self,
+        id: BlockId,
+        at: Insertion,
+        block: Block,
+        origin: Option<BlockOrigin>,
+    ) -> BlockId {
         let entry = BlockEntry::new(block, origin, Status::default());
         let ended_job = entry.block.ended_background_job();
         let persisted = entry.is_persisted_block();
         let pending = origin == Some(BlockOrigin::Pending);
-        let id = BlockId(self.next_id);
-        self.next_id += 1;
+        self.next_id = self.next_id.max(id.0 + 1);
         self.insert_entry(id, entry);
         let placed = self.place_block(id, at, persisted, pending);
         if persisted {
             self.note_record_insert(placed.record, id);
         }
+        self.changes.push(Change::Inserted(id));
         match placed.residence {
             Residence::Window(index) => {
                 self.bump_order_generation();
@@ -3784,6 +3861,46 @@ impl BlockHistory {
 
     pub(crate) fn push_with_origin(&mut self, block: Block, origin: BlockOrigin) -> BlockId {
         self.add_block(Insertion::End, block, Some(origin))
+    }
+
+    /// Adds block `id` of another history right behind `after`, or before every
+    /// other block.
+    pub(crate) fn insert_copy(
+        &mut self,
+        id: BlockId,
+        after: Option<BlockId>,
+        block: Block,
+        origin: Option<BlockOrigin>,
+    ) {
+        let before = match after {
+            Some(after) => self.block_after(after),
+            None => self.resident_blocks().next().map(|(_, id, _)| id),
+        };
+        let at = before.map_or(Insertion::End, Insertion::Before);
+        self.add_entry(id, at, block, origin);
+    }
+
+    /// Makes block `id` what it is in the history it was copied from.
+    pub(crate) fn replace_copy(
+        &mut self,
+        id: BlockId,
+        block: Block,
+        origin: Option<BlockOrigin>,
+        tool: Option<ToolState>,
+    ) {
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return;
+        };
+        let was_persisted = entry.is_persisted_block();
+        entry.metadata.origin = origin;
+        self.persistence_changed(id, was_persisted);
+        match tool {
+            Some(tool) => self.rewrite_with_tool_state(id, block, tool),
+            None => {
+                self.remove_tool_state_entry(id);
+                self.rewrite(id, block);
+            }
+        }
     }
 
     /// Promote the accepted display in place, preserving its block identity.
@@ -4236,7 +4353,7 @@ impl BlockHistory {
 
     /// Replace block content in place. Preserves `BlockId`, `Status`, and
     /// `ViewState`. No-ops when the block doesn't exist (e.g. truncated during
-    /// a stream). Same content hash skips the generation bump.
+    /// a stream). The same content skips the generation bump.
     pub fn rewrite(&mut self, id: BlockId, block: Block) {
         let Some(previous) = self.entries.get(&id) else {
             return;
@@ -4244,12 +4361,13 @@ impl BlockHistory {
         let previous_navigation = previous.navigation_signature();
         let was_persisted = previous.is_persisted_block();
         let entry = BlockEntry::new(block, previous.metadata.origin, previous.metadata.status);
-        let previous_hash = previous.metadata.content_hash;
-        let hash = entry.metadata.content_hash;
+        // The hash of a block that grew in place is the one it started with.
+        let unchanged = previous.metadata.live_revision == 0
+            && previous.metadata.content_hash == entry.metadata.content_hash;
         let navigation_changed = entry.navigation_signature() != previous_navigation;
         self.insert_entry(id, entry);
         self.persistence_changed(id, was_persisted);
-        if previous_hash == hash {
+        if unchanged {
             return;
         }
         self.bump_generation();
@@ -4324,6 +4442,7 @@ impl BlockHistory {
         }
         self.remove_entry(id);
         self.remove_tool_state_entry(id);
+        self.changes.push(Change::Removed(id));
         if let Some(record) = record {
             self.note_record_remove(record, Some(id));
         }
@@ -4356,6 +4475,7 @@ impl BlockHistory {
         self.journal.forget_all();
         self.journal.records_truncated(0, self.record_count);
         self.record_count = 0;
+        self.changes.reset();
         if had_blocks {
             self.bump_order_generation();
             self.record_patch(vec![TranscriptPatchOperation::Reset], true, true, true);
@@ -4444,6 +4564,15 @@ impl BlockHistory {
         let mut dropped = removed;
         dropped.extend(self.tail.truncate(tail_keep));
         dropped.extend(self.pinned.split_off(len));
+        let resident = dropped.iter().filter(|id| self.is_persisted(**id)).count();
+        if resident == self.record_count - len {
+            for id in &dropped {
+                self.changes.push(Change::Removed(*id));
+            }
+        } else {
+            // A reader may know the dropped blocks that are not in memory.
+            self.changes.reset();
+        }
         for id in dropped {
             self.journal.forget(id);
             self.remove_entry(id);

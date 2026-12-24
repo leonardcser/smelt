@@ -20,6 +20,7 @@ pub(crate) mod history;
 pub(crate) mod history_archive;
 pub(crate) mod host_dispatch;
 mod latest_worker;
+mod lifetime;
 pub(crate) mod lua_bridge;
 pub(crate) mod lua_handlers;
 pub(crate) mod lua_lifecycle;
@@ -32,11 +33,14 @@ pub(crate) mod platform_runtime;
 pub(crate) mod program_windows;
 pub(crate) mod prompt_runtime;
 pub(crate) mod queue;
+pub(crate) mod remote_input;
 pub(crate) mod render_loop;
 pub(crate) mod reveal;
 pub(crate) mod rewind;
+mod role;
 pub(crate) mod runtime_sync;
 pub(crate) mod scope_actions;
+mod screen;
 pub(crate) mod scroll;
 pub(crate) mod search;
 mod session_frontend;
@@ -54,22 +58,25 @@ pub(crate) mod transcript_record_loader;
 pub(crate) mod transcript_scroll;
 pub(crate) mod transcript_search;
 pub(crate) mod transcript_work;
+pub(crate) mod viewer;
 pub(crate) mod well_known;
-pub mod windows;
 pub(crate) mod working;
 
 use crate::input::History;
 use crate::input::{PromptCut, PromptState};
 use crate::smelt_edit::Owner;
 use engine::EngineHandle;
+pub use lifetime::Stay;
 use protocol::Content;
 use protocol::HistoryAppend;
+use role::Role;
+pub use screen::ScreenOptions;
 pub(crate) use smelt_core::signals::{
     NoticeInvalidation, NotificationOperation, NotificationScope,
 };
 use smelt_core::ConfirmRequest;
-use smelt_core::FrontendKind;
 use std::sync::Arc;
+pub use viewer::Shows;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
@@ -178,6 +185,8 @@ pub struct TuiAppOptions {
     pub startup_selections: smelt_core::RuntimeSelections,
     pub session_persistence: smelt_session::SessionPersistence,
     pub origin: smelt_session::SessionOrigin,
+    /// Show this session, which another process runs, instead of running one.
+    pub shows: Option<Shows>,
 }
 
 impl Default for TuiAppOptions {
@@ -191,8 +200,19 @@ impl Default for TuiAppOptions {
             startup_selections: smelt_core::RuntimeSelections::default(),
             session_persistence: smelt_session::SessionPersistence::Persistent,
             origin: Default::default(),
+            shows: None,
         }
     }
+}
+
+/// What [`TuiApp::run`] draws in, and how long it runs.
+pub struct RunOptions {
+    /// The use of this process's terminal. Without one, only UIs elsewhere
+    /// show the session.
+    pub screen: Option<ScreenOptions>,
+    pub stay: Stay,
+    /// Takes what the process prints to stderr while it runs.
+    pub logs: std::path::PathBuf,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -257,9 +277,7 @@ pub struct TuiApp {
     /// A plugin takes messages from other agents.
     pub(crate) accepts_messages: bool,
     pub(crate) pending_session_save: bool,
-    /// The Lua subcommand, such as `smelt diff`, that the app runs instead
-    /// of an agent session. The Lua launch inputs name it.
-    pub(crate) standalone: Option<smelt_core::lua::CommandArgs>,
+    pub(crate) role: Role,
     pub(crate) paint_registry: crate::lua::paint::PaintRegistry,
     pub(crate) paint_timeline: crate::lua::paint::PaintTimeline,
     scroll: scroll::ScrollState,
@@ -275,7 +293,8 @@ pub struct TuiApp {
     /// Inputs that produced the retained root layout tree.
     pub(crate) main_layout_inputs: Option<MainLayoutInputs>,
     platform: crate::app::platform_runtime::PlatformRuntime,
-    windows: windows::Windows,
+    screen: screen::Screen,
+    lifetime: lifetime::Lifetime,
     transcript_window_loader: Option<crate::app::transcript_record_loader::TranscriptWindowLoader>,
     transcript_detail: crate::app::transcript_detail::TranscriptDetailRuntime,
     session_load: crate::app::session_load::SessionLoadRuntime,
@@ -297,6 +316,8 @@ pub struct TuiApp {
     /// `smelt.work.busy` token stack. Non-empty → prompt top-bar
     /// indicator animates with the top token's label.
     pub(crate) busy_stack: BusyStack,
+    /// Whether a turn already waited for the MCP servers to connect.
+    mcp_awaited: bool,
     /// API base endpoint-shape warnings already surfaced this session.
     pub(crate) api_base_normalization_warnings: HashSet<String>,
     startup_selections: smelt_core::RuntimeSelections,
@@ -346,7 +367,11 @@ pub enum AppEvent {
         win: crate::smelt_edit::WinId,
         event: smelt_pty::Event,
     },
-    ShutdownSignal,
+    /// A signal asks the app to end.
+    Terminate,
+    TerminalClosed,
+    #[cfg(unix)]
+    TerminalResized,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1020,6 +1045,10 @@ impl TuiApp {
     /// return once it withdraws them; those it commits stay in the transcript
     /// instead. Returns whether any of it was queued.
     pub(crate) fn drain_queued_inputs_into_prompt(&mut self) -> bool {
+        if self.viewer().is_some() {
+            return self.queue().has_waiting()
+                && self.act_elsewhere("take the queue back", smelt_control::Action::Unqueue);
+        }
         for (_, queued) in self.queue().pending() {
             if let QueuedInput::PreparingCommand(command) = queued {
                 command.preparation.cancel();
@@ -1028,6 +1057,7 @@ impl TuiApp {
         let Some(ids) = self.queue_mut().withdraw_for_user() else {
             return false;
         };
+        self.prompt.unqueued_by = self.prompt.sender.take();
         if !ids.is_empty() {
             smelt_harness::session_host::turn::TurnControl::Withdraw { ids }.apply(self);
         }
@@ -1042,7 +1072,6 @@ impl TuiApp {
         if queued.is_empty() {
             return;
         }
-        let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
         let mut text = crate::smelt_edit::AttachedText::default();
         for (index, input) in queued.into_iter().enumerate() {
             if index > 0 {
@@ -1050,7 +1079,16 @@ impl TuiApp {
             }
             text.push(&input.into_prompt_replay().into_attached());
         }
+        match self.prompt.unqueued_by.take() {
+            Some(sender) => sender.give_back(&text),
+            None => self.put_back(text),
+        }
+    }
+
+    /// Puts `text` into the prompt, above the draft.
+    pub(super) fn put_back(&mut self, text: crate::smelt_edit::AttachedText) {
         let cpos = text.text().len();
+        let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
         self.prompt.input.restore_attached(&mut pctx, text, cpos);
         let _ = self.queue_prompt_text_changed_if_dirty();
     }
@@ -1203,8 +1241,8 @@ impl TuiApp {
                 let reply = literal.reply.take();
                 let has_receipt = reply.is_some();
                 let started = self.begin_agent_turn_from(
-                    &literal.text,
-                    Content::text(literal.text.clone()),
+                    &literal.content.text_content(),
+                    literal.content.clone(),
                     literal.sent_at_ms,
                     queue::InputSource::Literal(reply),
                 );
@@ -1363,14 +1401,21 @@ impl TuiApp {
             prompt_inputs,
             session_persistence,
             origin,
+            shows,
         } = options;
-        let standalone = lua
+        let command = lua
             .core_shared()
             .cli_command
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let agent_session = standalone.is_none();
+        let role = match (command, shows) {
+            (Some(command), _) => Role::Command(command),
+            (None, Some(shows)) => {
+                Role::Viewer(Box::new(viewer::Viewer::new(shows, clock.instant_now())))
+            }
+            (None, None) => Role::Session,
+        };
         let managed_models = managed_models.unwrap_or_else(smelt_core::ManagedModels::empty);
         let command_catalog = Arc::new(smelt_core::commands::CommandCatalog::new(
             lua.command_names_handle(),
@@ -1468,7 +1513,7 @@ impl TuiApp {
             if let Some(w) = ui.win_mut(crate::app::PROMPT_WIN) {
                 w.wrap_cursor_padding = true;
             }
-            if agent_session {
+            if role.shows_session() {
                 // Seed a minimal splits tree (transcript + prompt) so overlay
                 // anchors resolve before the first render frame. The Lua
                 // composer in `runtime/lua/smelt/ui/screen.lua`
@@ -1511,11 +1556,10 @@ impl TuiApp {
         let prompt_history = History::load(smelt_store::Store::new(env.state_dir()));
         let prompt_inputs = prompt_inputs
             .unwrap_or_else(|| smelt_core::prompt_inputs::PromptInputs::for_runtime(&env));
-        let frontend = lua.core_shared().frontend();
         debug_assert_eq!(
-            frontend,
-            FrontendKind::Tui,
-            "TuiApp needs a TUI Lua runtime"
+            lua.core_shared().frontend().runs_session(),
+            !matches!(role, Role::Viewer(_)),
+            "the Lua runtime was made for another role"
         );
         let mut core = smelt_core::Core::new(
             runtime_state,
@@ -1529,12 +1573,15 @@ impl TuiApp {
                 ..smelt_core::CoreOptions::new(lua.core_shared(), project, prompt_inputs)
             },
         );
+        if matches!(role, Role::Viewer(_)) {
+            core.signals.show_session_elsewhere();
+        }
         let open_session = core.open_session(transcript, session_persistence, origin);
         let (job_completion_tx, job_completion_rx) = tokio::sync::mpsc::unbounded_channel();
         core.jobs.set_completion_sender(job_completion_tx);
         let platform = crate::app::platform_runtime::PlatformRuntime::new(
             &core.env,
-            agent_session,
+            role.runs_session(),
             job_completion_rx,
             app_events,
         );
@@ -1546,14 +1593,18 @@ impl TuiApp {
         );
         let auto_reload =
             crate::auto_reload::AutoReloadController::new(auto_reload_enabled, watch_paths);
+        let mut conversation = crate::app::conversation::ConversationRuntime::new(
+            open_session,
+            resume_preview_cache,
+            initial_agent_mode,
+            initial_reasoning_effort,
+        );
+        if let Role::Viewer(viewer) = &role {
+            conversation.show_elsewhere(viewer.client());
+        }
         Self {
             core,
-            conversation: crate::app::conversation::ConversationRuntime::new(
-                open_session,
-                resume_preview_cache,
-                initial_agent_mode,
-                initial_reasoning_effort,
-            ),
+            conversation,
             lua,
             loading_lua: None,
             command_catalog,
@@ -1569,7 +1620,7 @@ impl TuiApp {
             control_override: None,
             accepts_messages: false,
             pending_session_save: false,
-            standalone,
+            role,
             paint_registry: crate::lua::paint::PaintRegistry::default(),
             paint_timeline: crate::lua::paint::PaintTimeline::default(),
             scroll: scroll::ScrollState::default(),
@@ -1581,7 +1632,8 @@ impl TuiApp {
             layout: crate::content::layout::LayoutState::default(),
             main_layout_inputs: None,
             platform,
-            windows: Default::default(),
+            screen: Default::default(),
+            lifetime: Default::default(),
             transcript_window_loader: None,
             transcript_detail: crate::app::transcript_detail::TranscriptDetailRuntime::default(),
             session_load: crate::app::session_load::SessionLoadRuntime::default(),
@@ -1599,6 +1651,7 @@ impl TuiApp {
             last_height: term_h,
             managed_models,
             busy_stack: BusyStack::default(),
+            mcp_awaited: false,
             api_base_normalization_warnings: HashSet::new(),
             startup_selections,
             app_focus: AppFocus::Prompt,
@@ -1717,9 +1770,6 @@ impl TuiApp {
         self.core
             .signals
             .publish_if_changed("prompt_stashed", self.prompt.input.has_stash());
-        let tps = self.working.display_tps().unwrap_or(0.0);
-        self.core.signals.publish_if_changed("tps", tps);
-
         self.publish_workspace_signals();
 
         self.core.signals.publish_if_changed(
@@ -1742,16 +1792,13 @@ impl TuiApp {
             .publish_if_changed("task_label", task_label);
         self.core.signals.publish_if_changed("session_slug", slug);
 
-        let running_procs = self.core.running_process_count() as u32;
+        let report = self.live_report();
         self.core
             .signals
-            .publish_if_changed("running_procs", running_procs);
-        let running_agents =
-            self.core
-                .running_agent_count(&self.conversation.session().id) as u32;
+            .publish_if_changed("running_procs", report.running_procs);
         self.core
             .signals
-            .publish_if_changed("running_agents", running_agents);
+            .publish_if_changed("running_agents", report.running_agents);
 
         let pending_interaction = self.deferred_dialogs().next().map(DeferredDialog::reason);
         self.core
@@ -1938,34 +1985,56 @@ impl TuiApp {
         (state, label)
     }
 
-    /// Derive and publish the `work_*` signals from `WorkingState` and the
-    /// per-app busy stack.
-    fn publish_work_signals(&mut self) {
+    /// What the shown session does now.
+    pub(crate) fn work(&self) -> smelt_control::Work {
         use crate::app::working::{TurnOutcome, WorkState};
 
+        if let Some(viewer) = self.viewer() {
+            return viewer.work(self.core.clock.instant_now());
+        }
         let (state, label) = self.resolve_work_state();
-        let outcome_str = match (state, self.working.last_outcome()) {
-            (WorkState::Working, _) => "",
-            (_, Some(TurnOutcome::Complete)) => "done",
-            (_, Some(TurnOutcome::Cancelled | TurnOutcome::Failed)) => "interrupted",
-            _ => "",
+        let outcome = match (state, self.working.last_outcome()) {
+            (WorkState::Working, _) | (_, None) => None,
+            (_, Some(TurnOutcome::Complete)) => Some("done".into()),
+            (_, Some(TurnOutcome::Cancelled | TurnOutcome::Failed)) => Some("interrupted".into()),
         };
-
-        let elapsed_ms = if self.working.is_animating() {
-            self.working.elapsed()
-        } else if self.busy_stack.is_busy() {
+        let turn = self.working.is_animating();
+        let elapsed = if !turn && self.busy_stack.is_busy() {
             self.busy_stack.elapsed()
         } else {
             self.working.elapsed()
+        };
+        let retry = self.working.retry_info();
+        smelt_control::Work {
+            state: state.as_str().into(),
+            label,
+            outcome,
+            elapsed_ms: elapsed.unwrap_or_default().as_millis() as u64,
+            running: state != WorkState::Paused && (turn || self.busy_stack.is_busy()),
+            retry: retry.map(|(attempt, remaining_ms)| smelt_control::Retry {
+                attempt,
+                remaining_ms,
+            }),
+            tokens_per_second: self.working.display_tps(),
         }
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
+    }
 
-        let (retry_attempt, retry_remaining_ms) = self.working.retry_info().unwrap_or((0, 0));
-
+    /// Publish the `work_*` signals, and the `agent_status` that goes with
+    /// them.
+    fn publish_work_signals(&mut self) {
+        let smelt_control::Work {
+            state,
+            label,
+            outcome,
+            elapsed_ms,
+            retry,
+            tokens_per_second,
+            ..
+        } = self.work();
         self.core
             .signals
-            .publish_if_changed("work_state", state.as_str().to_string());
+            .publish_if_changed("tps", tokens_per_second.unwrap_or(0.0));
+        self.core.signals.publish_if_changed("work_state", state);
         self.core
             .signals
             .publish_if_changed("agent_status", self.agent_status().to_string());
@@ -1996,13 +2065,14 @@ impl TuiApp {
             .publish_if_changed("work_foreground_elapsed_ms", waited.as_millis() as u64);
         self.core
             .signals
-            .publish_if_changed("work_outcome", outcome_str.to_string());
+            .publish_if_changed("work_outcome", outcome.unwrap_or_default());
         self.core
             .signals
-            .publish_if_changed("work_retry_attempt", retry_attempt);
-        self.core
-            .signals
-            .publish_if_changed("work_retry_remaining_ms", retry_remaining_ms);
+            .publish_if_changed("work_retry_attempt", retry.map_or(0, |r| r.attempt));
+        self.core.signals.publish_if_changed(
+            "work_retry_remaining_ms",
+            retry.map_or(0, |r| r.remaining_ms),
+        );
         self.core
             .signals
             .publish_if_changed("work_busy", self.busy_stack.entries_snapshot());
@@ -2021,7 +2091,8 @@ impl TuiApp {
     fn agent_status(&self) -> &'static str {
         use smelt_control::public_status::{PublicReason, PublicState};
 
-        match self.public_status_state_reason() {
+        let report = self.live_report();
+        match (report.state, report.reason) {
             (
                 PublicState::NeedsAttention,
                 Some(PublicReason::Permission | PublicReason::Question),
@@ -2036,7 +2107,7 @@ impl TuiApp {
 
         if !self.core.confirms.is_clear() {
             Some(PublicReason::Permission)
-        } else if self.modal_blocks_agent() {
+        } else if !self.core.questions.is_empty() || self.modal_blocks_agent() {
             Some(PublicReason::Question)
         } else {
             self.deferred_dialogs().next().map(DeferredDialog::reason)
@@ -2072,14 +2143,28 @@ impl TuiApp {
         };
         self.conversation
             .runtime
-            .public_state(&self.core, outcome, self.windows.focus())
+            .public_state(&self.core, outcome, self.view())
     }
 
-    fn publish_public_status(&mut self) {
+    /// Who sees the session, in the terminal of this process or elsewhere.
+    fn view(&self) -> smelt_harness::session_host::View {
+        match self.screen.focus() {
+            Some(focused) => smelt_harness::session_host::View {
+                window: Some(std::process::id()),
+                focused: Some(focused),
+            },
+            None => self.conversation.runtime.view(),
+        }
+    }
+
+    pub(crate) fn publish_public_status(&mut self) {
         self.platform.publish_status(self.live_report());
     }
 
     pub(crate) fn session_status(&self) -> smelt_core::host::SessionStatus {
+        if let Some(status) = self.viewer().and_then(viewer::Viewer::status) {
+            return viewer::session_status(status);
+        }
         smelt_core::host::SessionStatus {
             mode_pending: self.mode_pending(),
             reasoning_pending: self.reasoning_effort_pending(),
@@ -2090,13 +2175,19 @@ impl TuiApp {
     }
 
     pub(crate) fn live_report(&self) -> smelt_control::public_status::StatusReport {
-        self.conversation.runtime.status_report(
+        if let Some(status) = self.viewer().and_then(viewer::Viewer::status) {
+            return status.report.clone();
+        }
+        let report = self.conversation.runtime.status_report(
             &self.core,
             self.workspace.cwd().to_owned(),
-            self.windows.holder(),
-            self.windows.focused(),
+            self.view(),
             self.public_status_state_reason(),
-        )
+        );
+        smelt_control::public_status::StatusReport {
+            ending: self.quit_is_pending() && self.exit_kind() != exit::ExitKind::Restart,
+            ..report
+        }
     }
 
     /// Drain pending signal notifications and invoke subscribers.
@@ -2235,9 +2326,13 @@ impl TuiApp {
     pub(crate) fn drain_persist_reports(&mut self) {
         if let Some(report) = self.conversation.open_mut().drain_report() {
             let session_id = self.conversation.session().id.clone();
-            if let Some(Err(cause)) = &report.startup {
-                self.fail_pending_turn_submission(&cause.message);
-                self.notify_writer_startup_failure(cause);
+            match &report.startup {
+                Some(Ok(())) => self.conversation.runtime.restore_waiting(),
+                Some(Err(cause)) => {
+                    self.fail_pending_turn_submission(&cause.message);
+                    self.notify_writer_startup_failure(cause);
+                }
+                None => {}
             }
             if report.durable {
                 self.dismiss_session_save_failure_notification(&session_id);
@@ -2318,7 +2413,10 @@ impl TuiApp {
             AppEvent::SessionPreviewCompleted(result) => {
                 self.handle_session_preview_worker_result(result)
             }
-            AppEvent::ShutdownSignal => self.terminate(),
+            AppEvent::Terminate => self.exit_as(exit::ExitKind::Terminated),
+            AppEvent::TerminalClosed => self.terminal_closed(),
+            #[cfg(unix)]
+            AppEvent::TerminalResized => self.handle_terminal_resized(),
         }
     }
 
@@ -2508,7 +2606,7 @@ impl TuiApp {
         let now = self.core.clock.instant_now();
         // A focused overlay animates only for its `tick` handlers; everything
         // else in it repaints on demand like the rest of the UI.
-        if !self.windows.visible() {
+        if !self.screen.visible() {
             return None;
         }
         let animating = (self.ui.focused_overlay().is_some() && self.ui.wants_ticks())
@@ -2586,7 +2684,7 @@ impl TuiApp {
 
     pub(crate) fn finalize_graceful_shutdown(&mut self) -> Result<(), String> {
         if self.conversation.is_active() {
-            self.abandon_turn();
+            self.stop_for_exit();
         }
         self.drain_signals_pending();
         self.stop_shell_jobs();
@@ -2628,6 +2726,10 @@ impl TuiApp {
         self.drain_persist_reports();
         self.publish_diff_signals();
         self.publish_public_status();
+        self.save_changed_queue();
+        self.restart_after_turn();
+        self.follow_viewer_focus();
+        self.present_to_session();
         self.drain_signals_pending();
         self.drive_lua_tasks();
         for _id in self.drain_finished_blocks() {
@@ -2640,18 +2742,11 @@ impl TuiApp {
         self.dispatch_ui_window_events(true);
     }
 
-    /// Whether the app runs an agent session. A Lua subcommand such as
-    /// `smelt diff` runs without one: no session control, model catalog,
-    /// context window, reload or `smelt status` entry.
-    pub(crate) fn agent_session(&self) -> bool {
-        self.standalone.is_none()
-    }
-
     /// A Lua subcommand's view is its only UI, so its launch `ready`
     /// handlers must open a modal one. Without one, quit with an error that names `failure`,
     /// why Lua failed to launch, if it did.
     pub(crate) fn require_standalone_view(&mut self, failure: Option<&str>) {
-        let Some(command) = &self.standalone else {
+        let Role::Command(command) = &self.role else {
             return;
         };
         if self.quit_is_pending() || self.ui.active_modal().is_some() {
@@ -2677,7 +2772,7 @@ impl TuiApp {
     /// Whether a Lua subcommand runs and no view of it shows: before its
     /// view opens, or after it closes.
     pub(crate) fn standalone_without_view(&self) -> bool {
-        self.standalone.is_some() && self.ui.active_modal().is_none()
+        !self.shows_session() && self.ui.active_modal().is_none()
     }
 
     /// Draw with the terminal's own palette, on its light or dark background.
@@ -2689,11 +2784,64 @@ impl TuiApp {
         }
     }
 
+    /// Runs the message of the command line, as in `smelt "fix the bug"`.
+    fn submit_initial_message(&mut self, message: String) {
+        let trimmed = smelt_buffer::text::trim_whitespace(&message);
+        if let Some(name) =
+            smelt_core::commands::command_name(trimmed).filter(|name| self.lua.has_command(name))
+        {
+            if self.lua.command_startup_ok(name) == Some(true) {
+                let sent_at_ms = protocol::clock::unix_time_ms(self.core.clock.as_ref());
+                self.run_prompt_command(trimmed, sent_at_ms);
+            } else {
+                self.notify_error(format!("\"{trimmed}\" has no effect as a startup argument"));
+            }
+        } else if self.viewer().is_some() {
+            self.run_in_session(message, QueueStage::Turn);
+        } else if let Some(command) = trimmed.strip_prefix('!') {
+            self.start_shell_escape(command);
+        } else {
+            let sent_at_ms = protocol::clock::unix_time_ms(self.core.clock.as_ref());
+            let content = Content::text(message.clone());
+            if self.wait_for_mcp_tools() {
+                self.queue_mut().push_front(
+                    QueueStage::Turn,
+                    QueuedInput::request(message, content, sent_at_ms),
+                );
+            } else {
+                self.begin_agent_turn(&message, content, sent_at_ms);
+            }
+        }
+    }
+
+    /// Holds back the first turn while MCP servers still connect, so that it
+    /// gets their tools. Returns whether it does.
+    pub(super) fn wait_for_mcp_tools(&mut self) -> bool {
+        if std::mem::replace(&mut self.mcp_awaited, true) {
+            return false;
+        }
+        let manager = self.core.mcp.clone();
+        let Some(manager) = manager.filter(|manager| !manager.controller_status().is_ready())
+        else {
+            return false;
+        };
+        let busy_token = self.busy_stack.push("connecting MCP tools".into());
+        let events = self.platform.app_event_sender();
+        tokio::spawn(async move {
+            let ready = manager.wait_until_ready(smelt_mcp::STARTUP_DISCOVERY_WAIT);
+            let _ = events.send(AppEvent::McpStartupReady {
+                busy_token,
+                readiness: ready.await,
+            });
+        });
+        true
+    }
+
     pub async fn run(
         &mut self,
         http_client: engine::HttpClient,
         initial_message: Option<String>,
-        windows: windows::WindowOptions,
+        options: RunOptions,
         handoff: Option<handoff::Handoff>,
     ) {
         smelt_view::display_layout::set_kitty_graphics_setting(
@@ -2705,18 +2853,24 @@ impl TuiApp {
         self.platform.start(http_client);
         // Claims the terminal before Lua loads: a configured colorscheme goes
         // over the terminal's own colors, and title effects need a terminal.
-        if let Err(error) = self.open_window(windows).await {
-            self.request_quit(Some(QuitExit {
-                code: 1,
-                message: Some(format!("smelt: cannot use the terminal: {error}")),
-            }));
-            self.release_terminal().await;
-            self.platform.shutdown();
-            return;
+        self.lifetime = options.stay.into();
+        self.screen.logs = options.logs;
+        if let Some(screen) = options.screen {
+            if let Err(error) = self.open_screen(screen).await {
+                self.request_quit(Some(QuitExit {
+                    code: 1,
+                    message: Some(format!("smelt: cannot use the terminal: {error}")),
+                }));
+                self.release_terminal().await;
+                self.platform.shutdown();
+                return;
+            }
+        } else {
+            self.set_terminal_focus(false);
         }
         self.sync_control();
-        let agent_session = self.agent_session();
-        if agent_session {
+        let runs_session = self.runs_session();
+        if runs_session {
             if let Err(error) = self.core.session_control.initialize() {
                 self.notify_warn(format!("session completion unavailable: {error}"));
             }
@@ -2735,7 +2889,7 @@ impl TuiApp {
 
         let mut pre_first_frame_startup = smelt_perf::perf::begin("startup:pre_first_frame");
         let mut first_frame_pending = true;
-        if agent_session {
+        if runs_session {
             self.list_claude_code_models();
         }
 
@@ -2743,7 +2897,7 @@ impl TuiApp {
             self.finish_transcript_turn();
             self.transcript_win_mut().follow_tail();
         }
-        if agent_session {
+        if runs_session {
             let startup_auth_error = self.core.config.active_model().and_then(|model| {
                 smelt_core::credentials::auth_error(model, self.managed_models.catalog())
             });
@@ -2782,61 +2936,15 @@ impl TuiApp {
         // after the first frame so filesystem subscription and snapshot work
         // can never leave the alternate screen blank during startup.
 
-        // Auto-submit initial message if provided (e.g. `agent "fix the bug"`).
-        if let Some(msg) = initial_message {
-            let trimmed = smelt_buffer::text::trim_whitespace(&msg);
-            if let Some(cmd) = trimmed.strip_prefix('!') {
-                self.start_shell_escape(cmd);
-            } else if let Some(name) = smelt_core::commands::command_name(trimmed)
-                .filter(|name| self.lua.has_command(name))
-            {
-                if self.lua.command_startup_ok(name) == Some(true) {
-                    let sent_at_ms = protocol::clock::unix_time_ms(self.core.clock.as_ref());
-                    self.run_prompt_command(trimmed, sent_at_ms);
-                } else {
-                    self.notify_error(format!(
-                        "\"{}\" has no effect as a startup argument",
-                        trimmed
-                    ));
-                }
-            } else {
-                let sent_at_ms = protocol::clock::unix_time_ms(self.core.clock.as_ref());
-                let content = Content::text(msg.clone());
-                let pending_mcp = self
-                    .core
-                    .mcp
-                    .as_ref()
-                    .filter(|manager| !manager.controller_status().is_ready())
-                    .cloned();
-                if let Some(manager) = pending_mcp {
-                    self.queue_mut().push_front(
-                        QueueStage::Turn,
-                        QueuedInput::request(msg, content, sent_at_ms),
-                    );
-                    let busy_token = self.busy_stack.push("connecting MCP tools".into());
-                    let app_event_tx = self.platform.app_event_sender();
-                    tokio::spawn(async move {
-                        let readiness = manager
-                            .wait_until_ready(smelt_mcp::STARTUP_DISCOVERY_WAIT)
-                            .await;
-                        let _ = app_event_tx.send(AppEvent::McpStartupReady {
-                            busy_token,
-                            readiness,
-                        });
-                    });
-                } else {
-                    self.begin_agent_turn(&msg, content, sent_at_ms);
-                }
-            }
+        if let Some(message) = initial_message {
+            self.submit_initial_message(message);
         }
 
         let mut animating_last_tick = false;
         'main: loop {
             self.quit_closed_standalone();
-            #[cfg(unix)]
-            self.serve_farewell().await;
             if self.quit_is_pending() {
-                self.discard_turn(TurnEnd::Cancelled);
+                self.stop_for_exit();
                 break 'main;
             }
             self.tick_runtime();
@@ -2863,6 +2971,7 @@ impl TuiApp {
             }
             drained_idle_work |= drained_more_idle_work;
 
+            self.go_on_with_held_turn();
             self.start_next_queued_input_if_idle();
 
             self.open_deferred_dialogs();
@@ -2919,27 +3028,40 @@ impl TuiApp {
             let persistence_wake = self.conversation.open().persistence_wake();
             self.sync_program_resume();
             let idle_exit_delay = self.idle_exit_delay();
+            smelt_harness::session_host::feed::publish(self);
 
             tokio::select! {
                 biased;
 
-                event = self.windows.next() => {
-                    if self.handle_window_event(event).await {
+                event = self.screen.next() => {
+                    if self.handle_screen_event(event) {
                         break 'main;
                     }
                 }
 
                 call = smelt_harness::control::Endpoint::receive(&mut self.conversation.runtime.control) => {
+                    let follows = call.follows();
                     call.serve(self).await;
                     if self.quit_is_pending() {
                         break 'main;
                     }
-                    self.request_continuation_render();
+                    if !follows {
+                        self.request_continuation_render();
+                    }
                 }
+
+                _ = self.conversation.runtime.viewers.lost() => self.viewer_lost(),
 
                 event = self.platform.receive() => {
                     self.handle_platform_event(event);
                 }
+
+                news = async {
+                    match self.role {
+                        Role::Viewer(ref mut viewer) => viewer.news().await,
+                        _ => std::future::pending().await,
+                    }
+                } => self.handle_news(news),
 
                 _ = persistence_wake.notified() => {
                     self.drain_persist_reports();
@@ -3020,6 +3142,7 @@ impl TuiApp {
 
         self.sync_program_resume();
         self.prepare_restart().await;
+        self.publish_public_status();
         let persistence_error = self.finalize_graceful_shutdown().err();
         let session_id = self.conversation.session().id.clone();
         let archive_error = tokio::time::timeout(
@@ -3033,6 +3156,8 @@ impl TuiApp {
         self.core.engine.shutdown().await;
 
         self.release_terminal().await;
+        self.leave_session().await;
+        self.tell_viewers_the_end().await;
         self.platform.shutdown();
         if let Some(error) = persistence_error {
             eprintln!("smelt: persistence shutdown incomplete: {error}");

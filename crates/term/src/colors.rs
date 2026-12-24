@@ -47,8 +47,9 @@ impl TerminalColors {
     pub fn from_replies<'a>(replies: impl IntoIterator<Item = &'a [u8]>) -> Self {
         let mut colors = Self::parse(replies);
         if colors.light.is_none() {
-            colors.light =
-                crate::env::var("COLORFGBG").and_then(|value| colorfgbg_is_light(&value));
+            colors.light = std::env::var("COLORFGBG")
+                .ok()
+                .and_then(|value| colorfgbg_is_light(&value));
         }
         colors
     }
@@ -157,7 +158,11 @@ fn exchange() -> Vec<u8> {
 /// (`ESC [ 0 n`) ends the answer, even from one that ignores some queries.
 /// `None` on a `dumb` terminal or off Unix.
 pub fn request() -> Option<Vec<u8>> {
-    if cfg!(not(unix)) || crate::env::var("TERM").is_some_and(|term| term == "dumb") {
+    if cfg!(not(unix))
+        || std::env::var("TERM")
+            .ok()
+            .is_some_and(|term| term == "dumb")
+    {
         return None;
     }
     let mut request = b"\x1b]10;?\x07\x1b]11;?\x07".to_vec();

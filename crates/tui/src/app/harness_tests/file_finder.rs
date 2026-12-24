@@ -768,7 +768,7 @@ fn file_finder_editor_reports_missing_file_or_terminal() {
         local ok, err = smelt.terminal.open_editor('missing.rs')
         assert(not ok and err:find('not a file', 1, true), err)
         ok, err = smelt.terminal.open_editor('alpha.rs')
-        assert(not ok and err:find('without an attached terminal', 1, true), err)
+        assert(not ok and err:find('unavailable without a terminal', 1, true), err)
     "#,
     )
     .unwrap();

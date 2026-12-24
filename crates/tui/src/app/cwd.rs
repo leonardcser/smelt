@@ -479,9 +479,11 @@ impl TuiApp {
             .signals
             .get::<String>("cwd_root")
             .unwrap_or_default();
-        #[cfg(unix)]
-        self.tell_window_cwd();
         self.publish_workspace_signals();
+        if self.viewer().is_some() {
+            // The session tells its UIs itself.
+            return;
+        }
         self.core.signals.emit_dyn(
             "cwd_changed",
             std::rc::Rc::new(smelt_core::signals::CwdChanged {
@@ -507,6 +509,19 @@ impl TuiApp {
     }
 
     pub(super) fn publish_workspace_signals(&mut self) {
+        if let Some(status) = self.viewer().and_then(super::viewer::Viewer::status) {
+            let shown = status.report.workspace.clone();
+            let signals = &mut self.core.signals;
+            signals.publish_if_changed("cwd", shown.cwd);
+            signals.publish_if_changed("cwd_project", shown.project);
+            signals.publish_if_changed("cwd_root", shown.root.clone());
+            signals.publish_if_changed("cwd_branch", shown.branch.clone());
+            signals.publish_if_changed("cwd_managed_worktree", !shown.worktree.is_empty());
+            signals.publish_if_changed("cwd_worktree", shown.worktree);
+            signals.publish_if_changed("cwd_worktree_path", shown.root);
+            signals.publish_if_changed("branch", shown.branch);
+            return;
+        }
         let path = self.worktree_display_path();
         let project = self.core.projects.active();
         let signals = &mut self.core.signals;
@@ -796,7 +811,7 @@ mod tests {
                 );
                 app.discard_turn(crate::app::TurnEnd::Cancelled);
             } else {
-                app.schedule_lua_reload();
+                app.schedule_lua_reload(false);
                 app.wait_for_workspace();
                 assert!(app
                     .tui
@@ -812,7 +827,7 @@ mod tests {
             assert_eq!(app.session_snapshot().cwd, session_cwd);
             assert!(app.run_lua("assert(rename_marker == 'original')"));
             std::fs::write(&init, "_G.rename_marker = 'renamed'").unwrap();
-            app.schedule_lua_reload();
+            app.schedule_lua_reload(false);
             app.wait_for_workspace();
             assert_eq!(app.core_probe().env.cwd(), renamed);
             assert!(app.run_lua("assert(rename_marker == 'renamed')"));

@@ -1,4 +1,5 @@
 use super::TuiApp;
+use smelt_core::host::SessionOps;
 use smelt_harness::control::{Access, Endpoint};
 use smelt_harness::session_host::operations::ExitIntent;
 
@@ -29,26 +30,45 @@ impl TuiApp {
         } else if self.accepts_messages {
             Some(Access::Messages)
         } else {
-            cfg!(unix).then_some(Access::Windows)
+            cfg!(unix).then_some(Access::Viewers)
         };
         if let Err(error) = Endpoint::sync(&mut self.conversation.runtime.control, access) {
             self.notify_error(format!("local control: {error}"));
         }
     }
 
-    /// Local quit checks still apply, and nothing the user has open is lost.
+    /// What the user has open here and would lose with the UI.
+    pub(super) fn holds(&self) -> Option<&'static str> {
+        if self.ui.active_modal().is_some() {
+            Some("a dialog is open")
+        } else if !self.prompt_is_empty() {
+            Some("the prompt has unsent text")
+        } else {
+            None
+        }
+    }
+
+    /// Local quit checks still apply, and nothing the user has open is lost. A
+    /// restart brings the UIs elsewhere back with what they hold.
     pub(super) fn exit_for_control(&mut self, intent: ExitIntent) -> Result<(), String> {
         let lua = self.lua.execution();
+        let continues = matches!(intent, ExitIntent::Restart) && self.engine_state().turn_active;
         let reason = if self.quit_is_pending() {
             Some("smelt is already exiting".into())
-        } else if self.prompt_input_is_busy() {
+        } else if !continues && self.prompt_input_is_busy() {
             Some("background work is running".into())
         } else if self.continuation_is_scheduled() {
             Some("a turn is scheduled to continue".into())
-        } else if self.ui.active_modal().is_some() {
-            Some("a dialog is open".into())
-        } else if !self.prompt_is_empty() {
-            Some("the prompt has unsent text".into())
+        } else if let Some(held) = self.holds() {
+            Some(held.into())
+        } else if let Some(held) = self
+            .conversation
+            .runtime
+            .viewers
+            .holds()
+            .filter(|_| matches!(intent, ExitIntent::Stop))
+        {
+            Some(held.into())
         } else {
             crate::lua::scope_app(self, || smelt_core::lua::with_control(|| lua.quit_reason()))
         };
@@ -56,7 +76,7 @@ impl TuiApp {
             return Err(reason);
         }
         match intent {
-            ExitIntent::Restart => self.request_restart()?,
+            ExitIntent::Restart => self.request_restart(false)?,
             ExitIntent::Stop => self.request_quit(None),
         }
         Ok(())

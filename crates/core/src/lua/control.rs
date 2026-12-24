@@ -40,7 +40,7 @@ pub(super) fn set(change: SessionChange) -> LuaResult<()> {
 /// Apply a session change under the running task's authority. A handler never
 /// waits for a decision: a change that needs one is asked for by its method.
 pub(super) fn apply(change: SessionChange) -> Result<(), String> {
-    crate::host::try_with_session(|session| apply_to(session.operations(), change))
+    crate::host::try_with_session(|session| session.change(change))
         .ok_or("no session is running")?
 }
 

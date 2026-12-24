@@ -1,6 +1,5 @@
 //! Commands that take over the terminal, such as an editor.
 
-use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::{ChildStderr, Command, Stdio};
@@ -10,7 +9,6 @@ use std::process::{ChildStderr, Command, Stdio};
 const KEPT_ERROR_BYTES: usize = 64 * 1024;
 
 /// A command that takes over the terminal until it exits.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalCommand {
     pub argv: Vec<String>,
     pub cwd: PathBuf,
@@ -19,7 +17,7 @@ pub struct TerminalCommand {
 }
 
 /// How a [`TerminalCommand`] ended.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug)]
 pub struct Finished {
     pub success: bool,
     /// Its exit status in words.

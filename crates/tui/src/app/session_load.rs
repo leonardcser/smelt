@@ -538,6 +538,13 @@ impl OwnershipRecovery {
     }
 }
 
+/// Whether another process of this machine runs the session `id` for a UI.
+fn runs_elsewhere(id: &str) -> bool {
+    let running = smelt_control::public_status::read_all_statuses().unwrap_or_default();
+    let status = running.session(id).ok().flatten();
+    status.is_some_and(|status| status.report.attachable)
+}
+
 impl super::TuiApp {
     pub(super) fn poll_ownership_recovery(&mut self) {
         if self.session_load.is_pending() {
@@ -567,12 +574,12 @@ impl super::TuiApp {
         }
     }
 
-    /// Show the saved session `id`. One that runs elsewhere comes to this
-    /// window, and one that runs in the background here stays as it is.
+    /// Show the saved session `id`. The UIs of this session go to one that runs
+    /// elsewhere, and leave one in the background as it is.
     pub(crate) fn request_session_load(&mut self, id: &str) {
         let elsewhere = id != self.conversation.session().id
-            && (self.windows.background() || matches!(smelt_control::attachable(id), Ok(Some(_))));
-        if elsewhere && self.request_switch(id.to_owned()).is_ok() {
+            && (self.lifetime.background() || runs_elsewhere(id));
+        if elsewhere && self.send_viewers_to(id.to_owned()).is_ok() {
             return;
         }
         if self.start_session_load(id, None) {

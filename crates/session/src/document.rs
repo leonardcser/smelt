@@ -8,6 +8,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock, Weak};
 
+use protocol::feed::{Entry, TranscriptUpdate};
 use protocol::{HistoryItem, ReasoningEffort, TokenUsage, TurnMeta};
 
 use super::{ContextCheckpoint, ContextTokenIdentity, Session, SessionStoreAddress};
@@ -53,7 +54,21 @@ pub trait RecordLog {
     fn clear_changes(&mut self);
     /// The store the records are read back from, if any.
     fn set_store(&mut self, store: Option<SessionStoreAddress>);
+
+    /// Advances with every change that followers of one epoch see.
+    fn feed_revision(&self) -> u64;
+    /// The latest entries, up to about `bytes` of them.
+    fn latest_entries(&self, bytes: usize) -> TranscriptUpdate;
+    /// The changes since [`Self::feed_revision`] was `revision`. `None` when
+    /// they can no longer be told, and a follower has to start over.
+    fn entry_changes(&self, revision: u64) -> Option<TranscriptUpdate>;
+    /// The entries right before entry `before`, up to about `bytes` of them.
+    fn earlier_entries(&self, before: u64, bytes: usize) -> EarlierRead;
 }
+
+/// Finishes a page of entries as they were when it was asked for. It may wait
+/// for storage. `None` when they can't be read now.
+pub type EarlierRead = Box<dyn FnOnce() -> Option<Vec<Entry>> + Send>;
 
 /// Record changes captured for one save.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -173,6 +188,18 @@ impl RecordLog for NoRecords {
         self.durable = self.stored;
     }
     fn set_store(&mut self, _: Option<SessionStoreAddress>) {}
+    fn feed_revision(&self) -> u64 {
+        0
+    }
+    fn latest_entries(&self, _: usize) -> TranscriptUpdate {
+        TranscriptUpdate::default()
+    }
+    fn entry_changes(&self, _: u64) -> Option<TranscriptUpdate> {
+        Some(TranscriptUpdate::default())
+    }
+    fn earlier_entries(&self, _: u64, _: usize) -> EarlierRead {
+        Box::new(|| None)
+    }
 }
 
 /// Save bookkeeping: what changed, what was captured for saving, and what is durable.
@@ -205,6 +232,7 @@ struct DocumentChanges {
     checkpoint: Option<Option<serde_json::Value>>,
     turns: Option<std::sync::Arc<super::turns::TurnLog>>,
     projects: Option<Vec<String>>,
+    queue: Option<Option<std::sync::Arc<serde_json::Value>>>,
 }
 
 /// Identifies a document state by its last change and its records.
@@ -500,6 +528,15 @@ impl<R: RecordLog> SessionDocument<R> {
         summary
     }
 
+    /// Keep the input that waits for a turn, or none.
+    pub fn set_queue(&mut self, queue: Option<serde_json::Value>) {
+        if self.session.queue.as_deref() == queue.as_ref() {
+            return;
+        }
+        self.session.queue = queue.map(std::sync::Arc::new);
+        self.changes.record(None);
+    }
+
     pub fn turns(&self) -> &super::turns::TurnLog {
         &self.session.turns
     }
@@ -773,6 +810,7 @@ impl<R: RecordLog> SessionDocument<R> {
             );
             let turns = previous.turns.as_ref() != Some(&session.turns);
             let projects = previous.projects.as_ref() != Some(&session.projects);
+            let queue = previous.queue.as_ref() != Some(&session.queue);
             let commit = smelt_store::SessionCommit {
                 metadata: super::store_metadata(session).map_err(|error| error.to_string())?,
                 first_user_message: (resync || first_user_message != previous.first_user_message)
@@ -792,6 +830,7 @@ impl<R: RecordLog> SessionDocument<R> {
                     .then(|| serde_json::to_value(&session.projects))
                     .transpose()
                     .map_err(encode)?,
+                queue: (resync || queue).then(|| session.queue.as_deref().cloned()),
                 history: suffix.history,
                 turn_metas: session.turn_metas.take_changes().map_err(encode)?,
                 metadata_snapshots: session.metadata_snapshots.take_changes().map_err(encode)?,
@@ -816,6 +855,7 @@ impl<R: RecordLog> SessionDocument<R> {
         changes.checkpoint = checkpoint;
         changes.turns = Some(self.session.turns.clone());
         changes.projects = Some(self.session.projects.clone());
+        changes.queue = Some(self.session.queue.clone());
         changes.in_flight.push_back(InFlightSave {
             seq: changes.seq,
             generation: changes.current,
@@ -922,6 +962,7 @@ impl<R: RecordLog> SessionDocument<R> {
         changes.checkpoint = None;
         changes.turns = None;
         changes.projects = None;
+        changes.queue = None;
         true
     }
 

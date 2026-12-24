@@ -28,7 +28,7 @@ end
 ---@return string?, string?
 function M.run(command, args)
   if not M.path then return nil, "cannot locate the smelt executable" end
-  local result, err = smelt.process.run(M.path, { command, table.unpack(args) }, { timeout_ms = RUN_TIMEOUT_MS })
+  local result, err = smelt.here.process.run(M.path, { command, table.unpack(args) }, { timeout_ms = RUN_TIMEOUT_MS })
   if not result then return nil, err or "failed to run smelt" end
   if result.timed_out then return nil, "smelt " .. command .. " timed out" end
   if result.exit_code ~= 0 then

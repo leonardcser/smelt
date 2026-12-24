@@ -3,8 +3,9 @@
 
 use std::time::{Duration, Instant};
 
+use protocol::feed::TranscriptUpdate;
 use protocol::HistoryItem;
-use smelt_session::document::{DocumentChange, HistoryMutation};
+use smelt_session::document::{DocumentChange, EarlierRead, HistoryMutation};
 use smelt_session::SessionDocument;
 use smelt_session::{history::SessionHistory, RecordChanges};
 use smelt_transcript::content::stream_parser::{StreamParser, ToolStart};
@@ -87,6 +88,28 @@ impl smelt_session::RecordLog for TranscriptDocument {
 
     fn set_store(&mut self, store: Option<smelt_session::SessionStoreAddress>) {
         self.set_store_address(store);
+    }
+
+    fn feed_revision(&self) -> u64 {
+        self.history().change_revision()
+    }
+
+    fn latest_entries(&self, bytes: usize) -> TranscriptUpdate {
+        self.history().latest_entries(bytes)
+    }
+
+    fn entry_changes(&self, revision: u64) -> Option<TranscriptUpdate> {
+        self.history().entry_changes(revision)
+    }
+
+    fn earlier_entries(&self, before: u64, bytes: usize) -> EarlierRead {
+        let page = self.history().earlier_entries(before, bytes);
+        let store = self.store_address().filter(|_| !page.is_complete());
+        let store = store.cloned();
+        Box::new(move || {
+            let reader = store.and_then(|store| store.reader().ok());
+            page.read(reader.as_ref())
+        })
     }
 }
 
@@ -639,9 +662,10 @@ fn apply_to_transcript(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use protocol::feed::{Entry, EntryChange};
     use protocol::{Content, ReasoningEffort, StyledLines};
     use smelt_session::document::{MetadataMutation, RuntimeSessionMetadata};
-    use smelt_session::{ContextTokenIdentity, Session};
+    use smelt_session::{ContextTokenIdentity, RecordLog, Session};
     use std::collections::{HashMap, VecDeque};
 
     const INVOCATION_ID: protocol::InvocationId = protocol::InvocationId::new(1);
@@ -1396,6 +1420,82 @@ mod tests {
                 assert_store_matches_document(&store, &document, &format!("seed {seed}"));
             }
         }
+    }
+
+    /// Every entry before the first one of `latest`, read page by page.
+    fn page_back(document: &Document, latest: Vec<Entry>, bytes: usize) -> Option<Vec<Entry>> {
+        let mut entries = latest;
+        loop {
+            let before = entries.first()?.id;
+            let page = document.records().earlier_entries(before, bytes)()?;
+            if page.is_empty() {
+                return Some(entries);
+            }
+            entries.splice(..0, page);
+        }
+    }
+
+    #[test]
+    fn paging_back_reads_every_entry_however_many_left_memory() {
+        let store = TestStore::new();
+        let mut whole = document(Session::new(1, std::path::PathBuf::from("/tmp")));
+        let mut document = document(whole.session().clone());
+        let address = smelt_session::SessionStoreAddress::new(
+            store.store.clone(),
+            whole.session().id.clone(),
+        );
+        document.records_mut().set_store(Some(address));
+        let latest = |document: &Document, bytes| {
+            let changes = document.records().latest_entries(bytes).changes;
+            let entry = |change| match change {
+                EntryChange::Insert { entry, .. } => entry,
+                other => panic!("{other:?}"),
+            };
+            changes.into_iter().map(entry).collect::<Vec<_>>()
+        };
+        let mut state = 7_u64;
+        let (mut paged, mut from_store) = (0, 0);
+        for step in 0..600 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let choice = state >> 33;
+            let label = format!("{step} {}", "text ".repeat(choice as usize % 9));
+            for document in [&mut whole, &mut document] {
+                let count = document.records().history().record_count();
+                match choice % 8 {
+                    // Shown, but never saved.
+                    0 if choice.is_multiple_of(64) => {
+                        let block = user_block(&label);
+                        apply_transcript(document, TranscriptMutation::AppendAccepted { block });
+                    }
+                    _ if count > 60 && choice % 64 == 1 => {
+                        apply_generated_mutation(document, choice / 7 * 7 + 4, &label);
+                    }
+                    _ => apply_generated_mutation(document, choice % 4, &label),
+                }
+            }
+            if choice.is_multiple_of(5) {
+                if let Some(save) = document.capture_save(runtime_metadata()).unwrap() {
+                    document.acknowledge(store.commit(&save));
+                }
+                let history = document.records_mut().history_mut();
+                let count = history.record_count();
+                let start = choice as usize % count.max(1);
+                if history.records_resident(start..count.min(start + 3)) {
+                    history.install_window(start..count.min(start + 3), Vec::new(), None);
+                }
+                history.evict_outside_window(0..0);
+            }
+            let bytes = 200 + choice as usize % 2_000;
+            let expected = latest(&whole, usize::MAX);
+            if let Some(entries) = page_back(&document, latest(&document, bytes), bytes) {
+                assert_eq!(entries, expected, "step {step}");
+                paged += 1;
+                from_store += usize::from(latest(&document, usize::MAX).len() < expected.len());
+            }
+        }
+        assert!(paged > 300 && from_store > 150, "{paged} {from_store}");
     }
 
     #[test]

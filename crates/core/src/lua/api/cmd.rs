@@ -32,6 +32,8 @@ pub struct LuaCmdRegisterOpts {
     pub args_fn: Option<LuaCallback<(), Vec<String>>>,
     /// Busy behavior during a turn: `run` (default), `reject`, `queue_request`, or `queue_command`. Only terminal input queues. Lua and control calls require `run`.
     pub busy: Option<String>,
+    /// Where the command runs when the UI shows a session of another process: `session` for work of the agent, such as sending it a prompt, or `ui` for anything on the screen. Defaults to `session` for commands that queue, else to `ui`.
+    pub home: Option<String>,
     /// Synchronously choose busy behavior from the trailing terminal text or first programmatic word.
     /// Returning nil uses `busy`; errors or invalid results reject the command.
     pub busy_fn: Option<LuaCallback<Option<String>, Option<String>>>,
@@ -162,6 +164,11 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 };
                 let busy = CommandBusyBehavior::parse(opts.busy.as_deref().unwrap_or("run"))
                     .map_err(LuaError::RuntimeError)?;
+                let in_session = crate::lua::options::home_is_session(
+                    opts.home.as_deref(),
+                    busy.queues(),
+                    "cmd.register",
+                )?;
                 let handle = LuaHandle::from_func(lua, handler.into_inner())?;
                 let token = s.register_command(
                         name.clone(),
@@ -181,6 +188,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                             control: opts.control.unwrap_or(false),
                             startup_ok: opts.startup_ok.unwrap_or(false),
                             hidden: opts.hidden.unwrap_or(false),
+                            in_session,
                             spec,
                         },
                     ).map_err(LuaError::RuntimeError)?;

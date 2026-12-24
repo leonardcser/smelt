@@ -1539,15 +1539,18 @@ fn tool_preparation_yields_and_retains_independent_invocation_snapshots() {
             .tool_preview_output("prepared_tool", &HashMap::new(), Some(invocation))
             .unwrap();
         assert_eq!(output.content.snapshot(), expected);
-        assert!(LuaRuntime::call_tool_preview(
-            &rt.lua,
-            &shared,
-            "prepared_tool",
-            &HashMap::new(),
-            Some(invocation)
-        )
-        .unwrap()
-        .is_some());
+        let request = smelt_core::ConfirmRequest {
+            invocation_id: invocation,
+            call_id: "prepared-call".into(),
+            tool_name: "prepared_tool".into(),
+            provider: None,
+            native: None,
+            args: HashMap::new(),
+            access: protocol::Access::Read,
+            summary: Default::default(),
+            request_id: id,
+        };
+        assert!(rt.tool_preview(&request).is_some());
         let result = execute_tool(
             &rt,
             "prepared_tool",

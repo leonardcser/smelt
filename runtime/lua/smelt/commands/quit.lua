@@ -7,7 +7,7 @@ smelt.quit_check("turn", function()
 end)
 
 smelt.quit_check("processes", function()
-  local count = #smelt.process.list()
+  local count = smelt.signal.get("running_procs") or 0
   if count > 0 then return count .. (count == 1 and " command running" or " commands running") end
 end)
 

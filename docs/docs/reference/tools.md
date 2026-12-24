@@ -175,7 +175,11 @@ the session there.
 ### `smelt_reload`
 
 [Reloads](../customize/index.md#reloading) the config, `AGENTS.md` and skills when the
-turn ends. It takes no parameters.
+turn ends.
+
+| Parameter | Description                                                                 |
+| --------- | --------------------------------------------------------------------------- |
+| `now`     | Reload before the agent's next step, so it can use the change in this turn  |
 
 ## Web
 

@@ -104,7 +104,7 @@ pub(super) fn register(
     )?;
     m.live_only_fn(
         "accept_messages",
-        "Accept messages that other local agents send with the `message` of a `smelt.sessions` handle, even while local control is off. Lasts until this is called with `false` or smelt exits.",
+        "Accept messages that other agents send with the `message` of a `smelt.sessions` handle, even while local control is off. Lasts until this is called with `false` or smelt exits.",
         &["accept"],
         |_, accept: bool| -> LuaResult<()> {
             smelt_core::lua::require_local()?;

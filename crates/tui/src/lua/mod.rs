@@ -768,6 +768,8 @@ fn missing_names(
         };
         let path = format!("{path}.{name}");
         match value {
+            // Another name of the module, as `smelt.here` is.
+            mlua::Value::Table(child) if child == *module => {}
             mlua::Value::Table(child) if child.metatable().is_none() => {
                 let existing = existing.as_table().cloned();
                 missing_names(&path, &child, existing, out)?;
@@ -3997,7 +3999,11 @@ mod tests {
                     smelt.terminal.idle_ms = function() return _G.idle.idle_ms end
                     smelt.cli.config_args = function() return {{ "--config", "/home/u/work", "--lua", "x = 1" }} end
                     _G.restarts = 0
-                    smelt.restart = function() _G.restarts = _G.restarts + 1 end
+                    smelt.restart = function(opts)
+                      _G.restarts = _G.restarts + 1
+                      _G.restart_now = opts ~= nil and opts.now == true
+                      return smelt.reg.new(function() _G.restarts = _G.restarts - 1 end)
+                    end
                     _G.check_armed = false
                     smelt.time.now_ms = function() return 1700000000000 end
                     smelt.timer.after = function(ms, fn)
@@ -4007,6 +4013,7 @@ mod tests {
                     smelt.signal.on = function(name, fn)
                       if name == "settings_autoupgrade" then _G.settings_changed = fn
                       elseif name == "settings_autoupgrade_channel" then _G.channel_changed = fn
+                      elseif name == "restart" then _G.restart_changed = fn
                       else error(name) end
                     end
                     smelt.fs.watch = function(path, fn, opts)
@@ -4117,7 +4124,6 @@ mod tests {
             "_G.idle.programs = { 'vim' }",
             "_G.idle.signals.running_agents = 2",
             "_G.idle.signals.auto_continue_status = { phase = 'scheduled' }",
-            "_G.idle.queued = { 'next' }",
         ] {
             rt.lua
                 .load(format!(
@@ -4133,10 +4139,12 @@ mod tests {
             assert!(cli_calls(&rt).is_empty(), "{busy}");
         }
 
-        // The new process gets the unsent prompt and runs servers again.
+        // The new process gets the unsent prompt and what is queued, and runs
+        // servers again.
         rt.lua
             .load(
                 "_G.idle.prompt = 'draft'
+                 _G.idle.queued = { 'next' }
                  _G.idle.jobs = { { id = 'proc_1', running = true, awaited = false } }
                  _G.upgrade_restart_tick()",
             )
@@ -4253,7 +4261,7 @@ mod tests {
     }
 
     #[test]
-    fn restart_command_waits_until_the_session_is_idle() {
+    fn restart_command_waits_for_commands_and_a_pause_in_typing() {
         let rt = LuaRuntime::new();
         load_upgrade_plugin(
             &rt,
@@ -4264,7 +4272,7 @@ mod tests {
         assert!(cli_calls(&rt).is_empty());
         assert_eq!(
             drain_notifications(&rt),
-            ["restarts when idle · 1 command running · /restart now to stop it"]
+            ["restarts soon · 1 command running · /restart now to stop it"]
         );
         assert_eq!(
             upgrade_banner(&rt).as_deref(),
@@ -4286,21 +4294,39 @@ mod tests {
     }
 
     #[test]
-    fn restart_now_stops_running_work_but_keeps_queued_prompts() {
+    fn restart_command_goes_on_with_the_running_turn() {
         let rt = LuaRuntime::new();
         load_upgrade_plugin(
             &rt,
-            "_G.idle.turn = true; _G.idle.signals.running_agents = 1; _G.idle.queued = { 'next' }",
+            "smelt.settings.autoupgrade = 'off'; _G.idle.turn = true; _G.idle.queued = { 'next' }",
         );
-        assert!(rt.run_command("restart", Some("now".into())));
+        assert!(rt.run_command("restart", None));
+        assert_eq!(cli_calls(&rt), [CONFIG_CHECK]);
+        assert_eq!(lua_eval::<i64>(&rt, "return _G.restarts"), 1);
+        assert!(!lua_eval::<bool>(&rt, "return _G.restart_now"));
         assert_eq!(
-            drain_warnings(&rt),
-            ["cannot restart while prompts are queued"]
+            lua_eval::<String>(&rt, "return require('smelt.plugins.restart').waiting()"),
+            "before the next model request"
         );
-        rt.lua.load("_G.idle.queued = {}").exec().unwrap();
+        // It waits for that request only once.
+        rt.lua.load("_G.upgrade_restart_tick()").exec().unwrap();
+        assert_eq!(lua_eval::<i64>(&rt, "return _G.restarts"), 1);
+
+        assert!(rt.run_command("restart", Some("cancel".into())));
+        assert_eq!(lua_eval::<i64>(&rt, "return _G.restarts"), 0);
+    }
+
+    #[test]
+    fn restart_now_stops_running_work() {
+        let rt = LuaRuntime::new();
+        load_upgrade_plugin(
+            &rt,
+            "_G.idle.turn = true; _G.idle.signals.running_agents = 1",
+        );
         assert!(rt.run_command("restart", Some("now".into())));
         assert_eq!(cli_calls(&rt), [CONFIG_CHECK]);
         assert_eq!(lua_eval::<i64>(&rt, "return _G.restarts"), 1);
+        assert!(lua_eval::<bool>(&rt, "return _G.restart_now"));
     }
 
     #[test]

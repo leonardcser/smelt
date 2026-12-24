@@ -45,6 +45,12 @@ impl Submissions {
         self.0.retain(|entry| entry.submission.id != *id);
     }
 
+    /// The submission `reply` answers.
+    pub(super) fn waiting(&self, reply: &TurnReply) -> Option<&Submission> {
+        let entry = self.0.iter().find(|e| reply.matches(&e.receipt))?;
+        Some(&entry.submission)
+    }
+
     /// The submission `reply` answers became a turn.
     pub(super) fn started(&mut self, reply: &TurnReply) -> Option<Submission> {
         let index = self.0.iter().position(|e| reply.matches(&e.receipt))?;
@@ -68,8 +74,8 @@ impl Submitted {
     }
 }
 
-/// Validate a caller's retry key for `text`.
-pub fn retry_key(key: String, text: &str) -> Result<RetryKey, SessionError> {
+/// Validate a caller's retry key for `content`.
+pub fn retry_key(key: String, content: &protocol::Content) -> Result<RetryKey, SessionError> {
     if !(1..=128).contains(&key.len())
         || !key
             .bytes()
@@ -77,10 +83,17 @@ pub fn retry_key(key: String, text: &str) -> Result<RetryKey, SessionError> {
     {
         return Err("expected 1-128 letters, digits, '-' or '_' for retry key".into());
     }
-    let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    digest.update(content.text_content().as_bytes());
+    for (label, url) in content.images() {
+        for part in [label, url] {
+            digest.update(&[0]);
+            digest.update(part.as_bytes());
+        }
+    }
     Ok(RetryKey {
         key,
-        digest: smelt_control::approval::encode(digest.as_ref()),
+        digest: smelt_control::approval::encode(digest.finish().as_ref()),
     })
 }
 

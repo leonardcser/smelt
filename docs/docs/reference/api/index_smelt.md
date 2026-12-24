@@ -15,7 +15,7 @@ Functions of `smelt` itself, such as reloading, restarting and spawning tasks.
 smelt.detach(session: string?): nil
 ```
 
-Give the terminal back and keep the session running in the background. `smelt --resume <id>` shows it again, in any terminal. From then on, closing its window leaves the session running too. With `session`, the ID of another one, the terminal shows that session next, started if it is not running. Raises an error without a terminal, in a Lua subcommand or on Windows.
+Close this UI and keep the session running in the background. `smelt --resume <id>` shows it again, in any terminal. From then on, closing its UI leaves the session running too. With `session`, the ID of another one, the UI shows that session next, started if it is not running. Raises an error if the session runs in this terminal's own process, as with `--ephemeral` and on Windows, and in a Lua subcommand.
 
 **UI only:** It raises in headless mode.
 
@@ -91,6 +91,18 @@ while some source shows an item.
 
 Types: [`smelt.bar.Bar`](bar.md#smeltbarbar)
 
+## `smelt.here`
+
+```lua
+smelt.here: table
+```
+
+The API of the machine this UI runs on. It equals `smelt` unless the UI
+shows a session of another machine, where `smelt.fs`, `smelt.process`, `smelt.git`
+and other functions act on the session's machine. Functions that keep
+something open, such as `smelt.process.spawn` and `smelt.fs.watch`, then
+fail outside `smelt.here`.
+
 ## `smelt.ns`
 
 ```lua
@@ -113,7 +125,7 @@ Return the boot phase: `"early"` while `early.lua` runs, `"init"` while plugins 
 smelt.quit(opts: smelt.QuitOpts?): nil
 ```
 
-Request a clean shutdown of the app. The quit fires on the next tick after the current handler returns.
+Close smelt after the current handler returns. The session ends with it, unless another UI shows the session. In a session that UIs of other processes show, end the session and close them.
 
 **UI only:** It raises in headless mode.
 
@@ -140,26 +152,36 @@ Types: [`smelt.Reg`](types.md#smeltreg)
 ## `smelt.reload`
 
 ```lua
-smelt.reload(): boolean
+smelt.reload(opts: smelt.ReloadOpts?): boolean
 ```
 
-Queue a transactional reload of the Lua config and prompt inputs such as AGENTS.md, skills and `--system-prompt` for the next safe point. The candidate evaluates in a fresh Lua runtime and replaces commands, keymaps, tools, hooks, timers, signals, providers, settings and generation-owned UI resources only after it loads and resolves. The reload waits until the agent is idle and no dialog is open. Returns `true` when this call queued a new reload and `false` when one was already pending.
+Read the Lua config again, and what the agent starts with, such as AGENTS.md, skills and `--system-prompt`. The new config loads in a fresh Lua runtime and replaces commands, keymaps, tools, hooks, timers, signals, providers, settings and UI resources only once it loaded without error.
+
+It reloads both the session and the UIs on its machine, or the UI that calls it. A UI reloads as soon as no dialog is open, also during a turn. The session waits until the turn ends. `{ now = true }` reloads it before the turn's next model request, when no question waits for an answer. A native agent such as Claude Code cannot stop there, so its session waits all the same. Returns `true` when this call queued a new reload and `false` when one was already pending.
 
 **UI only:** It raises in headless mode.
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Types: [`smelt.ReloadOpts`](types.md#smeltreloadopts)
 
 ## `smelt.restart`
 
 ```lua
-smelt.restart(): nil
+smelt.restart(opts: smelt.RestartOpts?): smelt.Reg
 ```
 
-Request a clean shutdown, then start smelt again in this terminal and resume this session. The new process runs the executable installed where this one started, so it picks up an upgrade. It gets the unsent prompt and the stash, and runs the background commands that do not notify on completion again; everything else that runs stops. The exit-time `unload` event sees `reason == "restart"`. The new process keeps the command-line flags this one started with, except the message, `--prompt-file`, `-C`, `--worktree` and `--resume`; `--model`, `--mode` and `--reasoning-effort` keep their current values. Raises an error while there is unsaved work (see `smelt.unsaved_check`), in a session that is not saved (`--ephemeral`) or in a Lua subcommand.
+Restart the session in a new process and show it again. The new process runs the executable installed where this one started, so it picks up an upgrade, and so do the UIs on this machine that show the session.
+
+A running turn goes on in the new process: smelt restarts before the turn's next model request, once no command, agent, approval or question it waits for is left. A native agent such as Claude Code cannot stop there, so smelt restarts at the end of its turn. `{ now = true }` restarts at once and cancels the turn. Queued messages, the unsent prompt and the stash stay, and background commands that do not notify on completion run again; everything else that runs stops.
+
+The exit-time `unload` event sees `reason == "restart"`. The new process keeps the command-line flags this one started with, except the message, `--prompt-file`, `-C`, `--worktree` and `--resume`; `--model`, `--mode` and `--reasoning-effort` keep their current values. Returns a `Reg` that withdraws a restart still waiting for the turn. Raises an error while there is unsaved work (see `smelt.unsaved_check`), in a session that is not saved (`--ephemeral`) or in a Lua subcommand.
 
 **UI only:** It raises in headless mode.
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Types: [`smelt.RestartOpts`](types.md#smeltrestartopts), [`smelt.Reg`](types.md#smeltreg)
 
 ## `smelt.sleep`
 

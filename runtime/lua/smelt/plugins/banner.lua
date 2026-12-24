@@ -562,9 +562,9 @@ end)
 
 smelt.events.on("unload", function(ctx)
 	local resume = smelt.session.resume_argv()
-	-- The terminal goes on with this session or another one.
-	local continues = ctx.reason == "restart" or ctx.reason == "switch"
-	if ctx.kind ~= "exit" or not resume or continues then
+	-- A restarted UI shows the session again, and one that detached said how.
+	local shown = ctx.reason == "restart" or ctx.reason == "detach"
+	if ctx.kind ~= "exit" or not resume or shown then
 		return
 	end
 	local rows = banner.LOGO_MARK_PIXELS

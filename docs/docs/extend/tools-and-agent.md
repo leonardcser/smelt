@@ -32,8 +32,9 @@ smelt.tools.register({
 })
 ```
 
-`execute` returns a string, or `{ content, is_error }`. It may wait, so it can open a
-[dialog](dialogs.md), run a process or call an MCP tool with `smelt.tools.call("name", args)`.
+`execute` returns a string, or `{ content, is_error }`. It may wait, so it can
+[ask the user](dialogs.md#ask-from-a-tool), run a process or call an MCP tool with
+`smelt.tools.call("name", args)`.
 See [Tasks and I/O](async.md).
 
 [Transcript rendering](transcript.md#tool-display) changes how its calls look.

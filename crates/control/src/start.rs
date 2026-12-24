@@ -1,9 +1,10 @@
 //! Starts a session in a process of its own. It belongs to nobody: it outlives
 //! whoever started it, and any client that knows its ID can use it.
-use crate::client::running;
-use crate::public_status::read_status_for_pid;
-use crate::{Client, SessionError, SubmissionId};
+use crate::local::{ended, runs};
+use crate::public_status::{read_status_for_pid, StatusReport};
+use crate::{wire, Client, Host, Receipt, SessionError};
 use serde::{Deserialize, Serialize};
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -37,12 +38,17 @@ pub struct Start {
     /// Retry key: starting again with the same key and starter continues the
     /// same session, and gives it the same task only once.
     pub key: Option<String>,
+    /// The machine to start it on, as the one that is asked names it. Everything
+    /// else is about that machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
     /// The session that starts it. A label, not a credential.
     pub started_by: Option<String>,
     /// Continue this session, in the directory it worked in. One that already
     /// runs stays as it is.
     pub resume: Option<String>,
-    /// Defaults to the starter's directory.
+    /// Defaults to the starter's directory, or on another machine to the one
+    /// that a login starts in. A relative one starts from there.
     pub cwd: Option<PathBuf>,
     pub model: Option<String>,
     pub mode: Option<String>,
@@ -60,12 +66,11 @@ pub struct Start {
 }
 
 /// What a start left behind.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
 pub struct Started {
-    pub session: String,
+    pub session: Client,
     /// The task it got.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub submission: Option<SubmissionId>,
+    pub task: Option<Receipt>,
 }
 
 impl Start {
@@ -104,10 +109,7 @@ impl Start {
 }
 
 impl Launcher {
-    /// Returns once the session accepts requests, which a session to resume may
-    /// do already, and has its task. Dropping the future before that ends the
-    /// process it started.
-    pub async fn start(&self, start: Start) -> Result<Started, SessionError> {
+    pub(crate) async fn start(&self, start: Start) -> Result<wire::Started, SessionError> {
         let known = match (&start.resume, &start.key) {
             (Some(_), Some(_)) => return Err("a resumed session needs no key; drop it".into()),
             (Some(_), None) if start.cwd.is_some() => {
@@ -120,31 +122,71 @@ impl Launcher {
             let (session, starting) = self.launch(&start).await?;
             return starting.with_task(session, start).await;
         };
-        if let Some(session) = running(&known)? {
-            return give_task(session, start).await;
+        ended(&known).await?;
+        let runs = || runs(&known, |report| report.messages);
+        if runs()? {
+            return give_task(known.clone(), start).await;
         }
         match self.launch(&start).await {
             Ok((session, starting)) => starting.with_task(session, start).await,
             // Someone else started it first.
-            Err(error) => give_task(running(&known)?.ok_or(error)?, start).await,
+            Err(_) if runs()? => give_task(known.clone(), start).await,
+            Err(error) => Err(error),
         }
     }
 
     async fn launch(&self, start: &Start) -> Result<(String, Starting), SessionError> {
-        if let Some(cwd) = start.cwd.as_ref().filter(|cwd| !cwd.is_dir()) {
+        let cwd = start.cwd.as_deref().map(smelt_paths::expand_tilde);
+        if let Some(cwd) = cwd.as_ref().filter(|cwd| !cwd.is_dir()) {
             return Err(format!("{} is not a directory", cwd.display()).into());
         }
+        let controls = |report: &StatusReport| report.control.is_some();
+        self.spawn(start.args(), cwd.as_deref(), controls).await
+    }
+
+    pub(crate) async fn show(
+        &self,
+        id: &str,
+        flags: &[OsString],
+        cwd: Option<&Path>,
+    ) -> Result<(), SessionError> {
+        ended(id).await?;
+        let runs = || runs(id, |report| report.attachable);
+        if runs()? {
+            return Ok(());
+        }
+        let args = ["--attended".into(), format!("--session-id={id}").into()];
+        let args = args.iter().chain(flags);
+        let started = self.spawn(args, cwd, |report| report.attachable).await;
+        match started {
+            Ok((_, starting)) => {
+                starting.leave_running();
+                Ok(())
+            }
+            // Someone else started it first.
+            Err(_) if runs()? => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn spawn(
+        &self,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+        cwd: Option<&Path>,
+        ready: impl Fn(&StatusReport) -> bool,
+    ) -> Result<(String, Starting), SessionError> {
         let (log, output) =
             create_log(&self.logs).map_err(|e| format!("cannot create the session log: {e}"))?;
         let mut command = Command::new(&self.exe);
         command
             .args(&self.config)
-            .args(start.args())
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(output);
-        if let Some(cwd) = &start.cwd {
-            command.current_dir(cwd).env("PWD", cwd);
+        if let Some(cwd) = cwd {
+            let cwd = std::path::absolute(cwd).map_err(|e| e.to_string())?;
+            command.current_dir(&cwd).env("PWD", cwd);
         }
         for name in protocol::event::CONTROL_ENV_KEYS {
             command.env_remove(name);
@@ -154,7 +196,7 @@ impl Launcher {
             .spawn()
             .map_err(|e| format!("cannot start {}: {e}", self.exe.display()))?;
         let mut starting = Starting(Some(child));
-        let session = timeout(READY, starting.ready())
+        let session = timeout(READY, starting.ready(ready))
             .await
             .unwrap_or_else(|_| Err("the session did not start in time".into()));
         match session {
@@ -172,14 +214,14 @@ impl Launcher {
     }
 }
 
-async fn give_task(session: String, start: Start) -> Result<Started, SessionError> {
+async fn give_task(session: String, start: Start) -> Result<wire::Started, SessionError> {
     let Some(task) = start.task else {
-        return Ok(Started {
+        return Ok(wire::Started {
             session,
             submission: None,
         });
     };
-    let mut client = Client::new(session.clone());
+    let mut client = Host::here().session(&session);
     if let Some(starter) = start.started_by {
         client = client.from_session(starter);
     }
@@ -187,7 +229,7 @@ async fn give_task(session: String, start: Start) -> Result<Started, SessionErro
         Some(key) => client.submit_keyed(task, key).await?,
         None => client.submit(task).await?,
     };
-    Ok(Started {
+    Ok(wire::Started {
         session,
         submission: Some(receipt.id().clone()),
     })
@@ -198,19 +240,26 @@ async fn give_task(session: String, start: Start) -> Result<Started, SessionErro
 struct Starting(Option<Child>);
 
 impl Starting {
-    async fn with_task(mut self, session: String, start: Start) -> Result<Started, SessionError> {
+    async fn with_task(self, session: String, start: Start) -> Result<wire::Started, SessionError> {
         let started = give_task(session, start).await?;
-        // The runtime reaps the process when it exits.
-        self.0 = None;
+        self.leave_running();
         Ok(started)
     }
 
-    async fn ready(&mut self) -> Result<String, SessionError> {
+    fn leave_running(mut self) {
+        // The runtime reaps the process when it exits.
+        self.0 = None;
+    }
+
+    async fn ready(
+        &mut self,
+        ready: impl Fn(&StatusReport) -> bool,
+    ) -> Result<String, SessionError> {
         let child = self.0.as_mut().expect("the process is starting");
         let pid = child.id().ok_or("the session exited")?;
         loop {
             if let Ok(status) = read_status_for_pid(pid) {
-                if status.report.control.is_some() {
+                if ready(&status.report) {
                     return Ok(status.report.session.id);
                 }
             }
@@ -219,7 +268,7 @@ impl Starting {
                     let status = status.map_err(|e| e.to_string())?;
                     return Err(format!("the session exited: {status}").into());
                 }
-                _ = sleep(Duration::from_millis(20)) => {}
+                _ = sleep(Duration::from_millis(5)) => {}
             }
         }
     }

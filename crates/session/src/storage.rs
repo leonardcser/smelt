@@ -474,6 +474,7 @@ pub fn full_commit(session: &Session) -> SessionStoreResult<smelt_store::Session
         )?),
         turns: Some(json_value(&session.turns)?),
         projects: Some(json_value(&session.projects)?),
+        queue: Some(session.queue.as_deref().cloned()),
         history: Some(smelt_store::HistorySuffix {
             start: 0,
             items: session.history.clone(),
@@ -551,6 +552,7 @@ fn session_from_state(state: smelt_store::SessionState) -> SessionStoreResult<Se
         checkpoint,
         turns,
         projects,
+        queue,
         head,
         turn_metas,
         metadata_snapshots,
@@ -620,6 +622,7 @@ fn session_from_state(state: smelt_store::SessionState) -> SessionStoreResult<Se
         session_usage: accounting.session_usage,
         last_turn_id: metadata.last_turn_id,
         turns: Arc::new(turns),
+        queue: queue.map(Arc::new),
     })
 }
 

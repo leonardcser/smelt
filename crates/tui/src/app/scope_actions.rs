@@ -99,8 +99,9 @@ impl TuiApp {
             return EventOutcome::Noop;
         }
         // A paused continuation has no active work to cancel; Ctrl-C quits.
-        let cancellable = self.prompt_work_state().is_busy()
-            && (self.turn_input_is_active() || self.busy_stack.is_busy());
+        let cancellable = self.session_works()
+            || self.prompt_work_state().is_busy()
+                && (self.turn_input_is_active() || self.busy_stack.is_busy());
         if cancellable {
             EventOutcome::CancelAgent
         } else if self.confirm_quit() {

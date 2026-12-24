@@ -94,7 +94,7 @@ impl DirectoryAccess {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize, strum::VariantNames)]
+#[derive(Clone, Debug, Serialize, Deserialize, strum::VariantNames)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 #[strum(serialize_all = "snake_case")]
 pub enum SessionChange {

@@ -6,8 +6,8 @@ use crate::starter::Starter;
 use protocol::event::{CONTROL_SOCKET_ENV, DOOR_KEY_ENV};
 use serde::Deserialize;
 use smelt_control::door::Request;
-use smelt_control::wire::{Envelope, Operation, Reply};
-use smelt_control::{Client, ControlError, SessionError, Start, Started, Submission};
+use smelt_control::wire::{self, Envelope, Operation, Reply};
+use smelt_control::{Client, ControlError, Receipt, SessionError, Start, Started, Submission};
 use smelt_paths::runtime_dir::{create_private_dir, runtime_root};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions, Permissions};
@@ -153,7 +153,7 @@ async fn answer(
         Request::Start { key, start } => {
             let grant = admitted(&key)?;
             let started = grant.until_ended(grant.start(start)).await?;
-            Ok(serde_json::json!(started))
+            Ok(serde_json::json!(wire::Started::from(started)))
         }
         Request::Call { key, call } => {
             let grant = admitted(&key)?;
@@ -170,6 +170,9 @@ pub struct Allowance {
     limit: usize,
     /// How many of them may work at once. More wait for their turn.
     at_once: usize,
+    /// The other machines it may start them on.
+    #[serde(default)]
+    hosts: Vec<String>,
     /// What its sessions start with, unless it chooses something else.
     #[serde(default)]
     start: Start,
@@ -201,7 +204,7 @@ impl Drop for Pass {
         self.passes.lock().unwrap().remove(&self.key);
         self.grant.ended.cancel();
         for session in std::mem::take(&mut *self.grant.started.lock().unwrap()) {
-            let client = self.grant.starter.client(session);
+            let client = self.grant.starter.client(&session);
             let starter = self.grant.starter.session.clone();
             self.runtime
                 .spawn(async move { end(&client, &starter).await });
@@ -235,6 +238,7 @@ struct Grant {
     turns: Arc<Semaphore>,
     /// How many starts it asked for, also those that failed.
     begun: AtomicUsize,
+    /// By address.
     started: Mutex<Vec<String>>,
     ended: CancellationToken,
 }
@@ -250,18 +254,27 @@ impl Grant {
             .unwrap_or_else(|| Err("the command that asked ended".into()))
     }
 
-    async fn start(&self, asked: Start) -> Result<Started, SessionError> {
+    async fn start(&self, mut asked: Start) -> Result<Started, SessionError> {
         // Its code would run outside the sandbox, and its key would approve
         // what the user did not.
         if asked.lua.is_some() || asked.approver.is_some() {
             return Err("a sandboxed command may not choose lua or approver".into());
         }
-        let resume = asked.resume.as_deref();
-        let resume = resume.map(|session| self.own(session)).transpose()?;
+        if let Some(session) = &asked.resume {
+            asked.resume = Some(self.own(session)?);
+        }
+        let host = asked.take_host()?;
+        if let Some(name) = &host {
+            if !self.allowance.hosts.contains(name) {
+                return Err(format!("this command may not start sessions on '{name}'").into());
+            }
+        }
         let given = &self.allowance.start;
+        // Another machine has models of its own.
+        let model = given.model.clone().filter(|_| host.is_none());
         let start = Start {
-            resume,
-            model: asked.model.or_else(|| given.model.clone()),
+            host,
+            model: asked.model.or(model),
             mode: asked.mode.or_else(|| given.mode.clone()),
             reasoning: asked.reasoning.or_else(|| given.reasoning.clone()),
             unattended: asked.unattended || given.unattended,
@@ -272,7 +285,7 @@ impl Grant {
             ..asked
         };
         if let Some(session) = start.keyed_session() {
-            self.allow_running(&session).await?;
+            self.allow_running(start.host.as_deref(), &session).await?;
         }
         let turn = match start.task {
             Some(_) => Some(self.turn().await?),
@@ -283,28 +296,34 @@ impl Grant {
             return Err(format!("this command already started {limit} sessions").into());
         }
         let started = self.starter.start(start).await?;
+        let address = started.session.address();
         let mut sessions = self.started.lock().unwrap();
-        if !sessions.contains(&started.session) {
-            sessions.push(started.session.clone());
+        if !sessions.contains(&address) {
+            sessions.push(address);
         }
         drop(sessions);
-        if let (Some(turn), Some(task)) = (turn, &started.submission) {
-            self.hold(turn, started.session.clone(), task.as_str().to_owned());
+        if let (Some(turn), Some(task)) = (turn, &started.task) {
+            hold(turn, task.clone());
         }
         Ok(started)
     }
 
     /// A session with a known key may still run with what an earlier command
     /// was allowed.
-    async fn allow_running(&self, session: &str) -> Result<(), SessionError> {
-        let status = match self.starter.client(session).status().await {
+    async fn allow_running(&self, host: Option<&str>, id: &str) -> Result<(), SessionError> {
+        let address = host.map_or_else(|| id.to_owned(), |host| format!("{host}/{id}"));
+        let status = match self.starter.client(&address).status().await {
             Err(SessionError::Control(
                 ControlError::UnknownSession | ControlError::Disconnected,
             )) => return Ok(()),
             status => status?.report,
         };
         let mode = status.session.mode.unwrap_or_default();
-        Ok(self.starter.allow(&mode, &[status.workspace.cwd.into()])?)
+        match host {
+            Some(_) => self.starter.allow_mode(&mode).map(drop)?,
+            None => (self.starter).allow(&mode, &[status.workspace.cwd.into()])?,
+        }
+        Ok(())
     }
 
     async fn call(&self, call: Envelope) -> Reply {
@@ -320,16 +339,18 @@ impl Grant {
         let reply = client.call(call.operation).await?;
         let sent: Submission =
             serde_json::from_value(reply.clone()).map_err(|error| error.to_string())?;
-        self.hold(turn, session, sent.submission.as_str().to_owned());
+        hold(turn, client.receipt(sent.submission));
         Ok(reply)
     }
 
-    /// The session it started whose ID begins with `selector`.
+    /// The address of the session it started that `selector` names, whose ID may
+    /// be cut to 8 or more characters.
     fn own(&self, selector: &str) -> Result<String, SessionError> {
         let started = self.started.lock().unwrap();
+        let id = selector.rsplit('/').next().unwrap_or_default();
         let mut matches = started
             .iter()
-            .filter(|id| selector.len() >= 8 && id.starts_with(selector));
+            .filter(|address| id.len() >= 8 && address.starts_with(selector));
         match (matches.next(), matches.next()) {
             (Some(session), None) => Ok(session.clone()),
             _ => Err("this command started no such session".into()),
@@ -340,15 +361,14 @@ impl Grant {
         let turn = Arc::clone(&self.turns).acquire_owned().await;
         turn.map_err(|error| error.to_string().into())
     }
+}
 
-    /// Keeps `turn` until the submission ends.
-    fn hold(&self, turn: OwnedSemaphorePermit, session: String, submission: String) {
-        let client = self.starter.client(session);
-        tokio::spawn(async move {
-            let _ = client.wait(&submission).await;
-            drop(turn);
-        });
-    }
+/// Keeps `turn` until the submission ends.
+fn hold(turn: OwnedSemaphorePermit, task: Receipt) {
+    tokio::spawn(async move {
+        let _ = task.wait().await;
+        drop(turn);
+    });
 }
 
 /// What a command needs to give work and read results. The rest could widen

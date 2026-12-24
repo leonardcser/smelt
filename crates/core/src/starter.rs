@@ -1,9 +1,8 @@
 //! Starts sessions for this one, never with more access than it has.
 use crate::modes::Modes;
 use crate::permissions::{Access, Intent, PathRules};
-#[cfg(unix)]
-use smelt_control::Client;
-use smelt_control::{running, Launcher, SessionError, Start, Started};
+use smelt_control::{Host, SessionError, Start, Started};
+use smelt_paths::path::resolve_from;
 use smelt_session::SessionStorage;
 use std::path::PathBuf;
 
@@ -12,40 +11,49 @@ use std::path::PathBuf;
 pub struct Starter {
     pub session: String,
     pub cwd: PathBuf,
+    pub home: PathBuf,
     pub mode: String,
     pub modes: Modes,
     /// The most that a session it starts may do.
     pub access: Access,
     pub rules: PathRules,
-    pub launcher: Result<Launcher, String>,
+    /// This machine.
+    pub host: Host,
     pub storage: SessionStorage,
 }
 
 impl Starter {
     /// Another session, as this one reaches it.
     #[cfg(unix)]
-    pub fn client(&self, session: impl Into<String>) -> Client {
-        crate::sessions::client(session, &self.storage).from_session(&self.session)
+    pub fn client(&self, address: &str) -> smelt_control::Client {
+        self.host.session(address).from_session(&self.session)
     }
 
     pub async fn start(&self, mut start: Start) -> Result<Started, SessionError> {
         start.started_by = Some(self.session.clone());
-        let launcher = self.launcher.clone()?;
+        if let Some(name) = start.take_host()? {
+            // Only the config over there knows its paths. A mode means there
+            // what it means here.
+            self.allow_mode(start.mode.get_or_insert_with(|| self.mode.clone()))?;
+            return self.host.host(&name).start(start).await;
+        }
         // A running session is as open to this one as any other. Only a
         // process that it starts may not exceed its access.
+        if let Some(selector) = &start.resume {
+            start.resume = Some(self.host.find(selector).await?.session().to_owned());
+        }
         let known = start.resume.clone().or_else(|| start.keyed_session());
-        if known
-            .map(|id| running(&id))
-            .transpose()?
-            .flatten()
-            .is_none()
-        {
+        let running = match known {
+            Some(id) => self.host.list().await?.session(&id)?.is_some(),
+            None => false,
+        };
+        if !running {
             let starter = self.clone();
             start = tokio::task::spawn_blocking(move || starter.confine(start))
                 .await
                 .map_err(|error| error.to_string())??;
         }
-        launcher.start(start).await
+        self.host.start(start).await
     }
 
     /// Fills in what defaults to this session's own, and refuses the rest.
@@ -56,15 +64,12 @@ impl Starter {
             (None, None) => None,
         };
         if start.resume.is_none() {
-            let cwd = start.cwd.as_ref();
-            start.cwd = Some(cwd.map_or_else(|| self.cwd.clone(), |cwd| self.cwd.join(cwd)));
+            let cwd = start.cwd.take().unwrap_or_default();
+            start.cwd = Some(resolve_from(cwd, &self.cwd, &self.home));
         }
         // Every root it works in: its directory and the projects attached to it.
         let roots = match saved {
             Some(saved) => {
-                if start.resume.is_some() {
-                    start.resume = Some(saved.id);
-                }
                 let cwd = saved.cwd.unwrap_or_default();
                 let projects = saved.projects.into_iter();
                 projects.chain([cwd]).map(PathBuf::from).collect()
@@ -77,16 +82,11 @@ impl Starter {
         Ok(start)
     }
 
-    /// Whether a session in `mode` that works in `roots` stays within its
-    /// access.
+    /// Whether a session in `mode` that works in `roots` of this machine stays
+    /// within its access.
     pub fn allow(&self, mode: &str, roots: &[PathBuf]) -> Result<(), String> {
-        let wanted = self.modes.get(mode).map(|mode| mode.access);
-        let wanted = wanted.ok_or_else(|| format!("unknown mode '{mode}'"))?;
-        if wanted > self.access {
-            return Err(format!("mode '{mode}' has more access than this session"));
-        }
         // They become its workspace, which `write` may change.
-        let intent = match wanted {
+        let intent = match self.allow_mode(mode)? {
             Access::Read => Intent::Read,
             _ => Intent::Navigate,
         };
@@ -98,5 +98,15 @@ impl Starter {
             Some(root) => Err(format!("this session may not work in {}", root.display())),
             None => Ok(()),
         }
+    }
+
+    /// The access of `mode`, unless it is more than its own.
+    pub fn allow_mode(&self, mode: &str) -> Result<Access, String> {
+        let wanted = self.modes.get(mode).map(|mode| mode.access);
+        let wanted = wanted.ok_or_else(|| format!("unknown mode '{mode}'"))?;
+        if wanted > self.access {
+            return Err(format!("mode '{mode}' has more access than this session"));
+        }
+        Ok(wanted)
     }
 }

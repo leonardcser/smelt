@@ -83,11 +83,11 @@ Type `/` to search the commands. Add your own with
 | `/skills`                     | Loaded [skills](../customize/agent.md#skills) and where they came from                           |
 | `/mcp`                        | [MCP servers](../customize/agent.md#mcp-servers), their state and tools                          |
 | `/trust`                      | [Trust this project's `.smelt/`](../customize/index.md#project-config)                           |
-| `/reload`                     | [Reload the config](../customize/index.md#reloading), prompt files and context limit (also `F5`) |
+| `/reload [now\|all]`          | [Reload the config](../customize/index.md#reloading), prompt files and context limit (also `F5`) |
 | `/control [on\|off]`          | Let [other programs](../guide/control.md) read and drive this session, until you quit            |
 | `/version`                    | The running build                                                                                |
 | `/changelog`                  | Release notes                                                                                    |
 | `/upgrade [check\|status]`    | [Update smelt](cli.md#smelt-upgrade), only check, or show the progress                           |
-| `/restart [now\|all\|cancel]` | [Restart](cli.md#restart) into the installed version once idle, and resume                       |
+| `/restart [now\|all\|cancel]` | [Restart](cli.md#restart) into the installed version, and go on                                  |
 | `/detach`                     | [Leave the session running](../guide/sessions.md#keep-a-session-running) in the background       |
 | `/exit`, `/quit`              | Quit (also `:q`, `:qa`, `:wq`, `:wqa`). Asks again over a running command or a stashed prompt.   |

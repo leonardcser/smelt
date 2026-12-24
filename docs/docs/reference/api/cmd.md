@@ -134,6 +134,7 @@ Options accepted by `smelt.cmd.register`.
 | `complete` | `table` |  | Path completion by 1-based position, or `rest` after `--`. Each entry is `file`, `dir`, `path` (both), or a function `(query, limit, args)` returning a `smelt.picker.Page`. Requires `spec`. |
 | `args_fn` | `fun(): string[]` |  | Return live argument labels for this command's hint. Overrides `args`; errors or invalid results fall back to `args`. |
 | `busy` | `string` |  | Busy behavior during a turn: `run` (default), `reject`, `queue_request`, or `queue_command`. Only terminal input queues. Lua and control calls require `run`. |
+| `home` | `string` |  | Where the command runs when the UI shows a session of another process: `session` for work of the agent, such as sending it a prompt, or `ui` for anything on the screen. Defaults to `session` for commands that queue, else to `ui`. |
 | `busy_fn` | `fun(value: string?): string?` |  | Synchronously choose busy behavior from the trailing terminal text or first programmatic word. Returning nil uses `busy`; errors or invalid results reject the command. |
 | `headless` | `boolean` |  | Allow execution without a terminal UI. Defaults to false. |
 | `control` | `boolean` |  | Allow a local controller to invoke this handler. Defaults to false. Only expose trusted actions. |

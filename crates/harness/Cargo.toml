@@ -9,7 +9,7 @@ publish = false
 name = "smelt_harness"
 
 [dependencies]
-chrono = "0.4.45"
+futures-util = { workspace = true, features = ["std"] }
 mlua.workspace = true
 ring = "0.17.14"
 serde.workspace = true
@@ -28,6 +28,7 @@ smelt-text.workspace = true
 smelt-tools.workspace = true
 smelt-worktree.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "io-util", "io-std"] }
+tokio-util.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -17,3 +17,27 @@ smelt.frontend.is_interactive(): boolean
 
 Return `true` when the frontend supports interactive prompts (a TTY user is present). Valid from the first line of `init.lua`.
 
+## `smelt.frontend.on_session_machine`
+
+```lua
+smelt.frontend.on_session_machine(): boolean
+```
+
+Return `true` when this process runs on the machine where the session works, `false` in a UI that shows a session of another machine. There, `smelt.fs`, `smelt.git` and `smelt.process` act on the machine of the session, and `smelt.here` on this one. Valid from the first line of `init.lua`.
+
+## `smelt.frontend.runs_session`
+
+```lua
+smelt.frontend.runs_session(): boolean
+```
+
+Return `true` when this process runs the session, `false` in a UI that shows a session of another process. Plugins that act for the agent, such as a hook on every turn, belong where the session runs. Valid from the first line of `init.lua`.
+
+## `smelt.frontend.shows_ui`
+
+```lua
+smelt.frontend.shows_ui(): boolean
+```
+
+Return `true` when this process draws the UI, `false` in a session that UIs of other processes show or that runs headless. Plugins that act for the person in front of the UI, such as a prompt prediction, belong there. Valid from the first line of `init.lua`.
+

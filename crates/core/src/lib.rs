@@ -39,6 +39,7 @@ pub mod permissions;
 pub mod processes;
 pub mod projects;
 pub mod prompt_inputs;
+pub mod questions;
 mod rpc_frame;
 pub mod runtime;
 pub mod runtime_state;

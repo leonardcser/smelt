@@ -14,15 +14,16 @@ local M = {}
 ---@field max_workers? integer How many agents may work for one session at once, and how many for one command. Defaults to 4.
 ---@field max_per_command? integer How many agents one command may start. Defaults to 100.
 ---@field idle_exit? integer Seconds an agent stays ready for a follow-up. A later one resumes it. Defaults to 600.
----@field model? string Model key of new agents. Defaults to the config's model.
+---@field model? string Model key of new agents on this machine. Defaults to the config's model.
+---@field hosts? string[] Other machines that agents may work on, by the names `ssh` knows them by. smelt runs there with the config, keys and files of that machine. Defaults to none.
 
 ---@type smelt.plugins.delegate.Options
-local options = { max_workers = 4, max_per_command = 100, idle_exit = 600 }
+local options = { max_workers = 4, max_per_command = 100, idle_exit = 600, hosts = {} }
 
 -- What every agent starts with. It loads the config first, so this plugin too.
 local function defaults()
   return {
-    model = options.model, unattended = true, idle_exit = options.idle_exit,
+    unattended = true, idle_exit = options.idle_exit,
     lua = "require('smelt.plugins.delegate').work()",
   }
 end
@@ -98,6 +99,26 @@ end
 
 local AGENT = { type = "string", description = "Agent ID from delegate" }
 
+-- Parameters of `delegate` once there are other machines to choose from.
+local function elsewhere()
+  return {
+    host = {
+      type = "string", enum = options.hosts,
+      description = "Machine that a new agent works on instead of this one. Its files are not those here, "
+        .. "so name the repository and branch in the task and exchange work through Git. "
+        .. "In a command with `agents` it is `smelt session start --host`.",
+    },
+    cwd = { type = "string", description = "Directory on `host` to work in, such as ~/src/app. Defaults to the home directory." },
+  }
+end
+
+local function allowed(host)
+  for _, name in ipairs(options.hosts) do
+    if name == host then return true end
+  end
+  return false
+end
+
 local tools = {}
 
 tools[1] = {
@@ -125,17 +146,30 @@ tools[1] = {
   watchdog = { timeout_ms = 0 },
   summary = function(args) return args.title end,
   execute = function(args)
-    local earlier = args.agent and started_sessions.find(args.agent)
-    if args.agent and not earlier then return failed("Unknown agent. Use an ID that delegate returned.") end
+    local earlier, unknown
+    if args.agent then
+      earlier, unknown = started_sessions.find(args.agent)
+      if not earlier then return failed(unknown or "Unknown agent. Use an ID that delegate returned.") end
+    elseif args.host and not allowed(args.host) then
+      return failed("Agents may not work on '" .. args.host .. "'")
+    elseif args.cwd and not args.host then
+      return failed("cwd needs host. On this machine agents work in this directory.")
+    end
     local agent = args.agent or {}
     if not active[agent] and working() >= options.max_workers then
       return failed(working() .. " agents already work. Wait for one or stop one.")
     end
     local start = defaults()
-    start.task, start.resume, start.mode = args.task, args.agent, args.mode
-    if earlier then start.mode, start.model = earlier.mode, nil end
+    start.task = args.task
+    if earlier then
+      start.resume, start.mode = args.agent, earlier.mode
+    else
+      start.mode, start.host, start.cwd = args.mode, args.host, args.cwd
+      -- Another machine has models of its own.
+      start.model = not args.host and options.model or nil
+    end
     take(agent)
-    local ok, session, job = pcall(smelt.sessions.start, start)
+    local ok, session, job = pcall(started_sessions.start, start)
     if ok and session then take(session.id) end
     release(agent)
     if not ok then error(session, 0) end
@@ -162,8 +196,8 @@ tools[2] = {
   description = "Read what your agents are doing without disturbing them. Answers still arrive as usual.",
   parameters = { type = "object", properties = {} },
   execute = function()
-    local agents, err = started_sessions.list()
-    if not agents then return failed(err) end
+    local agents, unreachable = started_sessions.list()
+    if not agents then return failed(unreachable) end
     local rows = json.array()
     for _, agent in ipairs(agents) do
       local page = smelt.sessions.get(agent.id):messages({ limit = 1 })
@@ -173,6 +207,7 @@ tools[2] = {
         last_text = last and last.role == "assistant" and last.text or nil,
       }
     end
+    for host, why in pairs(unreachable) do rows[#rows + 1] = { host = host, unreachable = why } end
     return json.encode(rows)
   end,
 }
@@ -182,7 +217,8 @@ tools[3] = {
   description = "Cancel what an agent works on and what waits for it. Other agents keep working, and it can still take a follow-up.",
   parameters = { type = "object", required = { "agent" }, properties = { agent = AGENT } },
   execute = function(args)
-    if not started_sessions.find(args.agent) then return failed("Unknown agent") end
+    local known, unknown = started_sessions.find(args.agent)
+    if not known then return failed(unknown or "Unknown agent") end
     -- The model stops it itself, so it need not hear how it ended.
     local forgotten = {}
     for id, task in pairs(unheard:get(smelt.session.id()) or {}) do
@@ -201,19 +237,33 @@ tools[3] = {
   end,
 }
 
-local registered = {
-  smelt.events.on("ready", watch_unheard),
-  smelt.events.on("session_started", watch_unheard),
-  require("smelt.tools.bash").let_start_sessions(function()
-    return { limit = options.max_per_command, at_once = options.max_workers, start = defaults() }
-  end),
-}
-for _, tool in ipairs(tools) do registered[#registered + 1] = smelt.tools.register(tool) end
+local registered = {}
+-- The tools by name, so that new options replace them.
+local function register(tool)
+  if registered[tool.name] then registered[tool.name]:remove() end
+  registered[tool.name] = smelt.tools.register(tool)
+end
+
+if smelt.frontend.runs_session() then
+  registered = {
+    smelt.events.on("ready", watch_unheard),
+    smelt.events.on("session_started", watch_unheard),
+    require("smelt.tools.bash").let_start_sessions(function()
+      local start = defaults()
+      start.model = options.model
+      return {
+        limit = options.max_per_command, at_once = options.max_workers, start = start,
+        hosts = #options.hosts > 0 and options.hosts or nil,
+      }
+    end),
+  }
+  for _, tool in ipairs(tools) do register(tool) end
+end
 
 --- Make this session an agent of another one: it answers whoever gave it the
 --- task and gives no tasks of its own.
 function M.work()
-  for _, reg in ipairs(registered) do reg:remove() end
+  for _, reg in pairs(registered) do reg:remove() end
   smelt.agent.add_system_prompt(
     "Another agent gave you your tasks and reads only your final answer. Nobody can answer questions or approve calls, "
       .. "so decide yourself and say what you could not do. Report findings and changed files, not your process."
@@ -224,6 +274,13 @@ end
 ---@param opts? smelt.plugins.delegate.Options
 function M.setup(opts)
   for name, value in pairs(opts or {}) do options[name] = value end
+  local delegate = tools[1]
+  local properties = delegate.parameters.properties
+  properties.host, properties.cwd = nil, nil
+  if #options.hosts > 0 then
+    for name, property in pairs(elsewhere()) do properties[name] = property end
+  end
+  if registered.delegate then register(delegate) end
   return M
 end
 

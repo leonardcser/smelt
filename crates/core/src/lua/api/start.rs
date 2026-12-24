@@ -4,7 +4,7 @@ use crate::lua::{value, LuaJson, LuaShared};
 use crate::permissions::Access;
 use crate::starter::Starter;
 use mlua::prelude::*;
-use smelt_control::Start;
+use smelt_control::{wire, Start};
 
 impl Starter {
     pub(super) fn current(shared: &LuaShared) -> LuaResult<Self> {
@@ -12,10 +12,9 @@ impl Starter {
             let mode = session.status().mode;
             (session.session_id(), mode, session.operations().modes())
         })?;
-        let (launcher, storage) = with_core(|core| {
-            let config = shared.config_args();
-            let launcher = crate::sessions::launcher(core.env.exe(), core.env.state_dir(), config);
-            (launcher, core.sessions.clone())
+        let (host, storage, home) = with_core(|core| {
+            let home = core.env.home().clone();
+            (core.host.clone(), core.sessions.clone(), home)
         })?;
         let own = modes.get(&mode).map_or(Access::Read, |mode| mode.access);
         // An approved call may do more than its mode.
@@ -26,11 +25,12 @@ impl Starter {
         Ok(Self {
             session,
             cwd: shared.evaluation_cwd(),
+            home,
             mode,
             modes,
             access,
             rules,
-            launcher,
+            host,
             storage,
         })
     }
@@ -44,6 +44,6 @@ pub(super) fn start(lua: &Lua, shared: &LuaShared, options: LuaTable) -> LuaResu
     let starter = Starter::current(shared)?;
     Ok(shared.start_cancellable(async move {
         let started = starter.start(start).await.map_err(|e| e.to_string())?;
-        LuaJson::new(started)
+        LuaJson::new(wire::Started::from(started))
     }))
 }

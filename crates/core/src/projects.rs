@@ -16,7 +16,7 @@ pub struct Projects {
 }
 
 /// The projects attached to a saved session, looked up on disk.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct SavedProjects {
     available: Vec<ProjectContext>,
     unavailable: Vec<String>,
@@ -309,7 +309,7 @@ impl Core {
     }
 
     /// Replace the attached projects with those of another session.
-    pub(crate) fn reset_projects(&mut self, saved: SavedProjects) {
+    pub fn reset_projects(&mut self, saved: SavedProjects) {
         let worktrees = Path::new(&self.config.settings.worktree_root);
         self.projects.origin = Some(self.projects.active.active_root.clone());
         self.projects.members = saved

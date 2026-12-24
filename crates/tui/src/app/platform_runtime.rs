@@ -2,7 +2,7 @@ use crate::app::{
     AppEvent, ContextWindowRequest, ContextWindowTarget, ContextWindowUpdate,
     ControllerRevisionStatus,
 };
-use smelt_control::terminal_command::{Finished, TerminalCommand};
+use crate::terminal_command::{Finished, TerminalCommand};
 use std::ffi::{OsStr, OsString};
 
 pub(super) enum PlatformEvent {

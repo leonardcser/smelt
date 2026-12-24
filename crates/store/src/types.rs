@@ -176,6 +176,8 @@ pub struct SessionCommit {
     pub turns: Option<Value>,
     /// The attached projects.
     pub projects: Option<Value>,
+    /// The input that waits for a turn, which a fork starts without.
+    pub queue: Option<Option<Value>>,
     pub history: Option<HistorySuffix>,
     pub turn_metas: Option<SideRows>,
     pub metadata_snapshots: Option<SideRows>,
@@ -204,6 +206,7 @@ pub struct SessionState {
     pub checkpoint: Option<Value>,
     pub turns: Option<Value>,
     pub projects: Option<Value>,
+    pub queue: Option<Value>,
     pub head: StoreHead,
     pub turn_metas: Vec<(u64, Value)>,
     pub metadata_snapshots: Vec<(u64, Value)>,

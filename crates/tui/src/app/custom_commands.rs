@@ -4,7 +4,8 @@ use super::queue::PreparingCommand;
 use super::{PromptWorkState, QueueStage, QueuedInput, TuiApp};
 use smelt_harness::session_host::schedule;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CommandOverrides {
     pub provider: Option<String>,
     pub model: Option<String>,

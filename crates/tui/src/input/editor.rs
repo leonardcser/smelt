@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
 
-use smelt_control::terminal_command::Finished;
+use crate::terminal_command::Finished;
 use tempfile::NamedTempFile;
 
 pub(crate) struct EditorRequest {
@@ -19,7 +19,11 @@ pub(crate) struct EditorRequest {
 /// Resolve `$VISUAL` then `$EDITOR`, falling back to `vi`. A variable set
 /// to blank counts as unset, as it does for Git.
 pub(crate) fn editor_command_from_env() -> io::Result<(OsString, Vec<OsString>)> {
-    let var = |name| smelt_term::env::var(name).filter(|value| !value.trim().is_empty());
+    let var = |name| {
+        std::env::var(name)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+    };
     let raw = var("VISUAL")
         .or_else(|| var("EDITOR"))
         .unwrap_or_else(|| "vi".into());

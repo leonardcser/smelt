@@ -107,6 +107,7 @@ local AGENTS = {
 ---@class smelt.tools.bash.SessionLimits
 ---@field limit integer How many sessions it may start.
 ---@field at_once integer How many of them may work at once. More wait for their turn.
+---@field hosts? string[] The other machines it may start them on. Defaults to none.
 ---@field start? smelt.sessions.StartOpts What they start with. The command can choose other models, modes and directories, within the access of this session.
 
 --- Give the tool an `agents` parameter. A command that the model sets it for

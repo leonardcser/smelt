@@ -118,6 +118,10 @@ smelt-harness.workspace = true
 smelt-cli.workspace = true
 smelt-control.workspace = true
 smelt-term.workspace = true
+futures-util = { workspace = true, features = ["std"] }
+chrono = "0.4.46"
+smelt-jsonrpc.workspace = true
+tokio-util = { workspace = true, features = ["rt"] }
 
 [profile.release]
 strip = true

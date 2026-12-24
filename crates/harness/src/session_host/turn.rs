@@ -21,6 +21,8 @@ pub struct SessionTurns {
     /// The last turn issued before the history was replaced.
     replaced_through: u64,
     last_terminal: Option<u64>,
+    /// The turn that goes on next under the ID it already has.
+    reopened: Option<u64>,
     /// Includes an input that failed before it became a turn.
     last_outcome: Option<TurnOutcome>,
     meta: Option<TurnMeta>,
@@ -145,6 +147,21 @@ impl SessionTurns {
         self.history_replaced();
     }
 
+    /// The last turn goes on where an earlier process of the session stopped
+    /// it, under the same ID.
+    pub fn reopen(&mut self) {
+        let id = self.last_issued;
+        let earlier = id.saturating_sub(1);
+        self.reopened = (id > 0).then_some(id);
+        self.replaced_through = earlier;
+        self.last_terminal = (earlier > 0).then_some(earlier);
+    }
+
+    /// Whether there is a turn to go on from.
+    pub fn can_continue(&self) -> bool {
+        self.last_terminal.is_some() || self.reopened.is_some()
+    }
+
     pub fn active_id(&self) -> Option<u64> {
         self.active
     }
@@ -162,13 +179,15 @@ impl SessionTurns {
     /// even when the previous turn or an idle cancel left some behind.
     pub fn begin(&mut self, id: u64) {
         self.set_active(Some(id));
+        self.reopened = None;
         self.meta = None;
         self.context_updated = false;
         self.cancelled = false;
     }
 
     pub fn next_id(&self) -> u64 {
-        self.last_issued.saturating_add(1)
+        self.reopened
+            .unwrap_or_else(|| self.last_issued.saturating_add(1))
     }
 
     pub fn last_terminal(&self) -> Option<u64> {

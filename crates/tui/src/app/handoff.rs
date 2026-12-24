@@ -5,7 +5,6 @@
 //! environment. The two processes may run different smelt versions, so a new
 //! field needs a default.
 
-use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -13,6 +12,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use smelt_tools::process::UnattendedJob;
 
+use crate::app::agent::CommandScope;
+use crate::app::working::TurnOutcome;
 use crate::app::TuiApp;
 use crate::smelt_edit::AttachedText;
 use smelt_buffer::attachment::{Attachment, ATTACHMENT_MARKER};
@@ -24,7 +25,7 @@ pub const PATH_ENV: &str = "SMELT_HANDOFF";
 /// start.
 const JOBS_END_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Handoff {
     /// The unsent prompt.
@@ -34,11 +35,19 @@ pub struct Handoff {
     pub(crate) jobs: Vec<UnattendedJob>,
     /// `/control on` or `/control off`, over the setting.
     pub(crate) control: Option<bool>,
-    /// The session goes on without its window.
+    /// The session runs in the background from now on.
     pub background: bool,
-    /// The environment of the terminal that shows the session, if it is not
-    /// the one the session started on.
-    pub terminal_env: Option<HashMap<String, String>>,
+    /// The session's last turn is not over.
+    pub(crate) turn: Option<HeldTurn>,
+}
+
+/// A turn that stopped before a model request.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct HeldTurn {
+    /// The command it runs for and the settings of its requests.
+    command: CommandScope,
+    elapsed_ms: u64,
 }
 
 /// Prompt text with its images.
@@ -119,17 +128,43 @@ impl TuiApp {
             stash: self.prompt.stashed(),
             jobs: self.core.jobs.unattended(),
             control: self.control_override,
-            background: self.windows.background(),
-            terminal_env: smelt_term::env::attached().map(|vars| {
-                vars.into_iter()
-                    .filter_map(|(name, value)| {
-                        Some((name.into_string().ok()?, value.into_string().ok()?))
-                    })
-                    .collect()
-            }),
+            background: self.lifetime.background(),
+            turn: None,
         };
         let _ = tokio::time::timeout(JOBS_END_TIMEOUT, self.core.jobs.clear_and_wait()).await;
         handoff
+    }
+
+    pub(super) fn held_turn(&self) -> HeldTurn {
+        let elapsed = self.working.elapsed().unwrap_or_default();
+        HeldTurn {
+            command: self.conversation.command.clone(),
+            elapsed_ms: elapsed.as_millis() as u64,
+        }
+    }
+
+    /// Send the request that the previous process held back, once the session
+    /// can start work.
+    pub(super) fn go_on_with_held_turn(&mut self) {
+        if self.lifetime.held_turn.is_none()
+            || self.session_is_read_only()
+            || self.wait_for_mcp_tools()
+            || self.prompt_input_is_busy()
+        {
+            return;
+        }
+        let Some(turn) = self.lifetime.held_turn.take() else {
+            return;
+        };
+        self.conversation.command = turn.command;
+        self.working.restore(
+            TurnOutcome::Cancelled,
+            Duration::from_millis(turn.elapsed_ms),
+        );
+        self.conversation.runtime.turns.reopen();
+        if !self.continue_from_last() {
+            self.notify_warn("the turn stopped for the restart; press enter to go on".into());
+        }
     }
 
     /// Continues from what the previous process of this session handed over.
@@ -139,6 +174,10 @@ impl TuiApp {
             .take_over(&mut context, handoff.draft, handoff.stash);
         let _ = self.queue_prompt_text_changed_if_dirty();
         self.control_override = handoff.control;
+        self.lifetime.held_turn = handoff.turn;
+        if handoff.background {
+            self.lifetime.keep_in_background();
+        }
         self.sync_control();
 
         let shell = self.core.shell_spec();
@@ -187,7 +226,7 @@ mod tests {
             }],
             control: Some(true),
             background: true,
-            terminal_env: Some([("TERM".into(), "xterm".into())].into()),
+            turn: Some(HeldTurn::default()),
         };
         let path = handoff.save(dir.path()).unwrap();
         #[cfg(unix)]

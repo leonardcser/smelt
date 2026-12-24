@@ -93,6 +93,9 @@ impl TuiApp {
         let _perf = smelt_perf::perf::begin("cmd:dispatch");
         match parse_for_context(line, ctx) {
             ParsedCommand::Empty | ParsedCommand::Bare { .. } => {}
+            ParsedCommand::Shell { script } if self.viewer().is_some() => {
+                self.run_in_session(format!("!{script}"), ctx.queue_target);
+            }
             ParsedCommand::Shell { script } => {
                 if !self.prompt.input.skip_shell_escape() {
                     self.start_shell_escape(script);
@@ -137,6 +140,11 @@ impl TuiApp {
         arg: Option<&str>,
         ctx: CommandContext,
     ) {
+        if self.viewer().is_some() && self.lua.command_in_session(name) {
+            let arg = arg.map(|arg| format!(" {arg}")).unwrap_or_default();
+            self.run_in_session(format!("/{name}{arg}"), ctx.queue_target);
+            return;
+        }
         let sent_at_ms = ctx
             .sent_at_ms
             .or_else(smelt_core::lua::current_command_sent_at_ms)
@@ -182,6 +190,19 @@ impl TuiApp {
     /// Run after committing the submitted prompt so handlers can open prompt-owned UI.
     pub(crate) fn run_prompt_command(&mut self, line: &str, sent_at_ms: u64) {
         self.run_command_line(line, CommandContext::prompt().with_sent_at_ms(sent_at_ms));
+    }
+
+    /// Runs a command of the prompt of a UI that shows a session elsewhere.
+    pub(crate) fn run_prompt_command_at(
+        &mut self,
+        line: &str,
+        queue_target: QueueStage,
+        sent_at_ms: u64,
+    ) {
+        let ctx = CommandContext::prompt()
+            .with_queue_target(queue_target)
+            .with_sent_at_ms(sent_at_ms);
+        self.run_command_line(line, ctx);
     }
 
     /// Attempt to execute a command mid-run. Returns the outcome, or `None`
@@ -376,9 +397,9 @@ impl TuiApp {
 
     /// Request background context discovery. Reconciliation deduplicates unchanged
     /// targets; an explicit refresh starts a new revision even for the same model.
-    /// Without an agent session no model runs, so nothing is requested.
+    /// Without a session of its own the app runs no model, so nothing is requested.
     pub(crate) fn request_context_window(&mut self, request: ContextWindowRequest) {
-        if !self.agent_session() {
+        if !self.runs_session() {
             return;
         }
         let Some(active) = self.core.config.active_model().cloned() else {
@@ -477,7 +498,7 @@ impl TuiApp {
     fn set_auto_reload_enabled(&mut self, enabled: bool) {
         let paths = self.committed_watch_paths();
         self.auto_reload
-            .set_desired(enabled && self.agent_session(), paths);
+            .set_desired(enabled && self.shows_session(), paths);
     }
 
     pub(crate) fn reconcile_auto_reload(&mut self) {

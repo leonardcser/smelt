@@ -35,7 +35,7 @@ To turn one off, add `smelt.builtins.disable({ plugins = { "<name>" } })` to `ea
 | `smelt.plugins.inspector_session` | The inspector's session tab: model, context, tokens, cost, compaction and location. |
 | `smelt.plugins.inspector_timing` | The inspector's timing tab: live frame times, and scopes ranked by total time. |
 | `smelt.plugins.output_view` | `O` in the transcript: open the full output of the block under the cursor. |
-| `smelt.plugins.plan_mode` | The `present_plan` tool and its approval UI. |
+| `smelt.plugins.plan_mode` | The `present_plan` tool. |
 | `smelt.plugins.predict` | Input prediction plugin. |
 | `smelt.plugins.process_control` | Ctrl-G: stop waiting for the running commands and agents while they keep running. |
 | `smelt.plugins.restart` | Restart plugin: replaces smelt with the version installed on disk and resumes the session. |
@@ -213,12 +213,23 @@ git diff --name-only main | xargs -P4 -I{} smelt session start --wait 'Review {}
 
 The command reaches only the agents it started, and they stop when it ends.
 
+With `hosts`, agents can also work on other machines that `ssh` knows and that have smelt:
+
+```lua
+require("smelt.plugins.delegate").setup({ hosts = { "dev-vm" } })
+```
+
+The agent then chooses `host`, and `cwd` there. Such an agent has the config, models, keys and files
+of that machine. Work goes back and forth through Git. It gets a mode by the same name as here, and
+what that mode allows is up to that machine. smelt waits when the connection drops.
+
 | Option            | Default          | Meaning                                                                    |
 | ----------------- | ---------------- | -------------------------------------------------------------------------- |
 | `max_workers`     | `4`              | How many may work at once for one session, and how many for one command    |
 | `max_per_command` | `100`            | How many one command may start                                             |
 | `idle_exit`       | `600`            | Seconds an agent stays ready. A later follow-up starts it again.           |
-| `model`           | The config's one | Model key of new agents                                                    |
+| `model`           | The config's one | Model key of new agents on this machine                                    |
+| `hosts`           | None             | Other machines that agents may work on, by their `ssh` names               |
 
 ## Peers
 
@@ -234,8 +245,15 @@ macOS.
 - `send_peer_message` sends one of them up to 4 KiB. It needs write access, so Read
   mode asks first. Success means the message was queued, not answered.
 
-Sessions with [local control](../guide/control.md) on can be reached too, even without the
+Sessions with [control](../guide/control.md) on can be reached too, even without the
 plugin.
+
+With `hosts`, sessions on other machines are peers too, if they work in a project of the same name.
+`name` is what those machines call this one, so that peers there can answer if they list it:
+
+```lua
+require("smelt.plugins.peers").setup({ hosts = { "dev-vm" }, name = "laptop" })
+```
 
 An agent only sees what is sent to it, not the other conversation. A message can wake
 an idle agent and cost tokens. Any process of your user can send one, so only turn it

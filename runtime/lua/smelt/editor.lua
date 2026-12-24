@@ -348,6 +348,14 @@ local function file(doc, opts)
   }, File)
 end
 
+-- Edit the file at `path` in the smelt of the session's machine.
+local function open_there(path, opts)
+  if opts.line then path = path .. ":" .. opts.line .. (opts.column and ":" .. opts.column or "") end
+  return smelt.program.open({ "smelt", "edit", path }, {
+    title = path, keep = "failed", on_close = opts.owner and opts.owner.closed,
+  })
+end
+
 -- Open the file at `path`, or focus it when it is open. `opts`: `line`,
 -- `column`, `mode` ("view" or "edit"), `placement` ("right" pins it),
 -- `focus` (false leaves the focus where it is), `label`, `autosave`, `owner`
@@ -356,6 +364,7 @@ end
 function M.open(path, opts)
   opts = opts or {}
   if not path or path == "" then return fail("expected a file path") end
+  if not smelt.frontend.on_session_machine() then return open_there(path, opts) end
   path = smelt.path.resolve(path)
   local owner = opts.owner or {}
   local in_external = not opts.mode and smelt.settings.editor.default == "external"
@@ -467,7 +476,7 @@ function M.pinned() return pinned end
 
 -- Pick one of the files opened lately, or any file when there are none.
 function M.recent(mode)
-  if #recent == 0 then return smelt.cmd.run("files") end
+  if #recent == 0 or not smelt.frontend.on_session_machine() then return smelt.cmd.run("files") end
   smelt.spawn(function()
     local items = {}
     for _, path in ipairs(recent) do

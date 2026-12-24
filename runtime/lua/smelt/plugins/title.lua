@@ -9,6 +9,8 @@
 -- last common user message.
 -- Per-plugin model override: smelt.model.set_preferred("title", "provider/model").
 
+if not smelt.frontend.runs_session() then return end
+
 local SYSTEM = [[Task: generate a concise session title and git-branch-style slug for the coding session below.
 
 Title: 3-6 words, sentence case (capitalize only the first word and proper nouns, not Title Case), clear enough that the user can recognize the session in a list.

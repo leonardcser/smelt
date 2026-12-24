@@ -4,7 +4,7 @@ version = "0.0.0-dev"
 edition = "2021"
 rust-version.workspace = true
 publish = false
-description = "Frontend-neutral document model - Buffer (text + extmarks + decorations), Style, Theme, undo, clipboard, attachments. Shared between headless runtimes and the smelt-term renderer."
+description = "Frontend-neutral document model - Buffer (text + extmarks + decorations), Style, Theme, undo, clipboard, attachments. Shared between sessions and the smelt-term renderer."
 license = "MIT"
 repository = "https://github.com/leonardcser/smelt"
 
@@ -19,4 +19,3 @@ smelt-perf = { workspace = true }
 base64 = { workspace = true }
 sha2 = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-smelt-term.workspace = true

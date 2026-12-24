@@ -11,4 +11,16 @@ local frontend = {}
 ---@type fun(): boolean
 frontend.is_interactive = nil
 
+--- Return `true` when this process runs on the machine where the session works, `false` in a UI that shows a session of another machine. There, `smelt.fs`, `smelt.git` and `smelt.process` act on the machine of the session, and `smelt.here` on this one. Valid from the first line of `init.lua`.
+---@type fun(): boolean
+frontend.on_session_machine = nil
+
+--- Return `true` when this process runs the session, `false` in a UI that shows a session of another process. Plugins that act for the agent, such as a hook on every turn, belong where the session runs. Valid from the first line of `init.lua`.
+---@type fun(): boolean
+frontend.runs_session = nil
+
+--- Return `true` when this process draws the UI, `false` in a session that UIs of other processes show or that runs headless. Plugins that act for the person in front of the UI, such as a prompt prediction, belong there. Valid from the first line of `init.lua`.
+---@type fun(): boolean
+frontend.shows_ui = nil
+
 return frontend

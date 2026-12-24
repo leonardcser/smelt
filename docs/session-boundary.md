@@ -5,23 +5,21 @@ and the workspace supplies file and process operations. None requires a server.
 
 | Role                                      | Owns                                   | Examples                                                    |
 | ----------------------------------------- | -------------------------------------- | ----------------------------------------------------------- |
-| **Client**                                | Presentation and the user              | TUI, one-shot output, ACP                                   |
-| **Window**                                | A terminal, for a while                | the process that a shell runs as `smelt`                    |
+| **Client**                                | Presentation and the user              | terminal UI, an editor over ACP, one-shot output            |
 | **Session** (the harness)                 | One agent's state and its model loop   | turns, history, permissions, hooks, persistence, compaction |
 | **Workspace** (the execution environment) | Files and processes the agent works on | reads, writes, searches, shells                             |
 
 ```mermaid
 flowchart TB
+    U[Terminal UI] --> O[Owner socket]
+    A[ACP adapter] --> O
+    D[CLI, stdio bridge, other programs] --> O
+    O --> T[App loop, without a screen]
     H[One-shot --headless] --> C[SessionHandle / SessionEvents]
-    A[ACP] --> C
     G[Other embedded clients] --> C
-    D[Local CLI or stdio bridge] --> O[Owner socket]
-    X[Window process] -->|starts it or joins| T
-    X -.->|finds a running one| O
-    O --> T
-    C --> S[Session command loop]
+    C --> S[Channel loop]
     S --> R[Session runtime]
-    T[UI loop, with or without a window] --> R
+    T --> R
     R --> L[Lua and request hooks]
     R --> P[OpenSession and persistence]
     R --> E[Engine]
@@ -44,12 +42,16 @@ background are the application's.
 
 ## Two ways to drive the harness
 
-Use the handle for a new client. The launcher creates the runtime, so the
-client does not need an engine, Lua, a storage writer or access to `Core`.
-One-shot `--headless` and ACP both use this path. The SDK is a separate public facade over
-the same libraries, not a dependency of this harness.
+A client in another process [follows the session](session-ui-split.md). That is the
+way for anything a person looks at. To run a session inside your own process, use
+the handle. It needs no engine, Lua, storage writer or access to `Core`. One-shot
+`--headless` uses it, since nobody can join a run that ends with its answer. The
+SDK is a separate public facade over the same libraries, not a dependency of this
+harness.
 
-The TUI embeds the driver synchronously. It lends the app to Lua for the
+`TuiApp` is one app in three roles: it runs a session without a screen, shows one
+that runs elsewhere, or does both in one process, for `--ephemeral`, Windows and
+tests. It embeds the driver synchronously. It lends the app to Lua for the
 duration of a callback and applies history to a transcript in the same frame.
 `SessionFrontend` is this internal host contract, not the API for adding
 another client. `SessionRuntime` owns the active turn identity even while a
@@ -60,56 +62,19 @@ request hooks and records the terminal outcome. A native session failure
 between turns cannot end the next prompt. The record log is `TranscriptDocument`
 in the TUI and `NoRecords` in the channel loop.
 
-## Sessions and windows
+## Sessions and UIs
 
-A session does not need a terminal. "Headless" only means that no window shows
-it right now. The shell runs a small window process (`src/window.rs`), which
-starts the session as a process without a controlling terminal, or joins one
-that runs. The session draws on the terminal itself, so nothing is copied
-between the two. The window process does what only a process of that terminal
-can: notice resizes and the end of the terminal, run an editor in it, and
-restore it if the session dies.
-
-```mermaid
-sequenceDiagram
-    participant W as Window process
-    participant S as Session process
-    W->>S: start it with a link, or ask its socket to join
-    S->>W: ready
-    W->>S: resized, closed, terminate
-    S->>W: run an editor
-    W->>S: how it went
-    alt detach or another window takes over
-        S->>W: detached
-    else show another session
-        S->>W: switch
-    else quit
-        S->>W: ended, with the exit status
-    end
-```
+A session needs no UI. It runs in a process of its own and never draws. A UI is
+another process that follows it, on the same machine or not.
+[Sessions and UIs](session-ui-split.md) has the design: what belongs to which side,
+the feed, reloads and restarts.
 
 Two settings belong to the session:
 
-| Setting      | Question                   | Values                                                                                             |
-| ------------ | -------------------------- | -------------------------------------------------------------------------------------------------- |
-| `unattended` | What if it needs the user? | Wait for an answer (default), or deny and offer no tool that asks                                  |
-| `background` | What if its window closes? | End once the agent stops or needs the user (default), or run on (`--detached`, or after `/detach`) |
-
-- One loop runs every session that a window can show. `app/windows.rs` holds
-  the window it has, if any. Without one the loop settles state as usual but
-  paints nothing.
-- A window belongs to one session at a time. The newest one wins.
-- The session says when the terminal is as it was before. A window that never
-  heard that restores it, however the session left.
-- A terminal may stop taking output without closing, such as over a lost
-  connection. `smelt_term::Output` waits two seconds, then drops output until
-  the terminal goes on, so the session works on and another window can take
-  over.
-- A restart replaces the session process in place, and the window stays.
-- The two processes can be different versions of smelt. Each ignores messages
-  it does not know, so only add to `smelt_control::window`.
-- `--headless` and `--acp` answer one client over their own output, so no
-  window can join them. They keep the channel loop.
+| Setting      | Question                    | Values                                                                                             |
+| ------------ | --------------------------- | -------------------------------------------------------------------------------------------------- |
+| `unattended` | What if it needs the user?  | Wait for an answer (default), or deny and offer no tool that asks                                  |
+| `background` | What if its last UI leaves? | End once the agent stops or needs the user (default), or run on (`--detached`, or after `/detach`) |
 
 A [local controller](docs/guide/control.md) is not a third driver. It finds
 the process that owns a session through public status and sends that owner one
@@ -121,9 +86,8 @@ second writer. The commands of a session reach only its [door](#the-door),
 which is separate from this endpoint.
 
 smelt owns the protocol, its permissions, the Unix socket and
-`smelt control --stdio`, which a remote controller reaches over SSH. A gateway
-that adds TLS, logins, browsers or several machines belongs outside smelt and
-relays the same messages.
+`smelt control --stdio`, which other machines reach over SSH. A gateway that adds
+TLS, logins or browsers belongs outside smelt and relays the same messages.
 
 ## Addressing any session
 
@@ -134,7 +98,8 @@ Rust never learns the words parent, worker or team.
 | Primitive   | What it is                                                                                             |
 | ----------- | ------------------------------------------------------------------------------------------------------ |
 | **Session** | A saved conversation with a stable ID. At most one process owns it.                                    |
-| **Handle**  | Addresses a session by ID, whether it is this one, live elsewhere or only saved. Holds no connection.  |
+| **Host**    | A place where sessions live: this machine, another one, or what a sandboxed command may use of it.     |
+| **Handle**  | Names a session by its address, whether it is this one, runs elsewhere or is only saved.               |
 | **Receipt** | Names one submission. Any process can check, await or cancel it, more than once.                       |
 | **Events**  | Lossy live hints. After a gap, read the turn log.                                                      |
 | **Start**   | Launches an owner that outlives its caller, gives it a task and returns its session ID and receipt.    |
@@ -145,7 +110,9 @@ flowchart TB
     Policy[Plugins: delegate, panel, pool, reviewer] --> Handle
     Rust[Rust programs] --> Handle
     CLI[smelt session, smelt control --stdio] --> Handle
-    Handle[smelt_control::Client] --> Resolve{Who owns this ID?}
+    Handle[smelt_control::Client] --> Host{Which host?}
+    Host -->|another| Bridge[smelt control --stdio there] --> Handle
+    Host -->|this one| Resolve{Who owns this ID?}
     Resolve -->|a process| Socket[Control socket]
     Resolve -->|nobody| Saved[(Saved session)]
     Socket --> There[Its session loop]
@@ -157,9 +124,16 @@ restart. Only this lookup knows where a session runs. The CLI, the stdio bridge
 and Lua's `smelt.sessions` share it. `smelt-control` has no engine, Lua or
 storage dependency. `smelt_core::sessions` adds the reader of saved sessions.
 
+An address is `<id>`, or `<host>/<id>` for another machine, by the name that
+`ssh` has for it on the machine that is asked. `a/b/<id>` goes through `a` to `b`.
+There is no list of machines, no cluster and no service: a machine answers for
+its own sessions over a connection that whoever asks opens. Nothing above
+`Host` tells the machines apart, so callers must not assume that a session
+shares their files. Agents reach only the machines that the user listed.
+
 ```rust
-let storage = SessionStorage::new(state_dir);
-let client = smelt_core::sessions::client(session, &storage);
+let host = smelt_core::sessions::host(SessionStorage::new(state_dir), launcher);
+let client = host.find("dev-vm/6fe1c5a2").await?;
 let mut stream = client.events().await?;
 let status = client.status().await?;
 let job = client.submit_keyed("Review the parser", "review-1").await?;
@@ -177,11 +151,11 @@ a later turn.
   process died, which counts as failed. One message cursor works before and
   after the owner exits. The log keeps the latest 128 turns, so a plugin that
   needs an answer for longer copies it.
-- **Starting:** `Launcher` runs `smelt --detached` in a session of its own
+- **Starting:** `Host::start` runs `smelt --detached` in a session of its own
   and returns once that process accepts requests. A failed start returns the
   reason and leaves no process. A missing directory is an error, never replaced
   by another. With `idle_exit` the owner exits after that many seconds without
-  work and without a window, otherwise it runs until stopped. Requests that only read or change it
+  work and without a UI, otherwise it runs until stopped. Requests that only read or change it
   are not work. Resuming a session that already runs returns it as it is, so
   "use it, start it if needed" is one call. A running owner keeps its binary;
   the next start uses the installed one. A retry key names the session after its
@@ -203,8 +177,8 @@ a later turn.
   withdraws only that submission. The engine binds its turn ID at acceptance.
 - **Identity:** A session ID names the conversation, a submission ID one input
   and a turn ID one run. The turn log in the session store links them, so
-  results and retry keys survive a restart. Input that has not become a turn is
-  known only to its owner and lost with it. Send it again with the same key.
+  results and retry keys survive a restart. So does the queue, which is saved with
+  the session. It waits for the user after a crash.
   Waiting does not consume a result. `withdraw` removes the exact queued input
   or checks that its turn is still current. Never infer completion from `last`.
 - **Reading:** `smelt_session::conversation::Query` is the only conversation
@@ -232,7 +206,7 @@ checks them:
 - **How much:** At most the access of the session that runs the command, and
   as many sessions as the pass allows. Work beyond the limit waits.
 - **How long:** The pass ends with the command, which also cancels its work and
-  ends its sessions, unless a window shows them.
+  ends its sessions, unless a UI shows them.
 
 The CLI uses the door whenever its environment has a pass, so a script reads
 the same inside and outside smelt.
@@ -275,9 +249,7 @@ Left out until there is a need:
 | Idea                                           | Revisit when                                                         |
 | ---------------------------------------------- | -------------------------------------------------------------------- |
 | Built-in work queue, links or groups           | Two plugins copy the same store code                                 |
-| Saving queued input across a crash             | Sending again with a key proves insufficient                         |
 | Grants for callers other than a command        | Someone runs sessions that must not trust each other                 |
-| Sessions on other machines                     | SSH to `smelt control --stdio` is not enough                         |
 | A daemon or scheduler                          | Work must start with no smelt process running                        |
 | Forking a live session's context into a worker | A plugin needs it. `smelt.session.fork_aside` copies the current one |
 
@@ -367,7 +339,7 @@ agent. The JSON printer writes each event as it is.
 
 The session decides approvals by policy first. Only calls the policy leaves
 to the user reach the client, which may answer at once (headless denies) or
-later (ACP asks its editor). In an `unattended` session the policy decides
+later. In an `unattended` session the policy decides
 alone. A client that attaches is asked again about the
 calls still waiting.
 

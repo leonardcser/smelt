@@ -107,6 +107,10 @@ impl TurnLog {
         self.turns.iter()
     }
 
+    pub fn last(&self) -> Option<&Turn> {
+        self.turns.back()
+    }
+
     pub fn last_finished(&self) -> Option<TurnSummary> {
         self.turns.iter().rev().find_map(|turn| turn.end)
     }
@@ -161,7 +165,13 @@ impl TurnLog {
         })
     }
 
+    /// A turn that an earlier process of the session left open goes on under
+    /// its ID, for the same submission.
     pub(crate) fn start(&mut self, id: u64, started_at_ms: u64, submission: Option<Submission>) {
+        if let Some(turn) = self.turns.iter_mut().rev().find(|turn| turn.id == id) {
+            turn.end = None;
+            return;
+        }
         if self.turns.len() == MAX_TURNS {
             self.expired_through = self.turns.pop_front().map(|turn| turn.id);
         }

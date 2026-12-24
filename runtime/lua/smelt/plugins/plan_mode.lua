@@ -1,9 +1,7 @@
--- The `present_plan` tool and its approval UI. The plan mode itself is in
--- `smelt.modes`, so headless sessions have it too.
-
-local choices = require("smelt.widgets.choices")
-
-local TARGET = smelt.ui.declare("plan")
+-- The `present_plan` tool. The plan mode itself is in `smelt.modes`, so headless
+-- sessions have it too. Each UI that shows the session shows the plan, as the
+-- question `plan` with `{ title, plan }`. The answer is `{ action?, plan }`:
+-- `draft`, `approve` or `apply`, and the plan as the user left it.
 
 local function read_text(path)
   local text = smelt.fs.read(path)
@@ -207,31 +205,6 @@ local function save_plan(args, status)
   return save_new_plan(args, status)
 end
 
--- Let the user edit plan `text` full screen, and return it once they leave
--- the editor. Saves go to the plan file at `path` when there is one. Yields.
-local function revise_plan(label, text, path)
-  local saved, waiting, task = text, true, nil
-  local function commit(old, new)
-    if path then
-      if read_text(path) ~= old then return "the plan changed on disk" end
-      local ok, err = write_text(path, new)
-      if not ok then return err end
-    elseif not waiting then
-      return "the plan is no longer under review"
-    end
-    saved = new
-  end
-  local file = require("smelt.editor").draft(label, text, commit, function() smelt.task.resume(task, true) end)
-  if not file then return text end
-  local ok, err = pcall(smelt.task.external, function(id) task = id end, { interactive = true })
-  waiting = false
-  if not ok then
-    file:abandon()
-    error(err, 0)
-  end
-  return saved
-end
-
 -- The mode each approval switches to, and what the model does after a decision.
 local DECIDED_MODE = { approve = "read", apply = "write" }
 local NEXT_STEP = {
@@ -296,23 +269,19 @@ local function register_present_plan()
       local name = smelt.text.trim(args.title or "")
       if name == "" then name = (args.plan_path or ""):match("([^/]+)/plan%.md$") or "" end
       local presented = plan
-      local action
-      repeat
-        action = choices.choose({
-          name = TARGET, title = "plan", context = name,
-          subject = { markdown = plan },
-          items = {
-            { label = "save draft",        description = "keep planning",           action = "draft" },
-            { label = "approve",           description = "implement in read mode",  action = "approve" },
-            { label = "approve and apply", description = "implement in write mode", action = "apply" },
-            { label = "edit",              description = "revise before deciding",  action = "edit" },
-          },
-        })
-        if action == "edit" then
-          plan = revise_plan(name, plan, plan_path)
-          args.plan = plan
+      local answer = smelt.question.ask("plan", { title = name, plan = plan }) or {}
+      local action = answer.action
+      plan = answer.plan or plan
+      if plan ~= presented then
+        args.plan = plan
+        if plan_path then
+          if read_text(plan_path) ~= presented then
+            return { content = "the plan changed on disk while the user reviewed it; present it again", is_error = true }
+          end
+          local ok, err = write_text(plan_path, plan)
+          if not ok then return { content = "failed to save plan: " .. err, is_error = true } end
         end
-      until action ~= "edit"
+      end
 
       -- The model only knows the plan it presented.
       local revision = plan ~= presented and "\n\nthe user edited the plan; it now reads:\n\n" .. plan or ""

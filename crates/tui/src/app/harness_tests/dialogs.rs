@@ -3405,6 +3405,7 @@ fn present_plan_save_draft_writes_artifact_and_manifest() {
         tool_name: "present_plan".into(),
         args,
     }));
+    app.settle_lua();
     assert!(app.state().active_modal.is_some());
 
     assert!(app.run_lua(r#"smelt.dialog.current():resolve("edit")"#));
@@ -3501,7 +3502,7 @@ fn saved_plan(app: &TestApp, body: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn editing_a_pinned_plan_saves_to_its_file_and_tells_the_model() {
+fn an_edited_plan_is_saved_with_the_decision_and_reaches_the_model() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.set_terminal_size(140, 32);
     app.start_turn(1);
@@ -3526,13 +3527,13 @@ fn editing_a_pinned_plan_saves_to_its_file_and_tells_the_model() {
     app.type_text("my ");
     app.press_mod(KeyCode::Char('s'), KeyModifiers::CONTROL);
     app.drive_lua_tasks();
+    app.run_lua_result(r#"smelt.dialog.current():resolve("approve")"#)
+        .unwrap();
+    app.wait_for_tool_result("plan-edit");
     assert_eq!(
         std::fs::read_to_string(&plan_path).unwrap(),
         "my original step"
     );
-    app.run_lua_result(r#"smelt.dialog.current():resolve("approve")"#)
-        .unwrap();
-    app.wait_for_tool_result("plan-edit");
     let (content, is_error) = tool_result(&app, "plan-edit").unwrap();
     assert!(!is_error, "{content}");
     assert!(content.ends_with("my original step"), "{content}");
@@ -3600,6 +3601,7 @@ fn present_plan_dismiss_does_not_echo_plan_body() {
         tool_name: "present_plan".into(),
         args,
     }));
+    app.settle_lua();
     assert!(app.state().active_modal.is_some());
 
     app.pass_dialog_key_guard();
@@ -3633,6 +3635,7 @@ fn present_plan_dialog_tracks_terminal_width_on_resize() {
         tool_name: "present_plan".into(),
         args,
     }));
+    app.settle_lua();
     assert!(app.state().active_modal.is_some());
 
     let before = app.render_to_frame();
@@ -3679,6 +3682,7 @@ fn public_status_open_question_needs_attention() {
         tool_name: "ask_user_question".into(),
         args,
     }));
+    app.settle_lua();
     assert!(app.state().active_modal.is_some());
 
     let (state, reason) = app.public_status_state_reason();
@@ -3837,6 +3841,7 @@ fn ask_user_question_custom_input_accepts_question_mark() {
         tool_name: "ask_user_question".into(),
         args,
     }));
+    app.settle_lua();
     assert!(app.state().active_modal.is_some());
 
     app.pass_dialog_key_guard();

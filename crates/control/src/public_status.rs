@@ -91,6 +91,10 @@ pub struct StatusReport {
     /// Another terminal can show this session.
     #[serde(default)]
     pub attachable: bool,
+    /// The process saves what is left and exits. Another can run the session
+    /// once it is gone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ending: bool,
     /// The process that holds the terminal showing the session. Without one,
     /// the session runs in the background.
     #[serde(default)]
@@ -432,6 +436,7 @@ mod tests {
             control: None,
             messages: false,
             attachable: false,
+            ending: false,
             window: None,
             activity: LiveActivity::default(),
             state: PublicState::Idle,
@@ -485,6 +490,7 @@ mod tests {
                 control: None,
                 messages: false,
                 attachable: false,
+                ending: false,
                 window: None,
                 activity: LiveActivity::default(),
                 state: PublicState::NeedsAttention,

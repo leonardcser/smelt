@@ -1,3 +1,4 @@
+mod acp;
 mod cli;
 mod control;
 mod logging;
@@ -6,14 +7,11 @@ mod setup;
 mod startup;
 mod status;
 mod upgrade;
-#[cfg(unix)]
-mod window;
 
 use cli::{
     ColorMode, Commands, ConfigCommand, ExportCommand, ExportJsonlArgs, LaunchKind, OutputFormat,
     SessionCommand, SessionDoctorArgs,
 };
-use crossterm::ExecutableCommand;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -254,23 +252,6 @@ fn main() {
     // Before an upgrade can replace it: afterwards some platforms name the
     // running image after its deleted file.
     let exe = std::env::current_exe().ok();
-    #[cfg(unix)]
-    let window = tui::window::Window::inherited();
-    #[cfg(unix)]
-    if window.is_none() && startup::launch_kind() == LaunchKind::Window {
-        // Without a terminal this process goes on, and says what is wrong with
-        // the command line, if anything, before it asks for one.
-        if let Some(terminal) = window::Terminal::take() {
-            let Some(exe) = &exe else {
-                eprintln!("error: cannot locate the smelt executable");
-                std::process::exit(1);
-            };
-            std::process::exit(window::hold(exe, terminal));
-        }
-    }
-    #[cfg(not(unix))]
-    let window = Some(tui::window::Window);
-
     // Keep what only this process should know out of environment snapshots, Lua
     // and child processes. Do this before starting any threads.
     let take_env = |name| {
@@ -279,7 +260,6 @@ fn main() {
         value
     };
     let launched = Launched {
-        window,
         resume_token: take_env(tui::program_resume::TOKEN_ENV)
             .and_then(|token| token.into_string().ok()),
         handoff_path: take_env(tui::app::handoff::PATH_ENV).map(PathBuf::from),
@@ -289,12 +269,7 @@ fn main() {
     smelt_core::allocator::configure();
     upgrade::cleanup_stale_staging();
     std::panic::set_hook(Box::new(|info| {
-        let _ = std::io::stdout().execute(crossterm::event::DisableMouseCapture);
-        let _ = std::io::stdout().execute(crossterm::terminal::LeaveAlternateScreen);
-        let _ = crossterm::terminal::disable_raw_mode();
-        let _ = std::io::stdout().execute(crossterm::event::DisableBracketedPaste);
-        let _ = std::io::stdout().execute(crossterm::event::DisableFocusChange);
-        let _ = std::io::stdout().execute(crossterm::cursor::Show);
+        tui::window::restore_after_crash();
         eprintln!("{info}");
     }));
 
@@ -336,9 +311,7 @@ fn main() {
 
 /// What whoever started this process gave it besides its arguments.
 struct Launched {
-    /// The window that shows the session, if one does.
-    window: Option<tui::window::Window>,
-    /// Lets the session tell its terminal how to reopen it.
+    /// Lets smelt tell its terminal how to reopen the session.
     resume_token: Option<String>,
     /// What the process that this one takes over from left.
     handoff_path: Option<PathBuf>,
@@ -353,18 +326,18 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
     let startup::Launch {
         mut cwd,
         initial_message,
+        host_cwd,
         kind,
         config,
         lua: cli_lua,
     } = startup::prepare_launch(std::env::args_os(), smelt_paths::process_cwd());
-    // The prompt may have come from what was piped to smelt.
+    // The prompt may have come from what was piped to smelt. Without a terminal
+    // this process goes on, and says what is wrong with the command line, if
+    // anything, before it asks for one.
     #[cfg(unix)]
-    if launched.window.is_some() {
-        if let Err(error) = tui::window::read_from_terminal() {
-            eprintln!("error: cannot read from the terminal: {error}");
-            std::process::exit(1);
-        }
-    }
+    let terminal = kind.takes_terminal() && tui::window::read_from_terminal().is_ok();
+    #[cfg(not(unix))]
+    let terminal = kind.takes_terminal();
     let environment_startup = smelt_perf::perf::begin("startup:environment");
     let env = Arc::new(
         smelt_core::env::RuntimeEnv::snapshot()
@@ -446,6 +419,13 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
         Some(tui::FlagValue::String(id)) => Some(id.clone()),
         _ => None,
     };
+    // In a UI the flag only opens the picker. The session it shows resumes.
+    if kind.takes_terminal() && resume_flag.as_deref().is_some_and(|id| !id.is_empty()) {
+        let separate = args.host.is_some() || (cfg!(unix) && !args.ephemeral);
+        if separate {
+            lua_flag_values.insert(cli::RESUME_FLAG.into(), tui::FlagValue::None);
+        }
+    }
     if let Ok(mut map) = lua_runtime.shared().cli_flag_values.lock() {
         *map = lua_flag_values;
     }
@@ -502,38 +482,51 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
         std::process::exit(1);
     }
     debug_assert_eq!(kind, args.kind, "argv pre-scan and parser disagree");
-    let has_ui = kind.frontend().is_interactive();
     // A Lua subcommand such as `smelt diff` runs its plugin's UI without an
     // agent session: nothing to resume, set up, persist or publish.
     let agent_session = lua_command.is_none();
-    if !agent_session {
-        args.ephemeral = true;
-    }
+    // A session that is saved runs in a process of its own, so it outlives this
+    // terminal and others can show it.
+    let apart = cfg!(unix) && kind == LaunchKind::Window && agent_session && !args.ephemeral;
+    let frontend = match kind.frontend() {
+        _ if apart => smelt_core::FrontendKind::Viewer,
+        frontend => frontend,
+    };
+    lua_runtime.shared().set_frontend(frontend);
+    let has_ui = frontend.is_interactive();
 
-    if launched.window.is_none() && kind == LaunchKind::Window {
+    if !terminal && kind.takes_terminal() {
         eprintln!("error: smelt needs a terminal; see `smelt --help` for other ways to run it");
         std::process::exit(1);
     }
 
-    #[cfg(unix)]
-    let window = match (launched.window, resume_flag.as_deref()) {
-        (Some(window), Some(id)) if !id.is_empty() => {
-            let config = lua_runtime.shared().config_args();
-            match show_running(window, id, config, initial_message.is_some()) {
-                Ok(Some(window)) => Some(window),
-                Ok(None) => return None,
-                Err(error) => {
-                    eprintln!("error: {error}");
-                    std::process::exit(1);
-                }
+    if args.host.is_some() && !agent_session {
+        eprintln!("error: --host shows a session, not a subcommand");
+        std::process::exit(2);
+    }
+    let restart_config = lua_runtime.config_args();
+    let launcher = env
+        .exe()
+        .map(|exe| smelt_core::sessions::launcher(exe, env.state_dir(), restart_config.clone()));
+    let sessions = smelt_session::SessionStorage::new(env.state_dir().clone());
+    let here = smelt_core::sessions::host(sessions, launcher);
+    let resume = resume_flag.as_deref().filter(|id| !id.is_empty());
+    // The ID of the session to show, which may not have started yet.
+    let shown = match resume.filter(|_| apart) {
+        Some(id) => match here.find(id).await {
+            Ok(session) => Some(session),
+            Err(error) => {
+                eprintln!("error: {error}");
+                std::process::exit(1);
             }
-        }
-        (window, _) => window,
+        },
+        None => apart.then(|| {
+            let now = protocol::clock::unix_ms(std::time::SystemTime::now());
+            let id = smelt_session::new_session_id(now, std::process::id());
+            here.session(&id)
+        }),
     };
-    #[cfg(not(unix))]
-    let window = launched.window;
-
-    if let Some(id) = resume_flag.as_deref().filter(|id| !id.is_empty()) {
+    if let Some(id) = resume.filter(|_| args.host.is_none()) {
         match restore_canonical_session_cwd_for_launch(&env, id) {
             Ok(restored) => cwd = restored.unwrap_or(cwd),
             // Nobody watches a session in the background, so it must not work
@@ -545,11 +538,33 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
             Err(_) => {}
         }
     }
-    // Git runs while Lua loads; the workspace reads the result when it is built.
-    smelt_worktree::ProjectSnapshot::prefetch(env.cwd().to_path_buf());
+    let session_flags = |explicit: &[(String, Option<std::ffi::OsString>)]| {
+        let flags = restart::session_flags(explicit);
+        flags
+            .map(|(name, value)| restart::flag(name, value))
+            .collect::<Vec<_>>()
+    };
 
-    let resolution_startup = smelt_perf::perf::begin("startup:resolution");
-    let restart_config = lua_runtime.config_args();
+    if kind == LaunchKind::Acp {
+        if resume_flag.is_some() {
+            eprintln!("error: --acp opens sessions through the client; drop --resume");
+            std::process::exit(2);
+        }
+        if cfg!(not(unix)) {
+            eprintln!("error: --acp needs Unix");
+            std::process::exit(1);
+        }
+        let shutdown = Arc::new(tokio::sync::Notify::new());
+        tokio::spawn(cancel_on_signal(Arc::clone(&shutdown)));
+        let sessions = acp::Sessions {
+            host: here.clone(),
+            flags: session_flags(&args.explicit_flags),
+            cwd,
+        };
+        let input = tokio::io::BufReader::new(tokio::io::stdin());
+        acp::serve(sessions, input, tokio::io::stdout(), shutdown).await;
+        return None;
+    }
 
     // First-run wizard: only prompt when startup has no provider source at all:
     // no provider CLI overrides, no config file, and no stored OAuth login.
@@ -561,7 +576,7 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
         || args.api_key_env.is_some()
         || args.provider_type.is_some()
         || args.model.is_some();
-    if window.is_some()
+    if kind == LaunchKind::Window
         && agent_session
         && !has_provider_cli_flags
         && default_init_lua.as_deref().is_some_and(|p| !p.exists())
@@ -571,6 +586,44 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
         std::process::exit(1);
     }
 
+    let (initial_message, shows) = match (args.host.take(), shown) {
+        (Some(host), _) => {
+            let start = smelt_control::Start {
+                task: initial_message,
+                host: Some(host),
+                resume: resume_flag.clone(),
+                cwd: host_cwd,
+                model: args.model.take(),
+                mode: args.mode.take(),
+                reasoning: args.reasoning_effort.take(),
+                idle_exit: Some(HOST_IDLE_EXIT.as_secs()),
+                ..Default::default()
+            };
+            let shows = open_on_host(&here, start).await.unwrap_or_else(|error| {
+                eprintln!("error: {error}");
+                std::process::exit(1);
+            });
+            (None, Some(shows))
+        }
+        (None, Some(client)) => {
+            let shows = tui::app::Shows {
+                client,
+                flags: session_flags(&args.explicit_flags),
+            };
+            (initial_message, Some(shows))
+        }
+        (None, None) => (initial_message, None),
+    };
+    // Whether this process runs the agent.
+    let runs_session = agent_session && shows.is_none();
+    if !runs_session {
+        args.ephemeral = true;
+    }
+
+    // Git runs while Lua loads; the workspace reads the result when it is built.
+    smelt_worktree::ProjectSnapshot::prefetch(env.cwd().to_path_buf());
+
+    let resolution_startup = smelt_perf::perf::begin("startup:resolution");
     let clock: Arc<dyn protocol::clock::Clock> = Arc::new(protocol::clock::RealClock);
     let resolved = if !has_ui {
         tui::lua::register_host_extensions(&mut lua_runtime);
@@ -599,8 +652,8 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
         eprintln!("error: {error}");
         std::process::exit(1);
     });
-    // Language servers serve the agent's tools; a Lua subcommand has none.
-    if agent_session {
+    // Language servers serve the agent's tools.
+    if runs_session {
         lua_runtime
             .shared()
             .session
@@ -638,50 +691,10 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
     let services_startup = smelt_perf::perf::begin("startup:services");
     let (app_event_tx, app_event_rx) = tokio::sync::mpsc::unbounded_channel();
     let headless_cancel = Arc::new(tokio::sync::Notify::new());
-
-    {
-        let headless_cancel = headless_cancel.clone();
-        let app_event_tx = app_event_tx.clone();
-        tokio::spawn(async move {
-            #[cfg(unix)]
-            {
-                use tokio::signal::unix::{signal, SignalKind};
-                let mut sigint =
-                    signal(SignalKind::interrupt()).expect("failed to install SIGINT handler");
-                let mut sigterm =
-                    signal(SignalKind::terminate()).expect("failed to install SIGTERM handler");
-                // The terminal closed. Without a UI, smelt runs on under nohup.
-                let mut sighup = has_ui.then(|| {
-                    signal(SignalKind::hangup()).expect("failed to install SIGHUP handler")
-                });
-                let hangup = async {
-                    match &mut sighup {
-                        Some(sighup) => sighup.recv().await,
-                        None => std::future::pending().await,
-                    }
-                };
-                tokio::select! {
-                    _ = sigint.recv() => {}
-                    _ = sigterm.recv() => {}
-                    _ = hangup => {}
-                }
-            }
-            #[cfg(not(unix))]
-            {
-                tokio::signal::ctrl_c().await.ok();
-            }
-            if !has_ui {
-                headless_cancel.notify_one();
-                return;
-            }
-            if app_event_tx
-                .send(tui::app::AppEvent::ShutdownSignal)
-                .is_err()
-            {
-                // The UI already closed; do not wait for what is left.
-                std::process::exit(0);
-            }
-        });
+    if has_ui {
+        tui::signals::watch(app_event_tx.clone()).expect("install signal handlers");
+    } else {
+        tokio::spawn(cancel_on_signal(Arc::clone(&headless_cancel)));
     }
 
     let cwd = env.cwd();
@@ -725,8 +738,8 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
         system_prompt_override,
     );
 
-    // Without an agent session no tool runs, so no MCP server or engine starts.
-    let services = if agent_session {
+    // Without a session here no tool runs, so no MCP server or engine starts.
+    let services = if runs_session {
         smelt_harness::startup::Services::start(&runtime.mcp, &cwd, Arc::clone(&clock))
     } else {
         smelt_harness::startup::Services::idle(&cwd)
@@ -773,25 +786,6 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
         if kind == LaunchKind::OneShot && resume_flag.as_deref() == Some("") {
             eprintln!("error: --resume needs a session id without a terminal UI");
             std::process::exit(2);
-        }
-        if kind == LaunchKind::Acp {
-            if resume_flag.is_some() {
-                eprintln!("error: --acp opens sessions through the client; drop --resume");
-                std::process::exit(2);
-            }
-            let serving = smelt_harness::acp::serve(
-                handle,
-                events,
-                tokio::io::BufReader::new(tokio::io::stdin()),
-                tokio::io::stdout(),
-                headless_cancel,
-            );
-            let ((), served) = tokio::join!(session.run(), serving);
-            if let Err(error) = served {
-                eprintln!("error: session not saved: {error}");
-                std::process::exit(1);
-            }
-            return None;
         }
         let output_format = match args.format {
             OutputFormat::Text => smelt_harness::headless::OutputFormat::Text,
@@ -841,38 +835,32 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
                 startup_selections,
                 session_persistence,
                 origin: args.origin,
+                shows,
             },
         );
         drop(tui_construct_startup);
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut handoff = launched.handoff_path.and_then(|path| {
+        let handoff = launched.handoff_path.and_then(|path| {
             tui::app::handoff::Handoff::take(&path)
                 .inspect_err(|error| eprintln!("smelt: read handoff: {error}"))
                 .ok()
         });
-        #[cfg(unix)]
-        if let Some(vars) = handoff
-            .as_mut()
-            .and_then(|handoff| handoff.terminal_env.take())
-        {
-            smelt_term::env::attach(
-                vars.into_iter()
-                    .map(|(name, value)| (name.into(), value.into())),
-            );
-        }
-        let windows = tui::app::windows::WindowOptions {
-            background: kind == LaunchKind::Detached
-                || handoff.as_ref().is_some_and(|handoff| handoff.background),
-            window,
-            idle_exit: args.idle_exit.map(std::time::Duration::from_secs),
-            resume_token: launched.resume_token,
+        let options = tui::app::RunOptions {
+            screen: terminal.then(|| tui::app::ScreenOptions {
+                resume_token: launched.resume_token.clone(),
+                // The shell command stands above, unless a restart comes after
+                // the line it already printed. A Lua subcommand prints only an
+                // error, which goes right under the command.
+                blank_line: agent_session && handoff.is_none(),
+            }),
+            stay: match kind {
+                LaunchKind::Detached => {
+                    tui::app::Stay::Background(args.idle_exit.map(std::time::Duration::from_secs))
+                }
+                _ => tui::app::Stay::Attended,
+            },
             logs: logging::logs_dir(),
-            // The shell command stands above, unless a restart comes after the
-            // line it already printed. A Lua subcommand prints only an error,
-            // which goes right under the command.
-            blank_line: agent_session && handoff.is_none(),
         };
-        app.run(startup_http_client, initial_message, windows, handoff)
+        app.run(startup_http_client, initial_message, options, handoff)
             .await;
         // Fire the exit-time `unload` event. The TUI is torn down at this
         // point so stdout is in cooked mode - plugins (e.g. the bundled
@@ -885,28 +873,42 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
         if let Some(message) = &exit.message {
             eprintln!("{message}");
         }
-        let restart = app.restart().map(|(argv, runtime, handoff)| {
-            let handoff = handoff
+        if let Some(next) = app.restart() {
+            let handoff = next
+                .handoff
                 .save(env.runtime_dir())
                 .inspect_err(|error| eprintln!("smelt: write handoff: {error}"))
                 .ok();
-            (argv, runtime.clone(), handoff)
-        });
-        if let Some((argv, runtime, handoff)) = restart {
+            let explicit_flags = match next.same_session {
+                true => args.explicit_flags.as_slice(),
+                false => &[],
+            };
+            let mut argv = next.argv;
+            // A session without a terminal goes on as what it was started as,
+            // also when nothing of it is saved yet.
+            let stays = match kind {
+                LaunchKind::Detached => Some("--detached"),
+                LaunchKind::Attended => Some("--attended"),
+                _ => None,
+            };
+            if let Some(stays) = stays {
+                argv.truncate(1);
+                argv.extend([
+                    stays.into(),
+                    format!("--session-id={}", app.shown_session()),
+                ]);
+            }
             return Some(restart::Restart::new(
                 argv,
                 handoff,
                 restart_config,
-                args.explicit_flags,
-                &runtime,
+                explicit_flags,
+                next.selections,
                 system_prompt_path,
-                #[cfg(unix)]
-                app.keep_window(),
+                launched.resume_token,
             ));
         }
         smelt_perf::perf::print_summary();
-        #[cfg(unix)]
-        app.close_window(exit.code);
         if exit.code != 0 {
             std::process::exit(exit.code);
         }
@@ -916,23 +918,39 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
     None
 }
 
-/// Shows the session `id` in `window` when it runs already. Returns the window
-/// if this process has to run the session.
-#[cfg(unix)]
-fn show_running(
-    window: tui::window::Window,
-    id: &str,
-    config: Vec<String>,
-    message: bool,
-) -> Result<Option<tui::window::Window>, String> {
-    let sessions = smelt_session::SessionStorage::in_state_dir();
-    let running = smelt_core::sessions::attachable(id, &sessions).map_err(|e| e.to_string())?;
-    match running {
-        Some(_) if message => Err("the session is running; attach without a message".into()),
-        Some(session) => {
-            window.switch(session, config).map_err(|e| e.to_string())?;
-            Ok(None)
-        }
-        None => Ok(Some(window)),
+/// How long a session started on another machine waits there without work and
+/// without anyone showing it. It continues when it is resumed.
+const HOST_IDLE_EXIT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// The session on another machine that `start` starts, or that runs there
+/// already.
+async fn open_on_host(
+    here: &smelt_control::Host,
+    start: smelt_control::Start,
+) -> Result<tui::app::Shows, smelt_control::SessionError> {
+    if start.resume.as_deref() == Some("") {
+        return Err("--resume needs a session id with --host".into());
     }
+    Ok(tui::app::Shows {
+        client: here.start(start).await?.session,
+        flags: Vec::new(),
+    })
+}
+
+async fn cancel_on_signal(cancel: Arc<tokio::sync::Notify>) {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let interrupt = signal(SignalKind::interrupt());
+        let mut interrupt = interrupt.expect("failed to install SIGINT handler");
+        let terminate = signal(SignalKind::terminate());
+        let mut terminate = terminate.expect("failed to install SIGTERM handler");
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
+    cancel.notify_one();
 }

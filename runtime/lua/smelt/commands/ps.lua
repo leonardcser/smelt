@@ -157,15 +157,19 @@ local function output(selected)
   local buf = smelt.buf.new({ readonly = true, mode = "ansi" })
   local win = smelt.ui.text({ buf = buf, interactive = true })
   local details, show_details = job_details()
-  local function refresh()
+  local function show()
     local out = smelt.process.output(job.id)
     for key, value in pairs(out or {}) do job[key] = value end
     if not out then job.running, job.stopping = false, false end
     buf:set_source(output_text(out))
     show_details(job)
   end
-  refresh()
-  win:set_scroll("tail")
+  local function refresh() smelt.spawn(show) end
+  show_details(job)
+  smelt.spawn(function()
+    show()
+    win:set_scroll("tail")
+  end)
   return {
     name = LOGS,
     kind = "view",
@@ -189,9 +193,15 @@ end
 local function preview(ctx)
   local buf = smelt.buf.new({ readonly = true, mode = "ansi" })
   local win = smelt.ui.text({ buf = buf, wrap = false })
+  local selected
   ctx.on_select(function(job)
-    buf:set_source(job and output_text(smelt.process.output(job.id), 40) or "")
-    win:set_scroll("tail")
+    selected = job
+    smelt.spawn(function()
+      local text = job and output_text(smelt.process.output(job.id), 40) or ""
+      if selected ~= job then return end
+      buf:set_source(text)
+      win:set_scroll("tail")
+    end)
   end)
   return smelt.ui.vbox({ { frame.divider(), height = 1 }, { smelt.ui.leaf(win), height = "fill" } })
 end

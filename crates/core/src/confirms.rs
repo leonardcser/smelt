@@ -6,15 +6,23 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use crate::lua::PermissionTarget;
+use protocol::ask::ToolRequest;
 use smelt_transcript::transcript_model::ConfirmRequest;
 
 pub struct ConfirmEntry {
     pub req: ConfirmRequest,
-    /// The directory "allow for this session" approves, when the call
-    /// names a path.
-    pub scope: Option<std::path::PathBuf>,
-    /// Whether the user is being asked, rather than the request waiting.
-    open: bool,
+    /// The path the call needs the most access to, when it names one.
+    pub target: Option<PermissionTarget>,
+    /// What the user is asked, once they are.
+    pub shown: Option<Arc<ToolRequest>>,
+}
+
+impl ConfirmEntry {
+    /// The directory "allow for this session" approves.
+    pub fn scope(&self) -> Option<&std::path::Path> {
+        self.target.as_ref()?.scope.as_deref()
+    }
 }
 
 pub struct Confirms {
@@ -33,9 +41,14 @@ impl Confirms {
     }
 
     /// Adds a request the user is asked about at once.
-    pub fn register(&mut self, req: ConfirmRequest, scope: Option<std::path::PathBuf>) -> u64 {
+    pub fn register(
+        &mut self,
+        req: ConfirmRequest,
+        target: Option<PermissionTarget>,
+        shown: Arc<ToolRequest>,
+    ) -> u64 {
         let id = self.wait(req);
-        self.open(id, scope);
+        self.open(id, target, shown);
         id
     }
 
@@ -47,18 +60,18 @@ impl Confirms {
             id,
             ConfirmEntry {
                 req,
-                scope: None,
-                open: false,
+                target: None,
+                shown: None,
             },
         );
         id
     }
 
-    /// Marks a waiting request as open, with the scope its prompt offers.
-    pub fn open(&mut self, id: u64, scope: Option<std::path::PathBuf>) {
+    /// Asks the user about a waiting request.
+    pub fn open(&mut self, id: u64, target: Option<PermissionTarget>, shown: Arc<ToolRequest>) {
         if let Some(entry) = self.pending.get_mut(&id) {
-            entry.scope = scope;
-            entry.open = true;
+            entry.target = target;
+            entry.shown = Some(shown);
         }
         self.sync_clear_flag();
     }
@@ -107,14 +120,17 @@ impl Confirms {
 
     /// How many requests are open.
     pub fn open_count(&self) -> usize {
-        self.pending.values().filter(|entry| entry.open).count()
+        self.pending
+            .values()
+            .filter(|entry| entry.shown.is_some())
+            .count()
     }
 
     /// The oldest open request.
     pub fn first_open(&self) -> Option<u64> {
         self.pending
             .iter()
-            .filter_map(|(&handle, entry)| entry.open.then_some(handle))
+            .filter_map(|(&handle, entry)| entry.shown.is_some().then_some(handle))
             .min()
     }
 
@@ -169,8 +185,8 @@ mod tests {
     #[test]
     fn register_returns_monotonic_handles_and_marks_not_clear() {
         let mut c = Confirms::new();
-        let h1 = c.register(req(1), None);
-        let h2 = c.register(req(2), None);
+        let h1 = c.register(req(1), None, Default::default());
+        let h2 = c.register(req(2), None, Default::default());
         assert_ne!(h1, h2);
         assert!(!c.is_clear());
         assert!(c.get(h1).is_some());
@@ -180,7 +196,7 @@ mod tests {
     #[test]
     fn take_removes_entry_and_clears_when_pending_empties() {
         let mut c = Confirms::new();
-        let h = c.register(req(1), None);
+        let h = c.register(req(1), None, Default::default());
         let entry = c.take(h);
         assert!(entry.is_some());
         assert!(c.is_clear());
@@ -190,8 +206,8 @@ mod tests {
     #[test]
     fn take_remains_not_clear_while_others_pending() {
         let mut c = Confirms::new();
-        let h1 = c.register(req(1), None);
-        let _h2 = c.register(req(2), None);
+        let h1 = c.register(req(1), None, Default::default());
+        let _h2 = c.register(req(2), None, Default::default());
         c.take(h1);
         assert!(!c.is_clear());
     }
@@ -199,7 +215,7 @@ mod tests {
     #[test]
     fn take_unknown_handle_returns_none_and_does_not_alter_state() {
         let mut c = Confirms::new();
-        let h = c.register(req(1), None);
+        let h = c.register(req(1), None, Default::default());
         assert!(c.take(999).is_none());
         assert!(!c.is_clear());
         assert!(c.get(h).is_some());
@@ -210,7 +226,7 @@ mod tests {
         let mut c = Confirms::new();
         let flag = c.is_clear_flag();
         assert!(flag.load(Ordering::Relaxed));
-        let h = c.register(req(1), None);
+        let h = c.register(req(1), None, Default::default());
         assert!(!flag.load(Ordering::Relaxed));
         c.take(h);
         assert!(flag.load(Ordering::Relaxed));
@@ -222,7 +238,7 @@ mod tests {
         let h = c.wait(req(1));
         assert!(c.is_clear());
         assert_eq!((c.first_open(), c.handles()), (None, vec![h]));
-        c.open(h, None);
+        c.open(h, None, Default::default());
         assert!(!c.is_clear());
         assert_eq!(c.first_open(), Some(h));
     }
@@ -230,9 +246,9 @@ mod tests {
     #[test]
     fn register_handle_increments_even_after_take() {
         let mut c = Confirms::new();
-        let h1 = c.register(req(1), None);
+        let h1 = c.register(req(1), None, Default::default());
         c.take(h1);
-        let h2 = c.register(req(2), None);
+        let h2 = c.register(req(2), None, Default::default());
         assert_ne!(h1, h2);
         assert!(h2 > h1);
     }

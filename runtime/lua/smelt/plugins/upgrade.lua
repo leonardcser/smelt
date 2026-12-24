@@ -64,7 +64,7 @@ if session.updated_from == nil then
 end
 
 smelt.events.on("ready", function()
-  if smelt.build.release then seen:set("version", smelt.build.version) end
+  if smelt.build.release and smelt.frontend.shows_ui() then seen:set("version", smelt.build.version) end
 end)
 
 -- ── checks and installs ───────────────────────────────────────────────
@@ -248,7 +248,8 @@ local function apply_check(report, verbose)
   session.check = report
   if report.update then
     local key = report.channel .. ":" .. report.latest
-    if verbose or (mode() == "notify" and session.announced ~= key) then
+    local announces = smelt.frontend.shows_ui() and mode() == "notify"
+    if verbose or (announces and session.announced ~= key) then
       session.announced = key
       smelt.notify.info("update " .. report.latest .. " available, run /upgrade", "upgrade")
     end
@@ -391,7 +392,7 @@ smelt.signal.on("settings_autoupgrade_channel", function()
 end)
 
 local function watch(dir, name, on_change)
-  local ok, err = pcall(smelt.fs.watch, dir, on_change, { recursive = false, name = name })
+  local ok, err = pcall(smelt.here.fs.watch, dir, on_change, { recursive = false, name = name })
   if not ok then
     smelt.log.warn("upgrade.watch_failed", { dir = dir, name = name, error = tostring(err) })
   end
@@ -411,7 +412,7 @@ end
 -- report no status, so the startup read is skipped.
 local function upgrade_recorded()
   local dir = executable.path and executable.path:match("^(.*)[/\\]")
-  return dir ~= nil and smelt.fs.stat(dir .. "/.smelt-upgrade.lock") ~= nil
+  return dir ~= nil and smelt.here.fs.stat(dir .. "/.smelt-upgrade.lock") ~= nil
 end
 
 restart.on_change(function()

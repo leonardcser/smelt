@@ -23,6 +23,8 @@ local STDERR_TAIL = 4096
 ---@field notify fun(self: smelt.rpc.Client, method: string, params: any?): true?, string? Send a notification. Returns `nil, err` if the server is gone or the write queue is full.
 ---@field remove fun(self: smelt.rpc.Client): boolean Kill the server without calling `on_exit`; requests still waiting fail. True the first time.
 
+local spawn = smelt.process.spawn
+
 local Client = {}
 Client.__index = Client
 
@@ -34,7 +36,7 @@ function smelt.rpc.start(cmd, args, opts)
   opts = internal.options("smelt.rpc.StartOpts", opts)
   local client = setmetatable({ next_id = 0, pending = {}, stderr = "", opts = opts }, Client)
   local decode = internal.rpc.decoder()
-  local proc, err = smelt.process.spawn(cmd, args, {
+  local proc, err = spawn(cmd, args, {
     cwd = opts.cwd,
     env = opts.env,
     on_stdout = function(data)

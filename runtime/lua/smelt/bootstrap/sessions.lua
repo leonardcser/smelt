@@ -3,12 +3,13 @@
 local internal = __smelt_internal
 
 --- One session by its ID, whether it is this one, runs in another process or
---- is only saved. It holds no connection, so it stays valid while the session
---- restarts. Methods that wait must run in a yieldable task and return
---- `nil, err, details?` on failure. Reading never wakes or disturbs a session.
---- What it saved stays readable when nobody runs it; anything else then fails.
+--- is only saved, on any machine. It holds no connection, so it stays valid
+--- while the session restarts. Methods that wait must run in a yieldable task
+--- and return `nil, err, details?` on failure. Reading never wakes or disturbs
+--- a session. What it saved stays readable when nobody runs it; anything else
+--- then fails.
 ---@class smelt.sessions.Session
----@field id string Its ID, the same live and saved.
+---@field id string Its ID, the same live and saved. On another machine the name of that one comes first, as in `dev-vm/<id>`.
 ---@field submit fun(self: smelt.sessions.Session, text: string, opts?: smelt.sessions.SubmitOpts): smelt.sessions.Receipt?, string? Queue literal text as a user turn, without slash commands, shell escapes or file expansion. Returns once the session accepted it. Raises for this session in a tool.
 ---@field receipt fun(self: smelt.sessions.Session, id: string): smelt.sessions.Receipt An earlier submission by its ID. Does not yield.
 ---@field ask fun(self: smelt.sessions.Session, question: string): string?, string? Ask a private question against the current model context. Runs no tools and adds nothing to the history.
@@ -79,7 +80,7 @@ Session.__index = Session
 Receipt.__index = Receipt
 
 local function call(self, name, method, params)
-  return internal.await(name, internal.sessions.__call, self.id, method, params or {})
+  return internal.await(name, internal.sessions.__call, self.id, method, params or {}, self.here)
 end
 
 local function accepted(result, err, details)
@@ -162,7 +163,7 @@ function Session:stop() return accepted(call(self, "smelt.sessions.Session:stop"
 function Session:restart() return accepted(call(self, "smelt.sessions.Session:restart", "restart")) end
 
 function Session:on_event(handler)
-  local events = internal.sessions.__events(self.id)
+  local events = internal.sessions.__events(self.id, self.here)
   local reader = internal.read_stream(
     function(task_id) events:arm(task_id) end,
     handler,
@@ -184,8 +185,9 @@ function Receipt:cancel()
   return accepted(call(self.session, "smelt.sessions.Receipt:cancel", "withdraw", { submission = self.id }))
 end
 
---- Return the session with this exact `id`. Reads nothing, so an unknown ID
---- fails on first use.
+--- Return the session with this exact `id`. `dev-vm/<id>` is one of the machine
+--- that `ssh` knows as `dev-vm`, which has smelt installed. Reads nothing, so an
+--- unknown ID fails on first use.
 ---@tier host
 ---@type fun(id: string): smelt.sessions.Session
 function smelt.sessions.get(id)
@@ -203,8 +205,9 @@ function smelt.sessions.current() return smelt.sessions.get(smelt.session.id()) 
 ---@class smelt.sessions.StartOpts
 ---@field task? string Its first prompt, or the next one of a session that continues.
 ---@field key? string Retry key, like the one of `submit`. Starting again with the same key continues the session it started before, and gives it the same task only once. Not together with `resume`.
----@field cwd? string Its working directory, relative to this session's. Defaults to this session's.
----@field resume? string Continue this session, in the directory it worked in. Not together with `cwd`. If it already runs, it is returned as it is and the other options do nothing.
+---@field host? string Start it on this machine, by the name `ssh` knows it by. Its files, tools, keys and config are those of that machine.
+---@field cwd? string Its working directory, relative to this session's. Defaults to this session's. With `host` both are the one a login starts in.
+---@field resume? string Continue this session, in the directory it worked in. Not together with `cwd` or `host`. If it already runs, it is returned as it is and the other options do nothing.
 ---@field mode? string Defaults to this session's mode, also for a resumed session.
 ---@field model? string Model key.
 ---@field reasoning? string Reasoning effort.
@@ -219,7 +222,8 @@ function smelt.sessions.current() return smelt.sessions.get(smelt.session.id()) 
 --- It loads the same config and has no terminal. It belongs to nobody: it
 --- outlives this process, and anything that knows its ID can use it. Its mode
 --- and directory may not exceed the access of this session, or of the tool call
---- that starts it. Unix only. Must run in a yieldable task. Raises in a command
+--- that starts it. On another machine only the mode counts, and the config there
+--- says what it allows. Unix only. Must run in a yieldable task. Raises in a command
 --- that another process runs.
 ---@tier host
 ---@type fun(opts?: smelt.sessions.StartOpts): smelt.sessions.Session?, smelt.sessions.Receipt|string|nil
@@ -234,28 +238,37 @@ end
 ---@class smelt.sessions.LiveSession
 ---@field id string Session ID, as `smelt.sessions.get` takes it.
 ---@field title? string Session title, once it has one.
+---@field host? string Its machine, if it is another one.
 ---@field cwd string Working directory.
+---@field project string Name of the project it works in.
 ---@field branch string Empty outside Git.
 ---@field state "idle"|"busy"|"waiting"|"completed"|"needs_attention" What the session is doing.
 ---@field started_by? string The session that started it, as it named itself.
 ---@field created_at_ms integer When the session was created.
 ---@field since_ms integer When it entered its `state`.
----@field control boolean It accepts work and commands. Otherwise it takes only messages.
----@field same_project boolean It works in this session's repository, including linked worktrees, or in the same directory outside Git.
+---@field control boolean It accepts work and commands.
+---@field messages boolean It accepts messages of other agents.
+---@field same_project boolean It works in this session's repository, including linked worktrees, or in the same directory outside Git. On another machine, in a project of the same name.
 
---- List the sessions running on this machine that other processes can reach,
---- including this one. Unix only. Must run in a yieldable task.
+--- Where `smelt.sessions` looks.
+---@class smelt.sessions.HostOpts
+---@field host? string Look on this machine instead, by the name `ssh` knows it by.
+
+--- List the running sessions, including this one. Unix only. Must run in a
+--- yieldable task.
 ---@tier host
----@type fun(): smelt.sessions.LiveSession[]?, string?
-function smelt.sessions.live() return internal.await("smelt.sessions.live", internal.sessions.__live) end
+---@type fun(opts?: smelt.sessions.HostOpts): smelt.sessions.LiveSession[]?, string?
+function smelt.sessions.live(opts)
+  return internal.await("smelt.sessions.live", internal.sessions.__live, opts and opts.host)
+end
 
 --- Options of `smelt.sessions.list`.
----@class smelt.sessions.ListOpts
+---@class smelt.sessions.ListOpts: smelt.sessions.HostOpts
 ---@field started_by? string List only what this session started, by its ID.
 
 --- List saved sessions other than the current one, newest first, reading
 --- the store off the main thread. Must run in a yieldable task. Rows are
---- `{ id, title?, slug?, subtitle?, mode?, cwd?, project?, worktree?, gone,
+--- `{ id, host?, title?, slug?, subtitle?, mode?, cwd?, project?, worktree?, gone,
 --- parent_id?, started_by?, updated_at_ms, created_at_ms, size_bytes? }`;
 --- `subtitle` is the start of the first user message. `project` is
 --- `{ name, root, current }`: the repository's main checkout the session
@@ -268,7 +281,8 @@ function smelt.sessions.live() return internal.await("smelt.sessions.live", inte
 ---@tier host
 ---@type fun(opts?: smelt.sessions.ListOpts): table[]?, string?
 function smelt.sessions.list(opts)
-  return internal.await("smelt.sessions.list", internal.sessions.__list, opts and opts.started_by)
+  opts = opts or {}
+  return internal.await("smelt.sessions.list", internal.sessions.__list, opts.host, opts.started_by)
 end
 
 --- One matching saved session.
@@ -283,7 +297,7 @@ end
 --- in no particular order; queries shorter than three characters match
 --- nothing. Returns `nil, err` when the index cannot be read.
 ---@tier host
----@type fun(query: string): smelt.sessions.SearchMatch[]?, string?
-function smelt.sessions.search(query)
-  return internal.await("smelt.sessions.search", internal.sessions.__search, query)
+---@type fun(query: string, opts?: smelt.sessions.HostOpts): smelt.sessions.SearchMatch[]?, string?
+function smelt.sessions.search(query, opts)
+  return internal.await("smelt.sessions.search", internal.sessions.__search, query, opts and opts.host)
 end

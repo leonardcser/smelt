@@ -4,9 +4,11 @@
 //! lend their state to the same synchronous turn driver. The host supplies
 //! the Lua scope, tool visibility and how history reaches its document.
 
+pub mod act;
 pub mod ask;
 pub mod dispatch;
 pub mod events;
+pub mod feed;
 pub mod input;
 pub mod inspect;
 pub mod lua;
@@ -20,6 +22,8 @@ pub mod requests;
 pub mod schedule;
 pub mod tools;
 pub mod turn;
+pub mod viewers;
+mod waiting;
 
 use protocol::ToolOutcome;
 use requests::{RequestHooks, TurnRun};
@@ -34,14 +38,29 @@ use smelt_core::runtime::Core;
 use smelt_kernel::queue::InputQueue;
 use smelt_session::{OpenSession, RecordLog};
 
+/// Where the user sees the session.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct View {
+    /// The process on this machine whose terminal shows it.
+    pub window: Option<u32>,
+    /// Whether the user looks at it. `None` while nothing shows it.
+    pub focused: Option<bool>,
+}
+
 /// A live conversation. Its document, turn state and Lua replies move together,
 /// regardless of whether a frame loop or a command loop drives it.
 pub struct SessionRuntime<R: RecordLog, I> {
     pub open: OpenSession<R>,
     pub queue: InputQueue<I>,
+    /// The revision of the queue that the session's document holds. `None`
+    /// while it holds one that an earlier process left there.
+    kept_queue: Option<u64>,
     observations: observe::Observations,
+    pub feed: feed::Feed,
+    pub viewers: viewers::Viewers,
     questions: std::collections::HashMap<u64, QuestionReply>,
     pub(crate) submissions: operations::Submissions,
+    pub(crate) keys: act::Keys,
     pub control: Option<crate::control::Endpoint>,
     pub turns: turn::SessionTurns,
     pub request_hooks: RequestHooks,
@@ -55,9 +74,13 @@ impl<R: RecordLog, I: SessionInput> SessionRuntime<R, I> {
         Self {
             open,
             queue: InputQueue::default(),
+            kept_queue: Some(0),
             observations: Default::default(),
+            feed: Default::default(),
+            viewers: Default::default(),
             questions: Default::default(),
             submissions: Default::default(),
+            keys: Default::default(),
             control: None,
             turns,
             request_hooks: RequestHooks::default(),
@@ -70,11 +93,14 @@ impl<R: RecordLog, I: SessionInput> SessionRuntime<R, I> {
         &self,
         core: &Core,
         outcome: Option<turn::TurnOutcome>,
-        focused: Option<bool>,
+        view: View,
     ) -> (PublicState, Option<PublicReason>) {
         use turn::TurnOutcome;
         if !core.confirms.is_clear() {
             return (PublicState::NeedsAttention, Some(PublicReason::Permission));
+        }
+        if !core.questions.is_empty() {
+            return (PublicState::NeedsAttention, Some(PublicReason::Question));
         }
         if self.turns.active_id().is_some() {
             return (PublicState::Busy, None);
@@ -86,7 +112,7 @@ impl<R: RecordLog, I: SessionInput> SessionRuntime<R, I> {
                 (PublicState::Completed, None)
             }
             _ if core.has_pending_continuation() => (PublicState::Waiting, None),
-            Some(TurnOutcome::Complete) if focused == Some(false) => (
+            Some(TurnOutcome::Complete) if view.focused == Some(false) => (
                 PublicState::NeedsAttention,
                 Some(PublicReason::TurnComplete),
             ),
@@ -95,13 +121,19 @@ impl<R: RecordLog, I: SessionInput> SessionRuntime<R, I> {
         }
     }
 
-    /// `window` is the process that holds the terminal showing the session.
+    /// Who shows the session, besides its own process.
+    pub fn view(&self) -> View {
+        View {
+            window: self.viewers.window(),
+            focused: self.viewers.focused(),
+        }
+    }
+
     pub fn status_report(
         &self,
         core: &Core,
         cwd: String,
-        window: Option<u32>,
-        focused: bool,
+        view: View,
         (state, reason): (PublicState, Option<PublicReason>),
     ) -> StatusReport {
         let session = self.open.session();
@@ -113,7 +145,8 @@ impl<R: RecordLog, I: SessionInput> SessionRuntime<R, I> {
             control: endpoint.and_then(|endpoint| endpoint.status(core)),
             messages: endpoint.is_some_and(crate::control::Endpoint::takes_messages),
             attachable: endpoint.is_some(),
-            window,
+            ending: false,
+            window: view.window,
             activity: LiveActivity {
                 turn: self.turns.running_id(),
                 last_finished_turn: last.map(|turn| turn.turn),
@@ -123,7 +156,7 @@ impl<R: RecordLog, I: SessionInput> SessionRuntime<R, I> {
             },
             state,
             reason,
-            focused,
+            focused: view.focused == Some(true),
             running_procs: core.running_process_count() as u32,
             running_agents: core.running_agent_count(&session.id) as u32,
             workspace: PublicWorkspace {
@@ -154,11 +187,13 @@ impl<R: RecordLog, I: SessionInput> SessionRuntime<R, I> {
 
     pub fn reset(&mut self, session: smelt_session::Session) {
         self.open.reset(session);
+        self.kept_queue = Some(self.queue.revision());
         self.document_changed();
     }
 
     pub fn install_loaded(&mut self, session: smelt_session::Session) {
         self.open.install_loaded(session);
+        self.kept_queue = None;
         self.document_changed();
     }
 
@@ -230,6 +265,7 @@ impl<R: RecordLog, I: SessionInput> SessionRuntime<R, I> {
         // Whoever still waits belongs to the previous conversation, even when
         // the same one is reopened.
         self.observations = Default::default();
+        self.feed = std::mem::take(&mut self.feed).replaced();
         self.fail_questions("session changed before answering the question");
         self.submissions = Default::default();
         if let Some(control) = &mut self.control {
@@ -243,7 +279,7 @@ impl<R: RecordLog, I: SessionInput> SessionRuntime<R, I> {
 }
 
 /// The root a frontend runs a conversation from.
-pub trait SessionFrontend: smelt_core::host::SessionOps {
+pub trait SessionFrontend: smelt_core::host::SessionOps + Sized {
     /// How the frontend keeps the session's display records.
     type Records: RecordLog;
     /// How the frontend keeps queued input.
@@ -252,6 +288,16 @@ pub trait SessionFrontend: smelt_core::host::SessionOps {
     fn status_report(&self) -> StatusReport;
     fn session_status(&self) -> smelt_core::host::SessionStatus;
 
+    /// What the session does now, for the clients that follow it.
+    fn work(&self) -> smelt_control::Work {
+        let running = self.engine_state().turn_active;
+        smelt_control::Work {
+            state: if running { "working" } else { "idle" }.into(),
+            running,
+            ..Default::default()
+        }
+    }
+
     /// Cancel the turn that runs or is being prepared.
     fn cancel_turn(&mut self);
 
@@ -259,8 +305,39 @@ pub trait SessionFrontend: smelt_core::host::SessionOps {
     fn answer_permission(
         &mut self,
         handle: u64,
-        choice: smelt_core::ConfirmChoice,
+        approval: protocol::ask::Approval,
     ) -> Result<(), String>;
+
+    /// Take what the user of a UI elsewhere sends.
+    fn take_input(&mut self, input: act::Input) -> Result<(), String> {
+        match input {
+            act::Input::Submit { prompt, steer } => {
+                let reply = (!steer).then(|| smelt_core::host::TurnReply::channel().0);
+                let literal = schedule::Literal {
+                    content: prompt.into(),
+                    sent_at_ms: protocol::clock::unix_time_ms(self.core().clock.as_ref()),
+                    reply,
+                };
+                schedule::submit(self, literal)
+            }
+            act::Input::Cancel => {
+                self.cancel_turn();
+                Ok(())
+            }
+            act::Input::Continue | act::Input::Unqueue | act::Input::Rewind { .. } => {
+                Err("this session has no prompt".into())
+            }
+        }
+    }
+
+    /// Run `act` for the user of a UI elsewhere, away from the frontend's own
+    /// draft. Returns what it puts into the prompt, which belongs to that user.
+    fn with_empty_prompt(
+        &mut self,
+        act: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<act::Returned, String> {
+        act(self).map(|()| act::Returned::Now(None))
+    }
 
     /// Tell the model about an event: in the running turn, or in a new one.
     /// Where a stopped turn waits for its user, the note joins the history
@@ -275,12 +352,22 @@ pub trait SessionFrontend: smelt_core::host::SessionOps {
         true
     }
 
-    /// Where windows that join the running session go.
-    #[cfg(unix)]
-    fn windows(
-        &self,
-    ) -> Result<tokio::sync::mpsc::UnboundedSender<smelt_control::window::Window>, String> {
-        Err("this session has no terminal UI".into())
+    /// A UI that showed the session closed, and its user expects `then`.
+    /// Returns whether the session ends now.
+    fn viewer_left(&mut self, _then: smelt_control::Afterwards) -> bool {
+        false
+    }
+
+    /// Go on in a new process. A running turn goes on there too, unless `now`
+    /// ends it.
+    fn restart(&mut self, _now: bool) -> Result<(), String> {
+        Err("this session cannot restart".into())
+    }
+
+    /// Read the config again after the running turn, or before its next
+    /// provider request with `now`.
+    fn reload(&mut self, _now: bool) -> Result<(), String> {
+        Err("this session cannot reload".into())
     }
 
     /// Input was queued from outside the frontend's loop. A loop that looks at
@@ -306,6 +393,7 @@ pub trait SessionFrontend: smelt_core::host::SessionOps {
         let core = self.core();
         let generation = core.lua_generation;
         let approvals = !core.confirms.is_clear();
+        let questions = !core.questions.is_empty();
         let agents = core.running_agent_count(&id);
         let processes = core.running_process_count();
         let continues = core.has_pending_continuation();
@@ -313,6 +401,8 @@ pub trait SessionFrontend: smelt_core::host::SessionOps {
         let review = runtime.control.as_ref();
         let reason = if approvals || review.is_some_and(|control| control.has_review(generation)) {
             "a permission request waits for an answer".into()
+        } else if questions {
+            "a question waits for an answer".into()
         } else if turn_active || runtime.turns.active_id().is_some() {
             "a turn is running".into()
         } else if !runtime.queue.is_empty() {
@@ -341,7 +431,11 @@ pub trait SessionFrontend: smelt_core::host::SessionOps {
         &mut self,
         intent: operations::ExitIntent,
     ) -> Result<(), protocol::session::SessionError> {
-        self.check_no_work()?;
+        let restarts = intent == operations::ExitIntent::Restart;
+        // A restart waits for what a turn runs, then goes on with the turn.
+        if !(restarts && self.engine_state().turn_active) {
+            self.check_no_work()?;
+        }
         let open = self.open_session_mut();
         // A save on its way finishes before the owner ends.
         let settled = open.poll_settled(smelt_session::writer::ClosePolicy::RequireDurable);
@@ -352,8 +446,7 @@ pub trait SessionFrontend: smelt_core::host::SessionOps {
             "the session is read-only"
         } else if !saving && open.has_unflushed_work() {
             "the session has changes that are not saved"
-        } else if intent == operations::ExitIntent::Restart && open.document().history().is_empty()
-        {
+        } else if restarts && open.document().history().is_empty() {
             "the session has no conversation to resume"
         } else {
             return Ok(());
