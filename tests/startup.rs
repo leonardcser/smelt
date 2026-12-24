@@ -515,14 +515,12 @@ smelt.tools.register({ name = "fixture_dialog_state", access = "read", execute =
             && scenario != "question-native-cancel"
             && screen.contains("Choose fixture features")
             && screen.contains("First feature")
+            && screen.contains("Second feature")
+            && (scenario != "question-multi" || screen.contains("done"))
         {
-            assert!(screen.contains("Second feature"), "{screen}");
             let keys: &[u8] = match scenario {
                 "question-multi" => {
-                    assert!(
-                        screen.contains("[ ] Alpha") && screen.contains("done"),
-                        "{screen}"
-                    );
+                    assert!(screen.contains("[ ] Alpha"), "{screen}");
                     b"\r\x1b[B\r\x1b[B\r"
                 }
                 "question-free" => b"\tcustom feature\r",
