@@ -222,7 +222,7 @@ async fn end(client: &Client, starter: &str) -> Result<(), SessionError> {
         if client.status().await?.report.window.is_some() || client.stop().await.is_ok() {
             break;
         }
-        // It still cancels its turn.
+        // A native agent works until it has taken the interrupt.
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     Ok(())

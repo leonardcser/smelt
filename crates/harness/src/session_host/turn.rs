@@ -284,11 +284,14 @@ impl TurnControl {
             return;
         }
         turns.cancelled = matches!(self, Self::Cancel);
-        host.core().engine.send(match self {
-            Self::Cancel => protocol::UiCommand::Cancel,
-            Self::Steer { id, input } => protocol::UiCommand::Steer { id, input },
-            Self::Withdraw { ids } => protocol::UiCommand::Withdraw { ids },
-        });
+        let core = host.core();
+        match self {
+            Self::Cancel => core.cancel_turn(),
+            Self::Steer { id, input } => {
+                core.engine.send(protocol::UiCommand::Steer { id, input });
+            }
+            Self::Withdraw { ids } => core.engine.send(protocol::UiCommand::Withdraw { ids }),
+        }
     }
 }
 

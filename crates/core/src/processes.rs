@@ -159,10 +159,20 @@ impl Core {
         });
     }
 
+    /// Cancels the turn. That ends the commands its tool calls wait for, so
+    /// they stop being listed at once. A native agent reports when its own end.
+    pub fn cancel_turn(&mut self) {
+        for (id, _) in self.jobs.foreground_work() {
+            self.begin_action(Target::Process(id), Effect::Stop);
+        }
+        self.engine.send(UiCommand::Cancel);
+    }
+
     /// The tool calls of the main agent that wait for a command or an agent
     /// they can leave running in the background.
     pub fn foreground_calls(&self) -> Vec<String> {
-        let mut calls = self.jobs.foreground_calls();
+        let jobs = self.jobs.foreground_work().into_iter();
+        let mut calls: Vec<_> = jobs.map(|(_, call)| call).collect();
         if let Some(session) = &self.native_session {
             let work = self.native_foreground_work(session);
             calls.extend(work.into_iter().map(|(_, call)| call));

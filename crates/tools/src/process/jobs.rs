@@ -1134,13 +1134,13 @@ impl JobSupervisor {
         Ok((id, follower))
     }
 
-    /// The tool calls that wait for a job they can leave running in the
-    /// background.
-    pub fn foreground_calls(&self) -> Vec<String> {
+    /// The jobs a tool call waits for and can leave running in the
+    /// background: the ID of each and its call.
+    pub fn foreground_work(&self) -> Vec<(String, String)> {
         let jobs = self.0.jobs.lock().unwrap();
-        jobs.values()
-            .filter(|job| job.detach_switch().is_some())
-            .filter_map(|job| job.waiting_call.clone())
+        jobs.iter()
+            .filter(|(_, job)| job.detach_switch().is_some())
+            .filter_map(|(id, job)| Some((id.clone(), job.waiting_call.clone()?)))
             .collect()
     }
 
@@ -1153,7 +1153,7 @@ impl JobSupervisor {
             .any(|job| job.detach_switch().is_none())
     }
 
-    /// Asks each of the `foreground_calls` to leave its job running in the
+    /// Asks each call of `foreground_work` to leave its job running in the
     /// background. Returns whether it asked any.
     pub fn detach_foreground(&self) -> bool {
         let jobs = self.0.jobs.lock().unwrap();
@@ -2176,14 +2176,15 @@ description: None,
                 .unwrap();
             followers.push(follower);
         }
-        let mut calls = supervisor.foreground_calls();
+        let work = supervisor.foreground_work();
+        let mut calls: Vec<_> = work.iter().map(|(_, call)| call.as_str()).collect();
         calls.sort();
         assert_eq!(calls, ["a", "b"]);
         assert!(!supervisor.call_in_background("a"));
 
         assert!(supervisor.detach_foreground());
         // The calls count as in the background before they take the request.
-        assert!(supervisor.foreground_calls().is_empty());
+        assert!(supervisor.foreground_work().is_empty());
         assert!(supervisor.call_in_background("a") && supervisor.call_in_background("b"));
         assert!(!supervisor.detach_foreground());
         for follower in &mut followers[..2] {

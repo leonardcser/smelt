@@ -141,6 +141,43 @@ async fn public_status_waits_for_notifying_background_jobs() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_a_turn_stops_counting_the_command_it_waits_for() {
+    use smelt_harness::session_host::SessionFrontend;
+    use smelt_tools::process::JobRunConfig;
+    let mut app = TestApp::builder().build();
+    app.start_turn(1);
+    // The engine ends the command later than the app cancels the turn.
+    let ended = tokio_util::sync::CancellationToken::new();
+    let config = JobRunConfig {
+        description: None,
+        timeout: None,
+        shell: Default::default(),
+        cwd: app.tui.core.env.cwd(),
+        started_at: std::time::Instant::now(),
+        cancel: Some(ended.clone()),
+        background_on_timeout: true,
+        waiting_call: Some("call".into()),
+    };
+    let jobs = app.tui.core.jobs.clone();
+    let (output, mut lines) = tokio::sync::mpsc::unbounded_channel();
+    let command = tokio::spawn(async move {
+        let on_line = |line| drop(output.send(line));
+        jobs.run("echo ready; exec sleep 30", config, on_line).await
+    });
+    assert_eq!(lines.recv().await.as_deref(), Some("ready"));
+    assert_eq!(app.tui.core.running_process_count(), 1);
+
+    app.cancel();
+
+    assert_eq!(app.tui.core.jobs.running_count(), 1, "it has not ended yet");
+    assert_eq!(app.tui.core.running_process_count(), 0);
+    assert!(app.tui.check_no_work().is_ok());
+    ended.cancel();
+    command.await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn public_status_completed_survives_focus_until_next_turn() {
     use smelt_control::public_status::PublicState;
     let mut app = TestApp::builder().build();
