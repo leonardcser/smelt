@@ -8,6 +8,7 @@ use crate::error::Result;
 pub struct CatalogSession {
     pub id: String,
     pub parent_id: Option<String>,
+    pub started_by: Option<String>,
     pub title: Option<String>,
     pub slug: Option<String>,
     pub first_user_message: Option<String>,
@@ -56,7 +57,8 @@ pub struct CatalogPage {
 
 const COLUMNS: &str = "id, parent_id, title, slug, preview, cwd, mode, reasoning_effort, model,
     fast_mode, coalesce(display_context_tokens, context_tokens), history_len, text_bytes,
-    created_at, updated_at";
+    created_at, updated_at,
+    (SELECT value FROM session_values AS v WHERE v.sid = sessions.sid AND name = 'started_by')";
 
 fn from_row(row: &Row<'_>) -> rusqlite::Result<CatalogSession> {
     Ok(CatalogSession {
@@ -75,6 +77,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<CatalogSession> {
         text_bytes: unsigned(row.get(12)?),
         created_at: row.get(13)?,
         updated_at: row.get(14)?,
+        started_by: row.get(15)?,
     })
 }
 

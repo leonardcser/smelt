@@ -112,6 +112,8 @@ pub struct ShellSpec {
     pub env: HashMap<String, String>,
     /// The OS sandbox the command runs in; `None` runs it unconfined.
     pub sandbox: Option<smelt_sandbox::Policy>,
+    /// Kept for as long as the command runs.
+    pub lease: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 impl Default for ShellSpec {
@@ -121,6 +123,7 @@ impl Default for ShellSpec {
             args: vec!["-c".into()],
             env: HashMap::new(),
             sandbox: None,
+            lease: None,
         }
     }
 }
@@ -1126,6 +1129,7 @@ impl JobSupervisor {
             finished_tx,
             live_output,
             _running_permit: running_permit,
+            _lease: shell.lease.clone(),
         }));
         Ok((id, follower))
     }
@@ -1346,6 +1350,7 @@ struct JobTask {
     finished_tx: watch::Sender<Option<JobOutput>>,
     live_output: Option<LiveOutput>,
     _running_permit: tokio::sync::OwnedSemaphorePermit,
+    _lease: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 async fn publish_log(supervisor: &Arc<JobSupervisorInner>, id: &str) {
@@ -1373,6 +1378,7 @@ async fn supervise_job(task: JobTask) {
         finished_tx,
         mut live_output,
         _running_permit,
+        _lease,
     } = task;
     let mut stdout_done = false;
     let mut stderr_done = false;

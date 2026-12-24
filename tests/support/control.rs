@@ -2331,3 +2331,130 @@ fn agents_stay_within_the_limit_and_every_background_task_reports() {
     answer(stream, "done");
     assert!(rpc.finish().success());
 }
+
+/// A script gives tasks to agents through `smelt session start`, within what
+/// the plugin and the mode allow, and reaches no other session.
+#[test]
+fn a_command_starts_agents_only_when_allowed_and_takes_them_along() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let (mut cmd, request) = model(
+        home,
+        "require('smelt.plugins.delegate').setup({ model = 'test/test-model', idle_exit = 30, max_workers = 1, max_per_command = 2 })",
+        12,
+    );
+    let _owner = worker({
+        cmd.args(["--mode", "read"]);
+        cmd
+    });
+    let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
+    let parent = discover(&mut rpc);
+    let session = format!("{} session", env!("CARGO_BIN_EXE_smelt"));
+    let result = |body: &Value| {
+        let last = body["messages"].as_array().unwrap().last().unwrap()["content"].clone();
+        last.as_str().unwrap_or_default().to_owned()
+    };
+    let bash = |command: String| json!({"command":command, "agents":true});
+    let offers = |body: &Value| body["tools"].to_string().contains("check_agents");
+
+    rpc.call("sessions/send", json!({"session":parent, "text":"go"}));
+    let ungranted = json!({"command":format!("{session} start 'without asking' 2>&1")});
+    call_tool(request().0, "bash", ungranted);
+    let (stream, body) = request();
+    assert!(result(&body).contains("error: "), "{}", result(&body));
+
+    let too_much = [
+        format!("{session} start --mode yolo 'too much' 2>&1"),
+        format!("{session} start --approver key 'too much' 2>&1"),
+        format!("{session} start --resume {parent} 'too much' 2>&1"),
+        format!("{session} send {parent} 'as the user' 2>&1"),
+        "true".into(),
+    ];
+    call_tool(stream, "bash", bash(too_much.join("; ")));
+    let (stream, body) = request();
+    let refused = result(&body);
+    for reason in [
+        "more access",
+        "may not choose",
+        "started no such session",
+        "started no such session",
+    ] {
+        assert!(refused.contains(reason), "{reason}: {refused}");
+    }
+    assert_eq!(refused.matches("error: ").count(), 4, "{refused}");
+
+    // The second one waits for the only place instead of failing, and there
+    // is no third.
+    let each = format!(
+        "printf 'one\\ntwo\\n' | xargs -P2 -I{{}} {session} start --wait --key {{}} 'review {{}}'; \
+         {session} start three 2>&1"
+    );
+    call_tool(stream, "bash", bash(each));
+    for _ in 0..2 {
+        let (stream, body) = request();
+        assert!(!offers(&body), "an agent gives no tasks of its own");
+        answer(stream, &format!("finished {}", result(&body)));
+    }
+    let (stream, body) = request();
+    let report = result(&body);
+    for expected in [
+        "finished review one",
+        "finished review two",
+        "already started 2",
+    ] {
+        assert!(report.contains(expected), "{report}");
+    }
+
+    // Again, with a key it used before: the answer is known.
+    let again = format!("{session} start --wait --key one 'review one'");
+    call_tool(stream, "bash", bash(again));
+    let (stream, body) = request();
+    assert_eq!(result(&body).trim(), "finished review one");
+
+    // A conversation, which a background command goes on with after the turn.
+    let talk = format!(
+        "id=$({session} start 'first question'); {session} send --wait $id 'second question'"
+    );
+    let mut later = bash(talk);
+    later["run_mode"] = "background".into();
+    call_tool(stream, "bash", later);
+    let (mut agent, mut next) = (request(), request());
+    if offers(&agent.1) {
+        std::mem::swap(&mut agent, &mut next);
+    }
+    let started = result(&next.1);
+    let output = started.split("Output (read_file): ").nth(1).unwrap();
+    answer(next.0, "waiting");
+    let get = json!({"session":parent});
+    while !rpc.call("sessions/get", get.clone()).0["activity"]["turn"].is_null() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    answer(agent.0, "first answer");
+    let (stream, body) = request();
+    assert!(body["messages"].to_string().contains("first answer"));
+    answer(stream, "second answer");
+    let (stream, _) = request();
+    let output = std::fs::read_to_string(output).unwrap();
+    assert!(output.contains("second answer"), "{output}");
+
+    // Cancelling the command cancels its agent and ends the process.
+    call_tool(
+        stream,
+        "bash",
+        bash(format!("{session} start --wait 'never end'")),
+    );
+    let (_held, body) = request();
+    assert!(result(&body).contains("never end"));
+    let live = rpc.call("sessions/list", json!({})).0;
+    let started =
+        |row: &&Value| row["session"]["started_by"] == json!(parent) && row["state"] == "busy";
+    let agent = live["sessions"].as_array().unwrap().iter().find(started);
+    let agent = agent.unwrap()["session"]["id"].as_str().unwrap().to_owned();
+    let turn = rpc.call("sessions/get", get).0["activity"]["turn"].clone();
+    rpc.call("sessions/cancel", json!({"session":parent, "turn":turn}));
+    wait_ended(home, &agent);
+    let last = session_cli(home, &["get", &agent, "turns"]);
+    let turns: Value = serde_json::from_slice(&last.stdout).unwrap();
+    assert_eq!(turns["turns"][0]["outcome"], "cancelled", "{turns}");
+    assert!(rpc.finish().success());
+}

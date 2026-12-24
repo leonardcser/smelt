@@ -75,12 +75,12 @@ fn restored_background_calls_keep_known_results_and_stop_unmatched_work() {
 #[cfg(unix)]
 pub(super) async fn request_session_completion(app: &TestApp, turn: u64) {
     use protocol::event::CONTROL_SOCKET_ENV;
-    use smelt_core::session_control::request_completion;
+    use smelt_control::door::complete;
     let control = &app.tui.core.session_control;
     control.initialize().unwrap();
-    request_completion(
-        &control.shell_env()[CONTROL_SOCKET_ENV],
-        &app.tui.conversation.session().id,
+    complete(
+        control.shell_env()[CONTROL_SOCKET_ENV].as_ref(),
+        app.tui.conversation.session().id.clone(),
         Some(turn),
     )
     .await

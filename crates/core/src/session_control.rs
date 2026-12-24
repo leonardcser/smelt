@@ -2,17 +2,16 @@
 //! ends: the turn that spawned a smelt shell, or whatever an agent process that
 //! outlives turns, such as Claude Code, works on, including a wake between turns.
 
+#[cfg(unix)]
+use crate::door::Door;
+use protocol::event::CONTROL_TURN_ENV;
+#[cfg(unix)]
+use protocol::event::{CONTROL_SESSION_ENV, CONTROL_SOCKET_ENV};
 use std::collections::HashMap;
 use std::io;
 #[cfg(unix)]
 use std::sync::OnceLock;
 use std::sync::{Arc, Mutex};
-
-use protocol::event::{CONTROL_SESSION_ENV, CONTROL_SOCKET_ENV, CONTROL_TURN_ENV};
-#[cfg(unix)]
-const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-#[cfg(unix)]
-const MAX_REQUEST_BYTES: u64 = 4096;
 
 /// The work a completion request applies to once it ends.
 #[derive(Clone, Copy, PartialEq)]
@@ -23,14 +22,14 @@ enum Scope {
 }
 
 #[derive(Default)]
-struct State {
+pub(crate) struct Completion {
     session: String,
     scope: Option<Scope>,
     requested: bool,
     completed: bool,
 }
 
-impl State {
+impl Completion {
     fn begin(session: &str, scope: Scope) -> Self {
         Self {
             session: session.into(),
@@ -40,7 +39,7 @@ impl State {
     }
 
     #[cfg(unix)]
-    fn request(&mut self, session: &str, turn: Option<u64>) -> Result<(), String> {
+    pub(crate) fn request(&mut self, session: &str, turn: Option<u64>) -> Result<(), String> {
         if self.session != session
             || self.scope.is_none()
             || turn.is_some_and(|turn| self.scope != Some(Scope::Turn(turn)))
@@ -54,9 +53,9 @@ impl State {
 
 #[derive(Default)]
 pub struct SessionControl {
-    state: Arc<Mutex<State>>,
+    state: Arc<Mutex<Completion>>,
     #[cfg(unix)]
-    server: OnceLock<Option<Server>>,
+    door: OnceLock<Option<Door>>,
 }
 
 impl SessionControl {
@@ -65,9 +64,9 @@ impl SessionControl {
         #[cfg(unix)]
         {
             let mut error = None;
-            self.server
-                .get_or_init(|| match Server::start(Arc::clone(&self.state)) {
-                    Ok(server) => Some(server),
+            self.door
+                .get_or_init(|| match Door::open(Arc::clone(&self.state)) {
+                    Ok(door) => Some(door),
                     Err(cause) => {
                         error = Some(cause);
                         None
@@ -80,12 +79,18 @@ impl SessionControl {
         Ok(())
     }
 
+    /// The socket that commands of this session reach, unless it failed to open.
+    #[cfg(unix)]
+    pub(crate) fn door(&self) -> Option<&Door> {
+        self.door.get()?.as_ref()
+    }
+
     pub fn reset(&self) {
-        *self.state.lock().unwrap() = State::default();
+        *self.state.lock().unwrap() = Completion::default();
     }
 
     pub fn begin_turn(&self, session: &str, turn: u64) {
-        *self.state.lock().unwrap() = State::begin(session, Scope::Turn(turn));
+        *self.state.lock().unwrap() = Completion::begin(session, Scope::Turn(turn));
     }
 
     pub fn finish_turn(&self, session: &str, turn: u64, eligible: bool) -> Option<&'static str> {
@@ -96,7 +101,7 @@ impl SessionControl {
     pub fn begin_native_work(&self, session: &str) {
         let mut state = self.state.lock().unwrap();
         if state.session != session || state.scope.is_none() {
-            *state = State::begin(session, Scope::Native);
+            *state = Completion::begin(session, Scope::Native);
         }
     }
 
@@ -143,12 +148,11 @@ impl SessionControl {
         #[cfg(unix)]
         {
             let state = self.state.lock().unwrap();
-            if let (Some(Scope::Turn(turn)), Some(Some(server))) = (state.scope, self.server.get())
-            {
+            if let (Some(Scope::Turn(turn)), Some(door)) = (state.scope, self.door()) {
                 let env = HashMap::from([
                     (
                         CONTROL_SOCKET_ENV.into(),
-                        server.path.to_string_lossy().into_owned(),
+                        door.path().to_string_lossy().into_owned(),
                     ),
                     (CONTROL_SESSION_ENV.into(), state.session.clone()),
                 ]);
@@ -159,197 +163,17 @@ impl SessionControl {
     }
 }
 
-#[cfg(unix)]
-struct Server {
-    path: std::path::PathBuf,
-    lock_path: std::path::PathBuf,
-    task: tokio::task::JoinHandle<()>,
-    /// Held for the process lifetime; a later process removes the socket once it
-    /// can take this lock, so a killed process leaves nothing behind for long.
-    _lock: std::fs::File,
-}
-
-#[cfg(unix)]
-impl Server {
-    fn start(state: Arc<Mutex<State>>) -> io::Result<Self> {
-        Self::start_in(&control_dir(), state)
-    }
-
-    fn start_in(directory: &std::path::Path, state: Arc<Mutex<State>>) -> io::Result<Self> {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let runtime = tokio::runtime::Handle::try_current().map_err(io::Error::other)?;
-        create_private_dir(directory)?;
-        remove_abandoned_endpoints(directory);
-        let name = format!(
-            "{}-{:x}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        );
-        let lock_path = directory.join(format!("{name}.lock"));
-        let lock = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&lock_path)?;
-        lock.try_lock().map_err(io::Error::other)?;
-        let path = directory.join(format!("{name}.sock"));
-        let listener = tokio::net::UnixListener::bind(&path)?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-        let task = runtime.spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                let state = Arc::clone(&state);
-                tokio::spawn(async move {
-                    let _ = tokio::time::timeout(TIMEOUT, serve(stream, state)).await;
-                });
-            }
-        });
-        Ok(Self {
-            path,
-            lock_path,
-            task,
-            _lock: lock,
-        })
-    }
-}
-
-#[cfg(unix)]
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.task.abort();
-        let _ = std::fs::remove_file(&self.path);
-        let _ = std::fs::remove_file(&self.lock_path);
-    }
-}
-
-#[cfg(unix)]
-fn control_dir() -> std::path::PathBuf {
-    smelt_paths::runtime_dir::runtime_root()
-        .join("smelt")
-        .join("control")
-}
-
-#[cfg(unix)]
-use smelt_paths::runtime_dir::create_private_dir;
-
-/// Removes the endpoints of processes that exited without cleaning up.
-#[cfg(unix)]
-fn remove_abandoned_endpoints(directory: &std::path::Path) {
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let lock_path = entry.path();
-        if lock_path.extension().and_then(|ext| ext.to_str()) != Some("lock") {
-            continue;
-        }
-        let Ok(lock) = std::fs::OpenOptions::new().write(true).open(&lock_path) else {
-            continue;
-        };
-        if lock.try_lock().is_ok() {
-            let _ = std::fs::remove_file(lock_path.with_extension("sock"));
-            let _ = std::fs::remove_file(&lock_path);
-        }
-    }
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CompleteRequest {
-    session: String,
-    /// Absent for a shell of an agent process that spans turns.
-    #[serde(default)]
-    turn: Option<u64>,
-}
-
-#[cfg(unix)]
-async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<State>>) -> io::Result<()> {
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-    let (read, mut write) = stream.into_split();
-    let mut line = String::new();
-    BufReader::new(read)
-        .take(MAX_REQUEST_BYTES)
-        .read_line(&mut line)
-        .await?;
-    let result = serde_json::from_str::<CompleteRequest>(&line)
-        .map_err(|_| "invalid session completion request".to_string())
-        .and_then(|request| {
-            state
-                .lock()
-                .unwrap()
-                .request(&request.session, request.turn)
-        });
-    let response = serde_json::to_vec(&result).map_err(io::Error::other)?;
-    write.write_all(&response).await?;
-    write.write_all(b"\n").await
-}
-
-/// The CLI runs in a separate process; no cwd lookup or status-file mutation is needed.
-pub async fn complete_from_env() -> Result<(), String> {
-    let required = |key| {
-        std::env::var(key).map_err(|_| {
-            "no current smelt session; run this command from a shell that smelt or its agent started".to_string()
-        })
-    };
-    let socket = required(CONTROL_SOCKET_ENV)?;
-    let session = required(CONTROL_SESSION_ENV)?;
-    let turn = std::env::var(CONTROL_TURN_ENV)
-        .ok()
-        .map(|turn| {
-            turn.parse()
-                .map_err(|_| "invalid smelt turn identity".to_string())
-        })
-        .transpose()?;
-    request_completion(&socket, &session, turn).await
-}
-
-/// Without `turn`, completes whichever turn of `session` is active.
-pub async fn request_completion(
-    socket: &str,
-    session: &str,
-    turn: Option<u64>,
-) -> Result<(), String> {
-    let request = CompleteRequest {
-        session: session.into(),
-        turn,
-    };
-    #[cfg(unix)]
-    {
-        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-        tokio::time::timeout(TIMEOUT, async {
-            let mut stream = tokio::net::UnixStream::connect(socket)
-                .await
-                .map_err(|error| format!("cannot reach current smelt session: {error}"))?;
-            let mut request = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
-            request.push(b'\n');
-            stream
-                .write_all(&request)
-                .await
-                .map_err(|error| error.to_string())?;
-            let mut response = String::new();
-            BufReader::new(stream)
-                .take(MAX_REQUEST_BYTES)
-                .read_line(&mut response)
-                .await
-                .map_err(|error| error.to_string())?;
-            serde_json::from_str::<Result<(), String>>(&response)
-                .map_err(|_| "invalid response from current smelt session".to_string())?
-        })
-        .await
-        .map_err(|_| "current smelt session did not respond".to_string())?
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (socket, request);
-        Err("session completion requires Unix sockets".into())
-    }
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    async fn request_completion(
+        socket: &str,
+        session: &str,
+        turn: Option<u64>,
+    ) -> Result<(), smelt_control::SessionError> {
+        smelt_control::door::complete(socket.as_ref(), session.into(), turn).await
+    }
 
     #[tokio::test]
     async fn agent_env_completes_the_active_turn_of_its_session() {
@@ -475,26 +299,5 @@ mod tests {
         );
         drop(control);
         assert!(!path.exists());
-    }
-
-    #[tokio::test]
-    async fn startup_removes_endpoints_of_exited_processes_only() {
-        let directory = tempfile::tempdir().unwrap();
-        let exited = directory.path().join("1-a.lock");
-        std::fs::write(&exited, "").unwrap();
-        std::fs::write(exited.with_extension("sock"), "").unwrap();
-        let live = directory.path().join("2-b.lock");
-        let live_lock = std::fs::File::create(&live).unwrap();
-        live_lock.try_lock().unwrap();
-        std::fs::write(live.with_extension("sock"), "").unwrap();
-
-        let server = Server::start_in(directory.path(), Arc::default()).unwrap();
-
-        assert!(!exited.exists() && !exited.with_extension("sock").exists());
-        assert!(live.exists() && live.with_extension("sock").exists());
-        assert!(server.path.exists() && server.lock_path.exists());
-        let (path, lock_path) = (server.path.clone(), server.lock_path.clone());
-        drop(server);
-        assert!(!path.exists() && !lock_path.exists());
     }
 }

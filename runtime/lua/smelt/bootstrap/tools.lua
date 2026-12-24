@@ -12,7 +12,8 @@ function smelt.tools.call(name, args)
 end
 
 -- The definition of the tool that Rust implements as `name`, for a bundled
--- module to give a summary and register.
+-- module to give a summary and register. A shell command may start sessions
+-- within `ctx.sessions`.
 function internal.tools.native(name)
   local def = assert(internal.tools.__builtin(name))
   def.access = function(args) return internal.tools.__builtin_access(name, args) end
@@ -28,7 +29,7 @@ function internal.tools.native(name)
     local prepared = ctx and ctx.prepared
     if prepared and prepared.err then prepared = nil end
     return smelt.task.external(function(id)
-      internal.tools.__start_builtin_call(id, name, args, prepared, ctx and ctx.call_id)
+      internal.tools.__start_builtin_call(id, name, args, prepared, ctx and ctx.call_id, ctx and ctx.sessions)
     end)
   end
   return def

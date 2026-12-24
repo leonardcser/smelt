@@ -1,11 +1,12 @@
 //! The CLI and the stdio bridge route through the same local discovery and
 //! request path. Neither loads the project's config or opens its session store.
 use super::{
-    wire::Reply, ModeInfo, ModelInfo, Operation, Page, Permissions, ProviderInfo, Snapshot,
-    SubmissionId, SubmissionInfo, SubmissionState, TurnAnswer, Usage, View,
+    wire::{Envelope, Reply},
+    ModeInfo, ModelInfo, Operation, Page, Permissions, ProviderInfo, Snapshot, SubmissionId,
+    SubmissionInfo, SubmissionState, TurnAnswer, Usage, View,
 };
 use crate::public_status::{read_all_statuses, Inventory, PublicStatus};
-use crate::{ControlError, Launcher, SessionChange, SessionError, Start};
+use crate::{ControlError, Door, Launcher, SessionChange, SessionError, Start};
 use rpc::ndjson::{Frame, FrameReader, FrameWriter};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -51,6 +52,15 @@ fn owner(id: &str) -> Result<PublicStatus, SessionError> {
     } else {
         ControlError::UnknownSession.into()
     })
+}
+
+async fn ask_owner(
+    pid: u32,
+    envelope: Envelope,
+) -> Result<(Value, crate::socket::Reader), SessionError> {
+    let path = crate::socket::path(pid)?;
+    let waits = envelope.operation.waits_for_completion();
+    crate::socket::exchange(&path, &json!(envelope), waits).await
 }
 
 /// The ID that starts with `selector`.
@@ -113,7 +123,7 @@ pub async fn attach(
     else {
         return Ok(None);
     };
-    let envelope = crate::wire::Envelope {
+    let envelope = Envelope {
         session: session.to_owned(),
         from: None,
         operation: Operation::Attach(crate::window::Attach {
@@ -121,7 +131,7 @@ pub async fn attach(
             env,
         }),
     };
-    let stream = match crate::socket::exchange(owner.pid, envelope).await {
+    let stream = match ask_owner(owner.pid, envelope).await {
         Ok((_, reader)) => reader.into_inner().into_inner(),
         Err(SessionError::Control(ControlError::UnknownSession | ControlError::Disconnected)) => {
             return Ok(None)
@@ -167,6 +177,7 @@ pub struct Client {
     session: String,
     from: Option<String>,
     saved: Option<Saved>,
+    door: Option<Door>,
 }
 
 impl std::fmt::Debug for Client {
@@ -269,6 +280,16 @@ impl Client {
             session: session.into(),
             from: None,
             saved: None,
+            door: None,
+        }
+    }
+
+    /// A session that this command started through `door`, by its ID or 8 or
+    /// more characters of it.
+    pub fn through(door: Door, session: impl Into<String>) -> Self {
+        Self {
+            door: Some(door),
+            ..Self::new(session)
         }
     }
 
@@ -347,15 +368,15 @@ impl Client {
         if operation.reads_saved() && owner.report.control.is_none() {
             return Err(ControlError::UnknownSession.into());
         }
-        super::socket::exchange(
-            owner.pid,
-            super::Envelope {
-                session: self.session.clone(),
-                operation,
-                from: self.from.clone(),
-            },
-        )
-        .await
+        ask_owner(owner.pid, self.envelope(operation)).await
+    }
+
+    fn envelope(&self, operation: Operation) -> Envelope {
+        Envelope {
+            session: self.session.clone(),
+            operation,
+            from: self.from.clone(),
+        }
     }
 
     /// Ask the owner, which every operation but a saved read needs.
@@ -365,6 +386,9 @@ impl Client {
 
     /// Run one operation, however the session can answer it now.
     pub async fn call(&self, operation: Operation) -> Reply {
+        if let Some(door) = &self.door {
+            return door.call(self.envelope(operation)).await;
+        }
         let Some(saved) = self.saved.as_ref().filter(|_| operation.reads_saved()) else {
             return self.live(operation).await;
         };
@@ -575,8 +599,7 @@ async fn call(
             }
             let start: Start = serde_json::from_value(params)
                 .map_err(|e| RpcError::invalid_params(e.to_string()))?;
-            let session = launcher.start(start).await.map_err(failure)?;
-            return Ok(json!({ "session": session }));
+            return Ok(json!(launcher.start(start).await.map_err(failure)?));
         }
         _ => {}
     }

@@ -201,6 +201,8 @@ function smelt.sessions.current() return smelt.sessions.get(smelt.session.id()) 
 
 --- What `smelt.sessions.start` starts. Everything absent comes from the config.
 ---@class smelt.sessions.StartOpts
+---@field task? string Its first prompt, or the next one of a session that continues.
+---@field key? string Retry key, like the one of `submit`. Starting again with the same key continues the session it started before, and gives it the same task only once. Not together with `resume`.
 ---@field cwd? string Its working directory, relative to this session's. Defaults to this session's.
 ---@field resume? string Continue this session, in the directory it worked in. Not together with `cwd`. If it already runs, it is returned as it is and the other options do nothing.
 ---@field mode? string Defaults to this session's mode, also for a resumed session.
@@ -208,20 +210,24 @@ function smelt.sessions.current() return smelt.sessions.get(smelt.session.id()) 
 ---@field reasoning? string Reasoning effort.
 ---@field lua? string Lua it runs after its config, to give it a role: `"require('my.reviewer')"`. Sessions that it starts run it too.
 ---@field idle_exit? integer Exit after this many seconds without work. Reading it is not work. It stays saved and can be resumed. Without it the session runs until something stops it.
----@field approver? string Public key that signs approvals, as `smelt control --public-key` derives it. Without one, calls that need approval are denied.
+---@field unattended? boolean Nobody answers: calls that need approval are denied, and the model can't ask. Otherwise the session waits until someone does.
+---@field approver? string Public key that signs approvals, as `smelt control --public-key` derives it.
 
---- Start a session in a process of its own and return it once it accepts work.
+--- Start a session in a process of its own and return it once it accepts work,
+--- with the receipt of its `task` if it got one. On failure it returns nil and
+--- the reason, and leaves no process.
 --- It loads the same config and has no terminal. It belongs to nobody: it
 --- outlives this process, and anything that knows its ID can use it. Its mode
 --- and directory may not exceed the access of this session, or of the tool call
 --- that starts it. Unix only. Must run in a yieldable task. Raises in a command
 --- that another process runs.
 ---@tier host
----@type fun(opts?: smelt.sessions.StartOpts): smelt.sessions.Session?, string?
+---@type fun(opts?: smelt.sessions.StartOpts): smelt.sessions.Session?, smelt.sessions.Receipt|string|nil
 function smelt.sessions.start(opts)
-  local id, err = internal.await("smelt.sessions.start", internal.sessions.__start, opts or {})
-  if not id then return nil, err end
-  return smelt.sessions.get(id)
+  local started, err = internal.await("smelt.sessions.start", internal.sessions.__start, opts or {})
+  if not started then return nil, err end
+  local session = smelt.sessions.get(started.session)
+  return session, started.submission and session:receipt(started.submission)
 end
 
 --- A live session as `smelt.sessions.live` returns it.
@@ -231,6 +237,9 @@ end
 ---@field cwd string Working directory.
 ---@field branch string Empty outside Git.
 ---@field state "idle"|"busy"|"waiting"|"completed"|"needs_attention" What the session is doing.
+---@field started_by? string The session that started it, as it named itself.
+---@field created_at_ms integer When the session was created.
+---@field since_ms integer When it entered its `state`.
 ---@field control boolean It accepts work and commands. Otherwise it takes only messages.
 ---@field same_project boolean It works in this session's repository, including linked worktrees, or in the same directory outside Git.
 
@@ -240,20 +249,27 @@ end
 ---@type fun(): smelt.sessions.LiveSession[]?, string?
 function smelt.sessions.live() return internal.await("smelt.sessions.live", internal.sessions.__live) end
 
+--- Options of `smelt.sessions.list`.
+---@class smelt.sessions.ListOpts
+---@field started_by? string List only what this session started, by its ID.
+
 --- List saved sessions other than the current one, newest first, reading
 --- the store off the main thread. Must run in a yieldable task. Rows are
---- `{ id, title?, slug?, subtitle?, cwd?, project?, worktree?, gone,
---- parent_id?, updated_at_ms, created_at_ms, size_bytes? }`;
+--- `{ id, title?, slug?, subtitle?, mode?, cwd?, project?, worktree?, gone,
+--- parent_id?, started_by?, updated_at_ms, created_at_ms, size_bytes? }`;
 --- `subtitle` is the start of the first user message. `project` is
 --- `{ name, root, current }`: the repository's main checkout the session
 --- ran in (the directory itself outside Git), and whether it is the
 --- current working directory's project. `worktree` names the linked
 --- worktree the session ran in. `gone` is true once that directory, or
---- that worktree, no longer exists.
+--- that worktree, no longer exists. `parent_id` is the session it was forked
+--- from, `started_by` the one that started it.
 --- Returns `nil, err` when the store cannot be read.
 ---@tier host
----@type fun(): table[]?, string?
-function smelt.sessions.list() return internal.await("smelt.sessions.list", internal.sessions.__list) end
+---@type fun(opts?: smelt.sessions.ListOpts): table[]?, string?
+function smelt.sessions.list(opts)
+  return internal.await("smelt.sessions.list", internal.sessions.__list, opts and opts.started_by)
+end
 
 --- One matching saved session.
 ---@class smelt.sessions.SearchMatch

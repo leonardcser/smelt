@@ -605,6 +605,7 @@ mod tests {
             id: SESSION_ID.into(),
             created_at: 1,
             parent_id: None,
+            started_by: None,
         }
     }
 

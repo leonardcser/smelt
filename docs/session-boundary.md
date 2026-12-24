@@ -117,8 +117,8 @@ operation per connection. Both loops use one dispatcher, in
 `smelt_harness::control`, for reads, side questions, slash commands and
 permission checks, and one [scheduler](#one-queue) for input. Neither
 discovery nor reading a conversation attaches an event receiver or opens a
-second writer. The restricted workflow completion socket inherited by tools is
-separate from this endpoint.
+second writer. The commands of a session reach only its [door](#the-door),
+which is separate from this endpoint.
 
 smelt owns the protocol, its permissions, the Unix socket and
 `smelt control --stdio`, which a remote controller reaches over SSH. A gateway
@@ -137,7 +137,7 @@ Rust never learns the words parent, worker or team.
 | **Handle**  | Addresses a session by ID, whether it is this one, live elsewhere or only saved. Holds no connection.  |
 | **Receipt** | Names one submission. Any process can check, await or cancel it, more than once.                       |
 | **Events**  | Lossy live hints. After a gap, read the turn log.                                                      |
-| **Start**   | Launches an owner that outlives its caller and returns its session ID.                                 |
+| **Start**   | Launches an owner that outlives its caller, gives it a task and returns its session ID and receipt.    |
 | **Store**   | `smelt.state.persistent`: named values with atomic updates, for a plugin's records.                    |
 
 ```mermaid
@@ -184,14 +184,17 @@ a later turn.
   work and without a window, otherwise it runs until stopped. Requests that only read or change it
   are not work. Resuming a session that already runs returns it as it is, so
   "use it, start it if needed" is one call. A running owner keeps its binary;
-  the next start uses the installed one.
+  the next start uses the installed one. A retry key names the session after its
+  starter and the key, so starting again finds it, and the task it already got.
+- **Started by:** A session records the ID of the one that started it. It is a
+  label to list by, like `from` on a submission, and gives no rights.
 - **Ending:** An idle owner accepts `stop` and `restart` even while it still
   saves, and finishes the save before it exits. It refuses while it has work or
   after a failed save.
 - **Access:** From Lua, a started session never gets more access than its
   caller, and works only where its caller may. A resumed one brings its attached
   projects, so they count too. Sandboxed commands cannot reach the control sockets below `full`
-  mode. Plugins can, because they run inside smelt. This does not isolate other
+  mode, only the [door](#the-door). Plugins can, because they run inside smelt. This does not isolate other
   programs of the same user. Each submission records who sent it. That is a
   label, not proof.
 - **Owner:** `session_host::operations` handles already authorized work. A
@@ -213,6 +216,26 @@ a later turn.
   callers, not a delegation grant. Changes that widen what a session may do
   wait for a signature over the exact request, and a Lua command that needs one
   fails instead of pausing.
+
+### The door
+
+Each session process has one more socket, which its own commands reach also
+from the sandbox. Any of them may mark the work as completed
+(`smelt session complete`). To do more, a command needs a pass: a random key in
+its environment that the plugin behind the tool call asks for. With it, the
+command sends the same `Start` and `Operation` as any client, and the door
+checks them:
+
+- **Which sessions:** Only those that this pass started.
+- **Which operations:** Those that give work, read results or stop it. Not
+  those that could widen what a session may do.
+- **How much:** At most the access of the session that runs the command, and
+  as many sessions as the pass allows. Work beyond the limit waits.
+- **How long:** The pass ends with the command, which also cancels its work and
+  ends its sessions, unless a window shows them.
+
+The CLI uses the door whenever its environment has a pass, so a script reads
+the same inside and outside smelt.
 
 ### In the same process
 
@@ -242,8 +265,8 @@ and preferred model and streams the answer to a dialog.
 - Start in Lua. Move something to Rust when two unrelated plugins need it or
   Lua cannot do it safely. If a plugin needs Rust to know its roles, the
   boundary is wrong.
-- Three pairs look alike but stay separate. Sandboxed tools must reach the
-  completion socket but not the control socket. SDK receipts return an
+- Three pairs look alike but stay separate. Sandboxed commands must reach the
+  door but not the control socket. SDK receipts return an
   in-memory outcome and have no storage. `SessionHandle` commands return typed
   values to one process, while an `Operation` is a request that any may send.
 
@@ -253,7 +276,7 @@ Left out until there is a need:
 | ---------------------------------------------- | -------------------------------------------------------------------- |
 | Built-in work queue, links or groups           | Two plugins copy the same store code                                 |
 | Saving queued input across a crash             | Sending again with a key proves insufficient                         |
-| Grants per caller                              | Someone runs sessions that must not trust each other                 |
+| Grants for callers other than a command        | Someone runs sessions that must not trust each other                 |
 | Sessions on other machines                     | SSH to `smelt control --stdio` is not enough                         |
 | A daemon or scheduler                          | Work must start with no smelt process running                        |
 | Forking a live session's context into a worker | A plugin needs it. `smelt.session.fork_aside` copies the current one |

@@ -183,11 +183,13 @@ history. The session keeps its ID, so the same commands work once it is back.
 ### In the background
 
 `smelt session start` runs a session in the background and prints its ID once
-it accepts work:
+it accepts work. Give it a task, and `--wait` prints the answer instead:
 
 ```bash
-worker=$(smelt -C ~/work/api session start --mode read --unattended --idle-exit 600)
-smelt session send "$worker" --wait 'Review the parser'
+smelt session start --mode read --unattended --wait 'Review the parser'
+
+worker=$(smelt -C ~/work/api session start --mode read --unattended --idle-exit 600 'Review the parser')
+smelt session send "$worker" --wait 'Now fix the first bug'
 smelt session start --resume "$worker" --idle-exit 600
 ```
 
@@ -196,8 +198,9 @@ It is a session like any other, without a terminal. Show it in one with
 terminal.
 
 - **When it needs you:** It waits until you attach and answer, or an approver [signs](#permission-decisions) (`--approver KEY`). With `--unattended`, it denies tool calls that need confirmation, and the model can't ask you questions. Use that when nobody is going to look. This stays so while a terminal shows it.
-- **When it ends:** `--idle-exit` ends it after that many seconds without a terminal and without work, such as a turn. Reading, watching or waiting for a result is not work. Without the flag, it runs until you `stop` it or quit it in a terminal. Either way it stays saved.
+- **When it ends:** `--idle-exit` ends it after that many seconds without a terminal and without work, such as a turn. Reading, watching or waiting for a result is not work. Without the flag, it runs until you `stop` it or quit it in a terminal. With `--wait`, the flag defaults to 60. Either way it stays saved.
 - **Resuming:** `--resume` continues a session in its directory and fails if that is gone. If the session still runs, `--resume` prints its ID and changes nothing.
+- **Retrying:** With `--key KEY`, starting again continues the same session and gives it the task once. Use it in scripts that may stop halfway. A key counts for the session that runs the command, or for you outside smelt.
 - **Output:** What it prints, such as errors, goes to `logs/` in the state directory.
 
 `restart` moves it to a newly installed smelt.
@@ -230,6 +233,12 @@ so they can't speak as you in another session. Unsandboxed commands and plugins
 can, even with control off, since they can show a session in a terminal of
 their own. Each submission from another session names it as `from`. That is a label,
 not a proof.
+
+A plugin can let one command start sessions, as
+[delegate](../extend/bundled-plugins.md#delegate) does. In that command,
+`smelt session` works from the sandbox, but reaches only the sessions the command
+started. They never get more access than yours, the plugin limits how many there
+are, and they stop when the command ends.
 
 ## Permission decisions
 

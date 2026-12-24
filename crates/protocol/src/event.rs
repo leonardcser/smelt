@@ -971,7 +971,14 @@ pub struct NativeSystemPrompt {
 pub const CONTROL_SOCKET_ENV: &str = "SMELT_CONTROL_SOCKET";
 pub const CONTROL_SESSION_ENV: &str = "SMELT_SESSION_ID";
 pub const CONTROL_TURN_ENV: &str = "SMELT_TURN_ID";
-pub const CONTROL_ENV_KEYS: [&str; 3] = [CONTROL_SOCKET_ENV, CONTROL_SESSION_ENV, CONTROL_TURN_ENV];
+/// Lets one command start sessions through that socket and use them.
+pub const DOOR_KEY_ENV: &str = "SMELT_DOOR_KEY";
+pub const CONTROL_ENV_KEYS: [&str; 4] = [
+    CONTROL_SOCKET_ENV,
+    CONTROL_SESSION_ENV,
+    CONTROL_TURN_ENV,
+    DOOR_KEY_ENV,
+];
 
 /// Payload for [`UiCommand::StartTurn`]. Boxed at the variant so the
 /// enum stays small - the other variants are channel-frequent

@@ -66,6 +66,8 @@ pub struct SessionIdentity {
     pub id: String,
     pub created_at: i64,
     pub parent_id: Option<String>,
+    /// The session that started this one, as it named itself.
+    pub started_by: Option<String>,
 }
 
 /// Scalar session fields, rewritten by every save.

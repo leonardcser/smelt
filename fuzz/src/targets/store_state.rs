@@ -257,6 +257,7 @@ impl Session {
         CatalogSession {
             id: id.to_owned(),
             parent_id: self.parent.clone(),
+            started_by: None,
             title: self.metadata.title.clone(),
             slug: None,
             first_user_message: self.first_user_message.clone(),
@@ -278,6 +279,7 @@ impl Session {
             id: id.to_owned(),
             created_at: self.created_at,
             parent_id: self.parent.clone(),
+            started_by: None,
         }
     }
 }
@@ -815,6 +817,7 @@ impl World {
                 id: IDS[i].to_owned(),
                 created_at: first.map_or(0, |input| i64::from(input.at)),
                 parent_id: None,
+                started_by: None,
             },
         };
         let blocked = self.writes_blocked();

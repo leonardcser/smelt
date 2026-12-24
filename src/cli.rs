@@ -65,6 +65,8 @@ pub struct Args {
     pub control: bool,
     /// Seconds a detached session may stay without work.
     pub idle_exit: Option<u64>,
+    /// What `smelt session start` decides about the session it starts.
+    pub origin: smelt_session::SessionOrigin,
     pub ephemeral: bool,
     pub format: OutputFormat,
     pub color: ColorMode,
@@ -110,6 +112,10 @@ impl Args {
             log_level: text("log-level").unwrap_or_default(),
             control: matches.flag("control"),
             idle_exit: matches.get("idle-exit"),
+            origin: smelt_session::SessionOrigin {
+                id: text("session-id"),
+                started_by: text("started-by"),
+            },
             ephemeral: matches.flag("ephemeral"),
             format: match matches.value("format") {
                 Some("json") => OutputFormat::Json,
@@ -369,6 +375,18 @@ pub fn command() -> Command {
                 .parsed::<std::num::NonZeroU64>()
                 .help("End a detached session after this long without work and without a window"),
         )
+        .flag(
+            Flag::new("session-id")
+                .value("ID")
+                .help("ID of the session, which continues if it was started before")
+                .hidden(),
+        )
+        .flag(
+            Flag::new("started-by")
+                .value("ID")
+                .help("The session that starts this one")
+                .hidden(),
+        )
         .flag(Flag::new("acp").help(
             "Run smelt as an Agent Client Protocol agent over stdio",
         ))
@@ -402,6 +420,8 @@ pub fn command() -> Command {
         .conflict("detached", "headless")
         .conflict("detached", "acp")
         .requires("idle-exit", "detached")
+        .requires("session-id", "detached")
+        .requires("started-by", "detached")
         .conflict("idle-exit", "ephemeral")
         .conflict("detached", "format")
         .conflict("acp", "message")

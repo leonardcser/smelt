@@ -184,6 +184,8 @@ pub struct Session {
     /// Empty unless the session spans several.
     pub projects: Vec<String>,
     pub parent_id: Option<String>,
+    /// The session that started this one, as it named itself.
+    pub started_by: Option<String>,
     pub history: Vec<HistoryItem>,
     pub checkpoint: Option<ContextCheckpoint>,
     pub checkpoint_events: CheckpointEvents,
@@ -300,6 +302,7 @@ pub struct SessionListMeta {
     pub fast_mode: Option<bool>,
     pub cwd: Option<String>,
     pub parent_id: Option<String>,
+    pub started_by: Option<String>,
     #[serde(rename = "context_tokens")]
     pub display_context_tokens: Option<u32>,
     pub history_len: Option<usize>,
@@ -345,6 +348,14 @@ struct SessionContextSnapshotState {
     display_context_token_identity: Option<ContextTokenIdentity>,
 }
 
+/// What a new session gets from whoever starts it.
+#[derive(Debug, Clone, Default)]
+pub struct SessionOrigin {
+    /// Its ID, for a starter that must find it again.
+    pub id: Option<String>,
+    pub started_by: Option<String>,
+}
+
 impl Session {
     /// Create a fresh session. `pid` mixes into the session id; `cwd`
     /// is recorded as the session's working directory.
@@ -367,6 +378,7 @@ impl Session {
             cwd,
             projects: Vec::new(),
             parent_id: None,
+            started_by: None,
             history: Vec::new(),
             checkpoint: None,
             checkpoint_events: CheckpointEvents::default(),
@@ -779,6 +791,7 @@ impl Session {
             cwd: self.cwd.clone(),
             projects: self.projects.clone(),
             parent_id: Some(self.id.clone()),
+            started_by: None,
             history,
             checkpoint: self.checkpoint.clone(),
             checkpoint_events: self.checkpoint_events.clone(),

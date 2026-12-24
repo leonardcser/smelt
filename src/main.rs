@@ -187,15 +187,12 @@ async fn run_session_command(command: SessionCommand) {
     let result = match command {
         // Control must own stdin before any user or project code can run.
         SessionCommand::Live => Err("local control does not accept Lua-defined flags".into()),
-        SessionCommand::Complete => {
-            smelt_core::session_control::complete_from_env()
-                .await
-                .map(|()| {
-                    println!(
-                        "session completion requested; applies when the current work succeeds"
-                    );
-                })
-        }
+        SessionCommand::Complete => smelt_control::door::complete_from_env()
+            .await
+            .map(|()| {
+                println!("session completion requested; applies when the current work succeeds");
+            })
+            .map_err(|error| error.to_string()),
         SessionCommand::Doctor(args) => run_session_doctor(args),
         SessionCommand::Backup(args) => smelt_session::SessionStorage::in_state_dir()
             .store()
@@ -435,8 +432,16 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
         .unwrap_or_default();
     // `-C` and the other launch flags were applied above and are left out.
     let argv = startup::cli_args(std::env::args_os().skip(1));
-    let (mut args, lua_flag_values, lua_command) =
+    let (mut args, mut lua_flag_values, lua_command) =
         cli::parse(argv, &lua_flag_specs, &lua_command_specs).unwrap_or_else(|error| error.exit());
+    // Whoever chose the ID wants that session, started before or not.
+    if let Some(id) = args.origin.id.as_ref().filter(|id| {
+        let storage = smelt_session::SessionStorage::in_state_dir();
+        storage.resolve(id).is_ok()
+    }) {
+        let id = tui::FlagValue::String(id.clone());
+        lua_flag_values.insert(cli::RESUME_FLAG.into(), id);
+    }
     let resume_flag = match lua_flag_values.get(cli::RESUME_FLAG) {
         Some(tui::FlagValue::String(id)) => Some(id.clone()),
         _ => None,
@@ -835,6 +840,7 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
                 prompt_inputs: Some(prompt_inputs),
                 startup_selections,
                 session_persistence,
+                origin: args.origin,
             },
         );
         drop(tui_construct_startup);

@@ -511,14 +511,15 @@ fn register_builtins(m: &LuaMod, shared: &Arc<LuaShared>) -> LuaResult<()> {
     let s = Arc::clone(shared);
     m.private_live_only_fn(
         "__start_builtin_call",
-        &["task_id", "name", "args", "prepared", "call_id"],
+        &["task_id", "name", "args", "prepared", "call_id", "sessions"],
         move |lua,
-              (task_id, name, args, prepared, call_id): (
+              (task_id, name, args, prepared, call_id, sessions): (
             u64,
             String,
             mlua::Table,
             mlua::Value,
             Option<String>,
+            Option<mlua::Table>,
         )|
               -> LuaResult<()> {
             let tool = builtin(&name)?;
@@ -527,7 +528,11 @@ fn register_builtins(m: &LuaMod, shared: &Arc<LuaShared>) -> LuaResult<()> {
                 mlua::Value::Nil => None,
                 prepared => Some(value::to_json(lua, &prepared)?),
             };
-            let cx = builtin_context(&s, prepared, call_id)?;
+            let mut cx = builtin_context(&s, prepared, call_id)?;
+            if let Some(allowance) = sessions {
+                let allowance = value::table_to_json(lua, &allowance)?;
+                admit(&s, &mut cx.env.shell, allowance)?;
+            }
             s.resume_sink().spawn_resolve(task_id, async move {
                 outcome_json(tool.call(&args, &cx).await)
             });
@@ -535,6 +540,34 @@ fn register_builtins(m: &LuaMod, shared: &Arc<LuaShared>) -> LuaResult<()> {
         },
     )?;
     Ok(())
+}
+
+/// Let the command that `shell` runs start sessions, as far as `allowance` goes.
+#[cfg(unix)]
+fn admit(
+    shared: &LuaShared,
+    shell: &mut smelt_tools::process::ShellSpec,
+    allowance: serde_json::Value,
+) -> LuaResult<()> {
+    let allowance = serde_json::from_value(allowance).map_err(LuaError::external)?;
+    let starter = crate::starter::Starter::current(shared)?;
+    let pass = crate::host::with_core(|core| {
+        let door = core.session_control.door();
+        door.map(|door| door.admit(starter, allowance))
+    })?
+    .ok_or_else(|| LuaError::runtime("this session has no socket for its commands"))?;
+    shell.env.extend(pass.env());
+    shell.lease = Some(Arc::new(pass));
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn admit(
+    _: &LuaShared,
+    _: &mut smelt_tools::process::ShellSpec,
+    _: serde_json::Value,
+) -> LuaResult<()> {
+    Err(LuaError::runtime("starting sessions requires Unix"))
 }
 
 fn builtin(name: &str) -> LuaResult<Arc<dyn smelt_tools::Tool>> {

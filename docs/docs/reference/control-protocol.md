@@ -40,11 +40,15 @@ disconnects without cancelling work.
 
 ## Start a session
 
-`sessions/start` starts one in a process of its own and answers `{session}`
-once it accepts requests. It outlives the bridge. All parameters are optional:
+`sessions/start` starts one in a process of its own and answers
+`{session, submission}` once it has its task. `submission` is absent without a
+`task`. The session outlives the bridge. All parameters are optional:
 
 | Parameter    | Meaning                                                                                                                     |
 | ------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `task`       | Its first prompt, or the next one with `resume`                                                                             |
+| `key`        | Retry key. Starting again with it continues the same session and gives it `task` once. Not with `resume`.                   |
+| `started_by` | ID of the session that starts it. A label: it also scopes `key`.                                                            |
 | `resume`     | ID of a session to continue in its directory. Not with `cwd`. One that already runs stays as it is, whatever else you pass. |
 | `cwd`        | Working directory. Defaults to that of the bridge.                                                                          |
 | `model`      | Model key                                                                                                                   |

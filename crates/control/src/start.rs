@@ -2,8 +2,8 @@
 //! whoever started it, and any client that knows its ID can use it.
 use crate::client::running;
 use crate::public_status::read_status_for_pid;
-use crate::SessionError;
-use serde::Deserialize;
+use crate::{Client, SessionError, SubmissionId};
+use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -29,9 +29,16 @@ pub struct Launcher {
 
 /// The session to start. What is absent comes from the config, or from the
 /// saved session that continues.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Start {
+    /// Its first prompt, or the next one of a session that continues.
+    pub task: Option<String>,
+    /// Retry key: starting again with the same key and starter continues the
+    /// same session, and gives it the same task only once.
+    pub key: Option<String>,
+    /// The session that starts it. A label, not a credential.
+    pub started_by: Option<String>,
     /// Continue this session, in the directory it worked in. One that already
     /// runs stays as it is.
     pub resume: Option<String>,
@@ -52,7 +59,24 @@ pub struct Start {
     pub idle_exit: Option<u64>,
 }
 
+/// What a start left behind.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Started {
+    pub session: String,
+    /// The task it got.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submission: Option<SubmissionId>,
+}
+
 impl Start {
+    /// The session that the key names. Every starter has keys of its own.
+    pub fn keyed_session(&self) -> Option<String> {
+        let name = (&self.started_by, self.key.as_ref()?);
+        let name = serde_json::json!(name).to_string();
+        let digest = ring::digest::digest(&ring::digest::SHA256, name.as_bytes());
+        Some(crate::approval::encode(digest.as_ref()))
+    }
+
     fn args(&self) -> impl Iterator<Item = String> {
         let flag = |name: &str, value: &Option<String>| {
             // Attached, so a value can never read as another flag.
@@ -62,6 +86,8 @@ impl Start {
             Some("--detached".into()),
             Some("--control".into()),
             flag("resume", &self.resume),
+            flag("session-id", &self.keyed_session()),
+            flag("started-by", &self.started_by),
             flag("model", &self.model),
             flag("mode", &self.mode),
             flag("reasoning-effort", &self.reasoning),
@@ -78,27 +104,33 @@ impl Start {
 }
 
 impl Launcher {
-    /// Returns the session's ID once it accepts requests, which a session to
-    /// resume may do already. Dropping the future before that ends the process
-    /// it started.
-    pub async fn start(&self, start: Start) -> Result<String, SessionError> {
-        let Some(session) = start.resume.clone() else {
-            return self.launch(start).await;
+    /// Returns once the session accepts requests, which a session to resume may
+    /// do already, and has its task. Dropping the future before that ends the
+    /// process it started.
+    pub async fn start(&self, start: Start) -> Result<Started, SessionError> {
+        let known = match (&start.resume, &start.key) {
+            (Some(_), Some(_)) => return Err("a resumed session needs no key; drop it".into()),
+            (Some(_), None) if start.cwd.is_some() => {
+                return Err("a resumed session keeps its directory; drop cwd".into())
+            }
+            (Some(session), None) => Some(session.clone()),
+            (None, _) => start.keyed_session(),
         };
-        if start.cwd.is_some() {
-            return Err("a resumed session keeps its directory; drop cwd".into());
+        let Some(known) = known else {
+            let (session, starting) = self.launch(&start).await?;
+            return starting.with_task(session, start).await;
+        };
+        if let Some(session) = running(&known)? {
+            return give_task(session, start).await;
         }
-        if let Some(running) = running(&session)? {
-            return Ok(running);
-        }
-        match self.launch(start).await {
-            // Someone else resumed it first.
-            Err(error) => running(&session)?.ok_or(error),
-            started => started,
+        match self.launch(&start).await {
+            Ok((session, starting)) => starting.with_task(session, start).await,
+            // Someone else started it first.
+            Err(error) => give_task(running(&known)?.ok_or(error)?, start).await,
         }
     }
 
-    async fn launch(&self, start: Start) -> Result<String, SessionError> {
+    async fn launch(&self, start: &Start) -> Result<(String, Starting), SessionError> {
         if let Some(cwd) = start.cwd.as_ref().filter(|cwd| !cwd.is_dir()) {
             return Err(format!("{} is not a directory", cwd.display()).into());
         }
@@ -114,11 +146,7 @@ impl Launcher {
         if let Some(cwd) = &start.cwd {
             command.current_dir(cwd).env("PWD", cwd);
         }
-        for name in [
-            protocol::event::CONTROL_SESSION_ENV,
-            protocol::event::CONTROL_SOCKET_ENV,
-            protocol::event::CONTROL_TURN_ENV,
-        ] {
+        for name in protocol::event::CONTROL_ENV_KEYS {
             command.env_remove(name);
         }
         detach(command.as_std_mut());
@@ -130,11 +158,7 @@ impl Launcher {
             .await
             .unwrap_or_else(|_| Err("the session did not start in time".into()));
         match session {
-            Ok(session) => {
-                // The runtime reaps the process when it exits.
-                starting.0 = None;
-                Ok(session)
-            }
+            Ok(session) => Ok((session, starting)),
             Err(error) => {
                 let printed = std::fs::read_to_string(&log).unwrap_or_default();
                 let _ = std::fs::remove_file(&log);
@@ -148,11 +172,39 @@ impl Launcher {
     }
 }
 
-/// A process that does not accept requests yet. Dropping it ends the process
+async fn give_task(session: String, start: Start) -> Result<Started, SessionError> {
+    let Some(task) = start.task else {
+        return Ok(Started {
+            session,
+            submission: None,
+        });
+    };
+    let mut client = Client::new(session.clone());
+    if let Some(starter) = start.started_by {
+        client = client.from_session(starter);
+    }
+    let receipt = match start.key {
+        Some(key) => client.submit_keyed(task, key).await?,
+        None => client.submit(task).await?,
+    };
+    Ok(Started {
+        session,
+        submission: Some(receipt.id().clone()),
+    })
+}
+
+/// A process that does not have all it needs yet. Dropping it ends the process
 /// with everything it started.
 struct Starting(Option<Child>);
 
 impl Starting {
+    async fn with_task(mut self, session: String, start: Start) -> Result<Started, SessionError> {
+        let started = give_task(session, start).await?;
+        // The runtime reaps the process when it exits.
+        self.0 = None;
+        Ok(started)
+    }
+
     async fn ready(&mut self) -> Result<String, SessionError> {
         let child = self.0.as_mut().expect("the process is starting");
         let pid = child.id().ok_or("the session exited")?;

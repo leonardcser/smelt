@@ -228,8 +228,10 @@ smelt.cmd.register("panel", function(ctx)
   smelt.spawn(function()
     local waits = {}
     for i, model in ipairs({ "anthropic/claude-opus-5-6", "openai/gpt-5.5" }) do
-      local reviewer = assert(smelt.sessions.start({ mode = "read", model = model, unattended = true, idle_exit = 600 }))
-      local job = assert(reviewer:submit(table.concat(ctx.args, " ")))
+      local _, job = assert(smelt.sessions.start({
+        task = table.concat(ctx.args, " "),
+        mode = "read", model = model, unattended = true, idle_exit = 600,
+      }))
       waits[i] = function() return assert(job:wait()).text end
     end
     for _, answer in ipairs(smelt.task.all(table.unpack(waits))) do smelt.notify.info(answer) end
@@ -246,9 +248,13 @@ end)
   instead, and the model can't ask questions. Without it, show the session with
   `smelt --resume` to answer, or name an `approver`.
 - **It loads your config, with your plugins.** Pass `lua` to give it a role.
-- **A job is a receipt.** `wait` and `state` work from any process, as often as you like.
-  `cancel` never touches a later turn. Keep `job.id` and use `session:receipt(id)` to come back
-  to it.
+- **A job is a receipt.** `start` returns one for its `task`, and `submit` for later ones. `wait`
+  and `state` work from any process, as often as you like. `cancel` never touches a later turn.
+  Keep `job.id` and use `session:receipt(id)` to come back to it.
+- **A `key` makes a retry safe.** Starting again with the same key continues the same session and
+  gives it the task once, so a workflow that stopped halfway can run again from the top.
+- **It remembers who started it.** `smelt.sessions.list({ started_by = smelt.session.id() })` lists
+  yours, and `/subagents` shows their transcripts and how their work stands.
 
 Reading never disturbs a session, so one can watch another without it knowing:
 
@@ -287,14 +293,3 @@ end)
 
 The [peers](bundled-plugins.md#peers) and [delegate](bundled-plugins.md#delegate) plugins are
 built on this. Other sessions need Linux or macOS.
-
-### Show them in the agent viewer
-
-`/subagents` lists the agents a backend such as Claude Code runs. Add your own sessions to see
-their transcripts and how their work stands. `job` is what `submit` returned:
-
-```lua
-require("smelt.plugins.subagents").add_source(function()
-  return { { session_id = job.session.id, submission = job.id, title = "Review" } }
-end)
-```

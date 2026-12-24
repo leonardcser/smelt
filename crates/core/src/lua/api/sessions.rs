@@ -150,6 +150,9 @@ fn live_row(status: PublicStatus, places: &mut smelt_worktree::Placer) -> serde_
         "branch": report.workspace.branch,
         "state": report.state,
         "control": report.control.is_some(),
+        "started_by": report.session.started_by,
+        "created_at_ms": report.session.created_at_ms,
+        "since_ms": status.state_since_ms,
         "same_project": same_project,
     })
 }
@@ -161,12 +164,14 @@ struct SessionEntry {
     title: Option<String>,
     slug: Option<String>,
     subtitle: Option<String>,
+    mode: Option<String>,
     cwd: Option<String>,
     project: Option<ProjectEntry>,
     worktree: Option<String>,
     /// The directory, or the worktree, the session ran in is gone.
     gone: bool,
     parent_id: Option<String>,
+    started_by: Option<String>,
     updated_at_ms: u64,
     created_at_ms: u64,
     size_bytes: Option<u64>,
@@ -194,11 +199,13 @@ impl SessionEntry {
             title: meta.title,
             slug: meta.slug,
             subtitle: meta.first_user_message.as_deref().map(str::to_owned),
+            mode: meta.mode,
             cwd: meta.cwd,
             project,
             worktree: place.and_then(|(place, _)| place.worktree.clone()),
             gone: place.is_some_and(|(place, _)| !place.exists),
             parent_id: meta.parent_id,
+            started_by: meta.started_by,
             updated_at_ms: meta.updated_at_ms,
             created_at_ms: meta.created_at_ms,
             size_bytes: meta.text_bytes,
@@ -250,23 +257,28 @@ pub(super) fn register(lua: &Lua, smelt: &LuaTable, shared: &Arc<LuaShared>) -> 
         }))
     })?;
     let list = Arc::clone(shared);
-    m.private_live_only_fn("__list", &[], move |_, ()| -> LuaResult<u64> {
-        let storage = with_core(|core| core.sessions.clone())?;
-        let current = try_with_session(|session| session.session_id());
-        let (cwd, root) = placement(&list);
-        Ok(list.start_blocking(move || {
-            let sessions = storage
-                .list_all_sessions()
-                .map_err(|error| error.to_string())?;
-            let mut places = smelt_worktree::Placer::new(&cwd, root.as_deref());
-            let entries: Vec<SessionEntry> = sessions
-                .into_iter()
-                .filter(|meta| Some(&meta.id) != current.as_ref())
-                .map(|meta| SessionEntry::new(meta, &mut places))
-                .collect();
-            LuaJson::new(entries)
-        }))
-    })?;
+    m.private_live_only_fn(
+        "__list",
+        &["started_by"],
+        move |_, starter: Option<String>| -> LuaResult<u64> {
+            let storage = with_core(|core| core.sessions.clone())?;
+            let current = try_with_session(|session| session.session_id());
+            let (cwd, root) = placement(&list);
+            Ok(list.start_blocking(move || {
+                let sessions = storage
+                    .list_all_sessions()
+                    .map_err(|error| error.to_string())?;
+                let mut places = smelt_worktree::Placer::new(&cwd, root.as_deref());
+                let entries: Vec<SessionEntry> = sessions
+                    .into_iter()
+                    .filter(|meta| Some(&meta.id) != current.as_ref())
+                    .filter(|meta| starter.is_none() || meta.started_by == starter)
+                    .map(|meta| SessionEntry::new(meta, &mut places))
+                    .collect();
+                LuaJson::new(entries)
+            }))
+        },
+    )?;
     let search = Arc::clone(shared);
     m.private_live_only_fn(
         "__search",

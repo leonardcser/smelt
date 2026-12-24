@@ -238,7 +238,11 @@ fn create_session(tx: &Transaction, identity: &SessionIdentity) -> Result<i64> {
         }
         err => err.into(),
     })?;
-    Ok(tx.last_insert_rowid())
+    let sid = tx.last_insert_rowid();
+    if let Some(starter) = &identity.started_by {
+        write_value(tx, sid, "started_by", Some(starter))?;
+    }
+    Ok(sid)
 }
 
 fn write_metadata(
@@ -669,7 +673,8 @@ pub(crate) fn fork(
     let target = tx.last_insert_rowid();
     for sql in [
         "INSERT INTO session_values (sid, name, value)
-         SELECT ?2, name, value FROM session_values WHERE sid = ?1 AND name <> 'turns'",
+         SELECT ?2, name, value FROM session_values
+         WHERE sid = ?1 AND name NOT IN ('turns', 'started_by')",
         "INSERT INTO history (sid, idx, users, user_turn, visible, note_kind, context, mode,
              base_mode, text_bytes, body, chain)
          SELECT ?2, idx, users, user_turn, visible, note_kind, context, mode, base_mode,
@@ -722,6 +727,7 @@ mod tests {
             id: id.to_owned(),
             created_at: 0,
             parent_id: None,
+            started_by: None,
         }
     }
 

@@ -32,9 +32,13 @@ impl Restart {
             // Selection flags override session metadata. Only replace them if
             // explicitly supplied, and use the user's latest selection.
             let value = match name.as_str() {
-                crate::cli::RESUME_FLAG | "prompt-file" | "worktree" | "ephemeral" | "detached" => {
-                    continue
-                }
+                crate::cli::RESUME_FLAG
+                | "session-id"
+                | "started-by"
+                | "prompt-file"
+                | "worktree"
+                | "ephemeral"
+                | "detached" => continue,
                 "mode" => Some(runtime.mode.as_str().into()),
                 "reasoning-effort" => Some(runtime.reasoning_effort.label().into()),
                 "model" => {

@@ -1,4 +1,3 @@
-use super::resume::wait_for_resume_text;
 use super::*;
 use protocol::TurnEvent;
 
@@ -661,8 +660,8 @@ fn sent(app: &mut TestApp, expected: impl Fn(&protocol::UiCommand) -> bool) -> b
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_background_shells_wait_without_blocking_completion() {
     use protocol::event::CONTROL_SOCKET_ENV;
+    use smelt_control::door::complete;
     use smelt_control::public_status::PublicState;
-    use smelt_core::session_control::request_completion;
 
     let mut app = TestApp::builder().build();
     app.tui.core.session_control.initialize().unwrap();
@@ -676,17 +675,23 @@ async fn native_background_shells_wait_without_blocking_completion() {
     assert_eq!(app.public_status_state_reason().0, PublicState::Waiting);
 
     app.start_turn(2);
-    request_completion(&socket, &session, None).await.unwrap();
+    complete(socket.as_ref(), session.clone(), None)
+        .await
+        .unwrap();
     assert!(app.finish_turn());
     assert_eq!(app.public_status_state_reason().0, PublicState::Completed);
 
     native_session(&mut app, true, true);
     assert_eq!(app.public_status_state_reason().0, PublicState::Busy);
-    request_completion(&socket, &session, None).await.unwrap();
+    complete(socket.as_ref(), session.clone(), None)
+        .await
+        .unwrap();
     native_session(&mut app, true, false);
     assert_eq!(app.public_status_state_reason().0, PublicState::Completed);
     assert!(
-        request_completion(&socket, &session, None).await.is_err(),
+        complete(socket.as_ref(), session.clone(), None)
+            .await
+            .is_err(),
         "nothing works once the wake ends"
     );
 }
@@ -1508,87 +1513,72 @@ fn the_transcript_shows_the_task_running_tools_and_steered_messages() {
 }
 
 #[test]
-fn a_plugin_shows_its_sessions_and_their_newest_output_in_the_viewer() {
+fn the_viewer_shows_sessions_that_this_one_started_and_their_newest_output() {
     let guard = test_home_guard();
-    drop(TestApp::builder().build_with_test_home_guard(&guard));
+    let mut app = TestApp::builder().build_with_test_home_guard(&guard);
+    app.set_terminal_size(110, 30);
     let sessions = smelt_session::SessionStorage::in_state_dir();
     let mut worker = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
+    worker.title = Some("My worker".into());
+    worker.started_by = Some(app.tui.conversation.session().id.clone());
     let mut say = |text: &str| {
         let content = protocol::Content::text(text);
         worker.history.push(protocol::HistoryItem::user(content));
+        worker.updated_at_ms += 1;
         sessions.save(&worker).unwrap();
         worker.id.clone()
     };
     let id = say("first report");
-    let mut app = TestApp::builder().build_without_test_home_reset(&guard);
-    app.set_terminal_size(110, 30);
     app.run_lua_result(&format!(
         r#"
-        revision, state, stopped = nil, 'running', 0
+        state, stopped = 'running', 0
+        smelt.sessions.live = function()
+            return {{ {{ id = '{id}', started_by = smelt.session.id(), created_at_ms = 0, since_ms = 0 }} }}
+        end
         smelt.sessions.get = function(id)
             assert(id == '{id}')
             return {{
-                status = function() return {{ activity = {{ history_count = revision }} }} end,
+                submissions = function() return {{ {{ submission = 'job', state = state }} }} end,
                 receipt = function(_, job)
                     assert(job == 'job')
                     return {{
                         state = function() return {{ state = state }} end,
-                        cancel = function() state, stopped = 'withdrawn', stopped + 1 end,
+                        cancel = function() state, stopped = 'withdrawn', stopped + 1; return true end,
                     }}
                 end,
             }}
         end
-        local viewer = require('smelt.plugins.subagents')
-        source = viewer.add_source(function(parent)
-            assert(parent == smelt.session.id())
-            if not revision then return {{}} end
-            return {{{{ session_id = '{id}', submission = 'job', title = 'My worker' }}}}
-        end)
-        viewer.open()
+        require('smelt.plugins.subagents').open()
         "#
     ))
     .unwrap();
-    drive_lua_tasks(&mut app);
-    let empty = app.render_to_frame().text();
-    assert!(empty.contains("no subagents in this session"), "{empty}");
-    assert!(!empty.contains("transcript"), "{empty}");
-
-    let tick = |app: &mut TestApp, ms| {
-        app.feed_one(SourceEvent::Tick(ms));
-        app.tick_timers();
-        drive_lua_tasks(app);
+    // The viewer reads the sessions in the background and draws them later.
+    let wait_for = |app: &mut TestApp, needle: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            app.feed_one(SourceEvent::Tick(300));
+            app.tick_timers();
+            app.settle_lua();
+            let frame = app.render_to_frame().text();
+            if frame.contains(needle) {
+                return frame;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing {needle}:\n{frame}"
+            );
+        }
     };
-    app.run_lua_result("revision = 1").unwrap();
-    // One look finds the session, the next shows how it stands.
-    tick(&mut app, 300);
-    tick(&mut app, 300);
-    let frame = wait_for_resume_text(&mut app, "first report").text();
+    let frame = wait_for(&mut app, "first report");
     assert!(frame.contains("My worker"), "{frame}");
     assert!(frame.contains("1 running"), "{frame}");
     assert!(frame.contains("ctrl+x stop"), "{frame}");
 
     say("second report");
-    app.run_lua_result("revision = 2").unwrap();
-    tick(&mut app, 1100);
-    tick(&mut app, 300);
-    let loading = app.render_to_frame().text();
-    assert!(
-        loading.contains("first report"),
-        "the older revision stays until the newer one loads: {loading}"
-    );
-    wait_for_resume_text(&mut app, "second report");
+    wait_for(&mut app, "second report");
 
     app.type_text("dd");
-    drive_lua_tasks(&mut app);
+    let frame = wait_for(&mut app, "stopped");
     assert_eq!(app.lua_int_global("stopped"), Some(1));
-    say("last report");
-    tick(&mut app, 300);
-    tick(&mut app, 300);
-    let frame = wait_for_resume_text(&mut app, "last report").text();
-    assert!(frame.contains("stopped"), "{frame}");
     assert!(!frame.contains("ctrl+x stop"), "{frame}");
-    app.run_lua_result("source:remove()").unwrap();
-    tick(&mut app, 300);
-    let frame = app.render_to_frame().text();
-    assert!(!frame.contains("My worker"), "{frame}");
 }

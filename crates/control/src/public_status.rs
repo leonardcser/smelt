@@ -166,6 +166,9 @@ pub struct PublicSession {
     pub slug: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,
+    /// The session that started this one, as it named itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -501,6 +504,7 @@ mod tests {
                     title: Some("Fix login".to_string()),
                     slug: Some("fix-login".to_string()),
                     parent_id: None,
+                    started_by: None,
                     mode: Some("write".to_string()),
                     model: Some("anthropic/claude".to_string()),
                     created_at_ms: 5,

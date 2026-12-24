@@ -95,4 +95,35 @@ end
 def.watchdog = { timeout_ms = DEFAULT_TIMEOUT_MS, max_ms = MAX_TIMEOUT_MS, grace_ms = 5000 }
 smelt.tools.register(def)
 
+local AGENTS = {
+  type = "boolean",
+  description = "Let the command run `smelt session start --wait [--mode MODE] TASK`, which gives a task to a new agent and prints its answer. "
+    .. "Use it in a script to work through many similar tasks: run them in parallel, such as with xargs -P, and print only what you need. "
+    .. "Without --wait it prints the agent's ID for `smelt session send --wait ID TEXT`. "
+    .. "Agents beyond the limit wait their turn. Ending the command stops its agents.",
+}
+
+--- What `let_start_sessions` allows one command.
+---@class smelt.tools.bash.SessionLimits
+---@field limit integer How many sessions it may start.
+---@field at_once integer How many of them may work at once. More wait for their turn.
+---@field start? smelt.sessions.StartOpts What they start with. The command can choose other models, modes and directories, within the access of this session.
+
+--- Give the tool an `agents` parameter. A command that the model sets it for
+--- can start sessions with `smelt session start` and use those, also from the
+--- sandbox. They end with the command. `limits` is called for each one.
+---@param limits fun(): smelt.tools.bash.SessionLimits
+---@return smelt.Reg
+function M.let_start_sessions(limits)
+  local bash = assert(smelt.tools.get("bash"))
+  local run, properties = bash.execute, { agents = AGENTS }
+  for name, property in pairs(bash.parameters.properties) do properties[name] = property end
+  bash.parameters = { type = "object", required = bash.parameters.required, properties = properties }
+  bash.execute = function(args, ctx)
+    if tostring(args.agents) ~= "true" then return run(args, ctx) end
+    return run(args, setmetatable({ sessions = limits() }, { __index = ctx }))
+  end
+  return smelt.tools.register(bash)
+end
+
 return M

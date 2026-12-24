@@ -15,6 +15,8 @@ pub mod commands;
 pub mod config;
 pub mod confirms;
 pub mod credentials;
+#[cfg(unix)]
+mod door;
 pub mod engine_client;
 pub mod env;
 pub mod file_ref;
@@ -44,6 +46,7 @@ pub mod session_control;
 pub mod sessions;
 pub mod signals;
 pub mod skills;
+mod starter;
 pub mod state;
 pub mod timers;
 pub mod trust;

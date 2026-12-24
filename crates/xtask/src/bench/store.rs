@@ -426,6 +426,7 @@ impl SessionBuilder<'_> {
             id: id.to_owned(),
             created_at: 0,
             parent_id: None,
+            started_by: None,
         };
         let mut writer = self.store.writer(id)?;
         let mut saves = Vec::with_capacity(turns);

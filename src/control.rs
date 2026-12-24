@@ -2,7 +2,7 @@
 use crate::startup::{prepare_launch, Launch};
 use smelt_cli::{Command, Flag, Matches, Operand};
 use smelt_control::SessionError;
-use smelt_control::{self as control, Client, Decision, Role, Start};
+use smelt_control::{self as control, Client, Decision, Door, Role, Start};
 use smelt_core::sessions;
 use smelt_session::SessionStorage;
 use std::io::{IsTerminal, Write};
@@ -11,7 +11,7 @@ use std::path::Path;
 const LIVE: &[(&str, &str)] = &[
     (
         "start",
-        "Start a session in the background and print its ID",
+        "Start a session in the background and print its ID, or its answer with --wait",
     ),
     ("list", "List live sessions accepting control"),
     ("watch", "Stream inventory or live events as JSON lines"),
@@ -74,6 +74,16 @@ pub fn session_commands(mut parent: Command) -> Command {
         }
         cmd = match name {
             "start" => cmd
+                .operand(Operand::new("task", "TASK").help("Its first prompt, or - for stdin"))
+                .flag(Flag::new("wait").help(
+                    "Print the answer to TASK instead; the session ends soon after, unless --idle-exit says when",
+                ))
+                .flag(
+                    Flag::new("key")
+                        .value("KEY")
+                        .help("Retry key: starting again with it continues the same session, and sends TASK once"),
+                )
+                .conflict("key", "resume")
                 .flag(
                     Flag::new("resume")
                         .value("SESSION")
@@ -225,6 +235,10 @@ fn prompt(text: String) -> Result<String, String> {
     }
 }
 
+/// How long a session without a caller that knows its ID stays, in case the
+/// machine is too busy to give it its task at once.
+const IDLE_AFTER_ANSWER: u64 = 60;
+
 fn seed() -> Result<String, String> {
     if std::io::stdin().is_terminal() {
         return Err("pipe the signing seed on stdin, not via a terminal".into());
@@ -284,26 +298,53 @@ async fn run(name: &str, args: &Matches, exe: Option<&Path>) -> Result<(), Sessi
         }
         "control" => return Err("specify --stdio or --public-key".into()),
         "start" => {
-            let session = launch()
-                .launcher(exe)?
-                .start(Start {
-                    resume: args.value("resume").map(str::to_owned),
-                    model: args.value("model").map(str::to_owned),
-                    mode: args.value("mode").map(str::to_owned),
-                    reasoning: args.value("reasoning-effort").map(str::to_owned),
-                    unattended: args.flag("unattended"),
-                    approver: args.value("approver").map(str::to_owned),
-                    idle_exit: args.get("idle-exit"),
-                    // The global `-C` and `--lua` already apply.
-                    cwd: None,
-                    lua: None,
-                })
-                .await?;
-            return if json {
-                json_line(&serde_json::json!({ "session": session }))
-            } else {
-                line(&session)
+            let wait = args.flag("wait");
+            let task = args.value("task").map(str::to_owned).map(prompt);
+            if wait && task.is_none() {
+                return Err("--wait needs a TASK".into());
+            }
+            let start = Start {
+                task: task.transpose()?,
+                key: args.value("key").map(str::to_owned),
+                started_by: std::env::var(protocol::event::CONTROL_SESSION_ENV).ok(),
+                resume: args.value("resume").map(str::to_owned),
+                model: args.value("model").map(str::to_owned),
+                mode: args.value("mode").map(str::to_owned),
+                reasoning: args.value("reasoning-effort").map(str::to_owned),
+                unattended: args.flag("unattended"),
+                approver: args.value("approver").map(str::to_owned),
+                idle_exit: args.get("idle-exit").or(wait.then_some(IDLE_AFTER_ANSWER)),
+                // The global `-C` and `--lua` already apply.
+                cwd: None,
+                lua: None,
             };
+            let door = Door::from_env();
+            let started = match &door {
+                Some(door) => door.start(start).await?,
+                None => launch().launcher(exe)?.start(start).await?,
+            };
+            if !wait {
+                return if json {
+                    json_line(&started)
+                } else {
+                    line(&started.session)
+                };
+            }
+            let client = match door {
+                Some(door) => Client::through(door, started.session.clone()),
+                None => sessions::client(started.session.clone(), &storage),
+            };
+            let task = started
+                .submission
+                .as_ref()
+                .ok_or("the session took no task")?;
+            let answer = client.wait(task.as_str()).await?;
+            if !json {
+                return print_answer(answer);
+            }
+            let mut fields = serde_json::json!(answer);
+            fields["session"] = started.session.into();
+            return json_line(&fields);
         }
         "list" => {
             let inventory = control::list()?;
@@ -353,10 +394,13 @@ async fn run(name: &str, args: &Matches, exe: Option<&Path>) -> Result<(), Sessi
     }
 
     let required = |key| args.value(key).expect("required operand");
+    let client = match Door::from_env() {
+        Some(door) => Client::through(door, required("session")),
+        None => sessions::connect(required("session"), &storage)?,
+    };
     if name == "get" {
-        return get(sessions::connect(required("session"), &storage)?, args).await;
+        return get(client, args).await;
     }
-    let client = sessions::connect(required("session"), &storage)?;
     let turn = || async {
         if let Some(turn) = args.get::<u64>("turn") {
             return Ok::<_, SessionError>(turn);
@@ -408,13 +452,8 @@ async fn run(name: &str, args: &Matches, exe: Option<&Path>) -> Result<(), Sessi
             };
             if json {
                 json_line(&answer)?;
-            } else if answer.text_omitted {
-                line(&format!(
-                    "Turn {} completed; a rewind removed its answer",
-                    answer.turn
-                ))?;
-            } else if let Some(text) = answer.text {
-                line(&text)?;
+            } else {
+                print_answer(answer)?;
             }
         }
         _ => {
@@ -451,6 +490,16 @@ async fn run(name: &str, args: &Matches, exe: Option<&Path>) -> Result<(), Sessi
         }
     }
     Ok(())
+}
+
+fn print_answer(answer: control::TurnAnswer) -> Result<(), SessionError> {
+    if answer.text_omitted {
+        let turn = answer.turn;
+        return line(&format!(
+            "Turn {turn} completed; a rewind removed its answer"
+        ));
+    }
+    answer.text.map_or(Ok(()), |text| line(&text))
 }
 
 async fn get(client: Client, args: &Matches) -> Result<(), SessionError> {

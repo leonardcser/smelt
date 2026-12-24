@@ -32,16 +32,17 @@ sessions.get = nil
 
 --- List saved sessions other than the current one, newest first, reading
 --- the store off the main thread. Must run in a yieldable task. Rows are
---- `{ id, title?, slug?, subtitle?, cwd?, project?, worktree?, gone,
---- parent_id?, updated_at_ms, created_at_ms, size_bytes? }`;
+--- `{ id, title?, slug?, subtitle?, mode?, cwd?, project?, worktree?, gone,
+--- parent_id?, started_by?, updated_at_ms, created_at_ms, size_bytes? }`;
 --- `subtitle` is the start of the first user message. `project` is
 --- `{ name, root, current }`: the repository's main checkout the session
 --- ran in (the directory itself outside Git), and whether it is the
 --- current working directory's project. `worktree` names the linked
 --- worktree the session ran in. `gone` is true once that directory, or
---- that worktree, no longer exists.
+--- that worktree, no longer exists. `parent_id` is the session it was forked
+--- from, `started_by` the one that started it.
 --- Returns `nil, err` when the store cannot be read.
----@type fun(): table[]?, string?
+---@type fun(opts?: smelt.sessions.ListOpts): table[]?, string?
 sessions.list = nil
 
 --- List the sessions running on this machine that other processes can reach,
@@ -68,13 +69,15 @@ sessions.render_preview = nil
 ---@type fun(query: string): smelt.sessions.SearchMatch[]?, string?
 sessions.search = nil
 
---- Start a session in a process of its own and return it once it accepts work.
+--- Start a session in a process of its own and return it once it accepts work,
+--- with the receipt of its `task` if it got one. On failure it returns nil and
+--- the reason, and leaves no process.
 --- It loads the same config and has no terminal. It belongs to nobody: it
 --- outlives this process, and anything that knows its ID can use it. Its mode
 --- and directory may not exceed the access of this session, or of the tool call
 --- that starts it. Unix only. Must run in a yieldable task. Raises in a command
 --- that another process runs.
----@type fun(opts?: smelt.sessions.StartOpts): smelt.sessions.Session?, string?
+---@type fun(opts?: smelt.sessions.StartOpts): smelt.sessions.Session?, smelt.sessions.Receipt|string|nil
 sessions.start = nil
 
 return sessions

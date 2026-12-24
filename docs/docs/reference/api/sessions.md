@@ -60,20 +60,23 @@ Types: [`smelt.sessions.Session`](sessions.md#smeltsessionssession)
 ## `smelt.sessions.list`
 
 ```lua
-smelt.sessions.list(): table[]?, string?
+smelt.sessions.list(opts?: smelt.sessions.ListOpts): table[]?, string?
 ```
 
 List saved sessions other than the current one, newest first, reading
 the store off the main thread. Must run in a yieldable task. Rows are
-`{ id, title?, slug?, subtitle?, cwd?, project?, worktree?, gone,
-parent_id?, updated_at_ms, created_at_ms, size_bytes? }`;
+`{ id, title?, slug?, subtitle?, mode?, cwd?, project?, worktree?, gone,
+parent_id?, started_by?, updated_at_ms, created_at_ms, size_bytes? }`;
 `subtitle` is the start of the first user message. `project` is
 `{ name, root, current }`: the repository's main checkout the session
 ran in (the directory itself outside Git), and whether it is the
 current working directory's project. `worktree` names the linked
 worktree the session ran in. `gone` is true once that directory, or
-that worktree, no longer exists.
+that worktree, no longer exists. `parent_id` is the session it was forked
+from, `started_by` the one that started it.
 Returns `nil, err` when the store cannot be read.
+
+Types: [`smelt.sessions.ListOpts`](sessions.md#smeltsessionslistopts)
 
 ## `smelt.sessions.live`
 
@@ -129,17 +132,19 @@ Types: [`smelt.sessions.SearchMatch`](sessions.md#smeltsessionssearchmatch)
 ```lua
 smelt.sessions.start(
   opts?: smelt.sessions.StartOpts
-): smelt.sessions.Session?, string?
+): smelt.sessions.Session?, smelt.sessions.Receipt|string|nil
 ```
 
-Start a session in a process of its own and return it once it accepts work.
+Start a session in a process of its own and return it once it accepts work,
+with the receipt of its `task` if it got one. On failure it returns nil and
+the reason, and leaves no process.
 It loads the same config and has no terminal. It belongs to nobody: it
 outlives this process, and anything that knows its ID can use it. Its mode
 and directory may not exceed the access of this session, or of the tool call
 that starts it. Unix only. Must run in a yieldable task. Raises in a command
 that another process runs.
 
-Types: [`smelt.sessions.StartOpts`](sessions.md#smeltsessionsstartopts), [`smelt.sessions.Session`](sessions.md#smeltsessionssession)
+Types: [`smelt.sessions.StartOpts`](sessions.md#smeltsessionsstartopts), [`smelt.sessions.Session`](sessions.md#smeltsessionssession), [`smelt.sessions.Receipt`](sessions.md#smeltsessionsreceipt)
 
 ## Types
 
@@ -150,6 +155,14 @@ Options of a session's `conversation`.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `view` | `"display"\|"content"\|"full"` |  | `display` shows what the user typed and the assistant answered. `content` shows user input as the model read it, such as the prompt a command expanded to. `full` adds reasoning, tool calls and their results. Defaults to `display`. |
+
+### `smelt.sessions.ListOpts`
+
+Options of `smelt.sessions.list`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `started_by` | `string` |  | List only what this session started, by its ID. |
 
 ### `smelt.sessions.LiveSession`
 
@@ -162,6 +175,9 @@ A live session as `smelt.sessions.live` returns it.
 | `cwd` | `string` | yes | Working directory. |
 | `branch` | `string` | yes | Empty outside Git. |
 | `state` | `"idle"\|"busy"\|"waiting"\|"completed"\|"needs_attention"` | yes | What the session is doing. |
+| `started_by` | `string` |  | The session that started it, as it named itself. |
+| `created_at_ms` | `integer` | yes | When the session was created. |
+| `since_ms` | `integer` | yes | When it entered its `state`. |
 | `control` | `boolean` | yes | It accepts work and commands. Otherwise it takes only messages. |
 | `same_project` | `boolean` | yes | It works in this session's repository, including linked worktrees, or in the same directory outside Git. |
 
@@ -278,6 +294,8 @@ What `smelt.sessions.start` starts. Everything absent comes from the config.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `task` | `string` |  | Its first prompt, or the next one of a session that continues. |
+| `key` | `string` |  | Retry key, like the one of `submit`. Starting again with the same key continues the session it started before, and gives it the same task only once. Not together with `resume`. |
 | `cwd` | `string` |  | Its working directory, relative to this session's. Defaults to this session's. |
 | `resume` | `string` |  | Continue this session, in the directory it worked in. Not together with `cwd`. If it already runs, it is returned as it is and the other options do nothing. |
 | `mode` | `string` |  | Defaults to this session's mode, also for a resumed session. |
@@ -285,7 +303,8 @@ What `smelt.sessions.start` starts. Everything absent comes from the config.
 | `reasoning` | `string` |  | Reasoning effort. |
 | `lua` | `string` |  | Lua it runs after its config, to give it a role: `"require('my.reviewer')"`. Sessions that it starts run it too. |
 | `idle_exit` | `integer` |  | Exit after this many seconds without work. Reading it is not work. It stays saved and can be resumed. Without it the session runs until something stops it. |
-| `approver` | `string` |  | Public key that signs approvals, as `smelt control --public-key` derives it. Without one, calls that need approval are denied. |
+| `unattended` | `boolean` |  | Nobody answers: calls that need approval are denied, and the model can't ask. Otherwise the session waits until someone does. |
+| `approver` | `string` |  | Public key that signs approvals, as `smelt control --public-key` derives it. |
 
 ### `smelt.sessions.SubmitOpts`
 

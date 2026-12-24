@@ -246,8 +246,9 @@ impl Core {
         &mut self,
         records: R,
         persistence: smelt_session::SessionPersistence,
+        origin: smelt_session::SessionOrigin,
     ) -> smelt_session::OpenSession<R> {
-        let open = self.prepare_session(records, persistence);
+        let open = self.prepare_session(records, persistence, origin);
         self.permissions.set_artifacts(open.artifacts_root());
         open
     }
@@ -257,8 +258,13 @@ impl Core {
         &self,
         records: R,
         persistence: smelt_session::SessionPersistence,
+        origin: smelt_session::SessionOrigin,
     ) -> smelt_session::OpenSession<R> {
         let mut session = smelt_session::Session::new(self.env.pid(), self.env.cwd());
+        if let Some(id) = origin.id {
+            session.id = id;
+        }
+        session.started_by = origin.started_by;
         session.fast_mode = Some(self.config.settings.fast_mode);
         smelt_session::OpenSession::new(session, records, self.sessions.clone(), persistence)
     }

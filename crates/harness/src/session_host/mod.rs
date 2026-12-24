@@ -140,6 +140,7 @@ impl<R: RecordLog, I: SessionInput> SessionRuntime<R, I> {
                 title: session.title.clone(),
                 slug: session.slug.clone(),
                 parent_id: session.parent_id.clone(),
+                started_by: session.started_by.clone(),
                 created_at_ms: session.created_at_ms,
             },
         }

@@ -55,7 +55,7 @@ To turn one on, add `require("smelt.plugins.<name>")` to `init.lua`.
 | Plugin | Summary |
 | --- | --- |
 | `smelt.plugins.autocomplete` | Local completion from prompt history, the current draft and recent replies. |
-| `smelt.plugins.delegate` | Give the model workers: other sessions that take a task, answer and keep their context for follow-ups. |
+| `smelt.plugins.delegate` | Give the model agents: other sessions that take a task, answer and keep their context for follow-ups. |
 | `smelt.plugins.donut` | /donut - Andy Sloane's donut.c, spinning over everything on screen. |
 | `smelt.plugins.glob` | Find files by glob pattern with the glob tool. |
 | `smelt.plugins.goal` | Goal lifecycle plugin. |
@@ -203,11 +203,22 @@ goes on in the background, and `/resume` brings you back.
 They get your current mode or a lower one. Nobody can answer them, so they are denied what your
 mode would ask about. They cannot give tasks themselves.
 
-| Option        | Default          | Meaning                                                              |
-| ------------- | ---------------- | -------------------------------------------------------------------- |
-| `max_workers` | `4`              | How many may work for one session at once                            |
-| `idle_exit`   | `600`            | Seconds an agent stays ready. A later follow-up starts it again.     |
-| `model`       | The config's one | Model key of new agents                                              |
+For many similar tasks, the agent can write a script instead. It sets `agents` on a `bash` call, and
+[`smelt session start`](../guide/control.md#in-the-background) in that command starts agents, also
+from the sandbox:
+
+```bash
+git diff --name-only main | xargs -P4 -I{} smelt session start --wait 'Review {}. List bugs only.'
+```
+
+The command reaches only the agents it started, and they stop when it ends.
+
+| Option            | Default          | Meaning                                                                    |
+| ----------------- | ---------------- | -------------------------------------------------------------------------- |
+| `max_workers`     | `4`              | How many may work at once for one session, and how many for one command    |
+| `max_per_command` | `100`            | How many one command may start                                             |
+| `idle_exit`       | `600`            | Seconds an agent stays ready. A later follow-up starts it again.           |
+| `model`           | The config's one | Model key of new agents                                                    |
 
 ## Peers
 

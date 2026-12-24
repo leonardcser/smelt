@@ -1,8 +1,9 @@
-use crate::public_status::control_path;
-use crate::wire::{Envelope, Reply};
+use crate::wire::Reply;
+use crate::SessionError;
 use protocol::session::ControlError;
 use smelt_jsonrpc::ndjson::{Frame, FrameReader, FrameWriter};
 use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::BufReader;
 use tokio::net::UnixStream;
@@ -10,13 +11,19 @@ use tokio::time::timeout;
 
 pub(super) type Reader = FrameReader<BufReader<UnixStream>>;
 
+/// Where the process `pid` answers.
+pub(super) fn path(pid: u32) -> Result<PathBuf, SessionError> {
+    Ok(crate::public_status::control_path(pid).map_err(|e| e.to_string())?)
+}
+
+/// Sends `request` to the socket at `path` and reads the answer. With
+/// `waiting`, that may take as long as it needs.
 pub(super) async fn exchange(
-    pid: u32,
-    envelope: Envelope,
-) -> Result<(serde_json::Value, Reader), crate::SessionError> {
-    let waiting = envelope.operation.waits_for_completion();
+    path: &Path,
+    request: &serde_json::Value,
+    waiting: bool,
+) -> Result<(serde_json::Value, Reader), SessionError> {
     let connect = async {
-        let path = control_path(pid).map_err(|e| e.to_string())?;
         let mut stream = UnixStream::connect(path)
             .await
             .map_err(|error| match error.kind() {
@@ -24,13 +31,13 @@ pub(super) async fn exchange(
                 ErrorKind::NotFound | ErrorKind::ConnectionRefused => {
                     ControlError::UnknownSession.into()
                 }
-                _ => crate::SessionError::Message(error.to_string()),
+                _ => SessionError::Message(error.to_string()),
             })?;
         FrameWriter::new("session", &mut stream)
-            .write(&serde_json::json!(envelope))
+            .write(request)
             .await
             .map_err(|_| ControlError::Disconnected)?;
-        Ok::<_, crate::SessionError>(stream)
+        Ok::<_, SessionError>(stream)
     };
     let stream = timeout(Duration::from_secs(5), connect)
         .await

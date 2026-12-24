@@ -411,6 +411,7 @@ pub fn store_identity(session: &Session) -> smelt_store::SessionIdentity {
         id: session.id.clone(),
         created_at: session.created_at_ms.min(i64::MAX as u64) as i64,
         parent_id: session.parent_id.clone(),
+        started_by: session.started_by.clone(),
     }
 }
 
@@ -524,6 +525,7 @@ fn list_meta(session: smelt_store::CatalogSession) -> SessionListMeta {
         fast_mode: session.fast_mode,
         cwd: session.cwd,
         parent_id: session.parent_id,
+        started_by: session.started_by,
         display_context_tokens: session
             .context_tokens
             .and_then(|tokens| u32::try_from(tokens).ok()),
@@ -600,6 +602,7 @@ fn session_from_state(state: smelt_store::SessionState) -> SessionStoreResult<Se
         cwd: metadata.cwd,
         projects,
         parent_id: identity.parent_id,
+        started_by: identity.started_by,
         history: Vec::new(),
         checkpoint,
         checkpoint_events: checkpoint_events.into(),

@@ -126,6 +126,11 @@ impl Operation {
         )
     }
 
+    /// Whether the session gets something to work on.
+    pub fn gives_work(&self) -> bool {
+        matches!(self, Self::Send { .. })
+    }
+
     /// Whether the answer waits for work that has no time limit.
     pub fn waits_for_completion(&self) -> bool {
         matches!(

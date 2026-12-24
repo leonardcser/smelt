@@ -177,6 +177,7 @@ pub struct TuiAppOptions {
     /// declared the final model and mode catalogs.
     pub startup_selections: smelt_core::RuntimeSelections,
     pub session_persistence: smelt_session::SessionPersistence,
+    pub origin: smelt_session::SessionOrigin,
 }
 
 impl Default for TuiAppOptions {
@@ -189,6 +190,7 @@ impl Default for TuiAppOptions {
             prompt_inputs: None,
             startup_selections: smelt_core::RuntimeSelections::default(),
             session_persistence: smelt_session::SessionPersistence::Persistent,
+            origin: Default::default(),
         }
     }
 }
@@ -1360,6 +1362,7 @@ impl TuiApp {
             mcp,
             prompt_inputs,
             session_persistence,
+            origin,
         } = options;
         let standalone = lua
             .core_shared()
@@ -1526,7 +1529,7 @@ impl TuiApp {
                 ..smelt_core::CoreOptions::new(lua.core_shared(), project, prompt_inputs)
             },
         );
-        let open_session = core.open_session(transcript, session_persistence);
+        let open_session = core.open_session(transcript, session_persistence, origin);
         let (job_completion_tx, job_completion_rx) = tokio::sync::mpsc::unbounded_channel();
         core.jobs.set_completion_sender(job_completion_tx);
         let platform = crate::app::platform_runtime::PlatformRuntime::new(

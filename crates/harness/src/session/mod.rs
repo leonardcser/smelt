@@ -344,7 +344,7 @@ impl Session {
         lua.install_host_signals(&mut core.signals);
         let (commands_tx, commands) = mpsc::unbounded_channel();
         let (events, events_rx) = mpsc::unbounded_channel();
-        let stored = core.open_session(NoRecords::default(), persistence);
+        let stored = core.open_session(NoRecords::default(), persistence, Default::default());
         let session = Self {
             core,
             runtime: SessionRuntime::new(stored),
@@ -653,7 +653,9 @@ impl Session {
         } else {
             SessionPersistence::Persistent
         };
-        let mut candidate = self.core.prepare_session(NoRecords::default(), persistence);
+        let mut candidate =
+            self.core
+                .prepare_session(NoRecords::default(), persistence, Default::default());
         let resume = matches!(open, Open::Resume(_));
         match open {
             Open::New => {}

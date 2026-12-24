@@ -1,12 +1,12 @@
 -- /subagents: watch live transcripts, stop running agents and work with one in
 -- its own session, while this one goes on in the background. Lists the agents
--- that the backend runs, and every session a plugin adds with `add_source`.
+-- that the backend runs and the sessions that this one started.
 local frame = require("smelt.chrome.frame")
 local glyphs = require("smelt.chrome.glyphs")
 local hints = require("smelt.chrome.hints")
 local rows = require("smelt.widgets.rows")
 local panes = require("smelt.widgets.panes")
-local submission_status = require("smelt.submission_status")
+local started_sessions = require("smelt.started_sessions")
 local ui = smelt.ui
 local compose = ui.composer("subagents", { root = { "list", "preview" } }, "overlay")
 local TRANSCRIPT = ui.declare("subagents.transcript")
@@ -41,73 +41,46 @@ smelt.keymap.scope("subagents.transcript", {
 
 local ACTIVE = { running = true, queued = true, waiting = true }
 
---- A session as a plugin shows it in `/subagents`. The viewer reads its
---- transcript and how the submission stands.
----@class smelt.plugins.subagents.Row
----@field session_id string Its session. List each one once.
----@field submission string The submission it works on, as in `Receipt.id`. The viewer can stop it.
----@field title string Names it in the list.
----@field task? string What it was asked to do.
----@field parent_session_id? string The listed session it shows under.
----@field started_at_ms? integer When it got the work, to show how long that takes.
-
-local sources = {}
-
---- Show more agents in `/subagents`. `rows(session_id)` returns those that
---- belong to the current session `session_id`. The open viewer calls it several
---- times a second, so it must not wait: return what is known.
----@param rows fun(session_id: string): smelt.plugins.subagents.Row[]
----@return smelt.Reg
-function M.add_source(rows)
-  sources[#sources + 1] = rows
-  return smelt.reg.new(function()
-    for i, source in ipairs(sources) do
-      if source == rows then table.remove(sources, i); return true end
-    end
-    return false
-  end)
-end
-
--- By submission, as last read: `{ status?, changed_at_ms?, mark?, saving,
--- settled, reading, read_at? }`. `mark` differs once the conversation changed.
-local observed = {}
 local READ_EVERY_MS = 1000
 
--- What is known of the submission in `row`, read again in the background.
-local function observe(row)
-  local seen = observed[row.submission]
-  if not seen then
-    seen = {}
-    observed[row.submission] = seen
+-- The sessions that this one started, as last read. The viewer draws them more
+-- often than it reads them.
+local started = { rows = {} }
+
+local function read_started()
+  local before = {}
+  for _, row in ipairs(started.rows) do before[row.id] = row end
+  local list = started_sessions.list()
+  for _, row in ipairs(list or {}) do
+    local known = before[row.id]
+    -- What ended stays as it was until the session changes again.
+    local settled = known and known.status and not ACTIVE[known.status] and known.updated_at_ms == row.updated_at_ms
+    row.status = settled and known.status or started_sessions.status(row.id)
   end
-  local now = smelt.time.monotonic_ms()
-  if seen.settled or seen.reading or seen.read_at and now - seen.read_at < READ_EVERY_MS then return seen end
-  seen.reading, seen.read_at = true, now
-  smelt.spawn(function()
-    local session = smelt.sessions.get(row.session_id)
-    local status, ended = submission_status(session:receipt(row.submission):state())
-    local live = not ended and session:status()
-    local mark = live and live.activity.history_count or status
-    -- A session saves just after it answers, so what changed is read twice.
-    local changed = mark ~= seen.mark
-    if changed or seen.saving then seen.changed_at_ms = smelt.time.monotonic_ms() end
-    seen.status, seen.mark, seen.saving = status, mark, changed
-    seen.settled = ended and not changed
-    seen.reading = false
-  end)
-  return seen
+  started.rows = list or started.rows
 end
 
-local function session_run(row)
-  local seen = observe(row)
+local function refresh_started()
+  local now = smelt.time.monotonic_ms()
+  if started.reading or started.read_at and now - started.read_at < READ_EVERY_MS then return end
+  started.reading, started.read_at = true, now
+  smelt.spawn(function()
+    local ok, err = pcall(read_started)
+    started.reading = false
+    if not ok then error(err, 0) end
+  end)
+end
+
+local function started_run(row)
+  local working = row.live and row.status == "running"
   return {
-    id = row.session_id, session_id = row.session_id, parent_agent_id = row.parent_session_id,
-    title = row.title, task = row.task, status = seen.status, changed_at_ms = seen.changed_at_ms,
-    elapsed_ms = row.started_at_ms and smelt.time.now_ms() - row.started_at_ms,
-    attach = function() smelt.detach(row.session_id) end,
+    id = row.id, session_id = row.id, title = row.title or row.task, task = row.task, status = row.status,
+    changed_at_ms = row.updated_at_ms,
+    elapsed_ms = working and smelt.time.now_ms() - row.live.since_ms or nil,
+    attach = function() smelt.detach(row.id) end,
     stop = function()
-      seen.read_at = nil
-      smelt.spawn(function() smelt.sessions.get(row.session_id):receipt(row.submission):cancel() end)
+      started.read_at = nil
+      smelt.spawn(function() started_sessions.stop(row.id) end)
     end,
   }
 end
@@ -119,9 +92,8 @@ local function all_runs(session_id)
       run.stop = function() smelt.agent.stop(session_id, run.id) end
     end
   end
-  for _, source in ipairs(sources) do
-    for _, row in ipairs(source(session_id)) do runs[#runs + 1] = session_run(row) end
-  end
+  refresh_started()
+  for _, row in ipairs(started.rows) do runs[#runs + 1] = started_run(row) end
   return runs
 end
 
@@ -317,7 +289,7 @@ end
 function M.open()
   smelt.spawn(function()
     local parent_id = smelt.session.info().id
-    observed = {}
+    started = { rows = {} }
     local entries, restore_error = {}, nil
     local list = smelt.list.new({
       name = "subagents", items = entries, render = render,

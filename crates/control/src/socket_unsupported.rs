@@ -1,5 +1,4 @@
 //! Stands in for the local socket on platforms without one.
-use crate::wire::Envelope;
 use crate::SessionError;
 use smelt_jsonrpc::ndjson::Frame;
 
@@ -12,9 +11,14 @@ impl Reader {
     }
 }
 
+pub(super) fn path(_pid: u32) -> Result<std::path::PathBuf, SessionError> {
+    Err("local session control requires Unix".into())
+}
+
 pub(super) async fn exchange(
-    _pid: u32,
-    _envelope: Envelope,
+    _path: &std::path::Path,
+    _request: &serde_json::Value,
+    _waiting: bool,
 ) -> Result<(serde_json::Value, Reader), SessionError> {
     Err("local session control requires Unix".into())
 }

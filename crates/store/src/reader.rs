@@ -120,6 +120,7 @@ impl SessionReader {
                     SessionIdentity {
                         id: row.get(0)?,
                         parent_id: row.get(1)?,
+                        started_by: None,
                         created_at: row.get(2)?,
                     },
                     SessionMetadata {
@@ -151,6 +152,10 @@ impl SessionReader {
         let checkpoint = self.json_value("checkpoint")?;
         let turns = self.turns()?;
         let projects = self.json_value("projects")?;
+        let identity = SessionIdentity {
+            started_by: self.value("started_by")?,
+            ..identity
+        };
         Ok(SessionState {
             identity,
             metadata,
