@@ -317,13 +317,10 @@ impl Grant {
             return client.call(call.operation).await;
         }
         let turn = self.turn().await?;
-        let waits = call.operation.waits_for_completion();
         let reply = client.call(call.operation).await?;
-        if !waits {
-            let sent: Submission =
-                serde_json::from_value(reply.clone()).map_err(|error| error.to_string())?;
-            self.hold(turn, session, sent.submission.as_str().to_owned());
-        }
+        let sent: Submission =
+            serde_json::from_value(reply.clone()).map_err(|error| error.to_string())?;
+        self.hold(turn, session, sent.submission.as_str().to_owned());
         Ok(reply)
     }
 

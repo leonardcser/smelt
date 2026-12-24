@@ -469,13 +469,7 @@ impl Client {
     }
 
     async fn admit(&self, text: String, key: Option<String>) -> Result<Receipt, SessionError> {
-        let admission = self
-            .invoke(Operation::Send {
-                text,
-                key,
-                wait: false,
-            })
-            .await?;
+        let admission = self.invoke(Operation::Send { text, key }).await?;
         Ok(Receipt {
             client: self.clone(),
             admission,
@@ -493,13 +487,9 @@ impl Client {
             },
         }
     }
+    /// Submit `text` and wait for its answer.
     pub async fn send(&self, text: impl Into<String>) -> Result<TurnAnswer, SessionError> {
-        self.invoke(Operation::Send {
-            text: text.into(),
-            key: None,
-            wait: true,
-        })
-        .await
+        self.submit(text).await?.wait().await
     }
     pub async fn submission(&self, id: &str) -> Result<SubmissionState, SessionError> {
         self.invoke(Operation::Submission {

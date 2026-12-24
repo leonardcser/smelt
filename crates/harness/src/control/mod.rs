@@ -474,7 +474,7 @@ fn dispatch(
             owner.scope(|| lua.run_control_command(command, args, busy, reply))?;
             Ok(Response::Callback(rx))
         }
-        Operation::Send { text, wait, key } => {
+        Operation::Send { text, key } => {
             let text = checked_text(text)?;
             let acknowledge = |submission| {
                 Response::Ready(json!(smelt_control::Submission {
@@ -488,9 +488,6 @@ fn dispatch(
                 .map(|key| operations::retry_key(key, &text))
                 .transpose()?;
             if let Some(retry) = &retry {
-                if wait {
-                    return Err("key requires wait: false".into());
-                }
                 if let Some(existing) = runtime.repeated(retry)? {
                     return Ok(acknowledge(existing));
                 }
@@ -504,7 +501,7 @@ fn dispatch(
                 retry,
                 from,
             };
-            submissions.track(submission, receipt.clone());
+            submissions.track(submission, receipt);
             let literal = Literal {
                 text,
                 sent_at_ms: now,
@@ -518,11 +515,7 @@ fn dispatch(
             if remote {
                 owner.input_queued();
             }
-            Ok(if wait {
-                Response::Turn(receipt)
-            } else {
-                acknowledge(id)
-            })
+            Ok(acknowledge(id))
         }
         Operation::Steer { text, .. } => {
             schedule::submit(

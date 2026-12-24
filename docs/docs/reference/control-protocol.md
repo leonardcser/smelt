@@ -13,7 +13,7 @@ order. Requests run side by side.
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize"}
 {"jsonrpc":"2.0","id":2,"method":"sessions/list"}
-{"jsonrpc":"2.0","id":3,"method":"sessions/send","params":{"session":"<id>","text":"Review the parser","wait":true}}
+{"jsonrpc":"2.0","id":3,"method":"sessions/send","params":{"session":"<id>","text":"Review the parser"}}
 {"jsonrpc":"2.0","id":4,"method":"sessions/ask","params":{"session":"<id>","text":"What changed?"}}
 ```
 
@@ -100,7 +100,7 @@ Every method here requires `session`.
 | `sessions/messages`                 | Optional `limit` (default 20), `before`, `view`   | `{rows, before, skipped}` with `{role, text}` rows, oldest first                             |
 | `sessions/last`                     | None                                              | String or `null`                                                                             |
 | `sessions/ask`                      | `text`                                            | String                                                                                       |
-| `sessions/send`                     | `text`, optional `wait` or `key`                  | `{accepted: true, submission, key?}`, or `{turn, text}` if `wait` is true                    |
+| `sessions/send`                     | `text`, optional `key`                            | `{accepted: true, submission, key?}`. Pass `submission` to `sessions/wait` for the answer    |
 | `sessions/message`                  | `from`, `text` (up to 4 KiB)                      | Accepted                                                                                     |
 | `sessions/steer`                    | `turn`, `text`                                    | Accepted                                                                                     |
 | `sessions/cancel`                   | `turn`                                            | Accepted                                                                                     |
@@ -129,9 +129,8 @@ or `full`. Rows of the full view can have the role `tool` and add `reasoning`,
 that didn't complete and replies without text. `text_omitted: true` means a
 rewind removed the answer.
 
-A `key` is 1-128 ASCII letters, digits, `_` or `-`, and can't be combined with
-`wait`. The same key and text return the original acknowledgment without
-queuing more work.
+A `key` is 1-128 ASCII letters, digits, `_` or `-`. The same key and text
+return the original acknowledgment without queuing more work.
 
 ### Saved results
 

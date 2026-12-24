@@ -679,11 +679,10 @@ fn control_queues_the_waited_prompt_and_asks_outside_history() {
     let mut owner = worker(cmd);
     let session = &listed(&next(&rpc)).expect("one session");
     rpc.call("sessions/unsubscribe", subscription);
-    let send = |text, wait| json!({"session":session,"text":text,"wait":wait});
-    let (ack, _) = rpc.call("sessions/send", send("first", false));
+    let (ack, _) = rpc.call("sessions/send", json!({"session":session,"text":"first"}));
     assert_eq!(ack["accepted"], true);
     let (first, _) = request();
-    rpc.send(json!({"jsonrpc":"2.0", "id":101,"method":"sessions/send","params":send("!second @init.lua", true)}));
+    send_and_wait(&mut rpc, session, "!second @init.lua", 101);
     // A waiting call cannot block queries or permission replies on this connection.
     wait_queued(&mut rpc, session, 1);
     answer(first, "one");
@@ -924,6 +923,16 @@ fn wait_queued(rpc: &mut RpcPeer, session: &str, expected: usize) {
 
 fn subscribe(rpc: &mut RpcPeer, params: Value) -> Value {
     rpc.call("sessions/subscribe", params).0
+}
+
+/// Sends `text` and asks for its answer as request `id`.
+fn send_and_wait(rpc: &mut RpcPeer, session: &str, text: &str, id: u64) {
+    let sent = json!({"session":session, "text":text});
+    let job = rpc.call("sessions/send", sent).0;
+    rpc.send(json!({
+        "jsonrpc":"2.0", "id":id, "method":"sessions/wait",
+        "params":{"session":session, "submission":job["submission"]}
+    }));
 }
 
 fn discover(rpc: &mut RpcPeer) -> String {
@@ -1448,7 +1457,7 @@ fn side_question_retries_use_the_original_context() {
     rpc.send(json!({"jsonrpc":"2.0","id":200,"method":"sessions/ask","params":{"session":session,"text":"private question"}}));
     let (side, body) = request();
     let prefix = body["messages"].as_array().unwrap();
-    rpc.send(json!({"jsonrpc":"2.0","id":201,"method":"sessions/send","params":{"session":session,"text":"later turn", "wait":true}}));
+    send_and_wait(&mut rpc, &session, "later turn", 201);
     let (main, _) = request();
     answer(main, "later answer");
     assert_eq!(next(&rpc)["id"], 201);
@@ -1498,7 +1507,7 @@ fn worker_commits_a_late_steer_once_before_the_next_waited_turn() {
     let status = rpc.call("sessions/get", json!({"session":session})).0;
     let steered = status["activity"]["turn"].as_u64().unwrap();
     assert!(steered == turn || steered == turn + 1);
-    rpc.send(json!({"jsonrpc":"2.0", "id":301,"method":"sessions/send","params":{"session":session,"text":"third", "wait":true}}));
+    send_and_wait(&mut rpc, &session, "third", 301);
     answer(second, "second answer");
     let (third, body) = request();
     assert_eq!(
@@ -1560,7 +1569,7 @@ fn questions_and_cancellation_during_an_active_turn() {
             "external approvals disabled"
         );
     }
-    rpc.send(json!({"jsonrpc":"2.0","id":201,"method":"sessions/send","params":{"session":session,"text":"main task", "wait":true}}));
+    send_and_wait(&mut rpc, &session, "main task", 201);
     let (_main, _) = request();
     let status = rpc.call("sessions/get", json!({"session":session})).0;
     let turn = status["activity"]["turn"].as_u64().unwrap();
@@ -1582,7 +1591,7 @@ fn questions_and_cancellation_during_an_active_turn() {
         "{replies:?}"
     );
     assert_eq!(replies[1]["result"]["accepted"], true);
-    rpc.send(json!({"jsonrpc":"2.0","id":205,"method":"sessions/send","params":{"session":session,"text":"fresh task", "wait":true}}));
+    send_and_wait(&mut rpc, &session, "fresh task", 205);
     let (fresh, body) = request();
     assert!(!body["messages"].to_string().contains("side task"));
     answer(fresh, "fresh reply");
@@ -1640,7 +1649,7 @@ smelt.tools.register({{
     let mut screen = pty_terminal();
     let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
     let session = discover(&mut rpc);
-    rpc.send(json!({"jsonrpc":"2.0","id":100,"method":"sessions/send","params":{"session":session,"text":"Record it", "wait":true}}));
+    send_and_wait(&mut rpc, &session, "Record it", 100);
     let (stream, _) = request();
     call_tool(stream, "write_probe", json!({}));
     let deadline = Instant::now() + Duration::from_secs(10);

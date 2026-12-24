@@ -62,8 +62,6 @@ pub enum Operation {
         text: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         key: Option<String>,
-        #[serde(default)]
-        wait: bool,
     },
     Ask {
         text: String,
@@ -138,7 +136,6 @@ impl Operation {
             Self::Usage { refresh: Some(_) }
                 | Self::Ask { .. }
                 | Self::Wait { .. }
-                | Self::Send { wait: true, .. }
                 | Self::Run { .. }
         )
     }
