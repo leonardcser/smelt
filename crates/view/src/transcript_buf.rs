@@ -893,7 +893,8 @@ pub enum TextOffsetBias {
     AfterSpaces(usize),
 }
 
-/// A selectable character of a block, at its row and byte column.
+/// A selectable character of a block, at its row and byte column. A fill, such
+/// as the rule of a separator, is one character of all its bytes.
 #[derive(Clone, Copy)]
 struct BlockTextChar {
     row: RowIndex,
@@ -907,13 +908,28 @@ fn block_text_chars(buf: &Buffer, rows: usize) -> Vec<BlockTextChar> {
     let mut chars = Vec::new();
     for row in 0..rows {
         let (line, ranges) = selectable_byte_ranges(buf, row);
+        let fills: Vec<_> = buf
+            .highlights_at(row)
+            .into_iter()
+            .filter(|span| span.meta.fill)
+            .map(|span| {
+                smelt_buffer::text::cell_to_byte(line, span.col_start as usize)
+                    ..smelt_buffer::text::cell_to_byte(line, span.col_end as usize)
+            })
+            .collect();
         for range in ranges {
             let start = range.start;
             for (offset, ch) in smelt_buffer::text::slice(line, range).char_indices() {
+                let byte_col = start + offset;
+                let len = match fills.iter().find(|fill| fill.contains(&byte_col)) {
+                    Some(fill) if fill.start < byte_col => continue,
+                    Some(fill) => fill.len(),
+                    None => ch.len_utf8(),
+                };
                 chars.push(BlockTextChar {
                     row: row as RowIndex,
-                    byte_col: start + offset,
-                    len: ch.len_utf8(),
+                    byte_col,
+                    len,
                     visible: !ch.is_whitespace(),
                 });
             }
@@ -926,8 +942,8 @@ fn block_text_offset_in(
     chars: &[BlockTextChar],
     position: smelt_edit::DocPosition,
 ) -> BlockTextOffset {
-    let next =
-        chars.partition_point(|ch| (ch.row, ch.byte_col) < (position.row, position.byte_col));
+    let next = chars
+        .partition_point(|ch| (ch.row, ch.byte_col + ch.len) <= (position.row, position.byte_col));
     let before = &chars[..next];
     let visible = before.iter().filter(|ch| ch.visible).count();
     let on_visible = chars
@@ -4219,6 +4235,37 @@ pub mod tests {
         // At the end of the text.
         assert_eq!(rewrapped(&narrow, &wide, 1, 11), (0, 22));
         assert_eq!(rewrapped(&wide, &narrow, 0, 0), (0, 0));
+    }
+
+    #[test]
+    fn text_offsets_count_a_fill_as_one_character() {
+        let separator = |rule: usize| {
+            let mut buf = text_rows(&[&format!("{0} done {0}", "─".repeat(rule))]);
+            for start in [0, rule + 6] {
+                buf.add_highlight_group_with_meta(
+                    0,
+                    start as u16,
+                    (start + rule) as u16,
+                    smelt_buffer::theme::intern("Comment"),
+                    smelt_buffer::buffer::SpanMeta {
+                        fill: true,
+                        ..smelt_buffer::buffer::SpanMeta::default()
+                    },
+                );
+            }
+            buf
+        };
+        let (from, to) = (separator(4), separator(9));
+        let moved = |byte_col: usize| {
+            let position = smelt_edit::DocPosition { row: 0, byte_col };
+            let offset = block_text_offset_in(&block_text_chars(&from, 1), position);
+            block_position_for_text_offset_in(&block_text_chars(&to, 1), offset).byte_col
+        };
+        let (rule, wide_rule) = (4 * "─".len(), 9 * "─".len());
+        // Inside the rule, on the label, and on the rule after it.
+        assert_eq!(moved("─".len()), 0);
+        assert_eq!(moved(rule + 1), wide_rule + 1);
+        assert_eq!(moved(rule + 6), wide_rule + 6);
     }
 
     #[test]

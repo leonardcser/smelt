@@ -1684,6 +1684,7 @@ fn render_separator_spec(
     let right = remaining - left;
     let fill_meta = SpanMeta {
         selectable: spec.selectable,
+        fill: true,
         ..Default::default()
     };
     out.print_with_meta(&"─".repeat(left), fill_meta.clone());

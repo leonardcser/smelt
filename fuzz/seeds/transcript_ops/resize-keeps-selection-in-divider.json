@@ -1,0 +1,28 @@
+{
+  "_about": "Resize with a Visual selection that ends in a divider, whose rule is as long as the width allows.",
+  "_fix": "Count a rule as one character in the text offsets that place marks after a reflow.",
+  "records": 0,
+  "fixture": 0,
+  "width": 0,
+  "height": 0,
+  "ops": [
+    {
+      "Reveal": {
+        "record": 674
+      }
+    },
+    {
+      "Agreement": {
+        "pair": 0,
+        "count": 0
+      }
+    },
+    "ReselectYank",
+    {
+      "Resize": {
+        "width": 0,
+        "height": 0
+      }
+    }
+  ]
+}

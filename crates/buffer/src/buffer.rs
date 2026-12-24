@@ -209,6 +209,9 @@ pub struct SpanMeta {
     /// When the window cursor rests on any cell of this span, the whole span
     /// stands in for the caret: this group layers over the span's own style.
     pub cursor_hl: Option<HlGroup>,
+    /// Repeats a character to fill the row, so its length depends on the
+    /// width. Text offsets that outlive a reflow count it as one character.
+    pub fill: bool,
 }
 
 impl Default for SpanMeta {
@@ -219,6 +222,7 @@ impl Default for SpanMeta {
             action: None,
             atomic: None,
             cursor_hl: None,
+            fill: false,
         }
     }
 }
