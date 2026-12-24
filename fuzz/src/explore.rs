@@ -17,9 +17,16 @@ use std::time::{Duration, Instant};
 /// Longest input. It matches libFuzzer's default limit.
 const MAX_BYTES: usize = 4096;
 
+/// When a run ends.
+pub enum Limit {
+    Duration(Duration),
+    /// This many random inputs, however long they take.
+    Runs(u64),
+}
+
 pub struct Options<'a> {
     pub seed: u64,
-    pub duration: Duration,
+    pub limit: Limit,
     /// Where failing inputs are saved. A failure that one of those already
     /// here still shows is known, and is not saved or reported again.
     pub artifacts: &'a Path,
@@ -46,7 +53,7 @@ pub enum Event {
     },
 }
 
-/// Runs random inputs until `options.duration` is over.
+/// Runs random inputs until `options.limit`.
 pub fn explore(
     target: &Target,
     options: &Options<'_>,
@@ -60,7 +67,11 @@ pub fn explore(
     let mut seen = known.clone();
     let (started, mut runs) = (Instant::now(), 0);
     for index in 0u64.. {
-        if started.elapsed() >= options.duration {
+        let over = match options.limit {
+            Limit::Duration(duration) => started.elapsed() >= duration,
+            Limit::Runs(limit) => runs >= limit,
+        };
+        if over {
             break;
         }
         let bytes = input(options.seed, index);
@@ -201,7 +212,7 @@ mod tests {
             let mut events = Vec::new();
             let options = Options {
                 seed: 1,
-                duration: Duration::from_millis(50),
+                limit: Limit::Runs(50),
                 artifacts: &artifacts,
                 current: &dir.path().join("current"),
             };
@@ -221,7 +232,7 @@ mod tests {
         };
         assert!(fingerprint.ends_with("odd length #"), "{fingerprint}");
         assert_eq!(std::fs::read(artifact).unwrap().len() % 2, 1);
-        assert!(*runs > 1 && known.is_empty());
+        assert!(*runs == 50 && known.is_empty());
 
         let events = run();
         let [Event::Done { known, .. }] = events.as_slice() else {

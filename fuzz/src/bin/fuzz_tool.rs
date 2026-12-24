@@ -215,7 +215,7 @@ fn explore(
     };
     let options = explore::Options {
         seed: number(seed)?,
-        duration: Duration::from_secs(number(seconds)?),
+        limit: explore::Limit::Duration(Duration::from_secs(number(seconds)?)),
         artifacts: Path::new(artifacts),
         current: Path::new(current),
     };
