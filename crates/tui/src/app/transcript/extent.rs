@@ -87,12 +87,14 @@ impl ExtentEstimates<'_> {
     }
 
     fn rows_before(&self, record: usize) -> RowIndex {
-        if record == 0 {
-            return 0;
-        }
-        self.store
-            .and_then(|store| store.estimated_record_rows(self.width, 0..record).ok())
-            .unwrap_or(record as RowIndex * FALLBACK_RECORD_ROWS)
+        let captured = record.min(self.captured_records);
+        let stored = self
+            .store
+            .filter(|_| captured > 0)
+            .and_then(|store| store.estimated_record_rows(self.width, 0..captured).ok())
+            .unwrap_or(captured as RowIndex * FALLBACK_RECORD_ROWS);
+        let unsaved = (record - captured) as RowIndex;
+        stored.saturating_add(unsaved * FALLBACK_RECORD_ROWS)
     }
 }
 

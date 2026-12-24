@@ -1,0 +1,25 @@
+{
+  "_about": "Jump to the top with a Visual Line selection at the tail, then append a block that is not saved yet: the rows below the window vanished and the selection moved.",
+  "_fix": "Count rows by the store up to the records it holds, and only assume rows for the unsaved ones.",
+  "records": 0,
+  "fixture": 0,
+  "width": 0,
+  "height": 0,
+  "ops": [
+    {
+      "VimKeys": [
+        1
+      ]
+    },
+    {
+      "Scrollbar": {
+        "row": 0
+      }
+    },
+    {
+      "AppendRich": {
+        "variant": 0
+      }
+    }
+  ]
+}

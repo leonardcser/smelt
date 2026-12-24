@@ -1,0 +1,27 @@
+{
+  "_about": "Yank after an unsaved append, reveal the first record and reselect with `gv`: it selected the last loaded row.",
+  "_fix": "Count rows by the store up to the records it holds, and only assume rows for the unsaved ones.",
+  "records": 0,
+  "fixture": 0,
+  "width": 0,
+  "height": 0,
+  "ops": [
+    {
+      "AppendRich": {
+        "variant": 0
+      }
+    },
+    {
+      "VimKeys": [
+        0
+      ]
+    },
+    "YankVisual",
+    {
+      "Reveal": {
+        "record": 0
+      }
+    },
+    "ReselectYank"
+  ]
+}

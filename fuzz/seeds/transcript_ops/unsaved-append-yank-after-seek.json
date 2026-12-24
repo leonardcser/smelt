@@ -1,0 +1,34 @@
+{
+  "_about": "Resize and seek to the top after an unsaved append, then yank a selection at the tail: `y` copied other text than was selected.",
+  "_fix": "Count rows by the store up to the records it holds, and only assume rows for the unsaved ones.",
+  "records": 0,
+  "fixture": 0,
+  "width": 0,
+  "height": 0,
+  "ops": [
+    {
+      "Agreement": {
+        "pair": 0,
+        "count": 0
+      }
+    },
+    {
+      "Append": {
+        "variant": 0
+      }
+    },
+    "ReselectYank",
+    {
+      "Resize": {
+        "width": 0,
+        "height": 0
+      }
+    },
+    {
+      "Scrollbar": {
+        "row": 0
+      }
+    },
+    "YankVisual"
+  ]
+}
