@@ -1,0 +1,14 @@
+name: Install test tools
+description: Installs the programs the tests run - ripgrep, and bubblewrap for sandboxed commands
+runs:
+  using: composite
+  steps:
+    - name: Install ripgrep and bubblewrap
+      shell: bash
+      run: sudo apt-get update && sudo apt-get install -y ripgrep bubblewrap
+    # Ubuntu's AppArmor keeps bubblewrap from creating user namespaces.
+    - name: Let bubblewrap create user namespaces
+      shell: bash
+      run: |
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        bwrap --ro-bind / / true

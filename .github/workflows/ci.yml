@@ -57,8 +57,7 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           nextest: 'true'
-      - name: Install ripgrep and bubblewrap
-        run: sudo apt-get update && sudo apt-get install -y ripgrep bubblewrap
+      - uses: ./.github/actions/test-tools
       - name: Run tests
         run: cargo nextest run --locked --workspace --features smelt-tui/harness
       - name: Test documentation examples

@@ -29,8 +29,7 @@ jobs:
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov
 
-      - name: Install ripgrep and bubblewrap
-        run: sudo apt-get update && sudo apt-get install -y ripgrep bubblewrap
+      - uses: ./.github/actions/test-tools
 
       # A test process killed while it writes its profile leaves a truncated
       # file. --failure-mode all skips such files with a warning instead of

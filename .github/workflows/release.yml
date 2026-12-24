@@ -64,8 +64,7 @@ jobs:
               )
           PY
 
-      - name: Install ripgrep and bubblewrap
-        run: sudo apt-get update && sudo apt-get install -y ripgrep bubblewrap
+      - uses: ./.github/actions/test-tools
 
       - name: Check formatting
         run: cargo fmt --all --check
