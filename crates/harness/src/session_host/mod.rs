@@ -297,30 +297,43 @@ pub trait SessionFrontend: smelt_core::host::SessionOps {
         self.runtime().turns.active_id().is_some()
     }
 
-    /// Whether nothing runs or waits in the session. Observers and receipt
-    /// waiters don't count as its work.
+    /// What runs or waits in the session, as the reason it cannot end now.
+    /// Observers and receipt waiters don't count as its work.
     fn check_no_work(&mut self) -> Result<(), protocol::session::SessionError> {
         let id = self.open_session().session().id.clone();
+        let turn_active = self.engine_state().turn_active;
+        let lua_works = self.lua().shared().has_pending_operations();
         let core = self.core();
         let generation = core.lua_generation;
-        if !core.confirms.is_clear()
-            || core.running_agent_count(&id) != 0
-            || core.running_process_count() != 0
-            || core.has_pending_continuation()
-            || self.engine_state().turn_active
-            || self.runtime().turns.active_id().is_some()
-            || !self.runtime().questions.is_empty()
-            || !self.runtime().queue.is_empty()
-            || self
-                .runtime()
-                .control
-                .as_ref()
-                .is_some_and(|c| c.has_review(generation))
-            || self.lua().shared().has_pending_operations()
-        {
-            return Err("session has active or pending work".into());
-        }
-        Ok(())
+        let approvals = !core.confirms.is_clear();
+        let agents = core.running_agent_count(&id);
+        let processes = core.running_process_count();
+        let continues = core.has_pending_continuation();
+        let runtime = self.runtime();
+        let review = runtime.control.as_ref();
+        let reason = if approvals || review.is_some_and(|control| control.has_review(generation)) {
+            "a permission request waits for an answer".into()
+        } else if turn_active || runtime.turns.active_id().is_some() {
+            "a turn is running".into()
+        } else if !runtime.queue.is_empty() {
+            format!("{} queued", counted(runtime.queue.len(), "input"))
+        } else if agents != 0 {
+            format!("{} running", counted(agents, "agent"))
+        } else if processes != 0 {
+            format!("{} running", counted(processes, "command"))
+        } else if continues {
+            "background work will continue the conversation".into()
+        } else if !runtime.questions.is_empty() {
+            format!(
+                "{} running",
+                counted(runtime.questions.len(), "side question")
+            )
+        } else if lua_works {
+            "a command or plugin is still working".into()
+        } else {
+            return Ok(());
+        };
+        Err(reason.into())
     }
 
     /// Only the owner decides whether it can safely stop.
@@ -333,14 +346,19 @@ pub trait SessionFrontend: smelt_core::host::SessionOps {
         // A save on its way finishes before the owner ends.
         let settled = open.poll_settled(smelt_session::writer::ClosePolicy::RequireDurable);
         let saving = settled.transpose()?.is_none();
-        if open.is_ephemeral()
-            || open.is_read_only()
-            || (!saving && open.has_unflushed_work())
-            || (intent == operations::ExitIntent::Restart && open.document().history().is_empty())
+        let reason = if open.is_ephemeral() {
+            "the session is ephemeral"
+        } else if open.is_read_only() {
+            "the session is read-only"
+        } else if !saving && open.has_unflushed_work() {
+            "the session has changes that are not saved"
+        } else if intent == operations::ExitIntent::Restart && open.document().history().is_empty()
         {
-            return Err("operation requires a saved, writable session".into());
-        }
-        Ok(())
+            "the session has no conversation to resume"
+        } else {
+            return Ok(());
+        };
+        Err(reason.into())
     }
 
     fn runtime(&self) -> &SessionRuntime<Self::Records, Self::Input>;
@@ -445,4 +463,9 @@ pub trait SessionFrontend: smelt_core::host::SessionOps {
 
     /// Something the user should know went wrong, without stopping the turn.
     fn warn(&mut self, message: String);
+}
+
+/// `count` of a thing whose plural only adds an s.
+fn counted(count: usize, noun: &str) -> String {
+    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }

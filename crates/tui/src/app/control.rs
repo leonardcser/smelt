@@ -39,16 +39,21 @@ impl TuiApp {
     /// Local quit checks still apply, and nothing the user has open is lost.
     pub(super) fn exit_for_control(&mut self, intent: ExitIntent) -> Result<(), String> {
         let lua = self.lua.execution();
-        if self.quit_is_pending()
-            || self.prompt_input_is_busy()
-            || self.ui.active_modal().is_some()
-            || !self.prompt_is_empty()
-            || self.continuation_is_scheduled()
-            || !crate::lua::scope_app(self, || {
-                smelt_core::lua::with_control(|| lua.confirm_quit(true))
-            })
-        {
-            return Err("session has active work, a dialog or unsaved input".into());
+        let reason = if self.quit_is_pending() {
+            Some("smelt is already exiting".into())
+        } else if self.prompt_input_is_busy() {
+            Some("background work is running".into())
+        } else if self.continuation_is_scheduled() {
+            Some("a turn is scheduled to continue".into())
+        } else if self.ui.active_modal().is_some() {
+            Some("a dialog is open".into())
+        } else if !self.prompt_is_empty() {
+            Some("the prompt has unsent text".into())
+        } else {
+            crate::lua::scope_app(self, || smelt_core::lua::with_control(|| lua.quit_reason()))
+        };
+        if let Some(reason) = reason {
+            return Err(reason);
         }
         match intent {
             ExitIntent::Restart => self.request_restart()?,

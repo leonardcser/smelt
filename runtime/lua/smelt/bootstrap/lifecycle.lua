@@ -52,15 +52,20 @@ function __smelt_internal.prompt.unsaved_reason()
   return collect(unsaved_checks, {})[1]
 end
 
+-- Why a controller may not quit, or nil. It cannot see the notice or confirm
+-- it, so any reason refuses it.
+function __smelt_internal.prompt.quit_reason()
+  local reasons = collect(unsaved_checks, collect(quit_checks, {}, true), true)
+  if #reasons > 0 then return table.concat(reasons, ", ") end
+end
+
 -- A second request within this window quits.
 local CONFIRM_MS = 5000
 local armed_until = 0
--- A controller cannot see the notice or confirm it, so any reason refuses it.
-function __smelt_internal.prompt.confirm_quit(remote)
-  if not remote and smelt.time.monotonic_ms() < armed_until then return true end
-  local reasons = collect(unsaved_checks, collect(quit_checks, {}, remote), remote)
+function __smelt_internal.prompt.confirm_quit()
+  if smelt.time.monotonic_ms() < armed_until then return true end
+  local reasons = collect(unsaved_checks, collect(quit_checks, {}))
   if #reasons == 0 then return true end
-  if remote then return false end
   armed_until = smelt.time.monotonic_ms() + CONFIRM_MS
   -- During a turn Ctrl+C stops the turn, so only a command can ask to quit.
   local again = smelt.engine.state().turn_active and "/exit" or "ctrl+c"

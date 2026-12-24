@@ -678,16 +678,31 @@ impl LuaExecution {
 
     /// Whether the user's request to quit goes through: see
     /// `smelt.quit_check`. A broken check never keeps the app open.
-    pub(crate) fn confirm_quit(&self, remote: bool) -> bool {
+    pub(crate) fn confirm_quit(&self) -> bool {
         let result = smelt_core::lua::module::internal_api_function(
             &self.core.lua,
             "smelt.prompt",
             "confirm_quit",
         )
-        .and_then(|confirm| confirm.call::<bool>(remote));
+        .and_then(|confirm| confirm.call::<bool>(()));
         result.unwrap_or_else(|error| {
             self.core.record_error(format!("quit: {error}"));
-            !remote
+            true
+        })
+    }
+
+    /// Why a controller, which cannot confirm, may not quit now. A broken
+    /// check counts as a reason.
+    pub(crate) fn quit_reason(&self) -> Option<String> {
+        let result = smelt_core::lua::module::internal_api_function(
+            &self.core.lua,
+            "smelt.prompt",
+            "quit_reason",
+        )
+        .and_then(|reason| reason.call::<Option<String>>(()));
+        result.unwrap_or_else(|error| {
+            self.core.record_error(format!("quit: {error}"));
+            Some("a broken check".into())
         })
     }
 

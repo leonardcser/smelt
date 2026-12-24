@@ -178,8 +178,14 @@ end
 It doesn't follow symlinks or provide a sandbox.
 
 `stop` and `restart` refuse active work, pending approvals, unsaved changes,
-read-only or ephemeral sessions and terminal drafts. Restart requires saved
-history. The session keeps its ID, so the same commands work once it is back.
+read-only or ephemeral sessions and terminal drafts. The error names the
+reason, such as `2 inputs queued`. Restart requires saved history. The session
+keeps its ID, so the same commands work once it is back.
+
+To end a busy session, `cancel` its turn first. That ends only the turn: queued
+submissions run next unless you `withdraw` them, and background commands keep
+running. An agent like Claude Code can take a moment to stop, so retry `stop`
+while it says that work is running.
 
 ### In the background
 

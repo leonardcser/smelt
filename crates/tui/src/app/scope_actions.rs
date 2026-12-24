@@ -114,7 +114,7 @@ impl TuiApp {
     /// second one.
     pub(crate) fn confirm_quit(&mut self) -> bool {
         let lua = self.lua.execution();
-        crate::lua::scope_app(self, || lua.confirm_quit(false))
+        crate::lua::scope_app(self, || lua.confirm_quit())
     }
 
     pub(crate) fn prompt_is_empty(&self) -> bool {

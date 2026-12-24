@@ -1054,7 +1054,7 @@ end, {headless=true, control=true})
     );
     let response = next(&rpc);
     assert_eq!(
-        response["error"]["message"], "session has active or pending work",
+        response["error"]["message"], "a command or plugin is still working",
         "{response}"
     );
     assert!(rpc.finish().success());
@@ -1081,13 +1081,7 @@ fn repeated_remote_stop_cannot_override_a_local_quit_check() {
             json!({"jsonrpc":"2.0","id":id,"method":"sessions/stop","params":{"session":session}}),
         );
         let error = next(&rpc);
-        assert!(
-            error["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("unsaved input"),
-            "{error}"
-        );
+        assert_eq!(error["error"]["message"], "a draft");
     }
     assert!(rpc.finish().success());
 }
