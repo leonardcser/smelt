@@ -2536,7 +2536,7 @@ dependencies = [
 
 [[package]]
 name = "smelt-ansi"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "smelt-style",
 ]
@@ -2829,7 +2829,7 @@ dependencies = [
 
 [[package]]
 name = "smelt-perf"
-version = "0.3.1"
+version = "0.4.0"
 
 [[package]]
 name = "smelt-protocol"
@@ -2918,7 +2918,7 @@ dependencies = [
 
 [[package]]
 name = "smelt-style"
-version = "0.6.3"
+version = "0.7.0"
 dependencies = [
  "unicode-segmentation",
  "unicode-width",
@@ -2926,7 +2926,7 @@ dependencies = [
 
 [[package]]
 name = "smelt-term"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "crossterm",
  "insta",

@@ -16,16 +16,16 @@ smelt-control = { path = "crates/control" }
 smelt-mcp = { path = "crates/mcp" }
 smelt-jsonrpc = { path = "crates/jsonrpc" }
 smelt-engine = { path = "crates/engine" }
-smelt-style = { path = "crates/style", version = "0.6.3" }
-smelt-ansi = { path = "crates/ansi", version = "0.5.1" }
-smelt-perf = { path = "crates/perf", version = "0.3.1" }
+smelt-style = { path = "crates/style", version = "0.7.0" }
+smelt-ansi = { path = "crates/ansi", version = "0.6.0" }
+smelt-perf = { path = "crates/perf", version = "0.4.0" }
 smelt-text = { path = "crates/text" }
 smelt-paths = { path = "crates/paths" }
 smelt-worktree = { path = "crates/worktree" }
 smelt-transcript = { path = "crates/transcript" }
 smelt-view = { path = "crates/view" }
 smelt-buffer = { path = "crates/buffer" }
-smelt-term = { path = "crates/term", version = "0.10.1" }
+smelt-term = { path = "crates/term", version = "0.11.0" }
 smelt-edit = { path = "crates/edit" }
 smelt-core = { path = "crates/core" }
 smelt-store = { path = "crates/store" }
