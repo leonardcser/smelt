@@ -266,15 +266,26 @@ fn acquire_lifetime_lock(path: &Path) -> io::Result<fs::File> {
             use std::os::unix::fs::PermissionsExt;
             file.set_permissions(fs::Permissions::from_mode(0o600))?;
         }
-        // Never wait: a held lock means another publisher owns this PID, or a
-        // reader is removing a dead record of it.
-        file.try_lock().map_err(|err| match err {
-            fs::TryLockError::WouldBlock => io::Error::new(
-                io::ErrorKind::WouldBlock,
-                format!("status lock {} is held", path.display()),
-            ),
-            fs::TryLockError::Error(err) => err,
-        })?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::Error(err)) => return Err(err),
+            // Readers share the lock for a moment to probe it. A publisher
+            // shares it with nobody.
+            Err(fs::TryLockError::WouldBlock) => match file.try_lock_shared() {
+                Ok(()) => {
+                    drop(file);
+                    std::thread::yield_now();
+                    continue;
+                }
+                Err(fs::TryLockError::Error(err)) => return Err(err),
+                Err(fs::TryLockError::WouldBlock) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        format!("status lock {} is held", path.display()),
+                    ))
+                }
+            },
+        }
         // A reader cleaning up a dead process with this PID removes the file
         // before releasing its probe; once locked, the file can no longer go.
         if path.exists() {
@@ -442,6 +453,7 @@ fn staging_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     fn idle() -> StatusReport {
         StatusReport {
@@ -697,6 +709,25 @@ mod tests {
         let _first = StatusPublisher::new_in(dir.path(), 7).unwrap();
         let err = StatusPublisher::new_in(dir.path(), 7).err().unwrap();
         assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn publisher_starts_while_others_read_its_status() {
+        let environment = smelt_test_support::ProcessEnvironmentGuard::capture();
+        let dir = tempfile::tempdir().unwrap();
+        environment.set_var("XDG_RUNTIME_DIR", dir.path());
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    let _ = read_status_for_pid(7);
+                }
+            });
+            let started =
+                (0..2_000).try_for_each(|_| StatusPublisher::new_in(dir.path(), 7).map(drop));
+            done.store(true, Ordering::Relaxed);
+            started.unwrap();
+        });
     }
 
     #[test]
