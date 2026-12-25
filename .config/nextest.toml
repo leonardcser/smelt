@@ -5,18 +5,15 @@ experimental = ["setup-scripts"]
 # child that keeps running) still exceed this.
 [profile.default]
 leak-timeout = "500ms"
+# Ends a test that hangs, well after its own watchdog
+# (`smelt_test_support::wait`) could have said what it waits for.
+slow-timeout = { period = "60s", terminate-after = 5 }
 
 # These tests enforce wall-clock interaction budgets, so they must not compete
 # with CPU-heavy tests for runner time.
 [[profile.default.overrides]]
 filter = 'test(/^app::harness_tests::(persistence::current_compacted_read_only_session_forks_without_loading_or_cloning_history|persistence::large_sparse_fork_preserves_every_canonical_history_and_record_row)$/)'
 threads-required = "num-test-threads"
-
-# These tests deliberately hold a worker. A regression that blocks the UI
-# before the test can release the worker must not hang the test run.
-[[profile.default.overrides]]
-filter = 'test(/^app::agent::tests::(latest_session_load_request_wins_without_head_of_line_blocking|session_load_close_timeout_preserves_source_and_can_retry)$/)'
-slow-timeout = { period = "60s", terminate-after = 1 }
 
 # Each of these runs several smelt processes at once, and every one takes OS
 # file watchers, of which a Linux user has 128 by default.

@@ -59,7 +59,7 @@ jobs:
           nextest: 'true'
       - uses: ./.github/actions/test-tools
       - name: Run tests
-        run: cargo nextest run --locked --workspace --features smelt-tui/harness
+        run: cargo nextest run --locked --workspace --features smelt-tui/harness --no-fail-fast
       - name: Test documentation examples
         run: cargo test --locked --doc --workspace --features smelt-tui/harness
 

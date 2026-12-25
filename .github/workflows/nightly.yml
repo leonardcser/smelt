@@ -37,7 +37,25 @@ jobs:
       - name: Run tests with coverage floor
         env:
           CARGO_INCREMENTAL: "0"
-        run: cargo llvm-cov nextest --locked --workspace --exclude smelt-fuzz --features smelt-tui/harness --failure-mode all --fail-under-lines 80
+        run: cargo llvm-cov nextest --locked --workspace --exclude smelt-fuzz --features smelt-tui/harness --failure-mode all --no-fail-fast --fail-under-lines 80
+
+  # Finds tests that pass only while other threads are fast enough.
+  slow-threads:
+    name: Slow threads (${{ matrix.threads }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        threads: [workers, test]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/rust
+        with:
+          nextest: 'true'
+      - uses: ./.github/actions/test-tools
+      - name: Run tests with slow threads
+        run: scripts/slow_threads/run.sh ${{ matrix.threads }} --locked --workspace --features smelt-tui/harness --no-fail-fast
 
   latest-stable:
     name: Latest stable compatibility
