@@ -423,9 +423,11 @@ while True:
         send({"type": "result", "subtype": "success", "is_error": False, "session_id": SESSION, "result": "", "terminal_reason": "completed", "usage": {"input_tokens": 1, "output_tokens": 0}})
         continue
     text = "fixture answer café 🌱"
-    send({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "message"}}})
+    send({"type": "stream_event", "ttft_ms": 100, "event": {"type": "message_start", "message": {"id": "message"}}})
     send({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}})
     assistant([{"type": "text", "text": text}], "final")
+    send({"type": "stream_event", "event": {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 8}}})
+    send({"type": "stream_event", "event": {"type": "message_stop"}})
     send({"type": "result", "subtype": "success", "is_error": False, "session_id": SESSION, "result": text, "total_cost_usd": 0.01, "usage": {"input_tokens": 5, "output_tokens": 8, "cache_read_input_tokens": 3, "cache_creation_input_tokens": 2}, "structured_output": {"title": "fixture title"}})
     if SCENARIO == "subagent-background" and TOOLS_ENABLED:
         # The child outlives the parent's answer; Claude Code goes idle meanwhile.

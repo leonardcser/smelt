@@ -550,6 +550,10 @@ pub enum EngineEvent {
     /// The conversation's context size, counted without an LLM call.
     ContextTokens { tokens: u32 },
 
+    /// The output speed of a model request that just ended, from an agent
+    /// that reports usage only for a whole prompt.
+    RequestSpeed { tokens_per_sec: f64 },
+
     /// The models the agent of `provider` offers changed. The host reads
     /// them from the agent's model cache.
     AgentModelsChanged { provider: String },

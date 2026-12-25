@@ -29,6 +29,7 @@ fn native_id(provider: &str, task: &str) -> String {
 mod session;
 pub(crate) use session::ForkPoint;
 mod shells;
+mod speed;
 #[cfg(all(test, unix))]
 mod tests;
 mod transcript;
@@ -175,6 +176,7 @@ struct Native<'a> {
     plans: plans::Plans,
     init_deadline: Option<tokio::time::Instant>,
     usage: UsageTracker,
+    speed: speed::RequestSpeed,
     limits: limit::Limits,
     agents: agents::Agents,
     shells: shells::Shells,
@@ -211,6 +213,7 @@ impl Native<'_> {
             plans: plans::Plans::new(Default::default(), None),
             init_deadline: None,
             usage: UsageTracker::default(),
+            speed: speed::RequestSpeed::default(),
             limits: limit::Limits::default(),
             agents: agents::Agents::new(
                 tx.clone(),
@@ -1289,6 +1292,14 @@ impl Runtime<'_> {
                 if matches!(frame["type"].as_str(), Some("assistant" | "stream_event")) {
                     self.native.root_in_progress = true;
                 }
+                if frame["type"] == "stream_event" {
+                    let now = self.session.config.clock.instant_now();
+                    if let Some(tokens_per_sec) = self.native.speed.frame(&frame, now) {
+                        let _ = self
+                            .live_tx()
+                            .send(EngineEvent::RequestSpeed { tokens_per_sec });
+                    }
+                }
                 // Subagents keep their messages in their own transcripts.
                 if frame["type"] == "assistant" && frame["parent_tool_use_id"].is_null() {
                     if let Some(uuid) = frame["uuid"].as_str() {
@@ -2164,7 +2175,6 @@ fn result_error(frame: &Value) -> String {
 struct UsageTracker {
     models: Value,
     cost: f64,
-    api_ms: u64,
 }
 
 impl UsageTracker {
@@ -2177,7 +2187,7 @@ impl UsageTracker {
         background: bool,
         context_tokens: Option<u32>,
     ) {
-        // Result cost, API time, and modelUsage are cumulative within this
+        // Result cost and modelUsage are cumulative within this
         // process. The legacy usage field is per prompt and excludes subagents
         // and compaction.
         let since = |current: u64, previous: u64| {
@@ -2228,22 +2238,13 @@ impl UsageTracker {
         if let Some(models) = frame.get("modelUsage") {
             self.models = models.clone();
         }
-        // Output over model time, as smelt rates its own requests.
-        let api_ms = frame["duration_api_ms"].as_u64();
-        let tokens_per_sec = usage
-            .completion_tokens
-            .zip(api_ms.map(|ms| since(ms, self.api_ms)))
-            .filter(|(tokens, ms)| *tokens > 0 && *ms > 0)
-            .map(|(tokens, ms)| f64::from(tokens) * 1000.0 / ms as f64);
-        if let Some(ms) = api_ms {
-            self.api_ms = ms;
-        }
         let _ = tx.send(EngineEvent::Turn(protocol::TurnEvent::TokenUsage(
             protocol::RequestUsage {
                 usage,
                 provider: provider.to_owned(),
                 model: model.to_owned(),
-                tokens_per_sec,
+                // `RequestSpeed` rates each request as it ends.
+                tokens_per_sec: None,
                 cost_usd: delta,
                 background,
             },

@@ -3615,6 +3615,40 @@ fn loading_writable_session_clears_prior_ownership_conflict_notification() {
 }
 
 #[test]
+fn opening_a_session_shows_the_speed_it_last_had() {
+    let guard = test_home_guard();
+    let without_speed = saved_one_row_session(&guard);
+    let mut app = TestApp::builder().build_without_test_home_reset(&guard);
+    app.start_turn(1);
+    app.engine_event(EngineEvent::RequestSpeed {
+        tokens_per_sec: 42.0,
+    });
+    app.engine_event(EngineEvent::Turn(TurnEvent::HistoryAppended {
+        turn_id: 1,
+        delta: protocol::HistoryDelta::new(
+            app.session_snapshot().history.len(),
+            vec![HistoryItem::user(Content::text("rated"))],
+        ),
+    }));
+    app.engine_event(EngineEvent::Turn(TurnEvent::TurnComplete {
+        turn_id: 1,
+        history: None,
+        meta: None,
+    }));
+    app.save_session_and_flush();
+    let with_speed = app.session_snapshot().id.clone();
+    assert_eq!(app.working_probe().display_tps(), Some(42.0));
+
+    app.load_session_by_id(&without_speed);
+    wait_for_session_load(&mut app, &without_speed);
+    assert_eq!(app.working_probe().display_tps(), None);
+
+    app.load_session_by_id(&with_speed);
+    wait_for_session_load(&mut app, &with_speed);
+    assert_eq!(app.working_probe().display_tps(), Some(42.0));
+}
+
+#[test]
 fn successful_session_load_clears_load_failure_notification() {
     let guard = test_home_guard();
     let session_id = saved_one_row_session(&guard);

@@ -70,7 +70,8 @@ pub(crate) use response::{
     ToolCallDraft,
 };
 pub use response::{
-    ChatResponse, ChatResponseMetadata, CompletedReasoningPart, Ending, ParsedResponse,
+    tokens_per_sec, ChatResponse, ChatResponseMetadata, CompletedReasoningPart, Ending,
+    ParsedResponse,
 };
 pub use stream::StreamParser;
 pub use tokio_util::sync::CancellationToken;

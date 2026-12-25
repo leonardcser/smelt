@@ -639,6 +639,8 @@ impl TuiApp {
             "transcript:record_window:active_records",
             record_window_len as u64,
         );
+        self.working
+            .open_session(loaded.turn_metas.last().map(|(_, meta)| meta));
         self.install_loaded_session(loaded);
         self.bump_epoch("session_epoch");
         if let Some(warning) = projects.warning() {

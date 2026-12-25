@@ -259,6 +259,9 @@ impl HeadlessClient {
                 self.total_usage.accumulate(&call.usage);
                 self.last_tps = call.tokens_per_sec.or(self.last_tps);
             }
+            EngineEvent::RequestSpeed { tokens_per_sec } => {
+                self.last_tps = Some(*tokens_per_sec);
+            }
             EngineEvent::Turn(TurnEvent::Retrying { delay_ms, attempt }) => {
                 self.sink.log_retry(*attempt, *delay_ms);
             }

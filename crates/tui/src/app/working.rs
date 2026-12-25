@@ -338,9 +338,16 @@ impl WorkingState {
         })
     }
 
+    /// Start on a session just opened, whose latest turn left `meta`. Only its
+    /// token speed still shows: the turn did not run here.
+    pub fn open_session(&mut self, meta: Option<&TurnMeta>) {
+        self.clear();
+        self.last_reported_tps = meta.and_then(shown_tps);
+    }
+
     pub fn restore_from_turn_meta(&mut self, meta: &TurnMeta) {
         self.live = None;
-        self.last_reported_tps = meta.display_tps.or(meta.avg_tps);
+        self.last_reported_tps = shown_tps(meta);
         self.last = Some(LastTurn {
             outcome: if meta.interrupted {
                 TurnOutcome::Cancelled
@@ -351,6 +358,11 @@ impl WorkingState {
             avg_tps: meta.avg_tps,
         });
     }
+}
+
+/// The token speed shown when the turn of `meta` ended.
+fn shown_tps(meta: &TurnMeta) -> Option<f64> {
+    meta.display_tps.or(meta.avg_tps)
 }
 
 fn turn_meta_for(

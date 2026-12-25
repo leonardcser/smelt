@@ -2057,17 +2057,14 @@ fn results_keep_their_images_with_and_without_text() {
 }
 
 #[test]
-fn cumulative_cost_time_and_model_usage_are_counted_once() {
+fn cumulative_cost_and_model_usage_are_counted_once() {
     let (tx, _, mut rx) = crate::output_channel();
     let mut tracker = UsageTracker::default();
     for count in [1, 2] {
-        tracker.emit(&tx, "claude-code", "sonnet", &json!({"total_cost_usd":0.01 * count as f64,"duration_api_ms":400 * count,"modelUsage":{"sonnet":{"inputTokens":5 * count,"outputTokens":8 * count,"cacheReadInputTokens":3 * count,"cacheCreationInputTokens":2 * count}}}), false, Some(18));
+        tracker.emit(&tx, "claude-code", "sonnet", &json!({"total_cost_usd":0.01 * count as f64,"modelUsage":{"sonnet":{"inputTokens":5 * count,"outputTokens":8 * count,"cacheReadInputTokens":3 * count,"cacheCreationInputTokens":2 * count}}}), false, Some(18));
         let EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TokenUsage(
             protocol::RequestUsage {
-                usage,
-                cost_usd,
-                tokens_per_sec,
-                ..
+                usage, cost_usd, ..
             },
         ))) = rx.try_recv().unwrap()
         else {
@@ -2078,7 +2075,6 @@ fn cumulative_cost_time_and_model_usage_are_counted_once() {
         assert_eq!(usage.cache_read_tokens, Some(3));
         assert_eq!(usage.context_tokens, Some(18));
         assert!((cost_usd.unwrap() - 0.01).abs() < f64::EPSILON);
-        assert_eq!(tokens_per_sec, Some(20.0));
     }
 }
 
@@ -2995,6 +2991,28 @@ async fn events_until_complete(handle: &mut crate::EngineHandle) -> Vec<EngineEv
             _ => {}
         }
     }
+}
+
+#[tokio::test]
+#[serial(claude_code)]
+async fn a_request_reports_its_speed_once_before_the_prompts_result() {
+    let fixture = Fixture::new("text");
+    let mut handle = fixture.handle();
+    handle.send(payload(fixture.root.path(), 1, Vec::new()));
+    let events = events_until_complete(&mut handle).await;
+    let speeds: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::RequestSpeed { tokens_per_sec } => Some(Some(*tokens_per_sec)),
+            EngineEvent::Turn(TurnEvent::TokenUsage(call)) => Some(call.tokens_per_sec),
+            _ => None,
+        })
+        .collect();
+    // The fixture's 8 tokens took at least its 100ms wait.
+    assert!(
+        matches!(speeds[..], [Some(speed), None] if speed > 0.0 && speed <= 80.0),
+        "{speeds:?}"
+    );
 }
 
 #[tokio::test]

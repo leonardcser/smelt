@@ -20,6 +20,13 @@ pub struct ChatResponse {
     pub metadata: ChatResponseMetadata,
 }
 
+/// Output speed of a model request: its output tokens over its full time, the
+/// wait for the first one included. `None` when either is too small to rate.
+pub fn tokens_per_sec(output_tokens: u32, elapsed: std::time::Duration) -> Option<f64> {
+    (output_tokens > 0 && elapsed.as_millis() > 0)
+        .then(|| f64::from(output_tokens) / elapsed.as_secs_f64())
+}
+
 /// How a reply ended, in the same terms for every wire API. Each adapter
 /// reads it from its own finish reason.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

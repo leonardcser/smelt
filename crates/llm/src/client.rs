@@ -403,8 +403,7 @@ impl ProviderClient {
                 let tokens_per_sec = parsed
                     .usage
                     .completion_tokens
-                    .filter(|tokens| *tokens > 0 && elapsed.as_secs_f64() >= 0.001)
-                    .map(|tokens| tokens as f64 / elapsed.as_secs_f64());
+                    .and_then(|tokens| crate::tokens_per_sec(tokens, elapsed));
                 ChatResponse::from_parsed_with_metadata(
                     parsed,
                     tokens_per_sec,

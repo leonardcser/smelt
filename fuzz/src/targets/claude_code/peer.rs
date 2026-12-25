@@ -654,7 +654,6 @@ impl Sim {
         let mut frame = match kind % 6 {
             0 | 1 => json!({"type":"result", "subtype":"success", "is_error":false,
             "session_id":NATIVE_SESSION, "result":"done", "total_cost_usd":0.01,
-            "duration_api_ms":1200,
             "usage":{"input_tokens":5, "output_tokens":8, "cache_read_input_tokens":3}}),
             2 => json!({"type":"result", "subtype":"success", "is_error":true,
             "session_id":NATIVE_SESSION, "api_error_status":429, "result":"limit hit"}),

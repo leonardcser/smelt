@@ -387,6 +387,7 @@ impl TuiApp {
                 | EngineEvent::NativeSessionEvent { .. }
                 | EngineEvent::NativeModeChanged { .. }
                 | EngineEvent::ContextTokens { .. }
+                | EngineEvent::RequestSpeed { .. }
                 | EngineEvent::RequestPermission { .. }
                 | EngineEvent::ToolDispatch { .. }
                 | EngineEvent::ToolEvaluationRequest { .. }
@@ -829,6 +830,10 @@ impl TuiApp {
                     context_tokens: Some(tokens),
                     ..Default::default()
                 });
+                SessionControl::Continue
+            }
+            EngineEvent::RequestSpeed { tokens_per_sec } => {
+                self.working.record_tokens_per_sec(tokens_per_sec);
                 SessionControl::Continue
             }
             EngineEvent::Turn(TurnEvent::Compaction { state }) => {
