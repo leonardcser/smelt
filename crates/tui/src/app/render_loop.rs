@@ -909,7 +909,7 @@ impl TuiApp {
     }
 
     /// Render variant parameterised by the output sink. Production passes
-    /// `std::io::stdout()`; the fuzz harness passes `std::io::sink()` so
+    /// `smelt_term::Output`; the fuzz harness passes `std::io::sink()` so
     /// every code path under `content/*` and `compositor:*` runs without
     /// dumping megabytes of ANSI per scenario into libFuzzer's log file.
     ///

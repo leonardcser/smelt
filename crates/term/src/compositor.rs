@@ -4,7 +4,7 @@ use super::grid::{Cell, Grid, RowSet};
 use super::kitty;
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use crossterm::QueueableCommand;
-use std::io::Write;
+use std::io::{BufWriter, Write};
 
 /// Most grids a frame holds at once: the composed frame and its presented copy.
 const MAX_SPARE_GRIDS: usize = 2;
@@ -301,14 +301,16 @@ impl Compositor {
 /// One synchronized terminal update. It opens with the first byte written, so
 /// a frame that changes nothing sends nothing.
 struct Update<'a, W: Write> {
-    terminal: &'a mut W,
+    /// The diff arrives a cell at a time, and each write to a terminal is a
+    /// system call.
+    terminal: BufWriter<&'a mut W>,
     open: bool,
 }
 
 impl<'a, W: Write> Update<'a, W> {
     fn new(terminal: &'a mut W) -> Self {
         Self {
-            terminal,
+            terminal: BufWriter::new(terminal),
             open: false,
         }
     }
@@ -533,6 +535,44 @@ mod tests {
             })
             .unwrap();
         assert!(!output.windows(4).any(|window| window == b"a=T,"));
+    }
+
+    #[test]
+    fn full_redraw_reaches_the_terminal_in_few_writes() {
+        #[derive(Default)]
+        struct Terminal {
+            writes: usize,
+            bytes: usize,
+        }
+        impl Write for Terminal {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.writes += 1;
+                self.bytes += bytes.len();
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let (width, height) = (80, 24);
+        let mut terminal = Terminal::default();
+        Compositor::new(width, height)
+            .render_with(&mut terminal, |grid| {
+                for y in 0..height {
+                    for x in 0..width {
+                        grid.as_mut_slice().set(x, y, 'x', Style::default());
+                    }
+                }
+            })
+            .unwrap();
+        assert!(terminal.bytes >= usize::from(width * height));
+        assert!(
+            terminal.writes < usize::from(height),
+            "{} writes",
+            terminal.writes
+        );
     }
 
     fn contains(output: &[u8], needle: &[u8]) -> bool {

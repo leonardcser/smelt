@@ -9,6 +9,9 @@ use std::io::{self, Write};
 
 /// Writes to the terminal on standard output. After [`open`], a terminal that
 /// takes nothing for a while is [`stalled`], and output to it is dropped.
+///
+/// Unbuffered: every write is a system call, so wrap it in a
+/// [`BufWriter`](io::BufWriter) for many small writes.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Output;
 
