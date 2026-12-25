@@ -18,6 +18,8 @@ struct Sent {
     done: bool,
     /// An update shows it.
     shown: bool,
+    /// Shows a message that waits for the session to start.
+    early: Option<QueuedRow>,
 }
 
 /// What this UI shows of an action by itself.
@@ -57,15 +59,6 @@ pub(super) struct Status {
     sent: Vec<Sent>,
     /// Both together.
     shown: Option<Snapshot>,
-    /// Messages for a session that said nothing yet.
-    early: Vec<Early>,
-    /// Changes whenever the early messages do.
-    early_revision: u64,
-}
-
-struct Early {
-    key: String,
-    row: QueuedRow,
 }
 
 impl Status {
@@ -80,38 +73,23 @@ impl Status {
             what,
             done: false,
             shown: false,
+            early: None,
         });
         self.combine();
     }
 
-    /// Shows the message that was sent as `key` as one that waits, if the session
+    /// Shows the message that was sent last as one that waits, if the session
     /// still has to start.
-    pub(super) fn sent_early(&mut self, key: String, row: QueuedRow) {
-        if self.confirmed.is_none() {
-            self.early.push(Early { key, row });
-            self.early_revision += 1;
+    pub(super) fn show_early(&mut self, row: QueuedRow) {
+        if let Some(sent) = self.sent.last_mut().filter(|_| self.confirmed.is_none()) {
+            sent.early = Some(row);
         }
     }
 
+    /// The messages that wait for the session to start.
     pub(super) fn early(&self) -> impl Iterator<Item = &QueuedRow> {
-        self.early.iter().map(|early| &early.row)
-    }
-
-    pub(super) fn early_revision(&self) -> u64 {
-        self.early_revision
-    }
-
-    /// Drops the early messages that an update shows or that came back.
-    fn settle_early(&mut self) {
-        let before = self.early.len();
-        let sent = &self.sent;
-        self.early.retain(|early| {
-            let mut sent = sent.iter();
-            sent.any(|sent| {
-                sent.key == early.key && !sent.shown && matches!(sent.what, What::Message)
-            })
-        });
-        self.early_revision += u64::from(self.early.len() != before);
+        let waits = self.sent.iter().filter(|sent| !sent.shown);
+        waits.filter_map(|sent| sent.early.as_ref())
     }
 
     pub(super) fn done(&mut self, key: &str) {
@@ -125,10 +103,9 @@ impl Status {
     pub(super) fn undone(&mut self, key: &str) {
         if let Some(sent) = self.sent.iter_mut().find(|sent| sent.key == key) {
             // An update can still name it.
-            (sent.what, sent.done) = (What::Other, true);
+            (sent.what, sent.done, sent.early) = (What::Other, true, None);
         }
         self.sent.retain(|sent| !sent.is_over());
-        self.settle_early();
         self.combine();
     }
 
@@ -147,7 +124,6 @@ impl Status {
             // Its connection took none yet, so an earlier one took these.
             None => self.sent.retain(|sent| !sent.done),
         }
-        self.settle_early();
         let differs = said.is_some() || self.sent.len() != before;
         if differs {
             self.confirmed = said.or(self.confirmed.take());

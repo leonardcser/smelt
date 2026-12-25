@@ -310,7 +310,7 @@ impl Viewer {
     }
 
     pub(super) fn queue_revision(&self) -> u64 {
-        self.queue_revision + self.status.early_revision()
+        self.queue_revision
     }
 
     pub(super) fn queued_rows(&self) -> Vec<QueuedRow> {
@@ -356,6 +356,12 @@ impl Viewer {
         }
     }
 
+    /// The session did not do it, or gave it back.
+    fn undone(&mut self, key: &str) {
+        self.status.undone(key);
+        self.queue_revision += 1;
+    }
+
     /// Asks the session to do `action`, which reads as `name` in an error.
     /// `prompt` returns to the user if it does not.
     fn act(&mut self, name: &'static str, action: Action, prompt: Option<Prompt>) {
@@ -373,7 +379,8 @@ impl Viewer {
         let (key, acted) = self.session.act_named(action);
         self.status.sent(key.clone(), what);
         if let Some(row) = early {
-            self.status.sent_early(key.clone(), row);
+            self.status.show_early(row);
+            self.queue_revision += 1;
         }
         let reports = self.reports.clone();
         tokio::spawn(async move {
@@ -577,7 +584,7 @@ impl TuiApp {
             News::Acted { key, acted } => {
                 if let Some(viewer) = self.viewer_mut() {
                     match acted.prompt {
-                        Some(_) => viewer.status.undone(&key),
+                        Some(_) => viewer.undone(&key),
                         None => viewer.status.done(&key),
                     }
                 }
@@ -593,7 +600,7 @@ impl TuiApp {
             } => {
                 self.notify_error(format!("cannot {action}: {error}"));
                 if let Some(viewer) = self.viewer_mut() {
-                    viewer.status.undone(&key);
+                    viewer.undone(&key);
                 }
                 self.show_status();
                 if let Some(prompt) = prompt {
@@ -759,7 +766,12 @@ impl TuiApp {
             viewer.queue_revision += 1;
         }
         let said = part(update, "status");
-        if viewer.status.update(update.changed.as_deref(), said) {
+        let early = viewer.status.early().count();
+        let differs = viewer.status.update(update.changed.as_deref(), said);
+        if viewer.status.early().count() != early {
+            viewer.queue_revision += 1;
+        }
+        if differs {
             self.show_status();
         }
         if let Some(commands) = update.parts.get("commands") {
