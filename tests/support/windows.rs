@@ -783,6 +783,34 @@ fn a_preview_is_a_terminal_of_the_session_only_while_it_has_the_focus() {
 }
 
 #[test]
+fn a_preview_takes_a_message_before_its_session_starts() {
+    let dir = Home::new();
+    let home = dir.path();
+    let (_, request) = model(home, "", 1);
+    let start = smelt_control::Start {
+        key: Some("next".into()),
+        model: Some("test/test-model".into()),
+        ..Default::default()
+    };
+    let session = start.keyed_session().unwrap();
+    let mut cmd = command(home);
+    cmd.args(["--preview", "--session-id", &session]);
+    let mut preview = Screen::open(cmd);
+    preview.wait_for("test-model");
+    preview.type_text("\x1b[Ihello\r");
+    preview.wait_for("hello");
+
+    let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
+    let started = rpc.call("sessions/start", json!(start)).0;
+    assert_eq!(started["session"], json!(session));
+    let (stream, body) = request();
+    assert!(body["messages"].to_string().contains("hello"));
+    answer(stream, "hi there");
+    preview.wait_for("hi there");
+    rpc.call("sessions/stop", json!({"session":session}));
+}
+
+#[test]
 fn a_session_finishes_its_turn_after_its_terminal_closed_and_then_ends() {
     let dir = Home::new();
     let home = dir.path();

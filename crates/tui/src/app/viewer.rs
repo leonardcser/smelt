@@ -20,7 +20,7 @@ use protocol::feed::{Earlier, Ended, Event, Moved, Update};
 use smelt_control::wire::Operation;
 use smelt_control::{
     Acted, Action, Afterwards, Client, Follow, FollowHandle, Followed, ModelInfo, Prompt, Queued,
-    SessionChange, SessionError, Snapshot, Work,
+    SessionChange, SessionError, Snapshot, Start, Work,
 };
 use smelt_core::host::{EngineState, SessionInfo, SessionStatus};
 use smelt_core::messages::{MessageKind, Notice};
@@ -51,17 +51,29 @@ const CRASH_LOOP: Duration = Duration::from_secs(10);
 #[derive(Clone, Debug)]
 pub struct Shows {
     pub client: Client,
-    /// The launch flags it gets if it does not run yet.
-    pub flags: Vec<OsString>,
-    /// Shows it beside others. It must run, and does not wait for this UI.
+    pub opening: Opening,
+    /// Shows it beside others.
     pub preview: bool,
+}
+
+/// What it takes until the session runs. The UI is there from the start, and
+/// the session gets what its user did meanwhile.
+#[derive(Clone, Debug)]
+pub enum Opening {
+    /// Nothing, as it runs already.
+    Runs,
+    /// To launch it on its machine with these flags, unless it runs.
+    Launch(Vec<OsString>),
+    /// To start it on its machine like this.
+    Start(Box<Start>),
+    /// To wait until someone else has started it.
+    Await,
 }
 
 /// Which session the task that follows one shows from now on.
 struct Show {
     client: Client,
-    /// Launch flags to run it with, if it may not run yet.
-    opens: Option<Vec<OsString>>,
+    opening: Opening,
     /// The user left the one before, which goes on without them.
     leaves: bool,
 }
@@ -165,7 +177,7 @@ impl Viewer {
     pub(crate) fn new(shown: Shows, now: Instant) -> Self {
         let Shows {
             client,
-            flags,
+            opening,
             preview,
         } = shown;
         let client = client.as_user();
@@ -176,9 +188,11 @@ impl Viewer {
             preview,
             ..smelt_control::Viewer::of(&client)
         };
+        let flags = match &opening {
+            Opening::Launch(flags) => flags.clone(),
+            _ => Vec::new(),
+        };
         let first = (client.session().to_owned(), flags);
-        // A preview and a session on another machine run already.
-        let opens = (client.host().is_here() && !preview).then(|| first.1.clone());
         let (shows, wanted) = mpsc::unbounded_channel();
         let (running, runs) = watch::channel(false);
         let followed = client.show(ui.clone());
@@ -218,14 +232,14 @@ impl Viewer {
             news,
             reports,
         };
-        viewer.show(client, opens, false);
+        viewer.show(client, opening, false);
         viewer
     }
 
-    fn show(&self, client: Client, opens: Option<Vec<OsString>>, leaves: bool) {
+    fn show(&self, client: Client, opening: Opening, leaves: bool) {
         let _ = self.shows.send(Show {
             client,
-            opens,
+            opening,
             leaves,
         });
     }
@@ -252,7 +266,7 @@ impl Viewer {
             (first, flags) if first == self.client.session() => flags.clone(),
             _ => Vec::new(),
         };
-        self.show(self.client.clone(), Some(flags), leaves);
+        self.show(self.client.clone(), Opening::Launch(flags), leaves);
     }
 
     /// Runs the session again after its process was lost. Returns whether that
@@ -296,7 +310,7 @@ impl Viewer {
     }
 
     pub(super) fn queue_revision(&self) -> u64 {
-        self.queue_revision
+        self.queue_revision + self.status.early_revision()
     }
 
     pub(super) fn queued_rows(&self) -> Vec<QueuedRow> {
@@ -307,7 +321,7 @@ impl Viewer {
             },
             text: input.text.clone(),
         });
-        rows.collect()
+        rows.chain(self.status.early().cloned()).collect()
     }
 
     pub(super) fn work(&self, now: Instant) -> Work {
@@ -346,8 +360,21 @@ impl Viewer {
     /// `prompt` returns to the user if it does not.
     fn act(&mut self, name: &'static str, action: Action, prompt: Option<Prompt>) {
         let what = status::What::of(&action);
+        let early = match &action {
+            Action::Submit { prompt, steer } => Some(QueuedRow {
+                stage: match steer {
+                    true => QueueStage::Request,
+                    false => QueueStage::Turn,
+                },
+                text: prompt.text.clone(),
+            }),
+            _ => None,
+        };
         let (key, acted) = self.session.act_named(action);
         self.status.sent(key.clone(), what);
+        if let Some(row) = early {
+            self.status.sent_early(key.clone(), row);
+        }
         let reports = self.reports.clone();
         tokio::spawn(async move {
             let news = match acted.await {
@@ -367,12 +394,16 @@ impl Viewer {
 /// Runs the session of `show` if it does not yet. `Err` ends the task, and
 /// another session may be wanted first.
 async fn open(show: &Show, shows: &mut mpsc::UnboundedReceiver<Show>) -> Opened {
-    let Some(flags) = &show.opens else {
-        return Opened::Runs;
-    };
     let host = show.client.host();
+    let opens = async {
+        match &show.opening {
+            Opening::Runs | Opening::Await => Ok(()),
+            Opening::Launch(flags) => host.show(show.client.session(), flags, None).await,
+            Opening::Start(start) => host.start(*start.clone()).await.map(drop),
+        }
+    };
     tokio::select! {
-        opened = host.show(show.client.session(), flags, None) => match opened {
+        opened = opens => match opened {
             Ok(()) => Opened::Runs,
             Err(error) => Opened::Failed(error),
         },
@@ -417,6 +448,9 @@ async fn follow(
             leave(&mut follow, viewer.clone()).await;
         }
         follow.go_to(show.client.clone());
+        if matches!(show.opening, Opening::Await) {
+            follow.await_start();
+        }
         next = match open(&show, &mut shows).await {
             Opened::Runs => follow_one(&mut follow, &mut shows, &running, &news).await,
             Opened::Unwanted(next) => next,

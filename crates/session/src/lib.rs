@@ -852,6 +852,11 @@ pub fn now_ms() -> u64 {
     protocol::clock::unix_ms(SystemTime::now())
 }
 
+/// Whether `id` is a whole ID, not one cut to its first characters.
+pub fn is_session_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 /// Names a session that this process starts.
 pub fn new_session_id(now_ms: u64, pid: u32) -> String {
     let counter = SESSION_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -869,8 +874,8 @@ mod tests {
     #[test]
     fn session_id_is_full_sha256_hex() {
         let id = new_session_id(123456789, 4242);
-        assert_eq!(id.len(), 64);
-        assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(is_session_id(&id));
+        assert!(!is_session_id(&id[..63]));
     }
 
     #[test]

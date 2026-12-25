@@ -147,6 +147,15 @@ impl Host {
         Ok(Client::on(self.clone(), id))
     }
 
+    /// Connects to it, for which `ssh` may have to ask the user something. The
+    /// connection stays for the requests that follow.
+    pub async fn connect(&self) -> Result<(), SessionError> {
+        match &self.0 {
+            Place::Here(_) | Place::Door(_) => Ok(()),
+            Place::Remote(remote) => remote.connect().await,
+        }
+    }
+
     /// The sessions that run, and what each of them accepts.
     pub async fn list(&self) -> Result<Inventory, SessionError> {
         match &self.0 {

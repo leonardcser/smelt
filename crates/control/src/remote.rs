@@ -116,6 +116,10 @@ impl Remote {
         guest.unwrap_or(&self.link)
     }
 
+    pub(crate) async fn connect(&self) -> Result<(), SessionError> {
+        self.link.connection().await.map(drop)
+    }
+
     /// Returns once the connection to it ends or it no longer answers.
     pub(crate) async fn lost(&self) {
         while let Ok(open) = self.link.connection().await {

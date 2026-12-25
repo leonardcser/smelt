@@ -8,6 +8,8 @@
 use smelt_control::wire::Operation;
 use smelt_control::{Action, SessionChange, Snapshot};
 
+use crate::app::queue::QueuedRow;
+
 struct Sent {
     /// How an update names it.
     key: String,
@@ -55,6 +57,15 @@ pub(super) struct Status {
     sent: Vec<Sent>,
     /// Both together.
     shown: Option<Snapshot>,
+    /// Messages for a session that said nothing yet.
+    early: Vec<Early>,
+    /// Changes whenever the early messages do.
+    early_revision: u64,
+}
+
+struct Early {
+    key: String,
+    row: QueuedRow,
 }
 
 impl Status {
@@ -73,6 +84,36 @@ impl Status {
         self.combine();
     }
 
+    /// Shows the message that was sent as `key` as one that waits, if the session
+    /// still has to start.
+    pub(super) fn sent_early(&mut self, key: String, row: QueuedRow) {
+        if self.confirmed.is_none() {
+            self.early.push(Early { key, row });
+            self.early_revision += 1;
+        }
+    }
+
+    pub(super) fn early(&self) -> impl Iterator<Item = &QueuedRow> {
+        self.early.iter().map(|early| &early.row)
+    }
+
+    pub(super) fn early_revision(&self) -> u64 {
+        self.early_revision
+    }
+
+    /// Drops the early messages that an update shows or that came back.
+    fn settle_early(&mut self) {
+        let before = self.early.len();
+        let sent = &self.sent;
+        self.early.retain(|early| {
+            let mut sent = sent.iter();
+            sent.any(|sent| {
+                sent.key == early.key && !sent.shown && matches!(sent.what, What::Message)
+            })
+        });
+        self.early_revision += u64::from(self.early.len() != before);
+    }
+
     pub(super) fn done(&mut self, key: &str) {
         if let Some(sent) = self.sent.iter_mut().find(|sent| sent.key == key) {
             sent.done = true;
@@ -87,6 +128,7 @@ impl Status {
             (sent.what, sent.done) = (What::Other, true);
         }
         self.sent.retain(|sent| !sent.is_over());
+        self.settle_early();
         self.combine();
     }
 
@@ -105,6 +147,7 @@ impl Status {
             // Its connection took none yet, so an earlier one took these.
             None => self.sent.retain(|sent| !sent.done),
         }
+        self.settle_early();
         let differs = said.is_some() || self.sent.len() != before;
         if differs {
             self.confirmed = said.or(self.confirmed.take());

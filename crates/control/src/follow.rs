@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tokio::time::{sleep, Instant};
+use tokio::time::{sleep, timeout, Instant};
 
 /// How long to wait before looking for a lost session again.
 const RETRY: Duration = Duration::from_millis(100);
@@ -24,6 +24,11 @@ const VANISHED: Duration = Duration::from_millis(300);
 
 /// How long a session that said it restarts may take to load.
 const RESTART: Duration = Duration::from_secs(60);
+
+/// How often to look for a session that is yet to start: soon again at first and
+/// after its user did something, and then ever less.
+const START_SOONEST: Duration = Duration::from_millis(20);
+const START_LATEST: Duration = Duration::from_secs(5);
 
 /// The updates of one session, in order and without gaps. Apply them to a
 /// [`Mirror`](protocol::feed::Mirror) to hold what the session holds.
@@ -42,6 +47,8 @@ pub struct Follow {
     lost: bool,
     /// Nothing follows.
     over: bool,
+    /// Someone else starts the session, whenever that is.
+    awaits_start: bool,
     /// Since when nobody runs the session.
     missing: Option<Instant>,
     /// How long someone may take to run it again.
@@ -90,6 +97,8 @@ struct Asked {
     action: Action,
     key: Option<String>,
     answers: mpsc::UnboundedSender<Answered>,
+    /// The session may have heard it.
+    said: bool,
 }
 
 /// What comes back from an [`Action`].
@@ -221,6 +230,7 @@ impl FollowHandle {
             action,
             key,
             answers,
+            said: false,
         }));
         Doing {
             id,
@@ -266,6 +276,7 @@ impl Follow {
             // Nobody waits for word that it is not connected yet.
             lost: true,
             over: false,
+            awaits_start: false,
             missing: None,
             patience: HANDOVER,
         }
@@ -305,8 +316,14 @@ impl Follow {
         self.starts_over = false;
         self.lost = true;
         self.over = false;
+        self.awaits_start = false;
         self.missing = None;
         self.patience = HANDOVER;
+    }
+
+    /// Wait for the session, which someone else starts, however long that takes.
+    pub fn await_start(&mut self) {
+        self.awaits_start = true;
     }
 
     /// Get everything again, after an update that did not apply.
@@ -330,9 +347,10 @@ impl Follow {
 
     fn take_order(&mut self, order: Order) {
         match order {
-            Order::Act(asked) => {
+            Order::Act(mut asked) => {
                 if let Some(source) = &mut self.source {
                     source.say(asked.say());
+                    asked.said = true;
                 }
                 self.asked.push_back(asked);
             }
@@ -359,11 +377,24 @@ impl Follow {
         }
     }
 
-    /// Asks again what the last connection left without an answer.
+    /// Asks what waits for a connection, and again what the last one left
+    /// without an answer.
     fn ask_again(&mut self, source: &mut Stream) {
-        self.asked.retain(Asked::repeats);
-        for asked in &self.asked {
+        self.asked.retain(|asked| !asked.said || asked.repeats());
+        for asked in &mut self.asked {
             source.say(asked.say());
+            asked.said = true;
+        }
+    }
+
+    /// Returns when it is time to look again for a session that is yet to
+    /// start. Cancel safe.
+    async fn rest_until_start(&mut self) {
+        let waited = self.missing.get_or_insert_with(Instant::now).elapsed();
+        let rest = (waited / 10).clamp(START_SOONEST, START_LATEST);
+        if let Ok(Some(order)) = timeout(rest, self.orders.recv()).await {
+            self.take_order(order);
+            self.missing = None;
         }
     }
 
@@ -425,6 +456,10 @@ impl Follow {
                     self.missing = None;
                 }
                 Err(error) => match (error, self.client.host().is_here()) {
+                    (error @ SessionError::Control(ControlError::Outdated), _) => {
+                        return Err(error)
+                    }
+                    _ if self.awaits_start => self.rest_until_start().await,
                     (SessionError::Control(ControlError::UnknownSession), _)
                     | (SessionError::Control(ControlError::Disconnected), true) => {
                         let missing = *self.missing.get_or_insert_with(Instant::now);
@@ -433,9 +468,6 @@ impl Follow {
                             return Ok(None);
                         }
                         sleep(RETRY).await;
-                    }
-                    (error @ SessionError::Control(ControlError::Outdated), _) => {
-                        return Err(error)
                     }
                     // The host cannot be reached now.
                     (_, false) => {
@@ -480,6 +512,7 @@ impl Follow {
             return Ok(None);
         }
         self.starts_over = false;
+        self.awaits_start = false;
         self.lost = false;
         self.patience = match self.client.host().is_here() {
             true => VANISHED,

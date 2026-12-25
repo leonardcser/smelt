@@ -414,7 +414,7 @@ pub fn command() -> Command {
         .flag(
             Flag::new("session-id")
                 .value("ID")
-                .help("ID of the session, which continues if it was started before")
+                .help("ID of the session, which continues if it was started before. A preview waits for it to start")
                 .hidden(),
         )
         .flag(

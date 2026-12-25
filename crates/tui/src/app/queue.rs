@@ -9,6 +9,7 @@ pub(crate) use smelt_kernel::queue::QueueStage;
 pub(crate) use smelt_kernel::queue::MAX_QUEUED_MESSAGES;
 use tokio_util::sync::CancellationToken;
 
+#[derive(Clone)]
 pub(crate) struct QueuedRow {
     pub(crate) stage: QueueStage,
     pub(crate) text: String,

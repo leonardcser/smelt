@@ -76,7 +76,7 @@ pub(crate) use smelt_core::signals::{
 };
 use smelt_core::ConfirmRequest;
 use std::sync::Arc;
-pub use viewer::Shows;
+pub use viewer::{Opening, Shows};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;

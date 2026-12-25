@@ -511,17 +511,26 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
     let sessions = smelt_session::SessionStorage::new(env.state_dir().clone());
     let here = smelt_core::sessions::host(sessions, launcher);
     let resume = resume_flag.as_deref().filter(|id| !id.is_empty());
-    if args.preview && resume.is_none() {
+    // A preview waits for a session whose ID was chosen before it starts.
+    let awaited = args.origin.id.take_if(|_| args.preview);
+    if args.preview && awaited.is_none() && resume.is_none() {
         eprintln!("error: --preview needs the session to show; add --resume <ID>");
         std::process::exit(2);
     }
-    // The ID of the session to show, which may not have started yet.
-    let find = resume.filter(|_| apart || args.preview);
+    // The session to show, which may not have started yet.
+    let find = awaited.as_deref().or(resume);
+    let find = find.filter(|_| apart || args.preview);
     let find = find.map(|id| match args.host.as_ref().filter(|_| args.preview) {
         Some(host) => format!("{host}/{id}"),
         None => id.to_owned(),
     });
+    // A preview with a whole ID asks nobody before it draws.
+    let is_whole = |address: &str| {
+        let id = address.rsplit('/').next();
+        id.is_some_and(smelt_session::is_session_id)
+    };
     let shown = match find {
+        Some(address) if args.preview && is_whole(&address) => Some(here.session(&address)),
         Some(address) => match here.find(&address).await {
             Ok(session) => Some(session),
             Err(error) => {
@@ -616,9 +625,16 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
             (None, Some(shows))
         }
         (None, Some(client)) => {
+            let opening = match (args.preview, &awaited) {
+                (true, Some(_)) => tui::app::Opening::Await,
+                (true, None) => tui::app::Opening::Runs,
+                // The host that its address names starts it, if need be.
+                _ if !client.host().is_here() => tui::app::Opening::Runs,
+                _ => tui::app::Opening::Launch(session_flags(&args.explicit_flags)),
+            };
             let shows = tui::app::Shows {
                 client,
-                flags: session_flags(&args.explicit_flags),
+                opening,
                 preview: args.preview,
             };
             (initial_message, Some(shows))
@@ -934,17 +950,34 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
 const HOST_IDLE_EXIT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// The session on another machine that `start` starts, or that runs there
-/// already.
+/// already. Its UI does not wait for it, only for `ssh`, which may ask for a
+/// passphrase while the terminal is still free.
 async fn open_on_host(
     here: &smelt_control::Host,
-    start: smelt_control::Start,
+    mut start: smelt_control::Start,
 ) -> Result<tui::app::Shows, smelt_control::SessionError> {
     if start.resume.as_deref() == Some("") {
         return Err("--resume needs a session id with --host".into());
     }
+    let host = start.take_host()?;
+    let host = host.map_or_else(|| here.clone(), |name| here.host(&name));
+    let client = match &start.resume {
+        Some(session) => {
+            let client = host.find(session).await?;
+            start.resume = Some(client.session().to_owned());
+            client
+        }
+        None => {
+            host.connect().await?;
+            let now = protocol::clock::unix_ms(std::time::SystemTime::now());
+            // With a key its ID is known before it starts.
+            start.key = Some(smelt_session::new_session_id(now, std::process::id()));
+            host.session(&start.keyed_session().expect("it has a key"))
+        }
+    };
     Ok(tui::app::Shows {
-        client: here.start(start).await?.session,
-        flags: Vec::new(),
+        client,
+        opening: tui::app::Opening::Start(Box::new(start)),
         preview: false,
     })
 }
