@@ -201,6 +201,7 @@ fn a_turn_goes_on_without_a_window_and_shows_in_the_next_one() {
 fn a_window_names_and_reaches_the_message_of_a_turn_longer_than_it_loads_at_once() {
     let dir = Home::new();
     let home = dir.path();
+    let _model = model(home, "", 1);
     let mut session = smelt_session::Session::new(1, home.to_owned());
     let mut transcript = smelt_transcript::content::transcript::Transcript::new();
     let question = "what does the harbor need";
