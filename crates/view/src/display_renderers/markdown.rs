@@ -1777,22 +1777,18 @@ impl TextFlowSink for RenderIrSink<'_, '_, '_, '_> {
     }
 
     fn emit_line(&mut self, index: usize, line: &str, state: &mut FlowState) {
-        let ir_spans = &self.lines[index].spans;
-        let spans = markdown_line_spans(line, ir_spans, self.kind, self.ctx.dim);
+        let ir_line = &self.lines[index];
+        let spans = markdown_line_spans(line, &ir_line.spans, self.kind, self.ctx.dim);
         // A line led by quote or heading markers copies without them, and
         // copies its markdown only alongside text outside it.
-        let markers = ir_spans
-            .first()
-            .filter(|span| !span.meta.selectable)
-            .map(|span| span.text.len());
-        match markers {
-            Some(markers) => {
-                let trimmed = smelt_buffer::text::trim_start_whitespace(line);
-                let body = smelt_buffer::text::slice(trimmed, markers..trimmed.len());
-                render_markdown_line(self.out, body, Some(line), &spans, self.ctx, state);
-            }
-            None => render_markdown_line(self.out, line, None, &spans, self.ctx, state),
-        }
+        let (body, markdown) = match ir_line.markers_len {
+            0 => (line, None),
+            markers => (
+                smelt_buffer::text::slice(line, markers..line.len()),
+                Some(line),
+            ),
+        };
+        render_markdown_line(self.out, body, markdown, &spans, self.ctx, state);
     }
 
     fn done(&self, state: &FlowState) -> bool {

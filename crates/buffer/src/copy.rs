@@ -14,6 +14,10 @@
 //!   whole along with the text around them. Blank rows around a block don't
 //!   count as text outside it.
 //!
+//! A copy that is one word, with no whitespace in it, is that word as shown
+//! rather than its line's `source_text`: a path in inline code copies without
+//! its backticks even when it is all of its line.
+//!
 //! Lines are joined by newlines, and empty lines at either end of the copy
 //! are dropped. Inside a line covered in part, a row joins the one above it
 //! with a newline unless it is `soft_wrapped`.
@@ -48,6 +52,8 @@ pub struct CopyRangeAccumulator {
     out: String,
     /// Lines with text written to `out`.
     lines_written: usize,
+    /// The first line written as shown, when that is one word.
+    word: Option<String>,
     /// Empty lines held back until a line with text follows them.
     blank_lines: usize,
     /// The line collecting rows.
@@ -126,7 +132,10 @@ impl CopyRangeAccumulator {
     pub fn finish(mut self) -> String {
         self.finish_line();
         self.flush_block(false);
-        self.out
+        match self.word {
+            Some(word) if self.lines_written == 1 => word,
+            _ => self.out,
+        }
     }
 
     fn finish_line(&mut self) {
@@ -158,7 +167,7 @@ impl CopyRangeAccumulator {
                 if !text.is_empty() {
                     self.flush_block(true);
                 }
-                self.write_line(&text);
+                self.write_text_line(&line, &text);
             }
         }
     }
@@ -176,15 +185,22 @@ impl CopyRangeAccumulator {
                 .iter()
                 .all(|line| !line.partial_block && line.covered());
         for line in &block.lines {
-            let text = match line.external_source() {
-                Some(external) if markdown => external.to_owned(),
-                _ => line.text(),
-            };
-            self.write_line(&text);
+            match line.external_source() {
+                Some(external) if markdown => self.write_line(external),
+                _ => self.write_text_line(line, &line.text()),
+            }
         }
         for _ in 0..block.blank_lines {
             self.write_line("");
         }
+    }
+
+    /// Writes `text`, the copy of `line` without its block's markdown.
+    fn write_text_line(&mut self, line: &CopyLine, text: &str) {
+        if self.lines_written == 0 {
+            self.word = line.word();
+        }
+        self.write_line(text);
     }
 
     /// Writes `text` as the next line. Empty lines show only between lines
@@ -259,6 +275,20 @@ impl CopyLine {
         {
             return source.clone();
         }
+        self.shown_text()
+    }
+
+    /// The covered text as shown, when it is one word.
+    fn word(&self) -> Option<String> {
+        if self.first().decoration.atomic_source_text.is_some() {
+            return None;
+        }
+        let shown = self.shown_text();
+        (!shown.is_empty() && !shown.contains(char::is_whitespace)).then_some(shown)
+    }
+
+    /// The covered cells of the rows, without the line's source.
+    fn shown_text(&self) -> String {
         let mut out = String::new();
         let mut rows = self
             .rows
@@ -655,18 +685,23 @@ mod tests {
     }
 
     #[test]
-    fn copy_uses_source_text_when_full_row_selected() {
+    fn copy_uses_source_text_when_full_row_selected_unless_it_is_one_word() {
         let mut buf = Buffer::new(BufId(1), Default::default());
-        buf.set_all_lines(vec!["Title".into()]);
-        buf.set_decoration(
-            0,
-            LineDecoration {
-                source_text: Some("# Title".into()),
-                ..Default::default()
-            },
-        );
-        assert_eq!(copy_byte_range(&buf, 0, 5), "# Title");
-        assert_eq!(copy_byte_range(&buf, 1, 4), "itl");
+        buf.set_all_lines(vec!["a.rs b.rs".into(), "c.rs".into()]);
+        for (row, source) in [(0, "`a.rs` b.rs"), (1, "`c.rs`")] {
+            buf.set_decoration(
+                row,
+                LineDecoration {
+                    source_text: Some(source.into()),
+                    ..Default::default()
+                },
+            );
+        }
+        let second = "a.rs b.rs\n".len();
+        assert_eq!(copy_byte_range(&buf, 0, second), "`a.rs` b.rs");
+        assert_eq!(copy_byte_range(&buf, 1, 4), ".rs");
+        assert_eq!(copy_byte_range(&buf, second, second + 4), "c.rs");
+        assert_eq!(copy_byte_range(&buf, 0, second + 4), "`a.rs` b.rs\n`c.rs`");
     }
 
     #[test]

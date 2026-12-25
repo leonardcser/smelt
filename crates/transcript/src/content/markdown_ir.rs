@@ -18,6 +18,9 @@ pub struct MarkdownBlock<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MarkdownLine {
     pub source: Range<usize>,
+    /// Length of the quote or heading markers that lead `source`, with the
+    /// whitespace around them. Zero without markers.
+    pub markers_len: usize,
     pub spans: Vec<InlineSpan>,
 }
 
@@ -1101,10 +1104,12 @@ fn markdown_lines<'a>(
         .into_iter()
         .zip(inline_lines)
         .map(|(line_range, inline_spans)| {
-            let mut spans = structural_prefix_spans(source, line_range.clone(), kind, events);
+            let (markers_len, mut spans) =
+                structural_prefix_spans(source, line_range.clone(), kind, events);
             spans.extend(inline_spans);
             MarkdownLine {
                 source: line_range,
+                markers_len,
                 spans,
             }
         })
@@ -1126,17 +1131,19 @@ fn line_ranges(source: &str, range: Range<usize>) -> Vec<Range<usize>> {
     out
 }
 
+/// The [`MarkdownLine::markers_len`] of a line and the spans of what leads its
+/// text.
 fn structural_prefix_spans<'a>(
     source: &str,
     line_range: Range<usize>,
     kind: MarkdownTextKind,
     events: &[(Event<'a>, Range<usize>)],
-) -> Vec<InlineSpan> {
+) -> (usize, Vec<InlineSpan>) {
     if !matches!(
         kind,
         MarkdownTextKind::Heading | MarkdownTextKind::BlockQuote
     ) {
-        return Vec::new();
+        return (0, Vec::new());
     }
 
     let line = smelt_buffer::text::slice(source, line_range.clone());
@@ -1153,7 +1160,12 @@ fn structural_prefix_spans<'a>(
     // leads the line, such as a quoted list marker, copies with its text.
     let rest = prefix.trim_start_matches(|c: char| matches!(c, '>' | '#') || c.is_whitespace());
     let markers = smelt_buffer::text::slice(prefix, 0..prefix.len() - rest.len());
-    [
+    let markers_len = if markers.is_empty() {
+        0
+    } else {
+        prefix_start + markers.len() - line_range.start
+    };
+    let spans = [
         (markers, smelt_buffer::buffer::SpanMeta::unselectable()),
         (rest, smelt_buffer::buffer::SpanMeta::default()),
     ]
@@ -1166,7 +1178,8 @@ fn structural_prefix_spans<'a>(
         break_policy: BreakPolicy::Normal,
         math: None,
     })
-    .collect()
+    .collect();
+    (markers_len, spans)
 }
 
 fn structural_prefix_end(event: &Event<'_>) -> bool {

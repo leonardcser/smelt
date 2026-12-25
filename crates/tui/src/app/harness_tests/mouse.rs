@@ -1183,3 +1183,61 @@ fn code_block_copies_without_fences_when_drag_spills_into_blank_rows() {
         "```\nHi Sam,\n\nLeo\n```\n\nLet me know."
     );
 }
+
+/// Clicks the middle of `path` in every shape of markdown a reply puts it in.
+/// A file icon leads the path and takes no part in the copy.
+#[test]
+fn clicks_on_a_path_with_a_file_icon_copy_what_they_highlight() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("mouse_file.rs");
+    std::fs::write(&file, "x").unwrap();
+    let path = file.to_str().unwrap();
+
+    for (markdown, line) in [
+        ("`P`", "P"),
+        ("**`P`**", "P"),
+        ("`P` is new", "`P` is new"),
+        ("- `P`", "- `P`"),
+        ("- `P`: new", "- `P`: new"),
+        ("# `P`", "P"),
+        ("> `P`", "P"),
+        ("> `P` is new", "`P` is new"),
+        ("see `P` now", "see `P` now"),
+    ] {
+        let markdown = markdown.replace('P', path);
+        let mut app = TestApp::builder().with_vim(false).build();
+        app.run_lua_result("smelt.settings.file_icons = true")
+            .unwrap();
+        app.set_terminal_size(150, 30);
+        app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+            content: format!("Before.\n\n{markdown}\n\nAfter.").into(),
+        });
+        app.render_silent();
+        let icon_and_path = format!("\u{e68b} {path}");
+        let cell = transcript_cell_of(&app, &icon_and_path, icon_and_path.len() / 2);
+        let copied = |app: &TestApp| {
+            let ring = &app.core_probe().clipboard.kill_ring;
+            ring.current().text().to_owned()
+        };
+
+        double_click_and_drag(&mut app, cell, cell);
+        assert_eq!(copied(&app), path, "double click on {markdown:?}");
+
+        app.clock.advance(std::time::Duration::from_secs(1));
+        for _ in 0..3 {
+            app.mouse(
+                crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                (cell.1, cell.0),
+            );
+            app.mouse(
+                crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left),
+                (cell.1, cell.0),
+            );
+        }
+        assert_eq!(
+            copied(&app),
+            line.replace('P', path),
+            "triple click on {markdown:?}"
+        );
+    }
+}

@@ -104,7 +104,8 @@ With the mouse, drag to select and copy. Double-click selects a word or a table 
 triple-click a line or a whole table.
 
 A code block, quote or heading on its own copies without its fences, `>` or `#`. With
-text around it, it copies as Markdown.
+text around it, it copies as Markdown. A single word, such as a path in inline code, copies
+as shown.
 
 !!! note
 
