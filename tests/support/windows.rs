@@ -152,7 +152,9 @@ fn a_turn_goes_on_without_a_window_and_shows_in_the_next_one() {
         "sessions/subscribe",
         json!({"session":session,"events":true}),
     );
-    first.type_text("/restart\r");
+    first.type_text("/restart");
+    first.wait_for("restart into the installed smelt");
+    first.type_text("\r");
     first.wait_restarted(&session, "hi there");
     let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
     assert_eq!(discover(&mut rpc), session);

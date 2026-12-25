@@ -256,6 +256,7 @@ smelt.cmd.register("restart", function(ctx)
 end, {
   description = "restart into the installed smelt and resume this session",
   args = { "now", "all", "cancel" },
+  home = "session",
 })
 
 follow()
