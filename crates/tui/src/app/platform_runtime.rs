@@ -533,9 +533,10 @@ mod tests {
                 .await
                 .unwrap();
 
-            let event = tokio::time::timeout(std::time::Duration::from_secs(2), platform.receive())
-                .await
-                .expect("background process completion should wake the platform receiver");
+            let event =
+                tokio::time::timeout(smelt_test_support::wait::WATCHDOG, platform.receive())
+                    .await
+                    .expect("background process completion should wake the platform receiver");
             assert!(matches!(
                 event,
                 PlatformEvent::JobCompleted(completion)

@@ -25,7 +25,7 @@ fn export_copies_every_message_of_a_resumed_long_session() {
     assert!(app.run_lua(r#"smelt.cmd.run("export")"#));
     app.wait_for_lua_dialog();
     app.press(KeyCode::Enter);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     let exported = loop {
         if let Some(text) = app
             .eval_lua::<Option<String>>("return _G.exported")

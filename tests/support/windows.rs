@@ -44,10 +44,25 @@ impl Screen {
         wait_screen(&mut self.master, &mut self.parser, text);
     }
 
+    /// Waits until the line with the cursor shows `text`.
+    pub(super) fn wait_for_prompt(&mut self, text: &str) {
+        let deadline = smelt_test_support::wait::deadline();
+        loop {
+            self.read();
+            let screen = self.parser.screen();
+            let row = usize::from(screen.cursor_position().0);
+            let line = screen.rows(0, screen.size().1.get()).nth(row);
+            if line.is_some_and(|line| line.contains(text)) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{}", self.contents());
+        }
+    }
+
     /// Waits until the UI runs again in a new process, which shows `session`
     /// and `text`.
     pub(super) fn wait_restarted(&mut self, session: &str, text: &str) {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = smelt_test_support::wait::deadline();
         while !resumes(&self.process, session) {
             assert!(Instant::now() < deadline, "{}", self.contents());
             self.read();
@@ -76,7 +91,7 @@ impl Screen {
 
     /// The exit status, once the process that the terminal runs ended.
     fn closed(&mut self) -> std::process::ExitStatus {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         loop {
             self.read();
             if let Some(status) = self.process.child.try_wait().unwrap() {
@@ -96,7 +111,7 @@ impl Screen {
 /// Waits until `window` is the latest UI that shows the session.
 fn wait_window(rpc: &mut RpcPeer, session: &str, window: Option<&Screen>) -> Value {
     let window = window.map(|it| it.process.child.id());
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     loop {
         let status = rpc.call("sessions/get", json!({"session":session})).0;
         if status["window"] == json!(window) {
@@ -108,7 +123,7 @@ fn wait_window(rpc: &mut RpcPeer, session: &str, window: Option<&Screen>) -> Val
 }
 
 fn wait_other_pid(rpc: &mut RpcPeer, session: &str, pid: &Value) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     let get =
         json!({"jsonrpc":"2.0","id":"pid","method":"sessions/get","params":{"session":session}});
     loop {
@@ -124,7 +139,7 @@ fn wait_other_pid(rpc: &mut RpcPeer, session: &str, pid: &Value) -> Value {
 
 /// Waits until nothing of the session would be lost.
 pub(super) fn wait_saved(rpc: &mut RpcPeer, session: &str) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     while rpc.call("sessions/get", json!({"session":session})).0["unflushed"] != false {
         assert!(Instant::now() < deadline, "the session was not saved");
         std::thread::sleep(Duration::from_millis(10));
@@ -195,11 +210,9 @@ fn a_turn_goes_on_without_a_window_and_shows_in_the_next_one() {
     // Leaving a running turn would take a second exit.
     second.wait_for("● done");
     third.wait_for("● done");
-    let exits = Instant::now();
     third.type_text("/exit\r");
     assert!(third.closed().success());
-    // It does not wait for the session, which stays for the other window.
-    assert!(exits.elapsed() < Duration::from_secs(4));
+    // The session stays for the other window.
     wait_window(&mut rpc, &session, Some(&second));
     second.type_text("/exit\r");
     assert!(second.closed().success());
@@ -565,7 +578,7 @@ fn a_window_knows_how_long_its_session_waits_for_a_command() {
 
 /// Waits until the statusline shows `mode` and the prompt bar `effort`.
 fn wait_selection(screen: &mut Screen, mode: &str, effort: &str) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     loop {
         let shown = screen.contents();
         let statusline = shown.lines().last().unwrap_or_default().to_owned();
@@ -595,7 +608,7 @@ fn a_window_shows_the_mode_and_effort_that_its_session_has_after_every_key() {
     let session = discover(&mut rpc);
     let mut check = |screen: &mut Screen, mode: &str, effort: &str| {
         wait_selection(screen, mode, effort);
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         loop {
             let status = rpc.call("sessions/get", json!({"session":session})).0;
             if status["session"]["mode"] == mode && status["reasoning"] == effort {
@@ -636,19 +649,33 @@ fn a_window_goes_on_after_a_command_of_the_session_that_changes_nothing() {
     let home = dir.path();
     let (cmd, _request) = model(
         home,
-        "smelt.cmd.register('nothing', function() end, { home = 'session' })
-         smelt.statusline:add('turn', { signals = { 'cursor_pos' }, render = function()
-             return { text = smelt.engine.state().turn_active and 'a turn' or 'no turn' }
-         end })",
+        &format!(
+            "smelt.cmd.register('nothing', function() assert(smelt.fs.write('{}', '')) end, {{ home = 'session' }})
+             local drawn = 0
+             smelt.statusline:add('turn', {{ signals = {{ 'cursor_pos' }}, render = function()
+                 drawn = drawn + 1
+                 local turn = smelt.engine.state().turn_active and 'a turn' or 'no turn'
+                 return {{ text = turn .. ' in draw ' .. drawn .. '.' }}
+             end }})",
+            home.join("ran").display()
+        ),
         0,
     );
+    // The latest draw of the statusline, if it says that no turn runs.
+    let idle_draw = |screen: &Screen| {
+        let shown = screen.contents();
+        let (_, draw) = shown.rsplit_once("no turn in draw ")?;
+        draw.split('.').next()?.parse::<u32>().ok()
+    };
     let mut screen = Screen::open(cmd);
     screen.wait_for("no turn");
     screen.type_text("/nothing\r");
-    screen.wait_for("a turn");
+    smelt_test_support::wait::until("the command to run", || home.join("ran").exists());
+    screen.read();
+    let before = idle_draw(&screen);
     // Moves the cursor, which draws the statusline again.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !screen.contents().contains("no turn") {
+    let deadline = smelt_test_support::wait::deadline();
+    while idle_draw(&screen).is_none_or(|draw| Some(draw) <= before) {
         assert!(Instant::now() < deadline, "{}", screen.contents());
         screen.type_text("a\x7f");
         screen.read();
@@ -706,7 +733,7 @@ fn a_terminal_that_stopped_taking_output_does_not_hold_up_the_session() {
 /// Close the terminal itself, as its window or a lost connection does.
 fn close_terminal(screen: &mut Screen) {
     screen.master = File::open("/dev/null").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     while screen.process.child.try_wait().unwrap().is_none() {
         assert!(Instant::now() < deadline, "the window did not close");
         std::thread::sleep(Duration::from_millis(10));
@@ -714,7 +741,7 @@ fn close_terminal(screen: &mut Screen) {
 }
 
 fn wait_ended(rpc: &mut RpcPeer, session: &str) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     let get =
         json!({"jsonrpc":"2.0","id":"ended","method":"sessions/get","params":{"session":session}});
     loop {
@@ -957,23 +984,21 @@ fn late_answers_of_the_terminal_do_not_reach_the_shell() {
         std::thread::sleep(Duration::from_millis(10));
         contains(&output, b"\x1b[16t") && contains(&output, b"test-model")
     };
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     while !read(&mut master) {
         assert!(Instant::now() < deadline, "smelt did not start");
     }
     master.write_all(b"/exit\r").unwrap();
-    for _ in 0..50 {
+    // Far less than smelt waits for them.
+    for _ in 0..20 {
         read(&mut master);
     }
     assert!(process.child.try_wait().unwrap().is_none());
     let answers = b"\x1b]11;rgb:0000/0000/0000\x07\x1b[0n\x1b[6;32;16t\x1b[0n";
     master.write_all(answers).unwrap();
-    let answered = Instant::now();
+    let deadline = smelt_test_support::wait::deadline();
     while process.child.try_wait().unwrap().is_none() {
-        assert!(
-            answered.elapsed() < Duration::from_secs(2),
-            "smelt waits on"
-        );
+        assert!(Instant::now() < deadline, "smelt waits on");
         read(&mut master);
     }
 

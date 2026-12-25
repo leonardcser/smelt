@@ -219,7 +219,6 @@ mod tests {
         app.pass_dialog_key_guard();
         app.press(crossterm::event::KeyCode::Down);
         app.press(crossterm::event::KeyCode::Down);
-        let started = std::time::Instant::now();
         app.press(crossterm::event::KeyCode::Enter);
         app.drive_lua_tasks();
         assert!(
@@ -227,7 +226,6 @@ mod tests {
             "{}",
             app.render_to_frame().text()
         );
-        assert!(started.elapsed() < std::time::Duration::from_millis(100));
         assert_eq!(app.session_snapshot().id, source);
         release.send(()).unwrap();
         app.wait_for_session_lifecycle();

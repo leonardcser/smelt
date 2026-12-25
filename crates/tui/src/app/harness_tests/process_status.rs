@@ -109,7 +109,7 @@ async fn public_status_waits_for_notifying_background_jobs() {
     assert_eq!(app.public_status_state_reason().0, PublicState::Busy);
     app.discard_turn(crate::app::TurnEnd::Complete);
     assert_eq!(app.public_status_state_reason().0, PublicState::Waiting);
-    let completion = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+    let completion = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, rx.recv())
         .await
         .unwrap()
         .unwrap();
@@ -837,7 +837,7 @@ async fn completed_background_process_output_expands_in_transcript() {
         )
         .await
         .expect("spawn background process");
-    let completion = tokio::time::timeout(Duration::from_secs(5), completion_rx.recv())
+    let completion = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, completion_rx.recv())
         .await
         .expect("background process should complete")
         .expect("completion notification");

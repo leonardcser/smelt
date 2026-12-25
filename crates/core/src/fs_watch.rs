@@ -353,7 +353,8 @@ mod tests {
     }
 
     fn receives(rx: &Receiver<OsString>, name: &str) -> bool {
-        std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(5)).ok()).any(|seen| seen == name)
+        std::iter::from_fn(|| rx.recv_timeout(smelt_test_support::wait::WATCHDOG).ok())
+            .any(|seen| seen == name)
     }
 
     #[test]

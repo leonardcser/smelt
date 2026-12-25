@@ -337,7 +337,7 @@ mod tests {
             writeln!(file, "{row}").unwrap();
         }
         for expected in ["# one & two", "# two & two"] {
-            let note = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            let note = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, rx.recv())
                 .await
                 .unwrap()
                 .unwrap();

@@ -9,7 +9,6 @@ use protocol::{
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -104,7 +103,7 @@ async fn run_responses(
         agent: None,
     };
     let mut handle = engine::start(config, Box::new(smelt_kernel::NoTools));
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
         loop {
             if matches!(
                 handle.recv().await.expect("engine closed before ready"),
@@ -142,7 +141,7 @@ async fn run_responses(
     let mut after_hook = Vec::new();
     let mut hooked = false;
     let mut recoveries = 0;
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
         loop {
             match handle.recv_output().await {
                 Some(engine::EngineOutput::HostCall(engine::HostCall::PrepareRequest {

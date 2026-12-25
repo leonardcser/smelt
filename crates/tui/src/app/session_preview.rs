@@ -986,12 +986,12 @@ impl super::TuiApp {
     }
 
     #[cfg(test)]
-    pub(super) fn delay_session_preview_loads(&mut self, delay: std::time::Duration) {
+    pub(super) fn hold_session_preview_loads(&mut self) {
         let event_tx = self.platform.app_event_sender();
         self.session_preview
             .worker
             .get_or_insert_with(|| spawn_session_preview_worker(event_tx))
-            .set_delay(delay);
+            .hold();
     }
 }
 
@@ -1136,7 +1136,7 @@ mod tests {
     fn receive_preview_event(
         receiver: &mut tokio::sync::mpsc::UnboundedReceiver<super::super::AppEvent>,
     ) -> SessionPreviewWorkerResult {
-        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        let deadline = smelt_test_support::wait::deadline();
         loop {
             match receiver.try_recv() {
                 Ok(super::super::AppEvent::SessionPreviewCompleted(result)) => return result,
@@ -1182,10 +1182,11 @@ mod tests {
         let (second_storage, second_id) = seed_session(&root.path().join("second"), 'b');
         let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
         let worker = spawn_session_preview_worker(event_tx);
-        worker.set_delay(std::time::Duration::from_millis(60));
+        worker.hold();
         worker.request(load_request(1, first_storage, first_id, 80, 20));
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        worker.wait_held();
         worker.request(load_request(2, second_storage, second_id.clone(), 80, 20));
+        worker.release();
 
         let result = receive_preview_event(&mut event_rx);
 
@@ -1204,11 +1205,9 @@ mod tests {
                 .map(|address| &address.session_id),
             Some(&second_id)
         );
-        std::thread::sleep(std::time::Duration::from_millis(80));
-        assert!(matches!(
-            event_rx.try_recv(),
-            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-        ));
+        // The worker reports nothing more until it ends.
+        drop(worker);
+        assert!(event_rx.blocking_recv().is_none());
     }
 
     #[test]
@@ -1217,10 +1216,11 @@ mod tests {
         let (storage, session_id) = seed_session(root.path(), 'c');
         let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
         let worker = spawn_session_preview_worker(event_tx);
-        worker.set_delay(std::time::Duration::from_millis(60));
+        worker.hold();
         worker.request(load_request(7, storage.clone(), session_id.clone(), 24, 4));
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        worker.wait_held();
         worker.request(load_request(8, storage, session_id, 120, 40));
+        worker.release();
 
         let result = receive_preview_event(&mut event_rx);
 
@@ -1230,11 +1230,9 @@ mod tests {
             result.outcome,
             SessionPreviewWorkerOutcome::Loaded(Some(_))
         ));
-        std::thread::sleep(std::time::Duration::from_millis(80));
-        assert!(matches!(
-            event_rx.try_recv(),
-            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-        ));
+        // The worker reports nothing more until it ends.
+        drop(worker);
+        assert!(event_rx.blocking_recv().is_none());
     }
 
     #[test]

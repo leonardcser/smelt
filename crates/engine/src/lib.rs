@@ -391,7 +391,7 @@ mod tests {
         drop(cmd_rx);
 
         assert!(
-            tokio::time::timeout(std::time::Duration::from_secs(1), handle.recv())
+            tokio::time::timeout(smelt_test_support::wait::WATCHDOG, handle.recv())
                 .await
                 .expect("engine disconnect should wake receivers")
                 .is_none()

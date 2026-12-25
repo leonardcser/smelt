@@ -245,7 +245,7 @@ async fn lua_tool_evaluation_error_rejects_without_started_flash() {
     })));
 
     let mut saw_started = false;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + smelt_test_support::wait::WATCHDOG;
     loop {
         assert!(
             tokio::time::Instant::now() < deadline,
@@ -346,7 +346,7 @@ async fn lua_tool_evaluation_responses_are_not_lost_while_classifying_parallel_c
             let mut dispatches = 0usize;
             let mut completed = false;
             let mut turn_error = None;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            let deadline = tokio::time::Instant::now() + smelt_test_support::wait::WATCHDOG;
             while tokio::time::Instant::now() < deadline {
                 match tokio::time::timeout(Duration::from_millis(50), handle.recv()).await {
                     Ok(Some(EngineEvent::ToolEvaluationRequest { request_id, .. })) => {
@@ -394,7 +394,7 @@ async fn lua_tool_evaluation_responses_are_not_lost_while_classifying_parallel_c
         });
     });
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(35);
+    let deadline = tokio::time::Instant::now() + smelt_test_support::wait::WATCHDOG;
     let report = loop {
         if let Ok(report) = report_rx.try_recv() {
             break report;
@@ -470,7 +470,7 @@ async fn approval_message_reaches_the_model_with_the_tool_result() {
         }],
     })));
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + smelt_test_support::wait::WATCHDOG;
     loop {
         assert!(
             tokio::time::Instant::now() < deadline,

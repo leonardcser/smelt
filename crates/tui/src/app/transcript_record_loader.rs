@@ -249,8 +249,8 @@ impl TranscriptWindowLoader {
     }
 
     #[cfg(test)]
-    pub(super) fn set_delay(&self, delay: std::time::Duration) {
-        self.worker.set_delay(delay);
+    pub(super) fn worker(&self) -> &LatestWorker<TranscriptWindowRequest> {
+        &self.worker
     }
 
     #[cfg(test)]
@@ -406,7 +406,7 @@ mod tests {
     fn receive_load(
         receiver: &mut tokio::sync::mpsc::UnboundedReceiver<crate::app::AppEvent>,
     ) -> TranscriptWindowLoadResult {
-        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        let deadline = smelt_test_support::wait::deadline();
         loop {
             match receiver.try_recv() {
                 Ok(crate::app::AppEvent::TranscriptWindowLoaded(result)) => return *result,
@@ -475,27 +475,18 @@ mod tests {
         let address = seed_store(root.path(), 'a');
         let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
         let loader = TranscriptWindowLoader::spawn(event_tx);
-        loader.set_delay(std::time::Duration::from_millis(60));
+        loader.worker().hold();
         loader.request(window_request(7, address.clone(), 0..2));
-        thread::sleep(std::time::Duration::from_millis(10));
+        loader.worker().wait_held();
         loader.request(window_request(7, address, 20..22));
+        loader.worker().release();
 
-        // A loaded scheduler can let the first read finish before the second
-        // request lands; that result must then be stale.
-        let result = loop {
-            let result = receive_load(&mut event_rx);
-            if loader.is_current(&result) {
-                break result;
-            }
-            assert_eq!(result.load.range, range(0..2));
-        };
-
+        let result = receive_load(&mut event_rx);
+        assert!(loader.is_current(&result));
         assert_eq!(result.load.range, range(20..22));
-        thread::sleep(std::time::Duration::from_millis(80));
-        assert!(matches!(
-            event_rx.try_recv(),
-            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-        ));
+        // The worker reports nothing more until it ends.
+        drop(loader);
+        assert!(event_rx.blocking_recv().is_none());
     }
 
     #[test]
@@ -506,10 +497,11 @@ mod tests {
         let second = seed_store(second_root.path(), 'c');
         let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
         let loader = TranscriptWindowLoader::spawn(event_tx);
-        loader.set_delay(std::time::Duration::from_millis(60));
+        loader.worker().hold();
         loader.request(window_request(11, first, 0..2));
-        thread::sleep(std::time::Duration::from_millis(10));
+        loader.worker().wait_held();
         loader.request(window_request(12, second.clone(), 8..10));
+        loader.worker().release();
 
         let result = receive_load(&mut event_rx);
 

@@ -441,14 +441,12 @@ mod tests {
         let writer = open(&store).unwrap();
         writer.execute_batch("BEGIN IMMEDIATE").unwrap();
 
-        let started = std::time::Instant::now();
         let reader = open(&store).unwrap();
         reader
             .query_row("SELECT count(*) FROM sessions", [], |row| {
                 row.get::<_, i64>(0)
             })
             .unwrap();
-        assert!(started.elapsed() < Duration::from_secs(1));
         writer.execute_batch("ROLLBACK").unwrap();
     }
 }

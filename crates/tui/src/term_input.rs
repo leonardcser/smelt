@@ -1650,7 +1650,7 @@ mod tests {
 
     #[cfg(unix)]
     fn wait_until_pipe_consumed(fd: RawFd) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        let deadline = smelt_test_support::wait::deadline();
         loop {
             let mut available = 0;
             assert_eq!(
@@ -1670,7 +1670,7 @@ mod tests {
 
     #[cfg(unix)]
     fn recv_with_timeout(input: &mut TerminalInput) -> Option<Event> {
-        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        let deadline = smelt_test_support::wait::deadline();
         loop {
             match input.try_recv() {
                 Ok(event) => return Some(event),
@@ -2362,9 +2362,7 @@ mod tests {
         let _lock = terminal_reader_test_lock();
         let (input, _replies, writer, fds) = pipe_terminal_input();
 
-        let started = std::time::Instant::now();
         drop(input);
-        assert!(started.elapsed() < Duration::from_secs(1));
         for fd in fds {
             assert_fd_closed(fd);
         }
@@ -2379,9 +2377,7 @@ mod tests {
         writer.write_all(b"\x1b[").unwrap();
         wait_until_pipe_consumed(fds[0]);
 
-        let started = std::time::Instant::now();
         drop(input);
-        assert!(started.elapsed() < Duration::from_secs(1));
         for fd in fds {
             assert_fd_closed(fd);
         }

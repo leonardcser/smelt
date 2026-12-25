@@ -193,7 +193,7 @@ mod tests {
             width: 80,
             rows,
         });
-        window.wait_ready(std::time::Instant::now() + std::time::Duration::from_secs(10));
+        window.wait_ready(smelt_test_support::wait::deadline());
     }
 
     fn get(loader: &TextLoader, whole: &DiffView) -> Vec<Range<usize>> {

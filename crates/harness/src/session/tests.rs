@@ -421,7 +421,7 @@ async fn headless_notebook_preparation_retains_preview_and_rejects_newer_read() 
         args.clone(),
         protocol::AgentMode::default(),
     );
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = smelt_test_support::wait::deadline();
     loop {
         session.drive_lua();
         if let Ok(UiCommand::ToolEvaluationResponse { evaluation, .. }) = commands.try_recv() {
@@ -692,7 +692,7 @@ async fn a_native_session_failure_does_not_end_the_next_prompt() {
                 })),
             })
             .unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
             while let Some(event) = events.next().await {
                 if let SessionEvent::Notice {
                     kind: MessageKind::Error,
@@ -738,7 +738,7 @@ async fn cancellation_during_file_preparation_never_submits_to_the_engine() {
         assert_eq!(until_turn_end(&mut events).await.1, TurnEnd::Complete);
         handle.close().await.unwrap();
     };
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
         tokio::join!(session.run(), client)
     })
     .await
@@ -799,7 +799,7 @@ async fn a_turn_fails_when_the_engine_disconnects() {
                 if message.contains("engine disconnected")
         )));
     };
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
         tokio::join!(session.run(), client)
     })
     .await
@@ -1028,7 +1028,7 @@ async fn a_lua_tool_calls_mcp_tools() {
             .unwrap();
         handle.close().await.unwrap();
     };
-    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+    tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
         tokio::join!(session.run(), client)
     })
     .await
@@ -1445,7 +1445,7 @@ async fn shell_streams_before_exit_and_cancels_when_the_caller_leaves() {
         );
         handle.close().await.unwrap();
     };
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
         tokio::join!(session.run(), client)
     })
     .await
@@ -1503,7 +1503,7 @@ async fn rpc_reader_survives_open_and_retires_with_the_session_host() {
     let client = async {
         handle.open(Open::New).await.unwrap();
         lua.load(r#"assert(CLIENT:notify("ping"))"#).exec().unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
             while !lua.globals().get::<bool>("RECEIVED").unwrap() {
                 tokio::task::yield_now().await;
             }
@@ -1525,7 +1525,7 @@ async fn a_session_ends_once_every_handle_is_gone() {
         ..
     } = ephemeral(false);
     drop(handle);
-    tokio::time::timeout(std::time::Duration::from_secs(5), session.run())
+    tokio::time::timeout(smelt_test_support::wait::WATCHDOG, session.run())
         .await
         .expect("the session should end without handles");
     assert!(events.next().await.is_none());

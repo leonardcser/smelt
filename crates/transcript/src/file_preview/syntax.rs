@@ -563,7 +563,7 @@ mod tests {
         };
         let theme = Theme::default();
         let paint = |buf: &Buffer, rows: Range<usize>| {
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = smelt_test_support::wait::deadline();
             loop {
                 let spans = editor.spans(buf, rows.clone(), &theme, deadline);
                 let rough = editor.syntax.cached(rows.clone()).values().any(|c| c.rough);
@@ -575,7 +575,7 @@ mod tests {
             }
         };
         let code = paint(&buf, 0..1);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = smelt_test_support::wait::deadline();
         while editor.syntax.cached(999..1000).is_empty() {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(1));

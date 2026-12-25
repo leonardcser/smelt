@@ -638,7 +638,7 @@ mod tests {
     }
 
     fn deadline() -> Instant {
-        Instant::now() + Duration::from_secs(5)
+        smelt_test_support::wait::deadline()
     }
 
     #[test]
@@ -657,7 +657,7 @@ mod tests {
         let pending = persistence.begin_close(deadline());
         persistence.after_saves(report("closing"));
         resume.send(()).unwrap();
-        let next = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let next = || rx.recv_timeout(smelt_test_support::wait::WATCHDOG).unwrap();
         assert_eq!(next(), ("open", true));
         assert_eq!(next(), ("closing", false));
 

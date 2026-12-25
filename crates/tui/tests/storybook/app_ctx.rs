@@ -74,7 +74,7 @@ impl AppStoryCtx {
     /// Pump background work until the rendered frame satisfies `ready`.
     /// `what` names the awaited state in the timeout message.
     pub fn wait_for_frame(&mut self, what: &str, ready: impl Fn(&str) -> bool) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         loop {
             self.app.feed_one(SourceEvent::LuaWakeup);
             self.app.advance_animation(100);

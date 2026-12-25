@@ -1162,7 +1162,7 @@ mod tests {
                 messages.push(user_msg("new question"));
             }
         }
-        let bodies = tokio::time::timeout(Duration::from_secs(5), server)
+        let bodies = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, server)
             .await
             .unwrap()
             .unwrap();

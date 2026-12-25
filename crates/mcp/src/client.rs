@@ -429,10 +429,11 @@ mod tests {
 
     impl FakeServer {
         async fn recv(&mut self) -> Value {
-            let frame = tokio::time::timeout(Duration::from_secs(30), self.reader.read())
-                .await
-                .expect("client message in time")
-                .expect("readable connection");
+            let frame =
+                tokio::time::timeout(smelt_test_support::wait::WATCHDOG, self.reader.read())
+                    .await
+                    .expect("client message in time")
+                    .expect("readable connection");
             match frame {
                 Some(Frame::Json(message)) => message,
                 other => panic!("expected a JSON message, got {other:?}"),

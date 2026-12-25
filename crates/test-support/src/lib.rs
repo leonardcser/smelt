@@ -1,6 +1,7 @@
 pub mod bench;
 pub mod checks;
 pub mod http;
+pub mod wait;
 
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};

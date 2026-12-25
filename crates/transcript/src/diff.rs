@@ -1592,7 +1592,7 @@ mod tests {
             width: 100,
             cursor: Some(range.start),
         });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         while view.is_pending() || !view.syntax.settled(&view.diff) {
             assert!(
                 std::time::Instant::now() < deadline,
@@ -1638,7 +1638,7 @@ mod tests {
             width: 80,
             cursor: Some(300),
         });
-        subscription.wait_ready(std::time::Instant::now() + std::time::Duration::from_secs(10));
+        subscription.wait_ready(smelt_test_support::wait::deadline());
         assert!(view
             .rows(300..340, &THEME)
             .iter()
@@ -1693,7 +1693,7 @@ mod tests {
             demand,
             "text access changed viewport demand"
         );
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         while independent.is_pending() {
             assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(std::time::Duration::from_millis(1));
@@ -2065,7 +2065,7 @@ mod tests {
                     width: 100,
                     cursor: Some(99000),
                 });
-                let deadline = Instant::now() + Duration::from_secs(5);
+                let deadline = smelt_test_support::wait::deadline();
                 while view.syntax.stats().2 == 0 {
                     assert!(Instant::now() < deadline, "worker did not start");
                     std::thread::sleep(Duration::from_millis(1));
@@ -2073,7 +2073,7 @@ mod tests {
             }
             drop(subscription);
             drop(view);
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = smelt_test_support::wait::deadline();
             while weak.upgrade().is_some() {
                 assert!(
                     Instant::now() < deadline,

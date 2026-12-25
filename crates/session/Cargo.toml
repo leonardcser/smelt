@@ -24,3 +24,6 @@ tokio = { workspace = true, features = ["sync"] }
 [features]
 # Test hooks for the in-process app harness.
 harness = []
+
+[dev-dependencies]
+smelt-test-support.workspace = true

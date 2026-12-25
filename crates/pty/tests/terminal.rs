@@ -2,7 +2,6 @@
 #![cfg(unix)]
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use smelt_pty::{Command, Event, Exit, Terminal, Unit};
@@ -74,7 +73,7 @@ impl Session {
     }
 
     async fn next(&mut self) -> Event {
-        tokio::time::timeout(Duration::from_secs(20), self.events.recv())
+        tokio::time::timeout(smelt_test_support::wait::WATCHDOG, self.events.recv())
             .await
             .expect("the program reports something")
             .unwrap()

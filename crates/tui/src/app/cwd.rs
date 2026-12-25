@@ -581,7 +581,7 @@ mod tests {
         use smelt_kernel::{PreparedRequestMessages, RequestDecision};
 
         async fn wait_for_bash(app: &mut TestApp, call_id: &str) {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let deadline = smelt_test_support::wait::deadline();
             while !app.actions().iter().any(|action| matches!(action,
                 Action::EngineSend(command) if matches!(command.as_ref(),
                     protocol::UiCommand::ToolResult { call_id: completed, .. } if completed == call_id)))
@@ -956,7 +956,7 @@ mod tests {
                 .tui
                 .prepare_lua_inputs(target.clone(), true)
                 .unwrap()
-                .recv_timeout(std::time::Duration::from_secs(10))
+                .recv_timeout(smelt_test_support::wait::WATCHDOG)
                 .unwrap()
                 .unwrap();
             let invocation = smelt_core::lua::ToolInvocationContext {

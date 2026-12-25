@@ -46,7 +46,7 @@ fn diff_closed(app: &TestApp) -> bool {
 
 /// Wait until the first snapshot has loaded, patches included, and `done`.
 async fn wait_for_diff(app: &mut TestApp, done: impl Fn(&mut TestApp) -> bool) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     loop {
         while let Some(event) = app.try_recv_app_event() {
             app.handle_app_event(event);
@@ -1329,7 +1329,7 @@ async fn diff_groups_show_distinct_partial_patches_totals_and_file_dividers() {
     app.set_terminal_size(140, 45);
     app.type_text("/diff");
     app.press(KeyCode::Enter);
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     loop {
         app.feed_one(SourceEvent::LuaWakeup);
         paint_diff(&mut app);
@@ -1554,7 +1554,7 @@ async fn diff_merge_conflict_remains_visible_with_untracked_files() {
     std::fs::write(&path, "theirs\n").unwrap();
     app.type_text("/diff");
     app.press(KeyCode::Enter);
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     loop {
         app.feed_one(SourceEvent::LuaWakeup);
         paint_diff(&mut app);
@@ -2085,7 +2085,7 @@ async fn diff_tree_staging_keeps_sidebar_scroll() {
                 switch_pane(&mut app);
             }
             app.type_char(key);
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let deadline = smelt_test_support::wait::deadline();
             loop {
                 app.feed_one(SourceEvent::LuaWakeup);
                 paint_diff(&mut app);
@@ -3057,7 +3057,7 @@ async fn diff_command_loads_real_git_worktree_and_refreshes() {
     app.press(KeyCode::Enter);
     assert!(app.render_to_frame().text().contains("loading"));
     async fn wait(app: &mut TestApp, text: &str) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         loop {
             app.feed_one(SourceEvent::LuaWakeup);
             if app.render_to_frame().text().contains(text) {
@@ -3126,7 +3126,7 @@ async fn diff_large_worktree_is_usable_without_waiting_for_all_syntax() {
     click_diff_row(&mut app, sidebar, 2);
     assert!(app.render_to_frame().text().contains("last file"));
     assert!(app.ui_probe().win(preview(&app)).unwrap().cursor_abs_row() > 1_000_000);
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let deadline = smelt_test_support::wait::deadline();
     let highlighted = loop {
         app.feed_one(SourceEvent::LuaWakeup);
         app.render_silent();
@@ -3187,7 +3187,7 @@ fn diff_ctrl_j_k_show_prefetched_syntax_on_the_first_neighbor_frame() {
     let globals = app.lua_probe().lua.globals();
     let first = globals.get::<u64>("first_source_row").unwrap();
     let last = globals.get::<u64>("last_source_row").unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = smelt_test_support::wait::deadline();
     // Cache-only reads cannot request highlighting. Neither neighbor is visible.
     while [first, last].into_iter().any(|row| {
         source.rows(row..row + 1, app.ui_probe().theme())[0]
@@ -3258,7 +3258,7 @@ async fn diff_stage_with_failed_refresh_keeps_a_stale_view_until_refreshed() {
     .unwrap();
     app.type_text("/diff");
     app.press(KeyCode::Enter);
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     loop {
         app.feed_one(SourceEvent::LuaWakeup);
         if app.render_to_frame().text().contains("first version") {
@@ -5029,7 +5029,7 @@ async fn diff_stages_files_whose_patches_still_load() {
     .unwrap();
     app.type_text("/diff");
     app.press(KeyCode::Enter);
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     while !app.render_to_frame().text().contains("unstaged 2") {
         assert!(std::time::Instant::now() < deadline);
         app.feed_one(SourceEvent::LuaWakeup);

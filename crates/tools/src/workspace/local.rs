@@ -1210,7 +1210,7 @@ mod tests {
             format!("sleep 30 & echo $! > {}; wait", pid_file.display()),
         ];
         let process = LocalWorkspace::new().spawn(spec).await.unwrap();
-        let pid = tokio::time::timeout(Duration::from_secs(2), async {
+        let pid = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
             loop {
                 if let Some(pid) = std::fs::read_to_string(&pid_file)
                     .ok()
@@ -1226,7 +1226,7 @@ mod tests {
 
         drop(process);
 
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
             // SAFETY: signal 0 only checks that the process exists.
             while unsafe { libc::kill(pid, 0) } == 0 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1259,7 +1259,7 @@ mod tests {
         };
 
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
             // SAFETY: signal 0 only checks that the process exists.
             while unsafe { libc::kill(pid, 0) } == 0 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1284,7 +1284,7 @@ mod tests {
                 panic!("expected systemd containment");
             };
             process.terminator().terminate();
-            tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
                 process.wait().await.unwrap();
                 process.terminate().await;
                 process.settle().await

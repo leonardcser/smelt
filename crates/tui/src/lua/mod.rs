@@ -1933,7 +1933,7 @@ mod tests {
             panic!("headless notebook tool completed immediately: is_error={is_error}, content={content}");
         }
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let deadline = smelt_test_support::wait::deadline();
         let mut completion = None;
         while std::time::Instant::now() < deadline && completion.is_none() {
             let outputs = smelt_core::host::scope_core(&mut core, || {
@@ -3854,7 +3854,7 @@ mod tests {
         );
         assert!(matches!(result, ToolExecResult::Pending));
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = smelt_test_support::wait::deadline();
         let mut completion = None;
         while std::time::Instant::now() < deadline && completion.is_none() {
             rt.pump_task_events();

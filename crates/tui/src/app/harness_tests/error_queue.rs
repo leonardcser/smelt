@@ -68,7 +68,7 @@ fn queued_program_input_runs_after_a_turn_that_ends_early() {
             "smelt.spawn(function() smelt.sessions.current():submit('from a program') end)",
         )
         .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         while app.state().queued_inputs.is_empty() {
             app.advance_lua(deadline, "queued submission");
         }

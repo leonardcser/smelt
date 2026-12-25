@@ -1677,7 +1677,7 @@ mod tests {
 
     #[cfg(unix)]
     async fn wait_for_process_exit(pid: u32) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let deadline = tokio::time::Instant::now() + smelt_test_support::wait::WATCHDOG;
         while process_exists(pid) {
             assert!(
                 tokio::time::Instant::now() < deadline,
@@ -1719,7 +1719,7 @@ mod tests {
 
     /// Wait until the supervisor's only job has printed `started`.
     async fn wait_for_started_job(supervisor: &JobSupervisor) -> String {
-        let id = tokio::time::timeout(Duration::from_secs(2), async {
+        let id = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
             loop {
                 if let Some(job) = supervisor.list().into_iter().next() {
                     break job.id;
@@ -1738,7 +1738,7 @@ mod tests {
         id: &str,
         mut predicate: impl FnMut(&JobOutput) -> bool,
     ) -> JobOutput {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let deadline = tokio::time::Instant::now() + smelt_test_support::wait::WATCHDOG;
         loop {
             let snapshot = supervisor.snapshot_output(id).unwrap();
             if predicate(&snapshot) {
@@ -1967,7 +1967,7 @@ description: None,
     #[tokio::test]
     async fn streaming_timeout_still_applies_after_output_closes() {
         let out = tokio::time::timeout(
-            Duration::from_secs(2),
+            smelt_test_support::wait::WATCHDOG,
             run_test_job(
                 "exec >/dev/null 2>/dev/null; sleep 5",
                 JobRunConfig {
@@ -2016,7 +2016,7 @@ description: None,
                     .await
             }
         });
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
             while supervisor.running_count() == 0 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -2025,7 +2025,7 @@ description: None,
         .expect("foreground job did not start");
 
         cancel.cancel();
-        let out = tokio::time::timeout(Duration::from_secs(2), handle)
+        let out = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, handle)
             .await
             .expect("cancelled job did not stop")
             .unwrap();
@@ -2100,7 +2100,7 @@ description: None,
         assert!(supervisor.list().is_empty());
         assert_eq!(supervisor.running_count(), 0);
 
-        let followed = tokio::time::timeout(Duration::from_secs(2), handle)
+        let followed = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, handle)
             .await
             .expect("cleared foreground job did not finish")
             .unwrap();
@@ -2134,7 +2134,7 @@ description: None,
             }
         });
 
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let deadline = tokio::time::Instant::now() + smelt_test_support::wait::WATCHDOG;
         loop {
             if supervisor.detach_foreground() {
                 break;
@@ -2289,7 +2289,7 @@ description: None,
         assert!(matches!(follower.next_event().await, FollowEvent::Detached));
         follower.background();
 
-        let completion = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        let completion = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -2430,7 +2430,7 @@ description: None,
             .await
             .unwrap();
         let path = supervisor.output_path(&id).unwrap();
-        let completion = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        let completion = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -2459,7 +2459,7 @@ description: None,
             .await
             .unwrap();
 
-        let completion = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        let completion = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -2519,7 +2519,7 @@ description: None,
             libc::kill(-(i32::try_from(pid).unwrap()), libc::SIGTERM);
         }
 
-        let completion = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        let completion = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -2552,7 +2552,7 @@ description: None,
         })
         .await;
 
-        let output = tokio::time::timeout(Duration::from_secs(2), supervisor.stop(&id))
+        let output = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, supervisor.stop(&id))
             .await
             .unwrap()
             .unwrap();
@@ -2594,7 +2594,7 @@ description: None,
             )
             .await
             .unwrap();
-        let snapshot = tokio::time::timeout(Duration::from_secs(10), async {
+        let snapshot = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
             loop {
                 let snapshot = supervisor.snapshot_output(&id).unwrap();
                 if !snapshot.running {
@@ -2681,7 +2681,7 @@ description: None,
             .spawn_background(&command, &ShellSpec::default(), &test_cwd(), Instant::now())
             .await
             .unwrap();
-        let escaped_pid = tokio::time::timeout(Duration::from_secs(5), async {
+        let escaped_pid = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
             loop {
                 if let Ok(text) = std::fs::read_to_string(&pid_file) {
                     if let Ok(pid) = text.trim().parse::<u32>() {

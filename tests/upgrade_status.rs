@@ -6,7 +6,6 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::Command;
@@ -63,7 +62,7 @@ impl Installation {
     async fn cli_via(&self, args: &[&str], proxy: Option<&str>) -> Value {
         let mut command = self.command(&self.exe, proxy);
         command.args(args);
-        let output = tokio::time::timeout(Duration::from_secs(15), command.output())
+        let output = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, command.output())
             .await
             .expect("CLI deadline")
             .unwrap();
@@ -115,7 +114,7 @@ async fn start_with(install: &Installation, args: &[&str]) -> (Worker, Value, Tc
     let url = format!("http://{}", proxy.local_addr().unwrap());
     let report = install.cli_via(args, Some(&url)).await;
     let worker = Worker(report["status"]["worker_pid"].as_u64().unwrap() as u32);
-    let (stream, _) = tokio::time::timeout(Duration::from_secs(10), proxy.accept())
+    let (stream, _) = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, proxy.accept())
         .await
         .expect("worker connects to local proxy")
         .unwrap();
@@ -123,10 +122,13 @@ async fn start_with(install: &Installation, args: &[&str]) -> (Worker, Value, Tc
     let mut request = String::new();
     loop {
         let mut line = String::new();
-        tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut line))
-            .await
-            .expect("proxy request deadline")
-            .unwrap();
+        tokio::time::timeout(
+            smelt_test_support::wait::WATCHDOG,
+            reader.read_line(&mut line),
+        )
+        .await
+        .expect("proxy request deadline")
+        .unwrap();
         assert!(!line.is_empty(), "worker closed proxy connection");
         if line == "\r\n" {
             break;
@@ -140,7 +142,7 @@ async fn start_with(install: &Installation, args: &[&str]) -> (Worker, Value, Tc
 async fn wait_for_unlock(exe: &Path) {
     let lock_path = exe.with_file_name(".smelt-upgrade.lock");
     tokio::time::timeout(
-        Duration::from_secs(10),
+        smelt_test_support::wait::WATCHDOG,
         tokio::task::spawn_blocking(move || {
             let file = fs::OpenOptions::new()
                 .read(true)
@@ -167,17 +169,20 @@ async fn standalone_check_does_not_publish_status_or_block_installer() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let (connection, _) = tokio::time::timeout(Duration::from_secs(10), proxy.accept())
+    let (connection, _) = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, proxy.accept())
         .await
         .expect("check reaches local proxy")
         .unwrap();
     let mut reader = BufReader::new(connection);
     loop {
         let mut line = String::new();
-        let bytes = tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut line))
-            .await
-            .unwrap()
-            .unwrap();
+        let bytes = tokio::time::timeout(
+            smelt_test_support::wait::WATCHDOG,
+            reader.read_line(&mut line),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert!(bytes > 0);
         if line == "\r\n" {
             break;
@@ -201,7 +206,7 @@ async fn standalone_check_does_not_publish_status_or_block_installer() {
         .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
         .await
         .unwrap();
-    let output = tokio::time::timeout(Duration::from_secs(10), check.wait_with_output())
+    let output = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, check.wait_with_output())
         .await
         .unwrap()
         .unwrap();
@@ -245,13 +250,16 @@ async fn killing_initiating_process_group_does_not_kill_worker() {
     let group = parent.id().unwrap() as i32;
     let mut output = BufReader::new(parent.stdout.take().unwrap());
     let mut line = String::new();
-    tokio::time::timeout(Duration::from_secs(15), output.read_line(&mut line))
-        .await
-        .expect("parent receives worker acknowledgement")
-        .unwrap();
+    tokio::time::timeout(
+        smelt_test_support::wait::WATCHDOG,
+        output.read_line(&mut line),
+    )
+    .await
+    .expect("parent receives worker acknowledgement")
+    .unwrap();
     let report: Value = serde_json::from_str(&line).unwrap();
     let mut worker = Worker(report["status"]["worker_pid"].as_u64().unwrap() as u32);
-    let (_connection, _) = tokio::time::timeout(Duration::from_secs(10), proxy.accept())
+    let (_connection, _) = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, proxy.accept())
         .await
         .expect("worker reaches proxy")
         .unwrap();

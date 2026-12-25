@@ -372,6 +372,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelled_reads_keep_the_partial_frame() {
+        let (mut peer, output) = tokio::io::duplex(64);
+        let mut reader = FrameReader::new("peer", tokio::io::BufReader::new(output));
+        let message = json!({"text": "café 🌱"});
+        for byte in message.to_string().bytes() {
+            peer.write_all(&[byte]).await.unwrap();
+            // Takes the byte, then waits for more until it is dropped.
+            let read = tokio::time::timeout(Duration::ZERO, reader.read()).await;
+            assert!(read.is_err(), "{read:?}");
+        }
+        peer.write_all(b"\n").await.unwrap();
+        assert_eq!(reader.read().await, Ok(Some(Frame::Json(message))));
+    }
+
+    #[tokio::test]
     async fn writer_refuses_writes_once_closed() {
         let mut writer = FrameWriter::new("peer", Vec::new());
         writer.write(&json!({"c": 3})).await.unwrap();

@@ -669,7 +669,7 @@ mod tests {
             Presentation::default(),
             None,
         );
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         while !search.with_progress(|progress| progress.done) {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(1));
@@ -746,7 +746,7 @@ mod tests {
             scope.spawn(|| job.collect(rx, &full));
             tx.send((0, file(0))).unwrap();
             // The first file's matches publish before the second file arrives.
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = smelt_test_support::wait::deadline();
             while shared.progress.lock().unwrap().matches.is_empty() {
                 assert!(Instant::now() < deadline);
                 std::thread::sleep(Duration::from_millis(1));

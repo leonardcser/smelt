@@ -247,7 +247,7 @@ pub(super) fn wait_for_resume_text(
     app: &mut TestApp,
     needle: &str,
 ) -> crate::smelt_edit::SnapshotFrame {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     loop {
         app.settle_lua();
         let frame = app.render_to_frame();
@@ -625,7 +625,7 @@ fn resume_preview_stays_blank_until_a_slow_load_says_loading() {
 
     let mut app = TestApp::builder().build_without_test_home_reset(&guard);
     app.set_terminal_size(120, 32);
-    app.tui.delay_session_preview_loads(Duration::from_secs(30));
+    app.tui.hold_session_preview_loads();
     assert!(app.run_lua(r#"smelt.cmd.run("resume")"#));
     // Rendering would wait for the load, so the checks read the buffers.
     app.wait_for_lua_dialog();
@@ -641,7 +641,7 @@ fn resume_preview_stays_blank_until_a_slow_load_says_loading() {
     assert_eq!(preview, ["  loading"]);
 
     app.type_text("absent");
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     while app.tui.session_preview_is_pending() {
         app.settle_lua();
         assert!(

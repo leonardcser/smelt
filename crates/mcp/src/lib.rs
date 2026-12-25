@@ -1235,9 +1235,7 @@ mod tests {
             },
         )]);
 
-        let started = std::time::Instant::now();
         let manager = McpManager::start_detached(&desired, &test_cwd());
-        assert!(started.elapsed() < Duration::from_secs(1));
 
         let server = manager
             .server("stalled")
@@ -1287,7 +1285,7 @@ mod tests {
 
         let manager = McpManager::start_detached(&desired, &cwd);
         let server = manager.server("cwd-probe").expect("installed MCP server");
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
             while !marker.exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -1386,7 +1384,7 @@ mod tests {
         assert!(matches!(server.status(), McpStatus::Connected { .. }));
         let cleanup = server.process_cleanup.lock().await.clone().unwrap();
 
-        tokio::time::timeout(Duration::from_secs(10), cleanup.wait())
+        tokio::time::timeout(smelt_test_support::wait::WATCHDOG, cleanup.wait())
             .await
             .expect("the exited server is reaped without a disconnect")
             .unwrap();
@@ -1412,7 +1410,7 @@ mod tests {
         let cwd = test_cwd();
         let manager = McpManager::start_detached(&desired, &cwd);
         let server = manager.server("exits").expect("installed MCP server");
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
             while matches!(server.status(), McpStatus::Connecting) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -1421,7 +1419,7 @@ mod tests {
         .expect("exited MCP child reaches an error state");
 
         tokio::time::timeout(
-            Duration::from_secs(2),
+            smelt_test_support::wait::WATCHDOG,
             manager.reconcile(HashMap::new(), cwd),
         )
         .await

@@ -24,4 +24,5 @@ libc = { workspace = true }
 pty-process = { version = "0.5.4", features = ["async"] }
 
 [dev-dependencies]
+smelt-test-support.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }

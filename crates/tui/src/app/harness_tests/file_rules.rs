@@ -168,7 +168,7 @@ fn file_finder_and_content_search_list_what_rules_and_filters_leave() {
         "smelt.cmd.run('search', {'needle'})",
     ] {
         app.run_lua_result(command).unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         let frame = loop {
             app.feed_one(SourceEvent::LuaWakeup);
             app.advance_animation(100);

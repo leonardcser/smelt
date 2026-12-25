@@ -173,13 +173,13 @@ fn a_terminal_shows_and_drives_a_session_of_another_machine() {
     let (_stream, _) = request();
     screen.wait_for("cancel me");
     screen.type_text("\x03");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     while rpc.call("sessions/get", json!({"session":session})).0["state"] != "idle" {
         assert!(Instant::now() < deadline, "the turn still runs");
         std::thread::sleep(Duration::from_millis(20));
     }
     // Nothing was answered, so the message is back in the prompt.
-    std::thread::sleep(Duration::from_millis(300));
+    screen.wait_for_prompt("cancel me");
     screen.type_text(" or not\r");
     let (stream, body) = request();
     let messages = body["messages"].to_string();
@@ -292,7 +292,7 @@ fn a_terminal_reads_files_and_asks_aside_on_another_machine() {
     screen.type_text("/diff\r");
     screen.wait_for("the lighthouse blinks");
     screen.type_text("s");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     // Without the lock that staging needs.
     while git(&["--no-optional-locks", "status", "--short"]) != "A  harbor.md\n" {
         assert!(Instant::now() < deadline, "{}", screen.contents());
@@ -327,7 +327,7 @@ fn a_terminal_reads_files_and_asks_aside_on_another_machine() {
     screen.wait_for("+ dawn");
     screen.type_text("s");
     let staged = || git(&["--no-optional-locks", "show", ":log.md"]);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     while !staged().ends_with("dawn\n") {
         assert!(Instant::now() < deadline, "{}", screen.contents());
         screen.read();
@@ -594,7 +594,7 @@ fn a_machine_shares_its_sessions_for_messages_only() {
         next(&rpc)
     };
     let mut session = || {
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = smelt_test_support::wait::deadline();
         loop {
             let answer = ask("sessions/list", json!({"host":"laptop"}));
             if let Some(id) = answer["result"]["sessions"][0]["session"]["id"].as_str() {
@@ -624,8 +624,8 @@ fn a_machine_shares_its_sessions_for_messages_only() {
     assert!(!error.contains("only lists"), "{error}");
 
     drop(second);
-    std::thread::sleep(Duration::from_millis(500));
-    let gone = ask("sessions/list", json!({"host":"laptop"}));
-    let gone = gone["error"]["message"].as_str().unwrap();
-    assert_eq!(gone, "laptop is not connected to this machine now");
+    smelt_test_support::wait::until("the machine to be gone", || {
+        let answer = ask("sessions/list", json!({"host":"laptop"}));
+        answer["error"]["message"] == "laptop is not connected to this machine now"
+    });
 }

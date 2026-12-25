@@ -424,7 +424,7 @@ mod tests {
                 .tui
                 .prepare_project_context(original.clone())
                 .unwrap()
-                .recv_timeout(std::time::Duration::from_secs(10))
+                .recv_timeout(smelt_test_support::wait::WATCHDOG)
                 .unwrap();
             let (reply, mut response) = oneshot::channel();
             app.tui.dispatch_host_call(HostCall::PrepareRequest {

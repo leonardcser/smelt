@@ -1610,7 +1610,7 @@ fn the_viewer_shows_sessions_that_this_one_started_and_their_newest_output() {
     .unwrap();
     // The viewer reads the sessions in the background and draws them later.
     let wait_for = |app: &mut TestApp, needle: &str| {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         loop {
             app.feed_one(SourceEvent::Tick(300));
             app.tick_timers();

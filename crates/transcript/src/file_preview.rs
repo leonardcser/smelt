@@ -390,7 +390,7 @@ mod tests {
         assert_eq!(preview.snapshot().total_rows, 20_000);
         let view = smelt_buffer::document::RowView::new(preview.clone());
         view.prepare(&viewport(15_000..15_040));
-        view.wait_ready(Instant::now() + std::time::Duration::from_secs(10));
+        view.wait_ready(smelt_test_support::wait::deadline());
         assert!(!preview.is_pending());
         let rows = preview.rows(15_000..15_040, &THEME);
         assert_eq!(rows.len(), 40);

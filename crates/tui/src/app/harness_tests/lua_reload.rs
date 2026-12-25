@@ -2795,7 +2795,7 @@ fn reload_follows_a_cwd_renamed_during_preparation() {
             .tui
             .prepare_lua_inputs(original.clone(), true)
             .unwrap()
-            .recv_timeout(std::time::Duration::from_secs(10))
+            .recv_timeout(smelt_test_support::wait::WATCHDOG)
             .unwrap();
         assert!(app.schedule_lua_reload(false));
         let (tx, rx) = std::sync::mpsc::channel();

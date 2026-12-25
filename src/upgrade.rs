@@ -1738,7 +1738,7 @@ echo done > "$SMELT_BUILD_WORKER_FIXTURE/done"
             let lock = InstallLock::try_acquire(&exe)
                 .unwrap()
                 .expect("dead worker released lock");
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let deadline = smelt_test_support::wait::deadline();
             // Cargo announces itself before it opens the FIFO for reading, and
             // a non-blocking writer fails with ENXIO until a reader exists.
             let mut writer = loop {

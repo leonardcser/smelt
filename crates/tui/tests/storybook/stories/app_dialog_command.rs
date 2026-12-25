@@ -178,7 +178,7 @@ app_story!(diff_overlay_grouped, |ctx| {
         smelt.git.diff = function() return load({{cwd = {cwd}}}) end"
     ));
     ctx.run_command("diff");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     while !ctx.frame_text().contains("configured()") {
         assert!(std::time::Instant::now() < deadline, "{}", ctx.frame_text());
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;

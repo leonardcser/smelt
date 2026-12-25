@@ -8,7 +8,7 @@ mod windows;
 
 fn next(peer: &RpcPeer) -> Value {
     peer.messages
-        .recv_timeout(Duration::from_secs(15))
+        .recv_timeout(smelt_test_support::wait::WATCHDOG)
         .expect("expected control response")
 }
 
@@ -95,7 +95,7 @@ smelt.provider.register('test', {{type='openai-compatible', api_base='http://{ad
     std::fs::write(home.join("init.lua"), "must stay literal").unwrap();
     (cmd, move || {
         received
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(smelt_test_support::wait::WATCHDOG)
             .expect("model request")
     })
 }
@@ -225,7 +225,7 @@ fn watching_ends_once_nothing_reads_it() {
     output.read_line(&mut line).unwrap();
     assert_eq!(line, "{\"sessions\":[],\"incompatible\":[]}\n");
     drop(output);
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = smelt_test_support::wait::deadline();
     while watch.try_wait().unwrap().is_none() {
         if Instant::now() > deadline {
             let _ = watch.kill();
@@ -890,7 +890,7 @@ fn control_queues_the_waited_prompt_and_asks_outside_history() {
 
     // Shutdown must flush both turns and their results.
     assert_eq!(unsafe { libc::kill(owner.id, libc::SIGTERM) }, 0);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     while owner.child.try_wait().unwrap().is_none() {
         assert!(Instant::now() < deadline, "worker did not stop");
         std::thread::sleep(Duration::from_millis(10));
@@ -915,7 +915,7 @@ fn control_queues_the_waited_prompt_and_asks_outside_history() {
 }
 
 fn wait_screen(master: &mut File, terminal: &mut vt100::Parser, text: &str) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     loop {
         let mut output = Vec::new();
         drain_pty(master, &mut output);
@@ -953,8 +953,11 @@ fn terminal_control_is_temporary_and_preserves_the_draft() {
     rpc.call("sessions/unsubscribe", subscription);
     master.write_all(b"unfinished draft").unwrap();
     wait_screen(&mut master, &mut terminal, "unfinished draft");
-    // The session hears of the draft just after the screen shows it.
-    std::thread::sleep(Duration::from_millis(300));
+    // The session hears of the draft and the lost focus at once.
+    master.write_all(b"\x1b[O").unwrap();
+    smelt_test_support::wait::until("the session to hear of the draft", || {
+        rpc.call("sessions/get", json!({"session":session})).0["focused"] == false
+    });
     rpc.send(
         json!({"jsonrpc":"2.0","id":400,"method":"sessions/stop","params":{"session":session}}),
     );
@@ -976,7 +979,7 @@ fn terminal_control_is_temporary_and_preserves_the_draft() {
     answer(stream, "terminal reply");
     wait_screen(&mut master, &mut terminal, "terminal reply");
     assert!(terminal.screen().contents().contains("unfinished draft"));
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     while client.try_wait().unwrap().is_none() {
         assert!(Instant::now() < deadline, "waiting CLI did not exit");
         std::thread::sleep(Duration::from_millis(10));
@@ -1085,7 +1088,7 @@ fn peers_message_each_other_while_the_terminal_refuses_control() {
 }
 
 fn wait_queued(rpc: &mut RpcPeer, session: &str, expected: usize) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     while rpc.call("sessions/get", json!({"session":session})).0["activity"]["queued"] != expected {
         assert!(
             Instant::now() < deadline,
@@ -1274,7 +1277,7 @@ fn a_busy_session_stops_only_when_told_to_stop_now() {
 
         let stopped = session_cli(home, &["stop", &session, "--now"]);
         assert!(stopped.status.success(), "{stopped:?}");
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = smelt_test_support::wait::deadline();
         while owner.child.try_wait().unwrap().is_none() {
             assert!(Instant::now() < deadline, "it still runs");
             std::thread::sleep(Duration::from_millis(20));
@@ -1369,7 +1372,7 @@ fn observers_follow_one_live_owner_and_restart_resumes_without_replaying_input()
             }
         }
         assert_eq!(text, "retained");
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = smelt_test_support::wait::deadline();
         let status = loop {
             let status = rpc.call("sessions/get", params.clone()).0;
             if status["unflushed"] == false {
@@ -1459,7 +1462,7 @@ async fn rust_receipts_survive_reconnection_and_cancel_only_their_submission() {
     let _owner = worker(cmd);
     let here = Host::here();
     let mut inventory = here.watch();
-    let client = tokio::time::timeout(Duration::from_secs(15), async {
+    let client = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
         loop {
             if let Some(status) = inventory.changed().await.unwrap().sessions.first() {
                 return here.session(&status.report.session.id);
@@ -1514,7 +1517,7 @@ async fn follow_until(
             }
         }
     };
-    let timeout = tokio::time::timeout(Duration::from_secs(20), followed).await;
+    let timeout = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, followed).await;
     timeout.unwrap_or_else(|_| panic!("{mirror:#?}"));
     resets
 }
@@ -1607,7 +1610,7 @@ async fn a_host_follows_a_session_through_lost_connections_and_restarts() {
             }
         }
     };
-    tokio::time::timeout(Duration::from_secs(20), restarted)
+    tokio::time::timeout(smelt_test_support::wait::WATCHDOG, restarted)
         .await
         .unwrap();
     let text = |entries: &[Entry]| {
@@ -1618,7 +1621,7 @@ async fn a_host_follows_a_session_through_lost_connections_and_restarts() {
 
     client.stop().await.unwrap();
     let ended = async { while follow.next().await.unwrap().is_some() {} };
-    tokio::time::timeout(Duration::from_secs(20), ended)
+    tokio::time::timeout(smelt_test_support::wait::WATCHDOG, ended)
         .await
         .unwrap();
 }
@@ -1996,7 +1999,7 @@ smelt.tools.register({{
     send_and_wait(&mut rpc, &session, "Record it", 100);
     let (stream, _) = request();
     call_tool(stream, "write_probe", json!({}));
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     let pending = loop {
         let (requests, seen) = rpc.call("sessions/requests", json!({"session":session}));
         assert!(seen.is_empty(), "{seen:?}");
@@ -2063,7 +2066,7 @@ fn session_cli(home: &Path, args: &[&str]) -> std::process::Output {
 
 /// Waits until no controlled session named `session` runs.
 fn wait_ended(home: &Path, session: &str) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = smelt_test_support::wait::deadline();
     loop {
         let listed = session_cli(home, &["list"]);
         if !String::from_utf8_lossy(&listed.stdout).contains(session) {
@@ -2112,7 +2115,7 @@ fn a_started_session_outlives_its_starter_exits_idle_and_keeps_its_answers() {
     assert_eq!(newest["rows"][0]["text"], "first answer");
 
     // Reading it all the time doesn't keep it running.
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = smelt_test_support::wait::deadline();
     let get = json!({"session":session});
     loop {
         rpc.send(json!({"jsonrpc":"2.0", "id":900, "method":"sessions/get", "params":get}));
@@ -2163,7 +2166,7 @@ fn a_started_session_outlives_its_starter_exits_idle_and_keeps_its_answers() {
 }
 
 fn wait_turns(rpc: &mut RpcPeer, session: &str, count: usize) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = smelt_test_support::wait::deadline();
     let turns = json!({"session":session});
     while rpc.call("sessions/turns", turns.clone()).0["turns"]
         .as_array()
@@ -2760,7 +2763,8 @@ fn a_command_starts_agents_only_when_allowed_and_takes_them_along() {
     let again = format!("{session} start --wait --key one 'review one'");
     call_tool(stream, "bash", bash(again));
     let (stream, body) = request();
-    assert_eq!(result(&body).trim(), "finished review one");
+    // A smelt built for coverage adds that it cannot write its profile there.
+    assert_eq!(result(&body).lines().next(), Some("finished review one"));
 
     // A conversation, which a background command goes on with after the turn.
     let talk = format!(

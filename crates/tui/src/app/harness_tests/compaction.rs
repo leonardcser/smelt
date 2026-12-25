@@ -1609,7 +1609,7 @@ async fn real_engine_responses_compaction_streams_preview_before_response() {
         "provider delta arrived before the waiting frame: {waiting_frame}"
     );
 
-    let request = tokio::time::timeout(std::time::Duration::from_secs(5), first_chunk_rx)
+    let request = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, first_chunk_rx)
         .await
         .expect("provider did not receive compaction request")
         .expect("mock provider stopped before first chunk");
@@ -1628,7 +1628,7 @@ async fn real_engine_responses_compaction_streams_preview_before_response() {
 
     let mut terminal_output = Vec::new();
     let mut streamed_frame = None;
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
         while streamed_frame.is_none() {
             let output = app
                 .tui
@@ -1828,7 +1828,7 @@ async fn real_engine_context_failure_can_continue_with_archived_history() {
     app.start_submitted_turn("CURRENT_TASK");
     let mut terminal_output = Vec::new();
     for stage in 0..2 {
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
             loop {
                 tokio::select! {
                     output = app.tui.core.engine.recv_output() => {
@@ -2029,7 +2029,7 @@ async fn real_engine_one_shot_auto_compaction_preserves_lifecycle() {
     let mut marker_count_after_history_update = None;
     let mut final_frame = None;
     let mut saw_turn_complete = false;
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+    tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
         while !saw_turn_complete {
             let output = app
                 .tui
@@ -2505,7 +2505,7 @@ async fn real_engine_compaction_preserves_queued_inputs() {
             let mut completed = 0;
             let expected_turns = foreground_count + usize::from(matches!(action, "pop" | "multi"));
             let mut terminal_output = Vec::new();
-            tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
                 while completed < expected_turns {
                     let output = tokio::select! {
                         output = app.tui.core.engine.recv_output() => output.expect("engine output"),

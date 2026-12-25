@@ -376,7 +376,7 @@ mod tests {
         let mut handle = crate::start(config, Box::new(smelt_kernel::NoTools));
 
         loop {
-            match tokio::time::timeout(std::time::Duration::from_secs(1), handle.recv())
+            match tokio::time::timeout(smelt_test_support::wait::WATCHDOG, handle.recv())
                 .await
                 .expect("engine ready")
             {
@@ -414,7 +414,7 @@ mod tests {
         })));
 
         loop {
-            match tokio::time::timeout(std::time::Duration::from_secs(1), handle.recv())
+            match tokio::time::timeout(smelt_test_support::wait::WATCHDOG, handle.recv())
                 .await
                 .expect("history snapshot")
             {

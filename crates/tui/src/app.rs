@@ -3203,17 +3203,18 @@ mod tests {
 
     #[test]
     fn worker_shutdown_does_not_wait_for_a_blocked_thread() {
-        let thread = std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_millis(500));
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let (ended, end) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            blocked.recv().unwrap();
+            ended.send(()).unwrap();
         });
 
-        let started = Instant::now();
         join_background_worker(thread);
 
-        assert!(
-            started.elapsed() < Duration::from_millis(250),
-            "background worker shutdown exceeded its deadline"
-        );
+        assert!(end.try_recv().is_err(), "the worker is still blocked");
+        release.send(()).unwrap();
+        smelt_test_support::wait::receive("the detached worker to end", &end);
     }
 
     #[test]

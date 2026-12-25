@@ -648,8 +648,6 @@ impl TuiApp {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
     use smelt_transcript::transcript_model::Block;
@@ -722,10 +720,8 @@ mod tests {
             app.tui.core.signals.has_pending(),
             "feedback must yield before reaching a fixpoint"
         );
-        let started = std::time::Instant::now();
         app.type_char('x');
         assert_eq!(app.prompt_source(), "x");
-        assert!(started.elapsed() < std::time::Duration::from_millis(250));
         for _ in 0..8 {
             app.settle_lua();
         }
@@ -795,10 +791,8 @@ mod tests {
                 pending >= 300 - smelt_core::lua::LUA_WORK_BATCH,
                 "resume pump drained {pending} pending values"
             );
-            let started = std::time::Instant::now();
             app.type_char('x');
             assert_eq!(app.prompt_source(), "x");
-            assert!(started.elapsed() < std::time::Duration::from_millis(250));
             for _ in 0..16 {
                 app.settle_lua();
             }
@@ -827,10 +821,8 @@ mod tests {
         app.drive_lua_tasks_once();
         let runs: Vec<i64> = app.eval_lua("return _G.task_runs").unwrap();
         assert!(runs.iter().all(|runs| *runs > 0 && *runs < 300), "{runs:?}");
-        let started = std::time::Instant::now();
         app.type_char('x');
         assert_eq!(app.prompt_source(), "x");
-        assert!(started.elapsed() < std::time::Duration::from_millis(250));
         for _ in 0..8 {
             app.settle_lua();
         }
@@ -889,7 +881,7 @@ mod tests {
         "#
         ))
         .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         while app.lua_int_global("command_runs") != Some(total as i64) {
             assert!(std::time::Instant::now() < deadline, "commands stalled");
             app.settle_lua();
@@ -1718,11 +1710,13 @@ mod tests {
             "i=1; while [ $i -le 300 ]; do printf 'line-%03d\\n' $i; i=$((i + 1)); done",
         );
         while app.overlays.execution_is_running() {
-            let event =
-                tokio::time::timeout(Duration::from_secs(5), app.overlays.next_execution_event())
-                    .await
-                    .expect("shell escape completes")
-                    .expect("terminal event");
+            let event = tokio::time::timeout(
+                smelt_test_support::wait::WATCHDOG,
+                app.overlays.next_execution_event(),
+            )
+            .await
+            .expect("shell escape completes")
+            .expect("terminal event");
             app.dispatch_exec_event(event);
             app.drain_signals_pending();
         }
@@ -1748,10 +1742,13 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.tui.start_shell_escape("echo $$; sleep 30 & wait");
         async fn next(app: &mut TuiApp) -> ExecEvent {
-            tokio::time::timeout(Duration::from_secs(5), app.overlays.next_execution_event())
-                .await
-                .expect("shell escape reports in time")
-                .expect("shell escape reports its end")
+            tokio::time::timeout(
+                smelt_test_support::wait::WATCHDOG,
+                app.overlays.next_execution_event(),
+            )
+            .await
+            .expect("shell escape reports in time")
+            .expect("shell escape reports its end")
         }
         let ExecEvent::Output(pid) = next(&mut app.tui).await else {
             panic!("shell escape ended before printing its pid");

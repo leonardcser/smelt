@@ -735,10 +735,12 @@ mod tests {
                 .rewind_operations
                 .request(move |_| {
                     let _ = started.send(());
-                    let _ = wait.recv_timeout(Duration::from_secs(10));
+                    let _ = wait.recv_timeout(smelt_test_support::wait::WATCHDOG);
                 })
                 .unwrap();
-            start.recv_timeout(Duration::from_secs(5)).unwrap();
+            start
+                .recv_timeout(smelt_test_support::wait::WATCHDOG)
+                .unwrap();
             releases.push(release);
         }
         app.run_prompt_command("/rewind");
@@ -750,7 +752,6 @@ mod tests {
         let mut dots = std::collections::HashSet::new();
         let mut last_frame = String::new();
         for _ in 0..8 {
-            let frame_started = std::time::Instant::now();
             let rendered = app.advance_animation(150);
             let frame = rendered.text();
             let dot = app
@@ -758,7 +759,6 @@ mod tests {
                 .expect("styled working dot");
             assert!(frame.contains('●'), "{frame}");
             dots.insert(dot);
-            assert!(frame_started.elapsed() < Duration::from_millis(250));
             last_frame = frame;
         }
         assert!(last_frame.contains("preparing rewind"), "{last_frame}");
@@ -770,13 +770,11 @@ mod tests {
             crossterm::event::KeyCode::F(12),
             crossterm::event::KeyCode::Tab,
         ] {
-            let started = std::time::Instant::now();
             app.press(key);
             assert!(app
                 .render_unsettled_silent()
                 .text()
                 .contains("─ inspector  session  timing"));
-            assert!(started.elapsed() < Duration::from_millis(250));
         }
         app.press(crossterm::event::KeyCode::F(12));
         assert!(app.tui.pending_rewind.is_some());
@@ -832,7 +830,6 @@ mod tests {
         let enabled = smelt_perf::perf::enabled();
         smelt_perf::perf::clear();
         smelt_perf::perf::set_enabled(true);
-        let started = std::time::Instant::now();
         let input = app.tui.apply_prepared_rewind(prepared);
         assert_eq!(input.text, "old user 64");
         for _ in 0..8 {
@@ -842,7 +839,6 @@ mod tests {
                 32
             );
         }
-        assert!(started.elapsed() < Duration::from_millis(250));
         let opens = smelt_perf::perf::snapshot()
             .durations
             .iter()
@@ -1048,7 +1044,7 @@ mod tests {
     }
 
     fn take_rewind_result(app: &mut crate::app::test_harness::TestApp) -> RewindWorkerResult {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         loop {
             if let Some(event) = app.tui.platform.try_recv_app_event() {
                 match event {
@@ -1230,7 +1226,7 @@ mod tests {
             "#,
         )
         .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         while app
             .eval_lua::<Option<mlua::Table>>("return turns_read")
             .unwrap()

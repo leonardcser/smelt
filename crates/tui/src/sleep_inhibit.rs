@@ -179,7 +179,7 @@ mod tests {
     use super::*;
 
     fn eventually(condition: impl Fn() -> bool) -> bool {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         while std::time::Instant::now() < deadline {
             if condition() {
                 return true;

@@ -41,7 +41,7 @@ fn standalone_view_is_the_only_ui() {
     app.set_terminal_size(120, 20);
     app.render_silent();
     app.dispatch_ui_window_events(false);
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     let picker = loop {
         app.feed_one(SourceEvent::LuaWakeup);
         app.advance_animation(100);

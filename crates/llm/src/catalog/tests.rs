@@ -66,7 +66,7 @@ fn request(model: &str) -> Request {
 }
 
 async fn settled(service: &Service) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
         while service.state.lock().unwrap().refresh_scheduled {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -76,7 +76,7 @@ async fn settled(service: &Service) {
 }
 
 async fn received(mock: &Mock) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
         while mock.requests.load(Ordering::SeqCst) == 0 {
             tokio::task::yield_now().await;
         }
@@ -511,19 +511,21 @@ fn blocked_cold_reader_does_not_block_hits_or_publish_obsolete_values() {
     armed.store(true, Ordering::SeqCst);
     let cold_service = service.clone();
     let cold = std::thread::spawn(move || cold_service.lookup(request("cold")));
-    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    waiting
+        .recv_timeout(smelt_test_support::wait::WATCHDOG)
+        .unwrap();
 
     let (sent, received) = mpsc::channel();
     let hot_service = service.clone();
     let hot = std::thread::spawn(move || sent.send(hot_service.lookup(request("hot"))).unwrap());
-    let hit = received.recv_timeout(Duration::from_secs(5));
+    let hit = received.recv_timeout(smelt_test_support::wait::WATCHDOG);
     let (installed, completion) = mpsc::channel();
     let installer_service = service.clone();
     let installer = std::thread::spawn(move || {
         installer_service.install(Archive::open(Cursor::new(new)).unwrap());
         installed.send(()).unwrap();
     });
-    let swapped = completion.recv_timeout(Duration::from_secs(5));
+    let swapped = completion.recv_timeout(smelt_test_support::wait::WATCHDOG);
     // Release the reader before asserting, including on a locking regression.
     release.send(()).unwrap();
     hot.join().unwrap();

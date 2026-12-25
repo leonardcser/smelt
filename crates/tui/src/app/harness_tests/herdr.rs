@@ -43,7 +43,7 @@ fn calls(path: &std::path::Path) -> Vec<String> {
 }
 
 async fn wait_for_calls(app: &mut TestApp, path: &std::path::Path, count: usize) -> Vec<String> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     loop {
         app.feed_one(SourceEvent::LuaWakeup);
         app.settle_frame();

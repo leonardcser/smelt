@@ -2715,6 +2715,7 @@ dependencies = [
  "smelt-perf",
  "smelt-protocol",
  "smelt-session",
+ "smelt-test-support",
  "smelt-text",
  "smelt-tools",
  "smelt-worktree",
@@ -2854,6 +2855,7 @@ dependencies = [
  "pty-process",
  "smelt-style",
  "smelt-term",
+ "smelt-test-support",
  "tokio",
 ]
 
@@ -2894,6 +2896,7 @@ dependencies = [
  "smelt-perf",
  "smelt-protocol",
  "smelt-store",
+ "smelt-test-support",
  "smelt-text",
  "tempfile",
  "tokio",

@@ -900,11 +900,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dropping_search_worker_cancels_and_joins_in_flight_work() {
+    fn dropping_search_worker_ends_in_flight_work() {
         let store_address = tempfile::tempdir().unwrap();
-        let (event_tx, _event_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
         let worker = TranscriptSearchWorker::spawn(event_tx);
-        worker.set_delay(std::time::Duration::from_secs(30));
+        worker.hold();
         worker.request(TranscriptSearchWorkerRequest {
             generation: 1,
             context: TranscriptSearchContext {
@@ -918,14 +918,10 @@ mod tests {
             origin_block_idx: None,
             direction: SearchDirection::Forward,
         });
-        std::thread::sleep(std::time::Duration::from_millis(20));
-
-        let started = std::time::Instant::now();
+        worker.wait_held();
         drop(worker);
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(1),
-            "search worker did not cooperatively stop during drop"
-        );
+        // The worker owns the only sender, so it ended without a result.
+        assert!(event_rx.blocking_recv().is_none());
     }
 
     #[test]

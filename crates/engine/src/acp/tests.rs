@@ -107,7 +107,7 @@ impl Drop for Fixture {
 }
 
 async fn output(handle: &mut crate::EngineHandle) -> EngineOutput {
-    let output = tokio::time::timeout(Duration::from_secs(10), handle.recv_output())
+    let output = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, handle.recv_output())
         .await
         .expect("engine output timed out")
         .expect("engine disconnected");

@@ -10,7 +10,6 @@ use smelt_llm::{FunctionSchema, ToolDefinition};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -260,7 +259,7 @@ async fn replayed_completed_tool_call_is_not_executed_or_committed_again() {
 
     let mut turn_error = None;
     let mut committed_invocations = 0;
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
         loop {
             match handle.recv().await {
                 Some(EngineEvent::Turn(TurnEvent::HistoryAppended { delta, .. })) => {
@@ -369,7 +368,7 @@ async fn fresh_tool_call_rounds_continue_past_previous_checkpoint() {
 
     let mut turn_error = None;
     let mut committed_invocations = 0;
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
         loop {
             match handle.recv().await {
                 Some(EngineEvent::Turn(TurnEvent::HistoryAppended { delta, .. })) => {

@@ -612,7 +612,7 @@ impl TuiApp {
             .prepare_lua_inputs(plan.target.clone(), plan.refresh_agent_inputs())
             .and_then(|preparation| {
                 preparation
-                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .recv_timeout(smelt_test_support::wait::WATCHDOG)
                     .map_err(|error| format!("prepare workspace: {error}"))?
             });
         self.run_lua_transition(transition, &plan, prepared);

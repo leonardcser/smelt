@@ -3447,7 +3447,9 @@ fn typing_renders_while_history_lookup_is_pending() {
     app.tui.prompt.history.before_next_lookup(move || {
         assert_ne!(std::thread::current().id(), ui);
         started.send(()).unwrap();
-        resume.recv_timeout(Duration::from_secs(5)).unwrap();
+        resume
+            .recv_timeout(smelt_test_support::wait::WATCHDOG)
+            .unwrap();
     });
     app.run_lua_result(
         r#"smelt.spawn(function()
@@ -3456,7 +3458,9 @@ fn typing_renders_while_history_lookup_is_pending() {
     )
     .unwrap();
     app.drive_lua_tasks_once();
-    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    waiting
+        .recv_timeout(smelt_test_support::wait::WATCHDOG)
+        .unwrap();
     app.type_text("next draft");
     assert!(app.render_unsettled_silent().text().contains("next draft"));
     assert!(app.eval_lua::<bool>("return hits == nil").unwrap());

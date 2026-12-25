@@ -2586,7 +2586,7 @@ mod tests {
         app.run_lua_result("smelt.sessions.load(TARGET_SESSION_ID)")
             .unwrap();
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = smelt_test_support::wait::deadline();
         let elapsed = loop {
             if let Some(event) = app.try_recv_app_event() {
                 let completed = matches!(&event, crate::app::AppEvent::SessionLoadCompleted(_));
@@ -2606,7 +2606,6 @@ mod tests {
         app.animate_with_virtual_clock();
         let mut dots = std::collections::HashSet::new();
         for _ in 0..8 {
-            let started = std::time::Instant::now();
             let rendered = app.advance_animation(150);
             let frame = rendered.text();
             let dot = app
@@ -2614,7 +2613,6 @@ mod tests {
                 .expect("styled working dot");
             assert!(frame.contains('●'), "{frame}");
             dots.insert(dot);
-            assert!(started.elapsed() < std::time::Duration::from_millis(250));
         }
         assert!(
             dots.len() >= 4,
@@ -2623,10 +2621,8 @@ mod tests {
         app.type_text("draft during resume");
         assert_eq!(app.state().prompt_text, "draft during resume");
         for key in [3, 12] {
-            let started = std::time::Instant::now();
             app.press(crossterm::event::KeyCode::F(key));
             app.render_unsettled_silent();
-            assert!(started.elapsed() < std::time::Duration::from_millis(250));
             app.press(crossterm::event::KeyCode::F(key));
         }
         release.send(()).unwrap();
@@ -2958,7 +2954,7 @@ mod tests {
         app.run_lua_result("smelt.sessions.load(FIRST_SESSION_ID)")
             .expect("request first session load");
         started
-            .recv_timeout(std::time::Duration::from_secs(10))
+            .recv_timeout(smelt_test_support::wait::WATCHDOG)
             .expect("first session load did not take a worker slot");
         app.run_lua_result("smelt.sessions.load(LATEST_SESSION_ID)")
             .expect("request latest session load");

@@ -22,7 +22,6 @@ use protocol::{
 };
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -151,7 +150,7 @@ async fn mid_turn_messages_snapshot_never_contains_orphan_tool_call() {
     let mut bad_snapshots: Vec<(&'static str, Vec<HistoryItem>, Vec<String>)> = Vec::new();
     let mut all_snapshots: Vec<(&'static str, Vec<HistoryItem>)> = Vec::new();
 
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
         loop {
             match handle.recv().await {
                 Some(EngineEvent::Turn(TurnEvent::HistoryUpdated { update, .. })) => {

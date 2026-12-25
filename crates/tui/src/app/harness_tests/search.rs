@@ -75,7 +75,7 @@ fn sparse_search_app(count: u64, content: impl Fn(u64) -> String) -> TestApp {
 }
 
 fn wait_for_live_search(app: &mut TestApp) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = smelt_test_support::wait::deadline();
     loop {
         if app
             .overlays_probe()
@@ -99,7 +99,7 @@ fn wait_for_live_search(app: &mut TestApp) {
 }
 
 fn wait_for_search_query(app: &mut TestApp, query: &str) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = smelt_test_support::wait::deadline();
     loop {
         if app
             .overlays_probe()
@@ -123,7 +123,7 @@ fn wait_for_search_query(app: &mut TestApp, query: &str) {
 
 /// Deliver events until no transcript search waits for a window load.
 fn settle_search(app: &mut TestApp) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = smelt_test_support::wait::deadline();
     loop {
         app.render_silent();
         if app.tui.pending_transcript_search.is_none()
@@ -157,7 +157,7 @@ fn drain_app_events_for(app: &mut TestApp, duration: std::time::Duration) {
 
 /// Take the worker result out of the queue without letting the app apply it yet.
 fn take_search_result(app: &mut TestApp, query: &str) -> crate::app::AppEvent {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     loop {
         match app.try_recv_app_event() {
             Some(event) if matches!(&event, crate::app::AppEvent::TranscriptSearchCompleted(result) if result.query == query) => {
@@ -214,7 +214,7 @@ fn interrupted_tool_turn_in_a_sparse_transcript_saves() {
         "writable-sparse-interrupt".into(),
         None,
     );
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = smelt_test_support::wait::deadline();
     while app.session_document_has_unflushed_work() {
         assert!(
             std::time::Instant::now() < deadline,
@@ -471,7 +471,7 @@ fn transcript_search_no_match_during_window_loads_restores_original_anchor() {
 
     // Hold the window load back so the miss lands while the original rows load.
     let mut held = Vec::new();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = smelt_test_support::wait::deadline();
     while app
         .overlays_probe()
         .search_session()

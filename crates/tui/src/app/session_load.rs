@@ -924,13 +924,13 @@ mod operation_tests {
             runtime
                 .request(move |token| {
                     started.send(()).unwrap();
-                    wait.recv_timeout(std::time::Duration::from_secs(5))
+                    wait.recv_timeout(smelt_test_support::wait::WATCHDOG)
                         .unwrap();
                     done.send((index, token.cancelled())).unwrap();
                 })
                 .unwrap();
             start
-                .recv_timeout(std::time::Duration::from_secs(5))
+                .recv_timeout(smelt_test_support::wait::WATCHDOG)
                 .unwrap();
             releases.push(release);
         }
@@ -951,7 +951,7 @@ mod operation_tests {
         let mut completed = (0..3)
             .map(|_| {
                 results
-                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .recv_timeout(smelt_test_support::wait::WATCHDOG)
                     .unwrap()
             })
             .collect::<Vec<_>>();

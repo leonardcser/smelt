@@ -2368,7 +2368,7 @@ mod tests {
         app.tui.schedule_lua_frame();
         assert_eq!(app.tui.scheduled_frame_delay(), None);
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         app.eval_lua::<()>("painted = true").unwrap();
         while !app.eval_lua::<bool>("return stepped == true").unwrap() {
             assert!(

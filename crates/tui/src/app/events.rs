@@ -2300,7 +2300,7 @@ mod tests {
         app.press(KeyCode::Enter);
         app.press(KeyCode::Enter);
         started
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(smelt_test_support::wait::WATCHDOG)
             .unwrap();
         app.drain_engine_sends();
         for _ in 0..4 {

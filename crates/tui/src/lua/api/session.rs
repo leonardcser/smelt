@@ -464,7 +464,7 @@ mod tests {
         "#,
         )
         .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         while app.eval_lua::<usize>("return parked").unwrap() != 8192 {
             assert!(std::time::Instant::now() < deadline);
             app.feed_one(crate::app::test_harness::SourceEvent::LuaWakeup);
@@ -504,11 +504,12 @@ mod tests {
         let worker_cancel = cancel.clone();
         let worker = tokio::spawn(run_rewind_page_read(worker_cancel, move |cancel| {
             started.send(()).unwrap();
-            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            wait.recv_timeout(smelt_test_support::wait::WATCHDOG)
+                .unwrap();
             assert!(cancel.is_cancelled());
             Err("stopped".into())
         }));
-        tokio::time::timeout(Duration::from_secs(5), start)
+        tokio::time::timeout(smelt_test_support::wait::WATCHDOG, start)
             .await
             .unwrap()
             .unwrap();
@@ -523,11 +524,13 @@ mod tests {
         }));
         tokio::task::yield_now().await;
         queued_cancel.cancel();
-        assert!(tokio::time::timeout(Duration::from_secs(1), queued)
-            .await
-            .unwrap()
-            .unwrap()
-            .is_err());
+        assert!(
+            tokio::time::timeout(smelt_test_support::wait::WATCHDOG, queued)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_err()
+        );
         assert!(!called.load(Ordering::Acquire));
         release.send(()).unwrap();
         assert!(worker.await.unwrap().is_err());
@@ -597,7 +600,7 @@ mod tests {
         "#,
         )
         .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
             while app.eval_lua::<usize>("return pages_returned").unwrap() == 0 {
                 app.feed_one(crate::app::test_harness::SourceEvent::LuaWakeup);
                 tokio::task::yield_now().await;
@@ -644,7 +647,7 @@ mod tests {
         "#,
         )
         .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
             while app
                 .eval_lua::<Option<String>>("return read")
                 .unwrap()

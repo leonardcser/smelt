@@ -225,7 +225,7 @@ smelt.keymap.set("", "<F7>", function() smelt.fs.write({:?}, smelt.prompt.text()
     let (mut master, mut process) = spawn_in_pty(command);
     let mut captured = Vec::new();
     let mut terminal = pty_terminal();
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = smelt_test_support::wait::deadline();
     let (mut triggered, mut opened, mut requested_resume) = (false, false, false);
     let mut sent = 0;
     loop {
@@ -339,7 +339,7 @@ smelt.keymap.set("", "<F5>", function() smelt.model.set("local/claude-sonnet-4-6
     let (mut master, mut process) = spawn_in_pty(command);
     let mut captured = Vec::new();
     let mut terminal = pty_terminal();
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = smelt_test_support::wait::deadline();
     let mut queried_at = None;
     let mut switched = false;
     loop {
@@ -540,7 +540,7 @@ smelt.tools.register({ name = "fixture_dialog_state", access = "read", execute =
     let mut captured = Vec::new();
     let mut terminal = pty_terminal();
     let mut decision_sent = false;
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = smelt_test_support::wait::deadline();
     loop {
         let previous = captured.len();
         drain_pty(&mut master, &mut captured);
@@ -734,7 +734,7 @@ smelt.events.on("ready", function() smelt.model.set("local/test-model") end)
     let mut captured = Vec::new();
     let mut terminal = pty_terminal();
     let mut wait_for = |what: &str, found: &dyn Fn(&vt100::Screen) -> Option<(usize, usize)>| {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = smelt_test_support::wait::deadline();
         loop {
             let previous_len = captured.len();
             drain_pty(&mut master, &mut captured);
@@ -804,7 +804,7 @@ end)
     let (mut master, mut process) = spawn_in_pty(command);
     let mut captured = Vec::new();
     let mut terminal = pty_terminal();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = smelt_test_support::wait::deadline();
     let mut submitted = false;
     let mut queued = false;
     let mut first_stream = None;
@@ -991,7 +991,7 @@ smelt.provider.register("probe", {
     let (mut master, mut process) = spawn_in_pty(command);
     let mut captured = Vec::new();
     let mut terminal = pty_terminal();
-    let startup_deadline = Instant::now() + Duration::from_secs(15);
+    let startup_deadline = smelt_test_support::wait::deadline();
     loop {
         let previous_len = captured.len();
         drain_pty(&mut master, &mut captured);
@@ -1016,7 +1016,7 @@ smelt.provider.register("probe", {
     master.write_all(b"\x1b").unwrap();
     std::thread::sleep(Duration::from_millis(50));
     master.write_all(b"\x1b[24~").unwrap();
-    let input_deadline = Instant::now() + Duration::from_secs(1);
+    let input_deadline = smelt_test_support::wait::deadline();
     loop {
         let previous_len = captured.len();
         drain_pty(&mut master, &mut captured);
@@ -1032,7 +1032,7 @@ smelt.provider.register("probe", {
         std::thread::sleep(Duration::from_millis(5));
     }
     master.write_all(b"\x1b[24~").unwrap();
-    let dialog_deadline = Instant::now() + Duration::from_secs(5);
+    let dialog_deadline = smelt_test_support::wait::deadline();
     loop {
         let previous_len = captured.len();
         drain_pty(&mut master, &mut captured);
@@ -1056,7 +1056,7 @@ smelt.provider.register("probe", {
         master.write_all(b"\x1b[A").unwrap();
     }
     master.write_all(b"\r").unwrap();
-    let page_deadline = Instant::now() + Duration::from_secs(5);
+    let page_deadline = smelt_test_support::wait::deadline();
     loop {
         let previous_len = captured.len();
         drain_pty(&mut master, &mut captured);
@@ -1073,7 +1073,7 @@ smelt.provider.register("probe", {
     }
     // Skip current and the newer-page action, then select a real stored prefix.
     master.write_all(b"\x1b[A\x1b[A\r\x1b[24~").unwrap();
-    let input_deadline = Instant::now() + Duration::from_secs(1);
+    let input_deadline = smelt_test_support::wait::deadline();
     loop {
         let previous_len = captured.len();
         drain_pty(&mut master, &mut captured);
@@ -1089,7 +1089,7 @@ smelt.provider.register("probe", {
         std::thread::sleep(Duration::from_millis(5));
     }
     master.write_all(b"\x1b[24~").unwrap();
-    let rewind_deadline = Instant::now() + Duration::from_secs(5);
+    let rewind_deadline = smelt_test_support::wait::deadline();
     loop {
         let previous_len = captured.len();
         drain_pty(&mut master, &mut captured);
@@ -1150,7 +1150,7 @@ fn slow_notebook_read(target: &Path, started: &Path, release: &Path) {
     assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETOWN, 0) }, 0);
     let (started, release) = (started.to_path_buf(), release.to_path_buf());
     std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = smelt_test_support::wait::deadline();
         while unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLEASE) } == libc::F_WRLCK {
             if Instant::now() >= deadline {
                 return;
@@ -1400,7 +1400,7 @@ smelt.provider.register("probe", {{ type = "anthropic", api_base = "{}", api_key
         command.arg("perform probe");
     }
     let (mut master, mut process) = spawn_in_pty(command);
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = smelt_test_support::wait::deadline();
     let mut captured = Vec::new();
     let mut terminal = pty_terminal();
     let mut typed = false;
@@ -1580,7 +1580,7 @@ smelt.mcp.register("stalled", {{
         .env("TERM", "xterm-256color")
         .env("NO_COLOR", "1");
     let (mut master, mut process) = spawn_in_pty(command);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     let mut captured = Vec::new();
     let mut rendered_at = None;
 
@@ -1717,7 +1717,7 @@ end)
         if index > 0 {
             master.write_all(b"/reload\r").expect("reload in place");
         }
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         let mut last_probe = None;
         loop {
             drain_pty(&mut master, &mut captured);
@@ -1894,7 +1894,7 @@ smelt.provider.register("local", {{
         .env("TERM", "xterm-256color")
         .env("NO_COLOR", "1");
     let (mut master, mut process) = spawn_in_pty(command);
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = smelt_test_support::wait::deadline();
     let mut captured = Vec::new();
     let mut submitted = false;
     let mut rewind_sent = false;
@@ -2134,7 +2134,7 @@ end)
         command.arg("original request");
     }
     let (mut master, mut process) = spawn_in_pty(command);
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = smelt_test_support::wait::deadline();
     let mut captured = Vec::new();
     let mut command_submitted = false;
     let follow_up_ended = home.path().join("follow-up-ended");
@@ -2268,7 +2268,7 @@ end)
         .env("TERM", "xterm-256color")
         .env("NO_COLOR", "1");
     let (mut master, mut process) = spawn_in_pty(command);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     let mut captured = Vec::new();
 
     loop {
@@ -2314,7 +2314,7 @@ smelt.provider.register("local", {
     let mut command = isolated_smelt_command(root.path());
     command.env("TERM", "xterm-256color");
     let (mut master, _process) = spawn_in_pty(command);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     let mut captured = Vec::new();
     // The bar above the prompt draws its work indicator left of the model.
     while !contains(&captured, b"local/test-model") {
@@ -2336,7 +2336,7 @@ smelt.provider.register("local", {
 /// Runs `command` in a terminal until it exits successfully.
 fn run_in_pty_until_exit(command: Command) {
     let (mut master, mut process) = spawn_in_pty(command);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     let mut captured = Vec::new();
     loop {
         drain_pty(&mut master, &mut captured);
@@ -2565,7 +2565,7 @@ end)
         .env("TERM", "xterm-256color")
         .env("NO_COLOR", "1");
     let (mut master, mut process) = spawn_in_pty(command);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     let mut captured = Vec::new();
 
     loop {
@@ -2702,7 +2702,7 @@ smelt.provider.register("local", {
     );
 
     let panes = panes.map(|(mut master, mut process, expected_argv, token, signal)| {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         let mut output = Vec::new();
         loop {
             drain_pty(&mut master, &mut output);
@@ -2729,7 +2729,7 @@ smelt.provider.register("local", {
             None => master.write_all(b"/quit\r").unwrap(),
             Some(signal) => assert_eq!(unsafe { libc::kill(pid as i32, signal) }, 0),
         }
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         loop {
             drain_pty(&mut master, &mut output);
             if let Some(status) = process.child.try_wait().unwrap() {
@@ -2795,7 +2795,7 @@ fn interactive_config_error_is_evaluated_once() {
     let (mut master, mut process) = spawn_in_pty(command);
     let mut captured = Vec::new();
     let mut terminal = pty_terminal();
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = smelt_test_support::wait::deadline();
     let mut first_error_at = None;
     let mut messages_requested = false;
 
@@ -2884,7 +2884,7 @@ end)
         .env("TERM", "xterm-256color")
         .env("NO_COLOR", "1");
     let (mut master, mut process) = spawn_in_pty(command);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     let mut captured = Vec::new();
 
     loop {
@@ -2907,7 +2907,7 @@ end)
     }
 
     master.write_all(b"\x03\x03").expect("send Ctrl-C to smelt");
-    let exit_deadline = Instant::now() + Duration::from_secs(10);
+    let exit_deadline = smelt_test_support::wait::deadline();
     let status = loop {
         drain_pty(&mut master, &mut captured);
         if let Some(status) = process.child.try_wait().expect("inspect smelt shutdown") {
@@ -3463,7 +3463,7 @@ smelt.tools.register({{
     launch(home, &mut command);
     let child = command.spawn().unwrap();
     let mut process = ChildProcessGroup::new(child);
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = smelt_test_support::wait::deadline();
     let mut requests = 0;
     let mut request_bodies = Vec::new();
     let mut held_streams = Vec::new();
@@ -3765,7 +3765,7 @@ smelt.provider.register("test", {{
         .env("TERM", "xterm-256color")
         .env("NO_COLOR", "1");
     let (mut master, mut process) = spawn_in_pty(command);
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = smelt_test_support::wait::deadline();
     let mut captured = Vec::new();
     let mut consumed = 0;
     let mut terminal = pty_terminal();
@@ -5663,7 +5663,7 @@ impl RpcPeer {
         loop {
             let message = self
                 .messages
-                .recv_timeout(Duration::from_secs(30))
+                .recv_timeout(smelt_test_support::wait::WATCHDOG)
                 .unwrap_or_else(|_| panic!("no answer to {method}; saw {seen:?}"));
             if message["id"] == id && message.get("method").is_none() {
                 let result = message
@@ -5686,7 +5686,7 @@ impl RpcPeer {
     /// for smelt to exit.
     fn finish(mut self) -> std::process::ExitStatus {
         self.stdin = None;
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = smelt_test_support::wait::deadline();
         loop {
             if let Some(status) = self.process.child.try_wait().unwrap() {
                 return status;

@@ -284,7 +284,7 @@ async fn stopped_job_preview_points_to_a_log_that_survives_job_removal() {
     })).await;
     let meta = started.metadata.unwrap();
     let id = meta["background_id"].as_str().unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+    tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
         while !tools
             .env()
             .jobs

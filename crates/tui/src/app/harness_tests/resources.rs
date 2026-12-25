@@ -1677,7 +1677,7 @@ async fn read_file_result(
         args: std::collections::HashMap::from([("file_path".into(), serde_json::json!(path))]),
     }));
 
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
         loop {
             tokio::task::yield_now().await;
             app.feed_one(SourceEvent::LuaWakeup);

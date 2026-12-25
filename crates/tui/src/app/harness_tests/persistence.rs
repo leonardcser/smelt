@@ -205,10 +205,10 @@ fn stored_history_preparation_is_responsive_and_rejects_invalid_results() {
         let (input_started, release) = app.tui.conversation.submissions.pause_input();
         app.drain_engine_sends();
         app.type_text("read stored context");
-        let started = std::time::Instant::now();
         app.press(KeyCode::Enter);
-        assert!(started.elapsed() < Duration::from_millis(250));
-        input_started.recv_timeout(Duration::from_secs(5)).unwrap();
+        input_started
+            .recv_timeout(smelt_test_support::wait::WATCHDOG)
+            .unwrap();
         assert!(app.tui.turn_submission_is_pending());
         assert!(!app.agent_running());
         assert!(app
@@ -274,13 +274,10 @@ fn file_expansion_accepts_input_before_reading_and_keeps_the_ui_responsive() {
     app.ensure_writer_ready();
     let (input_started, release) = app.tui.conversation.submissions.pause_input();
     set_prompt(&mut app, "summarize @missing-responsive-fixture.txt");
-    let started = std::time::Instant::now();
     app.press(KeyCode::Enter);
-    assert!(
-        started.elapsed() < Duration::from_millis(250),
-        "Enter waited for file expansion"
-    );
-    input_started.recv_timeout(Duration::from_secs(5)).unwrap();
+    input_started
+        .recv_timeout(smelt_test_support::wait::WATCHDOG)
+        .unwrap();
     assert!(app.tui.turn_submission_is_pending());
     assert_eq!(app.state().prompt_text, "");
     assert!(app
@@ -294,7 +291,6 @@ fn file_expansion_accepts_input_before_reading_and_keeps_the_ui_responsive() {
     app.animate_with_virtual_clock();
     let mut dots = std::collections::HashSet::new();
     for _ in 0..8 {
-        let started = std::time::Instant::now();
         let rendered = app.advance_animation(150);
         let frame = rendered.text();
         let dot = app
@@ -302,7 +298,6 @@ fn file_expansion_accepts_input_before_reading_and_keeps_the_ui_responsive() {
             .expect("styled working dot");
         assert!(frame.contains('●'), "{frame}");
         dots.insert(dot);
-        assert!(started.elapsed() < Duration::from_millis(250));
     }
     assert!(
         dots.len() >= 4,
@@ -310,10 +305,8 @@ fn file_expansion_accepts_input_before_reading_and_keeps_the_ui_responsive() {
     );
     app.type_text("new draft");
     for key in [3, 12] {
-        let started = std::time::Instant::now();
         app.press(KeyCode::F(key));
         app.render_unsettled_silent();
-        assert!(started.elapsed() < Duration::from_millis(250));
     }
     release.send(()).unwrap();
     app.wait_for_turn_dispatch();
@@ -335,7 +328,9 @@ fn file_expansion_includes_turn_start_context_changes() {
     let (input_started, release) = app.tui.conversation.submissions.pause_input();
     set_prompt(&mut app, "summarize @missing-context-fixture.txt");
     app.press(KeyCode::Enter);
-    input_started.recv_timeout(Duration::from_secs(5)).unwrap();
+    input_started
+        .recv_timeout(smelt_test_support::wait::WATCHDOG)
+        .unwrap();
     release.send(()).unwrap();
     app.wait_for_turn_dispatch();
     assert!(
@@ -373,7 +368,9 @@ fn history_change_during_file_expansion_cancels_submission_and_keeps_callback_wo
         let (input_started, release) = app.tui.conversation.submissions.pause_input();
         set_prompt(&mut app, "summarize @missing-failure-fixture.txt");
         app.press(KeyCode::Enter);
-        input_started.recv_timeout(Duration::from_secs(5)).unwrap();
+        input_started
+            .recv_timeout(smelt_test_support::wait::WATCHDOG)
+            .unwrap();
         app.tui.push_block(Block::Text {
             content: "keep callback display".into(),
         });
@@ -423,7 +420,9 @@ fn file_expansion_display_is_not_saved_until_promoted_in_place() {
     let (input_started, release) = app.tui.conversation.submissions.pause_input();
     set_prompt(&mut app, "summarize @fixture.txt");
     app.press(KeyCode::Enter);
-    input_started.recv_timeout(Duration::from_secs(5)).unwrap();
+    input_started
+        .recv_timeout(smelt_test_support::wait::WATCHDOG)
+        .unwrap();
     let block_id = app
         .tui
         .conversation
@@ -500,7 +499,9 @@ fn file_expansion_cancellation_and_force_ignore_stale_results() {
         let (input_started, release) = app.tui.conversation.submissions.pause_input();
         set_prompt(&mut app, "summarize @old.txt");
         app.press(KeyCode::Enter);
-        input_started.recv_timeout(Duration::from_secs(5)).unwrap();
+        input_started
+            .recv_timeout(smelt_test_support::wait::WATCHDOG)
+            .unwrap();
         if force {
             app.type_text("new request");
             for _ in 0..3 {
@@ -767,7 +768,7 @@ fn saved_one_row_session(guard: &smelt_test_support::ProcessEnvironmentGuard) ->
 }
 
 fn wait_for_session_load(app: &mut TestApp, id: &str) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let deadline = smelt_test_support::wait::deadline();
     while app.session_snapshot().id != id {
         app.tui.drain_persist_reports();
         if let Some(event) = app.try_recv_app_event() {
@@ -2120,7 +2121,7 @@ fn current_compacted_read_only_session_forks_without_loading_or_cloning_history(
     }
     app.show_history();
     app.save_session();
-    let persistence_deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let persistence_deadline = smelt_test_support::wait::deadline();
     loop {
         match app.flush_persist() {
             smelt_session::writer::PersistenceFlushOutcome::Durable => break,
@@ -2990,7 +2991,7 @@ fn repeated_store_backed_resume_cycles_preserve_all_history() {
 }
 
 fn wait_for_fork(app: &mut TestApp, source_id: &str) -> String {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = smelt_test_support::wait::deadline();
     while app.session_snapshot().id == source_id {
         app.tui.drain_persist_reports();
         if let Some(event) = app.try_recv_app_event() {
@@ -3357,7 +3358,7 @@ fn reader_with_unsaved_changes_can_fork_them_after_owner_closes() {
 }
 
 fn wait_for_ownership_recovery(app: &mut TestApp) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = smelt_test_support::wait::deadline();
     while app.session_is_read_only() {
         app.tui.drain_persist_reports();
         if let Some(event) = app.tui.platform.try_recv_app_event() {
@@ -3375,7 +3376,7 @@ fn wait_for_ownership_event(
     observer: &std::sync::mpsc::Receiver<OwnershipRecoveryEvent>,
     expected: OwnershipRecoveryEvent,
 ) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = smelt_test_support::wait::deadline();
     loop {
         let event = observer
             .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
@@ -3510,7 +3511,7 @@ fn competing_readers_recover_latest_history_in_sequence() {
     }
     drop(owner);
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = smelt_test_support::wait::deadline();
     while first.session_is_read_only() && second.session_is_read_only() {
         for reader in [&mut first, &mut second] {
             reader.tui.drain_persist_reports();

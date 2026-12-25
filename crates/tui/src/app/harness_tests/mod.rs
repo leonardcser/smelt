@@ -6,7 +6,7 @@ use protocol::{AgentMode, EngineEvent};
 use std::time::Duration;
 
 fn wait_for_frame(app: &mut TestApp, text: &str) -> String {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = smelt_test_support::wait::deadline();
     loop {
         app.feed_one(SourceEvent::LuaWakeup);
         app.advance_animation(100);

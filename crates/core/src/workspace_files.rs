@@ -1481,7 +1481,7 @@ mod tests {
         request: &SearchRequest,
         total: usize,
     ) -> SearchResponse {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         loop {
             let response = files.search_interactive(request.clone()).unwrap();
             if response.ready && response.total_files == total {
@@ -1533,7 +1533,7 @@ mod tests {
         request.query = "untracked.rs".to_string();
         assert!(wait_for_search(&mut files, &request, 3).items.is_empty());
         request.source = SearchSource::Workspace;
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         loop {
             let response = files.search_interactive(request.clone()).unwrap();
             if response.ready {
@@ -1550,7 +1550,7 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         std::fs::write(project.path().join("untracked.rs"), "").unwrap();
         let mut files = WorkspaceFiles::default();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         loop {
             let response = files
                 .search_interactive(tracked_request(project.path()))
@@ -1603,7 +1603,7 @@ mod tests {
             };
             wait_for_search(&mut files, &request, 0);
             wait_for_search(&mut files, &workspace_request, 1);
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = smelt_test_support::wait::deadline();
             for source in [SearchSource::Git, SearchSource::Workspace] {
                 let key = (normalize_cwd(root), source);
                 while !files.projects[&key].snapshot().unwrap().watcher_ready {
@@ -1852,7 +1852,7 @@ mod tests {
         let mut files = WorkspaceFiles::default();
         let request = workspace_request(project.path(), "fresh");
         wait_for_search(&mut files, &request, 0);
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         while !files.status(project.path()).unwrap().watcher_ready {
             assert!(Instant::now() < deadline, "watcher did not start");
             std::thread::sleep(Duration::from_millis(10));
@@ -1879,7 +1879,7 @@ mod tests {
         let request = workspace_request(project.path(), "late");
         wait_for_search(&mut files, &request, 0);
         let key = (normalize_cwd(project.path()), SearchSource::Workspace);
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         while files.projects[&key].state.read().unwrap().watch != WatchState::Off {
             assert!(Instant::now() < deadline, "watcher did not stop");
             std::thread::sleep(Duration::from_millis(10));
@@ -1906,7 +1906,7 @@ mod tests {
         };
         let request = workspace_request(project.path(), "late");
         wait_for_search(&mut files, &request, 0);
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = smelt_test_support::wait::deadline();
         while !files.status(project.path()).unwrap().watcher_ready {
             assert!(Instant::now() < deadline, "watcher did not start");
             std::thread::sleep(Duration::from_millis(10));
@@ -2095,7 +2095,7 @@ mod tests {
         std::fs::write(project.path().join("README.md"), "workspace\n").unwrap();
 
         let mut files = WorkspaceFiles::new(state.path().to_path_buf());
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = smelt_test_support::wait::deadline();
         let mut last = None;
 
         let item = loop {
@@ -2174,7 +2174,7 @@ mod tests {
         assert!(first.searching, "first response: {first:#?}");
         assert!(first.items.is_empty(), "first response: {first:#?}");
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = smelt_test_support::wait::deadline();
         loop {
             let response = files.search_interactive(request.clone()).unwrap();
             if !response.searching {
@@ -2224,7 +2224,7 @@ mod tests {
         std::fs::write(project.path().join("src/new_file.rs"), "").unwrap();
         files.rescan(project.path()).unwrap();
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = smelt_test_support::wait::deadline();
         loop {
             let response = files
                 .search(workspace_request(project.path(), "new_file"))
@@ -2493,7 +2493,7 @@ mod tests {
     }
 
     fn wait_until_ready(files: &mut WorkspaceFiles, cwd: &Path) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = smelt_test_support::wait::deadline();
         loop {
             let status = files.status(cwd).unwrap();
             if status.warmup_complete && !status.scanning {

@@ -64,7 +64,7 @@ impl Fixture {
 
     /// Waits for Claude Code to log a call that matches, which it does on its own time.
     async fn wait_for(&self, expected: &str, matches: impl Fn(&Value) -> bool) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = smelt_test_support::wait::deadline();
         while !self.calls().iter().any(&matches) {
             assert!(std::time::Instant::now() < deadline, "{expected}");
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -128,7 +128,7 @@ fn payload(root: &Path, turn: u64, history: Vec<HistoryItem>) -> UiCommand {
 }
 
 async fn output(handle: &mut crate::EngineHandle) -> EngineOutput {
-    let output = tokio::time::timeout(Duration::from_secs(8), handle.recv_output())
+    let output = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, handle.recv_output())
         .await
         .expect("engine output timed out")
         .expect("engine disconnected");
@@ -1095,7 +1095,7 @@ async fn cancellation_ends_the_turn_and_the_session_end_reaps_claude_code() {
         "a cancelled turn ended Claude Code"
     );
     // Claude Code reads the interrupt on its own time.
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = smelt_test_support::wait::deadline();
     while !fixture
         .calls()
         .iter()
@@ -1739,59 +1739,6 @@ async fn permission_mode_change_rejects_pending_evaluation_and_approval() {
             "deny"
         );
     }
-}
-
-#[tokio::test]
-#[serial(claude_code)]
-async fn cancelled_reads_preserve_fragmented_utf8_frames() {
-    let fixture = Fixture::new("fragmented");
-    let UiCommand::StartTurn(payload) = payload(fixture.root.path(), 1, Vec::new()) else {
-        unreachable!()
-    };
-    let mut process = Process::spawn(transport::LaunchOptions {
-        cwd: fixture.root.path(),
-        launcher: None,
-        target: &payload.model_target,
-        mode: &payload.mode,
-        effort: &payload.reasoning_effort,
-        resume: None,
-        resume_at: None,
-        prompt: None,
-        override_prompt: None,
-        plans_directory: None,
-        loaded_files: &[],
-        disallowed_tools: &[],
-        tools: false,
-        persist_session: false,
-        fast_mode: false,
-        env: &HashMap::new(),
-        schema: None,
-    })
-    .unwrap();
-    process
-        .write(control("smelt-init", json!({"subtype":"initialize"})))
-        .await
-        .unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
-    let mut cancellations = 0;
-    loop {
-        assert!(tokio::time::Instant::now() < deadline);
-        match tokio::time::timeout(Duration::from_millis(1), process.read()).await {
-            Err(_) => cancellations += 1,
-            Ok(Ok(Some(frame))) if frame["type"] == "control_response" => process
-                .write(user_message(vec![json!({"type":"text","text":"hello"})]))
-                .await
-                .unwrap(),
-            Ok(Ok(Some(frame))) if frame["type"] == "result" => {
-                assert_eq!(frame["result"], "fixture answer café 🌱");
-                break;
-            }
-            Ok(Ok(Some(_))) => {}
-            other => panic!("unexpected transport result: {other:?}"),
-        }
-    }
-    assert!(cancellations > 10);
-    process.close().await;
 }
 
 #[test]
@@ -2789,7 +2736,7 @@ async fn limit_hit_between_turns(
     let mut notes = Vec::new();
     let mut error = None;
     loop {
-        let output = tokio::time::timeout(Duration::from_secs(8), handle.recv_output())
+        let output = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, handle.recv_output())
             .await
             .expect("engine output timed out")
             .expect("engine disconnected");

@@ -912,7 +912,7 @@ fn code_search_benchmark() {
     // Warm the file index the way a session does before the first search.
     app.run_lua_result("smelt.files.search('', { cwd = smelt.os.cwd() })")
         .unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let deadline = smelt_test_support::wait::deadline();
     while app
         .run_lua_result(
             "assert(smelt.files.search('', { cwd = smelt.os.cwd() }).status == 'ready')",
@@ -1083,7 +1083,7 @@ fn search_warms_distant_hits_in_one_file() {
     let ui = app.ui_probe();
     let win = ui.named_win("smelt.search.preview").unwrap();
     let source = ui.win(win).unwrap().row_source().unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = smelt_test_support::wait::deadline();
     while source.rows(6001..6002, ui.theme())[0].spans.len() <= 3 {
         assert!(
             std::time::Instant::now() < deadline,
@@ -1300,7 +1300,7 @@ fn search_selection_stays_on_the_bottom_row_while_typing() {
     assert_eq!(selected, Some(bottom), "{frame}");
     for ch in "task_3".chars() {
         app.type_text(&ch.to_string());
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let deadline = smelt_test_support::wait::deadline();
         loop {
             app.feed_one(SourceEvent::LuaWakeup);
             let frame = app.advance_animation(1);
