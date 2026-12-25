@@ -912,6 +912,25 @@ impl LuaRuntime {
         ));
     }
 
+    /// Such a binding never runs: its key does what it would without it.
+    fn warn_about_unknown_actions(&mut self) {
+        let Ok(keymaps) = self.shared.keymaps.lock() else {
+            return;
+        };
+        for row in keymaps.unknown_actions() {
+            let hint = row
+                .similar
+                .map(|name| format!("; did you mean `{name}`?"))
+                .unwrap_or_default();
+            self.load_warnings.push(format!(
+                "keymap `{}`: scope `{}` has no action `{}`{hint}",
+                crate::keymap::display_chord_sequence(row.chord),
+                row.scope,
+                row.action,
+            ));
+        }
+    }
+
     fn load_cli_lua(&mut self) {
         let snippets = Arc::clone(&self.load_paths.cli_lua);
         for (index, snippet) in snippets.iter().enumerate() {
@@ -1233,6 +1252,7 @@ impl LuaRuntime {
                     self.load_autoload();
                 }
                 self.load_config_layers(project_cwd);
+                self.warn_about_unknown_actions();
             }
             LoadSource::Bundled => self.load_autoload_from(AUTOLOAD_DIRS, false),
         }

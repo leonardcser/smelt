@@ -98,6 +98,17 @@ pub struct Effective<'a> {
     pub source: Source,
 }
 
+/// A user binding whose action its scope does not know.
+#[derive(Debug, PartialEq, Eq)]
+pub struct UnknownAction<'a> {
+    pub scope: &'a str,
+    pub mode: &'a str,
+    pub chord: &'a str,
+    pub action: &'a str,
+    /// The known action with the closest name.
+    pub similar: Option<&'a str>,
+}
+
 /// A binding resolved for dispatch: `frame` indexes the lookup's frames.
 pub struct Hit<'a> {
     pub frame: usize,
@@ -398,6 +409,49 @@ impl Keymaps {
         names.sort();
         names.dedup();
         names
+    }
+
+    /// User bindings that run an action their scope does not know, sorted by
+    /// scope, mode and chord. An action is known when the scope or one that
+    /// extends it offers or handles it. Bindings of undeclared scopes are left
+    /// out: their owner may declare them later.
+    pub fn unknown_actions(&self) -> Vec<UnknownAction<'_>> {
+        let mut unknown: Vec<_> = self
+            .user
+            .iter()
+            .filter_map(|((scope, mode, chord), (binding, _))| {
+                let Target::Action(action) = &binding.target else {
+                    return None;
+                };
+                self.scopes.get(scope)?;
+                let mut known = Vec::new();
+                for name in self.scopes.keys() {
+                    if !self.ancestry(name).any(|other| other == scope) {
+                        continue;
+                    }
+                    let declared = self
+                        .ancestry(name)
+                        .filter_map(|scope| self.scopes.get(scope))
+                        .flat_map(|spec| &spec.actions);
+                    known.extend(declared.map(|spec| &*spec.name));
+                    // Dispatch runs only the handlers of the focused scope itself.
+                    let handlers = self.action_handlers.get(name).into_iter().flatten();
+                    known.extend(handlers.map(|handler| &*handler.action));
+                }
+                if known.contains(&action.as_str()) {
+                    return None;
+                }
+                Some(UnknownAction {
+                    scope,
+                    mode,
+                    chord,
+                    action,
+                    similar: smelt_text::closest(action, known),
+                })
+            })
+            .collect();
+        unknown.sort_by_key(|row| (row.scope, row.mode, row.chord));
+        unknown
     }
 
     pub fn scopes(&self) -> impl Iterator<Item = (&str, &ScopeSpec)> {
@@ -795,6 +849,40 @@ mod tests {
         assert_eq!(
             resolved(&keymaps, &frames(&["dialog"], "n"), "<C-o>"),
             Some((0, "expand"))
+        );
+    }
+
+    #[test]
+    fn unknown_actions_are_those_no_related_scope_declares() {
+        let mut keymaps = Keymaps::default();
+        keymaps
+            .declare("list", spec(&[("n", "q", "close")]))
+            .unwrap();
+        keymaps
+            .declare(
+                "resume",
+                ScopeSpec {
+                    extends: Some("list".into()),
+                    ..spec(&[("n", "d", "delete")])
+                },
+            )
+            .unwrap();
+        keymaps.set("resume", "n", "x", action("close"));
+        keymaps.set("list", "n", "D", action("delete"));
+        keymaps.set("list", "n", "q", disabled());
+        keymaps.set("undeclared", "n", "x", action("anything"));
+        assert_eq!(keymaps.unknown_actions(), []);
+
+        keymaps.set("resume", "n", "a", action("archive"));
+        keymaps.set("resume", "n", "X", action("delet"));
+        let unknown: Vec<_> = keymaps
+            .unknown_actions()
+            .into_iter()
+            .map(|row| (row.chord, row.action, row.similar))
+            .collect();
+        assert_eq!(
+            unknown,
+            [("X", "delet", Some("delete")), ("a", "archive", None)]
         );
     }
 

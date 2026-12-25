@@ -95,6 +95,17 @@ fn next_chord_token_len(s: &str, at: usize) -> Option<usize> {
     Some(first.len_utf8())
 }
 
+/// Format an internal canonical chord sequence for user-facing introspection.
+pub fn display_chord_sequence(chord: &str) -> String {
+    chord_tokens(chord)
+        .map(|token| match token {
+            " " => "<space>",
+            "<" => "<lt>",
+            _ => token,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

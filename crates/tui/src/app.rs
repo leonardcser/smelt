@@ -1725,7 +1725,7 @@ impl TuiApp {
         self.timers
             .pending_chord
             .as_ref()
-            .map(|pending| crate::lua::display_chord_sequence(&pending.tokens().concat()))
+            .map(|pending| smelt_core::keymap::display_chord_sequence(&pending.tokens().concat()))
             .unwrap_or_default()
     }
 

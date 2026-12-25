@@ -1107,6 +1107,38 @@ fn changed_early_launch_declarations_use_defaults_and_warn_for_restart() {
 }
 
 #[test]
+fn config_keys_bound_to_unknown_actions_warn() {
+    let config = tempfile::tempdir().unwrap();
+    let config_dir = config.path().join("smelt");
+    let mut app = TestApp::builder().with_config_dir(&config_dir).build();
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("init.lua"),
+        r#"
+        smelt.keymap.set("n", "<S-Tab>", "next_projet", { scope = "diff" })
+        smelt.keymap.set("n", "<space>x", "explode", { scope = "diff" })
+        smelt.keymap.set("n", "<C-n>", "next_project", { scope = "diff" })
+        smelt.keymap.set("n", "<C-y>", "custom", { scope = "diff" })
+        smelt.keymap.on_action("diff", "custom", function() end)
+        smelt.keymap.set("n", "<C-y>", "parent_only", { scope = "messages" })
+        smelt.keymap.on_action("dialog", "parent_only", function() end)
+        "#,
+    )
+    .unwrap();
+
+    app.reload_lua();
+
+    assert_eq!(
+        app.lua_probe().warnings(),
+        [
+            "keymap `<space>x`: scope `diff` has no action `explode`",
+            "keymap `<S-Tab>`: scope `diff` has no action `next_projet`; did you mean `next_project`?",
+            "keymap `<C-y>`: scope `messages` has no action `parent_only`",
+        ]
+    );
+}
+
+#[test]
 fn failed_candidate_at_each_filesystem_load_phase_recovers() {
     let project = tempfile::tempdir().unwrap();
     let smelt_dir = project.path().join(".smelt");

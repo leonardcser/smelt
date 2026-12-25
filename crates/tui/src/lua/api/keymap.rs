@@ -160,7 +160,10 @@ fn row_table(lua: &Lua, scope: &str, row: &Effective<'_>) -> LuaResult<mlua::Tab
     let t = lua.create_table()?;
     t.set("scope", scope)?;
     t.set("mode", row.mode)?;
-    t.set("chord", crate::lua::display_chord_sequence(row.chord))?;
+    t.set(
+        "chord",
+        smelt_core::keymap::display_chord_sequence(row.chord),
+    )?;
     if let Some(action) = row.action {
         t.set("action", action)?;
     }
@@ -287,7 +290,7 @@ pub(super) fn register(
             "Return the current `<leader>` expansion used when registering keymaps. Defaults to a single backslash (`\\`).",
             &[],
             move |_, ()| -> LuaResult<String> {
-                Ok(crate::lua::display_chord_sequence(&current_leader(&s)))
+                Ok(smelt_core::keymap::display_chord_sequence(&current_leader(&s)))
             },
         )?;
     }
@@ -514,7 +517,7 @@ pub(super) fn register(
                             .filter(|row| row.action == Some(action.name.as_str()))
                             .enumerate()
                         {
-                            keys.set(k + 1, crate::lua::display_chord_sequence(key.chord))?;
+                            keys.set(k + 1, smelt_core::keymap::display_chord_sequence(key.chord))?;
                         }
                         entry.set("keys", keys)?;
                         actions.set(j + 1, entry)?;
@@ -536,7 +539,7 @@ pub(super) fn register(
                 let mode = canonical_mode("keymap.key_for", mode.as_deref().unwrap_or("n"))?;
                 Ok(s.keymaps.lock().ok().and_then(|map| {
                     map.key_for(&scope, &action, &mode)
-                        .map(crate::lua::display_chord_sequence)
+                        .map(smelt_core::keymap::display_chord_sequence)
                 }))
             },
         )?;
@@ -551,7 +554,7 @@ pub(super) fn register(
                 let mode = canonical_mode("keymap.keys_for", mode.as_deref().unwrap_or("n"))?;
                 let map = s.keymaps.lock().map_err(|_| LuaError::runtime("keymap lock poisoned"))?;
                 Ok(map.keys_for(&scope, &action, &mode)
-                    .map(|row| crate::lua::display_chord_sequence(row.chord)).collect())
+                    .map(|row| smelt_core::keymap::display_chord_sequence(row.chord)).collect())
             },
         )?;
     }
@@ -637,12 +640,12 @@ pub(super) fn register(
                 for (i, row) in rows.into_iter().enumerate() {
                     let t = lua.create_table()?;
                     t.set("mode", row.mode)?;
-                    t.set("chord", crate::lua::display_chord_sequence(&row.chord))?;
-                    t.set("suffix", crate::lua::display_chord_sequence(&row.suffix))?;
+                    t.set("chord", smelt_core::keymap::display_chord_sequence(&row.chord))?;
+                    t.set("suffix", smelt_core::keymap::display_chord_sequence(&row.suffix))?;
                     let key = smelt_core::keymap::chord_tokens(&row.suffix)
                         .next()
                         .unwrap_or_default();
-                    t.set("key", crate::lua::display_chord_sequence(key))?;
+                    t.set("key", smelt_core::keymap::display_chord_sequence(key))?;
                     if let Some(desc) = row.description {
                         t.set("description", desc)?;
                     }

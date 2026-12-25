@@ -208,17 +208,6 @@ pub(crate) fn canonicalize_chord_sequence_with_leader(
     }
 }
 
-/// Format an internal canonical chord sequence for user-facing introspection.
-pub(crate) fn display_chord_sequence(chord: &str) -> String {
-    smelt_core::keymap::chord_tokens(chord)
-        .map(|token| match token {
-            " " => "<space>",
-            "<" => "<lt>",
-            _ => token,
-        })
-        .collect()
-}
-
 /// Format a canonical chord sequence as a short hint label, the form tips and
 /// footers use: `<C-r>` is `ctrl+r`, `<M-S-Tab>` is `alt+shift+tab` and `<CR>`
 /// is `enter`. Plain characters run together, so `cc` stays `cc`; named keys
@@ -5222,7 +5211,7 @@ mod tests {
             None
         );
         assert_eq!(canonicalize_leader("<space>").as_deref(), Some(" "));
-        assert_eq!(display_chord_sequence(" r"), "<space>r");
+        assert_eq!(smelt_core::keymap::display_chord_sequence(" r"), "<space>r");
         assert_eq!(canonicalize_leader("<leader>"), None);
     }
 

@@ -29,6 +29,8 @@ smelt.keymap.set("n", "S", function() smelt.cmd.run("stats") end, { scope = "dif
 - `"t"` is for keys you press while typing into a [program](../extend/ui.md#programs-in-windows).
 - The **scope** is the part of the UI where the key works, such as `diff`. Without one, it
   works everywhere no scope uses it.
+- smelt warns when it loads your config if a key runs an action its scope does not have.
+  The key then keeps its default.
 - A scope can inherit the keys of another. Every list has the keys of `list`, and every
   picker those of `list.nav`.
 
