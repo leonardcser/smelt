@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::screen::{News, Screen};
-use crate::{at, lock, Exit, Input, Shared, Size, REPORT_GAP};
+use crate::{at, lock, Exit, Input, Redraw, Shared, Size, REPORT_GAP};
 
 /// Both sides send it first. They must agree.
 const VERSION: u8 = 1;
@@ -173,7 +173,13 @@ async fn follow(
                         // The process with the program answers it.
                         Some((OUTPUT, bytes)) => drop(shared.receive(&bytes, &mut news)),
                         Some((SIZE, bytes)) => {
-                            shared.screen().resize(read_size(&bytes)?);
+                            let size = read_size(&bytes)?;
+                            let mut screen = shared.screen();
+                            screen.resize(size);
+                            if *lock(&shared.size) == Some(size) {
+                                *lock(&shared.redraw) = Redraw::Awaited;
+                            }
+                            drop(screen);
                             shared.mark_changed();
                         }
                         Some((EXITED, bytes)) => {

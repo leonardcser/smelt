@@ -99,6 +99,16 @@ struct Size {
     rows: u16,
 }
 
+/// Whether the screen shows what the program drew for its size.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Redraw {
+    Done,
+    /// The process with the program has yet to change the size.
+    Asked,
+    /// The program knows the size and has yet to draw for it.
+    Awaited,
+}
+
 enum Input {
     Write(Vec<u8>),
     Resize(Size),
@@ -121,6 +131,7 @@ struct Shared {
     changed: AtomicBool,
     exit: Mutex<Option<Exit>>,
     size: Mutex<Option<Size>>,
+    redraw: Mutex<Redraw>,
     focus: Mutex<Focus>,
     /// The colors of the terminal around this one, if not those that smelt
     /// knows.
@@ -164,6 +175,9 @@ impl Shared {
         *screen = screen::Screen::new();
         screen.resize(size);
         screen.receive(restored);
+        if *lock(&self.size) == Some(size) {
+            *lock(&self.redraw) = Redraw::Done;
+        }
         // The program got the answers to its queries when it asked.
         self.settle(screen, news);
     }
@@ -172,6 +186,12 @@ impl Shared {
         let changed = screen.flush_at().is_none();
         let replies = screen.take_events(news, *lock(&self.palette));
         self.tell_focus(&screen);
+        if changed {
+            let mut redraw = lock(&self.redraw);
+            if *redraw == Redraw::Awaited {
+                *redraw = Redraw::Done;
+            }
+        }
         drop(screen);
         if changed {
             self.mark_changed();
@@ -201,11 +221,15 @@ impl Shared {
         if lock(&self.size).replace(size) == Some(size) || lock(&self.exit).is_some() {
             return;
         }
+        let mut screen = self.screen();
         if !self.attached {
-            let mut screen = self.screen();
             screen.resize(size);
+            *lock(&self.redraw) = Redraw::Awaited;
             self.tell(&screen, || Told::Size(size));
+        } else if screen.size() != size {
+            *lock(&self.redraw) = Redraw::Asked;
         }
+        drop(screen);
         let _ = input.send(Input::Resize(size));
     }
 
@@ -275,6 +299,7 @@ impl Terminal {
             changed: AtomicBool::new(false),
             exit: Mutex::new(None),
             size: Mutex::new(None),
+            redraw: Mutex::new(Redraw::Done),
             focus: Mutex::default(),
             palette: Mutex::new(None),
             attached,
@@ -362,6 +387,12 @@ impl Terminal {
             return;
         }
         self.shared.resize(Size { columns, rows }, &self.input);
+    }
+
+    /// Whether what is on the screen is still for the size before the last
+    /// [`Self::resize`]. Stays so for a program that draws nothing then.
+    pub fn awaits_redraw(&self) -> bool {
+        self.is_running() && *lock(&self.shared.redraw) != Redraw::Done
     }
 
     /// Show the rows that are `rows` further up in the scrollback, or down if

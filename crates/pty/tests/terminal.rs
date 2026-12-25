@@ -370,6 +370,26 @@ async fn terminal_has_the_size_of_the_client_used_last() {
 }
 
 #[tokio::test]
+async fn new_size_awaits_what_the_program_draws_for_it() {
+    // It draws for the new size once a line is typed.
+    let mut session = Session::sh("trap '' WINCH; echo ready; while read a; do stty size; done");
+    session.shows("ready").await;
+    let session = Arc::new(session);
+    let (mut attached, _serve) = Session::attach(&session);
+    attached.shows("ready").await;
+    assert!(!attached.terminal.awaits_redraw());
+
+    attached.size = (40, 9);
+    attached.paint();
+    assert!(attached.terminal.awaits_redraw());
+    while attached.next().await != Event::Changed {}
+    assert!(attached.terminal.awaits_redraw() && session.terminal.awaits_redraw());
+    attached.terminal.write("\r");
+    attached.shows("9 40").await;
+    assert!(!attached.terminal.awaits_redraw() && !session.terminal.awaits_redraw());
+}
+
+#[tokio::test]
 async fn slow_client_gets_the_last_screen() {
     let session = Session::sh("read a; seq 200000; echo done; read a");
     session.paint();
