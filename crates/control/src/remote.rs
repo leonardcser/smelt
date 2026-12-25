@@ -1,9 +1,10 @@
 //! Another machine, reached through a command that runs
-//! `smelt control --stdio` there, such as `ssh`, or over a connection that the
-//! machine opened itself.
+//! `smelt control --stdio` there, such as `ssh`. One that opened a connection
+//! to this machine itself gets the requests it takes over that one.
 //!
 //! The command starts with the first request and again with the first one after
 //! it ended, so a link outlives every connection to the machine.
+use crate::bridge::Grant;
 use crate::program::{login_shell, ssh, Program, PIPES, TERMINAL};
 use crate::public_status::Inventory;
 use crate::reception;
@@ -46,6 +47,9 @@ const PENDING: usize = 256;
 #[derive(Clone)]
 pub(crate) struct Remote {
     link: Arc<Link>,
+    /// Another link to the machine at the end, for the requests that one takes
+    /// which shares its sessions.
+    guest: Option<Arc<Link>>,
     /// What the machine at the end of the link calls this one, if it is
     /// another.
     beyond: Option<String>,
@@ -61,24 +65,27 @@ struct Link {
 
 /// How to connect to a machine.
 enum Way {
-    /// Over the connection that the machine opened to this one, or with `ssh` if
-    /// it never did.
-    Name,
+    Ssh,
     Command(Box<dyn Fn() -> Command + Send + Sync>),
-    /// It connected by itself, and only it can do so again.
+    /// Over the connection that the machine opened to this one.
+    Reception,
+    /// It is that connection, and only the machine can open it again.
     Guest,
 }
 
 impl Remote {
     pub(crate) fn named(name: &str) -> Self {
-        Self::new(name.to_owned(), Way::Name, None)
+        Self {
+            guest: Some(Link::new(name.to_owned(), Way::Reception, None)),
+            ..Self::new(Link::new(name.to_owned(), Way::Ssh, None))
+        }
     }
 
     pub(crate) fn through(
         name: String,
         command: impl Fn() -> Command + Send + Sync + 'static,
     ) -> Self {
-        Self::new(name, Way::Command(Box::new(command)), None)
+        Self::new(Link::new(name, Way::Command(Box::new(command)), None))
     }
 
     /// The machine that answers on `input` what `output` asks.
@@ -89,19 +96,24 @@ impl Remote {
     ) -> Result<Self, SessionError> {
         let connection = Connection::new(input, output);
         connection.check(OPEN).await?;
-        Ok(Self::new(name, Way::Guest, Some(Arc::new(connection))))
+        let connection = Some(Arc::new(connection));
+        Ok(Self::new(Link::new(name, Way::Guest, connection)))
     }
 
-    fn new(name: String, way: Way, connection: Option<Arc<Connection>>) -> Self {
+    fn new(link: Arc<Link>) -> Self {
         Self {
-            link: Arc::new(Link {
-                name,
-                way,
-                shared: OnceLock::new(),
-                connection: connection.into(),
-            }),
+            link,
+            guest: None,
             beyond: None,
         }
+    }
+
+    /// The link for requests of `method`.
+    fn link(&self, method: &str) -> &Link {
+        let guest = self.guest.as_ref().filter(|guest| {
+            self.beyond.is_none() && Grant::Messages.has(method) && reception::was_here(&guest.name)
+        });
+        guest.unwrap_or(&self.link)
     }
 
     /// Returns once the connection to it ends or it no longer answers.
@@ -124,19 +136,19 @@ impl Remote {
     /// The machine that this one calls `name`.
     pub(crate) fn host(&self, name: &str) -> Self {
         Self {
-            link: self.link.clone(),
             beyond: Some(match &self.beyond {
                 Some(beyond) => format!("{beyond}/{name}"),
                 None => name.to_owned(),
             }),
+            ..self.clone()
         }
     }
 
     /// The machine at the end of the link, whose names every answer uses.
     pub(crate) fn end(&self) -> Self {
         Self {
-            link: self.link.clone(),
             beyond: None,
+            ..self.clone()
         }
     }
 
@@ -151,7 +163,7 @@ impl Remote {
     }
 
     fn over_ssh(&self, options: &[&str], mut program: Program) -> Result<Program, SessionError> {
-        if !matches!(self.link.way, Way::Name) {
+        if !matches!(self.link.way, Way::Ssh) {
             let name = &self.link.name;
             return Err(format!("only ssh runs programs elsewhere, not {name}").into());
         }
@@ -248,7 +260,7 @@ impl Remote {
     }
 
     async fn request(&self, method: &str, params: Value) -> Reply {
-        let connection = self.link.connection().await?;
+        let connection = self.link(method).connection().await?;
         connection.request(method, self.address(params)).await
     }
 
@@ -281,6 +293,15 @@ fn with<'a>(options: &[&'a str], shared: &'a [String]) -> Vec<&'a str> {
 }
 
 impl Link {
+    fn new(name: String, way: Way, connection: Option<Arc<Connection>>) -> Arc<Self> {
+        Arc::new(Self {
+            name,
+            way,
+            shared: OnceLock::new(),
+            connection: connection.into(),
+        })
+    }
+
     async fn connection(&self) -> Result<Arc<Connection>, SessionError> {
         let mut slot = self.connection.lock().await;
         if let Some(open) = slot.as_ref().filter(|open| !open.ended.is_cancelled()) {
@@ -294,17 +315,15 @@ impl Link {
         match &self.way {
             Way::Guest => Err(ControlError::Disconnected.into()),
             Way::Command(command) => run(command()).await,
-            Way::Name => {
-                if let Some((input, output)) = reception::connect(&self.name).await {
-                    let connection = Connection::new(input, output);
-                    connection.check(OPEN).await?;
-                    return Ok(connection);
-                }
-                if reception::was_here(&self.name) {
-                    let name = &self.name;
+            Way::Ssh => run(over_ssh(&self.name)).await,
+            Way::Reception => {
+                let name = &self.name;
+                let Some((input, output)) = reception::connect(name).await else {
                     return Err(format!("{name} is not connected to this machine now").into());
-                }
-                run(over_ssh(&self.name)).await
+                };
+                let connection = Connection::new(input, output);
+                connection.check(OPEN).await?;
+                Ok(connection)
             }
         }
     }

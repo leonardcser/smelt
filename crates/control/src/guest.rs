@@ -104,3 +104,38 @@ async fn open_to_all(name: &GuestName, machine: &Remote) -> io::Result<()> {
         });
     }
 }
+
+#[tokio::test]
+async fn a_machine_that_shares_its_sessions_refuses_everything_else() {
+    use crate::View;
+    let (there, here) = tokio::io::duplex(64 * 1024);
+    let (asked, answers) = tokio::io::split(there);
+    tokio::spawn(bridge::serve_only(
+        asked,
+        answers,
+        Host::here(),
+        Grant::Messages,
+    ));
+    let (input, output) = tokio::io::split(here);
+    let machine = Remote::guest("laptop".into(), input, output).await;
+    let host = Host(Place::Remote(machine.unwrap()));
+    host.list().await.unwrap();
+
+    let session = host.session("a-session");
+    let refused = [
+        host.start(Default::default()).await.err(),
+        host.saved(None).await.err(),
+        host.usage(&Default::default()).await.err(),
+        host.host("box").list().await.err(),
+        host.watch().changed().await.err(),
+        session.status().await.err(),
+        session.messages(View::default(), 1, None).await.err(),
+        session.submit("hi").await.err(),
+        session.stop().await.err(),
+        host.host("box").session("a").message("b", "c").await.err(),
+    ];
+    for (at, error) in refused.into_iter().enumerate() {
+        let error = error.map(|error| error.to_string()).unwrap_or_default();
+        assert!(error.contains("only lists"), "{at}: {error}");
+    }
+}

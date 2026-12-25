@@ -68,7 +68,7 @@ pub(crate) enum Grant {
 }
 
 impl Grant {
-    fn has(self, method: &str) -> bool {
+    pub(crate) fn has(self, method: &str) -> bool {
         match self {
             Self::Everything => true,
             Self::Messages => matches!(method, "initialize" | "sessions/list" | "sessions/message"),

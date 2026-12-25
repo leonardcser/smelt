@@ -583,33 +583,14 @@ fn a_machine_shares_its_sessions_for_messages_only() {
     let told = body["messages"].to_string();
     assert!(told.contains("please pull") && told.contains("box/agent"));
 
-    let mut refusal = |method: &str, params: Value| {
-        let answer = ask(method, params);
-        answer["error"]["message"].as_str().unwrap().to_owned()
-    };
-    for (method, params) in [
-        ("sessions/start", json!({"host":"laptop"})),
-        ("sessions/usage_totals", json!({"host":"laptop"})),
-        ("sessions/list", json!({"host":"laptop/box"})),
-        ("sessions/get", json!({"host":"laptop", "session":id})),
-        (
-            "sessions/messages",
-            json!({"host":"laptop", "session":id, "limit":1}),
-        ),
-        (
-            "sessions/send",
-            json!({"host":"laptop", "session":id, "text":"hi"}),
-        ),
-        (
-            "sessions/message",
-            json!({"host":"laptop/box", "session":id, "from":"a", "text":"b"}),
-        ),
-    ] {
-        let refused = refusal(method, params);
-        assert!(refused.contains("only lists"), "{method}: {refused}");
-    }
+    // The rest goes to the machine that `ssh` knows by that name.
+    let answer = ask("sessions/get", json!({"host":"laptop", "session":id}));
+    let error = answer["error"]["message"].as_str().unwrap();
+    assert!(!error.contains("only lists"), "{error}");
+
     drop(second);
     std::thread::sleep(Duration::from_millis(500));
-    let gone = refusal("sessions/list", json!({"host":"laptop"}));
+    let gone = ask("sessions/list", json!({"host":"laptop"}));
+    let gone = gone["error"]["message"].as_str().unwrap();
     assert_eq!(gone, "laptop is not connected to this machine now");
 }
