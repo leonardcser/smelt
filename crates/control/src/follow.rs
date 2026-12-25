@@ -420,6 +420,9 @@ impl Follow {
                         }
                         sleep(RETRY).await;
                     }
+                    (error @ SessionError::Control(ControlError::Outdated), _) => {
+                        return Err(error)
+                    }
                     // The host cannot be reached now.
                     (_, false) => {
                         self.missing = None;

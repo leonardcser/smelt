@@ -110,7 +110,7 @@ Session records include `pid`, `state`, `workspace`, `session` and:
 - `activity`: `turn` (active ID or `null`), `queued`, `history_count`, `last_finished_turn` and `last_finished_at_ms`.
 - `control`: `approvals` (whether an approver is configured) and `requests`, the IDs that wait for a decision.
 - `window`: PID of the process whose terminal shows the session, or `null` in the background. It differs from `pid`, the session itself.
-- `attachable`: Whether `smelt --resume <id>` can show the running session in another terminal.
+- `attachable`: Whether `smelt --resume <id>` can show the running session in another terminal. Missing if the session runs a smelt from before that was possible.
 - `ending`: `true` while the process saves what is left and exits. Absent otherwise.
 
 ## Methods
@@ -344,18 +344,19 @@ cancelled message, and what a `call` returned.
 
 ## Errors
 
-| `error.data.kind`     | Meaning                                                             |
-| --------------------- | ------------------------------------------------------------------- |
-| `unknown_session`     | No controllable process has this session open                       |
-| `unsupported`         | The session runs a smelt version that can't take the request        |
-| `stale_turn`          | The turn to steer or cancel no longer runs                          |
-| `turn_running`        | The turn hasn't finished                                            |
-| `turn_expired`        | The turn is older than the latest 128                               |
-| `unknown_turn`        | The session never ran this turn                                     |
-| `unknown_submission`  | The submission doesn't exist or its turn expired                    |
-| `disconnected`        | The session's process ended before it answered                      |
-| `submission_conflict` | The retry key was used with different text                          |
-| `response_too_large`  | The encoded response exceeds the 16 MiB frame limit                 |
+| `error.data.kind`     | Meaning                                                            |
+| --------------------- | ------------------------------------------------------------------ |
+| `unknown_session`     | No controllable process has this session open                      |
+| `unsupported`         | The session runs a smelt version that can't take the request       |
+| `outdated`            | The session runs a smelt from before other terminals could show it |
+| `stale_turn`          | The turn to steer or cancel no longer runs                         |
+| `turn_running`        | The turn hasn't finished                                           |
+| `turn_expired`        | The turn is older than the latest 128                              |
+| `unknown_turn`        | The session never ran this turn                                    |
+| `unknown_submission`  | The submission doesn't exist or its turn expired                   |
+| `disconnected`        | The session's process ended before it answered                     |
+| `submission_conflict` | The retry key was used with different text                         |
+| `response_too_large`  | The encoded response exceeds the 16 MiB frame limit                |
 
 A failed or cancelled turn answers `wait` with an error whose `data` has
 `turn`, a `kind` such as `cancelled` or `rate_limited` and, when known,

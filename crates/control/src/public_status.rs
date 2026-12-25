@@ -22,6 +22,7 @@ pub enum PublicState {
     NeedsAttention,
 }
 
+use protocol::session::ControlError;
 pub use protocol::session::PublicReason;
 
 /// A status record: which process wrote it and when, around what the process
@@ -88,9 +89,12 @@ pub struct StatusReport {
     /// Other agents can send this session messages, even without control.
     #[serde(default)]
     pub messages: bool,
-    /// Another terminal can show this session.
-    #[serde(default)]
-    pub attachable: bool,
+    /// Whether another terminal can show this session now.
+    ///
+    /// COMPAT(status-attachable): a smelt from before that was possible does
+    /// not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachable: Option<bool>,
     /// The process saves what is left and exits. Another can run the session
     /// once it is gone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -112,6 +116,14 @@ pub struct StatusReport {
     pub running_agents: u32,
     pub workspace: PublicWorkspace,
     pub session: PublicSession,
+}
+
+impl StatusReport {
+    /// Whether another terminal can show the session now. Fails if its smelt
+    /// never can.
+    pub(crate) fn can_be_shown(&self) -> Result<bool, ControlError> {
+        self.attachable.ok_or(ControlError::Outdated)
+    }
 }
 
 /// Session progress, independent of whether commands are accepted.
@@ -435,7 +447,7 @@ mod tests {
         StatusReport {
             control: None,
             messages: false,
-            attachable: false,
+            attachable: Some(false),
             ending: false,
             window: None,
             activity: LiveActivity::default(),
@@ -489,7 +501,7 @@ mod tests {
             .publish(StatusReport {
                 control: None,
                 messages: false,
-                attachable: false,
+                attachable: Some(false),
                 ending: false,
                 window: None,
                 activity: LiveActivity::default(),

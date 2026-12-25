@@ -159,6 +159,8 @@ pub enum ControlError {
     ResponseTooLarge,
     /// The session runs another version of smelt.
     Unsupported,
+    /// The session runs a smelt from before other terminals could show it.
+    Outdated,
     /// The owner ended before it answered.
     Disconnected,
 }
@@ -202,6 +204,9 @@ impl std::fmt::Display for SessionError {
                 ControlError::ResponseTooLarge => "session response exceeds the frame limit",
                 ControlError::Unsupported => {
                     "the session's smelt version does not support this request"
+                }
+                ControlError::Outdated => {
+                    "the session runs an older smelt; restart it in its own terminal"
                 }
                 ControlError::Disconnected => "session disconnected; outcome unknown",
             }),

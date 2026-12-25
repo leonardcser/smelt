@@ -542,7 +542,7 @@ impl OwnershipRecovery {
 fn runs_elsewhere(id: &str) -> bool {
     let running = smelt_control::public_status::read_all_statuses().unwrap_or_default();
     let status = running.session(id).ok().flatten();
-    status.is_some_and(|status| status.report.attachable)
+    status.is_some_and(|status| status.report.attachable == Some(true))
 }
 
 impl super::TuiApp {

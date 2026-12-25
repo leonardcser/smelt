@@ -123,24 +123,31 @@ pub(crate) async fn call(here: &Here, envelope: Envelope) -> Reply {
 /// request follows on the connection.
 pub(crate) async fn exchange(envelope: Envelope) -> Result<(Value, Connection), SessionError> {
     let accepts = |report: &StatusReport| match envelope.operation {
-        Operation::Follow { .. } | Operation::Act { .. } => report.attachable,
+        Operation::Follow { .. } | Operation::Act { .. } => report.can_be_shown(),
         // One that only takes messages answers for nothing it saved.
-        ref operation if operation.reads_saved() => report.control.is_some(),
-        _ => report.messages,
+        ref operation if operation.reads_saved() => Ok(report.control.is_some()),
+        _ => Ok(report.messages),
     };
     let Inventory {
         sessions,
         incompatible,
     } = list()?;
     let id = &envelope.session;
-    let mut owners = sessions.iter().map(|status| (status.pid, &status.report));
-    let owner = owners.find(|(_, report)| report.session.id == *id && accepts(report));
-    let Some((pid, _)) = owner else {
-        return Err(match incompatible.iter().any(|it| it.session == *id) {
-            true => ControlError::Unsupported.into(),
-            false => ControlError::UnknownSession.into(),
-        });
-    };
+    let mut owner = Err(match incompatible.iter().any(|it| it.session == *id) {
+        true => ControlError::Unsupported,
+        false => ControlError::UnknownSession,
+    });
+    for status in sessions.iter().filter(|it| it.report.session.id == *id) {
+        match accepts(&status.report) {
+            Ok(true) => {
+                owner = Ok(status.pid);
+                break;
+            }
+            Ok(false) => {}
+            Err(error) => owner = Err(error),
+        }
+    }
+    let pid = owner?;
     let path = crate::socket::path(pid)?;
     let waits = envelope.operation.waits_for_completion();
     crate::socket::exchange(&path, &json!(envelope), waits).await
@@ -166,9 +173,45 @@ pub(crate) async fn ended(id: &str) -> Result<(), SessionError> {
 /// it runs on a version that this one cannot talk to.
 pub(crate) fn runs(
     id: &str,
-    accepts: impl Fn(&StatusReport) -> bool,
+    accepts: impl Fn(&StatusReport) -> Result<bool, ControlError>,
 ) -> Result<bool, SessionError> {
     let inventory = list()?;
     let status = inventory.session(id)?;
-    Ok(status.is_some_and(|status| accepts(&status.report)))
+    Ok(status.map_or(Ok(false), |status| accepts(&status.report))?)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::public_status::{status_path_for_pid, StatusPublisher};
+    use crate::Host;
+
+    #[tokio::test]
+    async fn a_session_of_a_smelt_that_cannot_show_it_elsewhere_says_so() {
+        let environment = smelt_test_support::ProcessEnvironmentGuard::capture();
+        let dir = tempfile::tempdir().unwrap();
+        environment.set_var("XDG_RUNTIME_DIR", dir.path());
+        let _process = StatusPublisher::new().unwrap();
+        let status = json!({
+            "schema": crate::public_status::SCHEMA_VERSION,
+            "app": "smelt",
+            "version": "0.11.0",
+            "pid": std::process::id(),
+            "updated_at_ms": 0,
+            "state_since_ms": 0,
+            "messages": true,
+            "state": "idle",
+            "focused": false,
+            "running_procs": 0,
+            "running_agents": 0,
+            "workspace": {"cwd": "/", "root": "/", "project": "p"},
+            "session": {"id": "old", "created_at_ms": 0},
+        });
+        std::fs::write(status_path_for_pid(std::process::id()), status.to_string()).unwrap();
+
+        let outdated = |error| matches!(error, SessionError::Control(ControlError::Outdated));
+        let followed = Host::here().session("old").follow(None).await;
+        assert!(followed.is_err_and(outdated));
+        assert!(runs("old", StatusReport::can_be_shown).is_err_and(outdated));
+    }
 }

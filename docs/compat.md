@@ -38,3 +38,10 @@ prefix ships.
 The website reads the menu of its docs from `docs/nav.toml`. Releases up to
 `0.11` keep theirs in `docs/zensical.toml`. Remove that fallback once the
 website no longer publishes their docs.
+
+## `status-attachable`
+
+A session's status tells in `attachable` whether another terminal can show it.
+A session that still runs a smelt from before that was possible does not say,
+and smelt asks to restart it. Make the field a plain `bool` and remove the
+`outdated` error one minor release after `attachable` ships.

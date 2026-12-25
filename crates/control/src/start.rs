@@ -123,7 +123,7 @@ impl Launcher {
             return starting.with_task(session, start).await;
         };
         ended(&known).await?;
-        let runs = || runs(&known, |report| report.messages);
+        let runs = || runs(&known, |report| Ok(report.messages));
         if runs()? {
             return give_task(known.clone(), start).await;
         }
@@ -151,13 +151,15 @@ impl Launcher {
         cwd: Option<&Path>,
     ) -> Result<(), SessionError> {
         ended(id).await?;
-        let runs = || runs(id, |report| report.attachable);
+        let runs = || runs(id, StatusReport::can_be_shown);
         if runs()? {
             return Ok(());
         }
         let args = ["--attended".into(), format!("--session-id={id}").into()];
         let args = args.iter().chain(flags);
-        let started = self.spawn(args, cwd, |report| report.attachable).await;
+        let started = self
+            .spawn(args, cwd, |report| report.attachable == Some(true))
+            .await;
         match started {
             Ok((_, starting)) => {
                 starting.leave_running();

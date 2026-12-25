@@ -144,7 +144,7 @@ impl<R: RecordLog, I: SessionInput> SessionRuntime<R, I> {
         StatusReport {
             control: endpoint.and_then(|endpoint| endpoint.status(core)),
             messages: endpoint.is_some_and(crate::control::Endpoint::takes_messages),
-            attachable: endpoint.is_some(),
+            attachable: Some(endpoint.is_some()),
             ending: false,
             window: view.window,
             activity: LiveActivity {
