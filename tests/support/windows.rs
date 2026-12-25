@@ -428,6 +428,46 @@ fn a_window_moves_to_an_agent_while_the_session_waits_for_it() {
     }
 }
 
+#[test]
+fn a_window_shows_the_background_commands_of_its_session() {
+    let dir = Home::new();
+    let home = dir.path();
+    let (mut cmd, request) = model(
+        home,
+        "smelt.transcript.header:add('state', function(ctx)
+             local state = ctx.block.background_state
+             return state and { text = 'command is ' .. state }
+         end, { section = 'tail' })",
+        3,
+    );
+    cmd.args(["--control", "--mode", "read"]);
+    let mut screen = Screen::open(cmd);
+    screen.wait_for("test-model");
+    screen.type_text("run it\r");
+    let command = "echo job-$((40 + 2)); until [ -e finish ]; do sleep 0.1; done; echo finished";
+    call_tool(
+        request().0,
+        "bash",
+        json!({"description":"Wait for the file", "command":command, "run_mode":"background"}),
+    );
+    answer(request().0, "it runs");
+    screen.wait_for("it runs");
+    screen.wait_for("● done");
+    screen.wait_for("1 proc");
+    screen.wait_for("command is running");
+
+    screen.type_text("/ps\r");
+    screen.wait_for("1 running");
+    screen.wait_for("job-42");
+    screen.type_text("\x1b");
+    screen.wait_for("command is running");
+
+    std::fs::write(home.join("finish"), "").unwrap();
+    answer(request().0, "it finished");
+    screen.wait_for("it finished");
+    screen.wait_for("command is completed");
+}
+
 /// Send the session answers that fill more than a terminal nobody reads
 /// takes, as when its connection drops.
 fn flood(rpc: &mut RpcPeer, session: &str, request: &impl Fn() -> (TcpStream, Value)) {

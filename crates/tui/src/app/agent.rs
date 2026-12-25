@@ -1496,10 +1496,14 @@ impl TuiApp {
 
     /// Ends the calls whose background work no longer runs. Work that ended
     /// unseen, such as before this process started, gets no end time. Work
-    /// unknown here may still run in another process that owns the session.
+    /// unknown here may still run in another process that owns the session. A
+    /// UI shows what the session says instead, which alone knows its work.
     pub(crate) fn sync_background_calls(&mut self) {
         use smelt_tools::process::BackgroundJobState;
 
+        if !self.runs_session() {
+            return;
+        }
         let jobs = self
             .conversation
             .transcript()
