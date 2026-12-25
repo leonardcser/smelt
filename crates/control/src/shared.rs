@@ -35,7 +35,9 @@ pub(crate) fn options(lane: Lane, destination: &str) -> Vec<String> {
         // so it can open again.
         "ServerAliveInterval=5".to_owned(),
     ];
-    let options = options.into_iter();
+    // Sessions send text. Programs send little, and wait for each key.
+    let compress = (lane == Lane::Sessions).then(|| "Compression=yes".to_owned());
+    let options = options.into_iter().chain(compress);
     options
         .flat_map(|option| ["-o".to_owned(), option])
         .collect()
