@@ -2655,6 +2655,12 @@ fn successful_compactions_remain_after_canonical_transcript_rebuild() {
             ("second checkpoint".into(), Some(6)),
         ]
     );
+    assert_eq!(
+        resumed
+            .eval_lua::<usize>("return smelt.session.info().compaction_count")
+            .unwrap(),
+        2
+    );
 }
 
 #[test]

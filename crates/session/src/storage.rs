@@ -50,6 +50,8 @@ pub struct SessionStoreResume {
     pub head: smelt_store::StoreHead,
     /// Plain user turns in the durable history.
     pub user_turn_count: usize,
+    /// Where the durable history holds compaction notes.
+    pub compactions: Vec<usize>,
     pub transcript_record_tail: smelt_store::TranscriptRecordSlice,
 }
 
@@ -60,6 +62,7 @@ impl SessionStoreResume {
             self.address.clone(),
             self.head.history_len.as_usize(),
             self.user_turn_count,
+            self.compactions.iter().copied(),
         )
     }
 }
@@ -241,17 +244,18 @@ impl SessionStorage {
         let _perf = smelt_perf::perf::begin("session:load_resume");
         let address = self.resolve(id_or_prefix)?;
         let reader = address.reader().context("open session")?;
-        let (state, user_turn_count, transcript_record_tail) = reader
+        let (state, user_turn_count, compactions, transcript_record_tail) = reader
             .read_snapshot(|reader| {
                 let state = reader.state()?;
                 let history_len = state.head.history_len.get();
                 let user_turn_count = reader.history_user_turn_count_before(history_len)?;
+                let compactions = reader.history_compactions()?;
                 let tail = reader.transcript_tail_for_rows_with_total(
                     state.head.transcript_record_count.as_usize(),
                     record_width,
                     record_target_rows,
                 )?;
-                Ok((state, user_turn_count, tail))
+                Ok((state, user_turn_count, compactions, tail))
             })
             .context("read session")?;
         let head = state.head;
@@ -261,6 +265,10 @@ impl SessionStorage {
             address,
             head,
             user_turn_count: user_turn_count as usize,
+            compactions: compactions
+                .into_iter()
+                .map(|index| index as usize)
+                .collect(),
             transcript_record_tail,
         })
     }

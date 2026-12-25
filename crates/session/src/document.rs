@@ -1956,7 +1956,7 @@ mod tests {
             session_id: session.id.clone(),
         };
         let mut document = SessionDocument::new(session, NoRecords::stored(1), None);
-        document.install_stored_history(SessionHistory::stored(address, 1, 1), head);
+        document.install_stored_history(SessionHistory::stored(address, 1, 1, []), head);
         let metadata = || RuntimeSessionMetadata {
             updated_at_ms: 1,
             mode: "agent".into(),

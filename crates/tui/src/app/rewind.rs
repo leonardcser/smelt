@@ -895,7 +895,7 @@ mod tests {
         let mut missing = app.tui.conversation.open().store_address().unwrap();
         missing.session_id = "0".repeat(64);
         app.tui.conversation.document_mut().set_history_for_test(
-            smelt_session::history::SessionHistory::stored(missing, 128, 64),
+            smelt_session::history::SessionHistory::stored(missing, 128, 64, []),
         );
         assert!(app.tui.session_truncate_from(64).is_err());
         assert_eq!(app.session_message_count(), 128);

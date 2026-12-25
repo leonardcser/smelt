@@ -152,6 +152,8 @@ pub struct HistoryNavigation {
     extra_message_totals: std::collections::BTreeMap<usize, usize>,
     modes: std::collections::BTreeMap<usize, String>,
     base_modes: std::collections::BTreeMap<usize, String>,
+    /// Every compaction note, including those only in the store.
+    compactions: std::collections::BTreeSet<usize>,
 }
 
 impl HistoryNavigation {
@@ -165,6 +167,11 @@ impl HistoryNavigation {
 
     pub fn user_turn_count(&self) -> usize {
         self.stored_user_count + self.users.len()
+    }
+
+    /// How often an agent that manages its own context compacted it.
+    pub fn compaction_count(&self) -> usize {
+        self.compactions.len()
     }
 
     /// Exact count for a boundary covered by this navigation index.
@@ -210,6 +217,9 @@ impl HistoryNavigation {
             );
         }
         if let Some(note) = item.as_note() {
+            if note.kind() == protocol::HistoryNoteKind::Compaction {
+                self.compactions.insert(coordinate);
+            }
             if let Some(mode) = note.mode() {
                 self.modes.insert(coordinate, mode.to_owned());
             }
@@ -224,6 +234,7 @@ impl HistoryNavigation {
         self.extra_message_totals.split_off(&end);
         self.modes.split_off(&end);
         self.base_modes.split_off(&end);
+        self.compactions.split_off(&end);
     }
 
     fn compact(&mut self, start: usize) {
@@ -300,15 +311,21 @@ impl SessionHistory {
         }
     }
 
-    /// The first `len` items, holding `user_turn_count` user turns, that
-    /// `store` holds durably.
-    pub fn stored(store: SessionStoreAddress, len: usize, user_turn_count: usize) -> Self {
+    /// The first `len` items, holding `user_turn_count` user turns and
+    /// compaction notes at `compactions`, that `store` holds durably.
+    pub fn stored(
+        store: SessionStoreAddress,
+        len: usize,
+        user_turn_count: usize,
+        compactions: impl IntoIterator<Item = usize>,
+    ) -> Self {
         Self {
             store: Some(store),
             start: len,
             items: Vec::new(),
             navigation: HistoryNavigation {
                 stored_user_count: user_turn_count,
+                compactions: compactions.into_iter().collect(),
                 ..Default::default()
             },
         }
@@ -1024,7 +1041,7 @@ mod tests {
         let oldest = query(skipped.before).saved(&reader).unwrap();
         assert_eq!(oldest.rows[0].text, "first");
         assert!(oldest.before.is_none());
-        let mut history = SessionHistory::stored(address, 3, 3);
+        let mut history = SessionHistory::stored(address, 3, 3, []);
         history.push(HistoryItem::user_command(
             protocol::Content::text("expanded"),
             "fourth",
@@ -1081,7 +1098,7 @@ mod tests {
         ];
         let address = seed_store(dir.path(), SESSION_ID, None, persisted);
 
-        let mut open = SessionHistory::stored(address, 2, 2);
+        let mut open = SessionHistory::stored(address, 2, 2, []);
         assert_eq!(open.navigation().user_turn_count(), 2);
         assert_eq!(open.local_user_turn_count_before(1), None);
         assert_eq!(open.user_turn_count_before(1).unwrap(), 1);
@@ -1177,7 +1194,7 @@ mod tests {
             HistoryItem::user(protocol::Content::text("after mode")),
         ];
         let address = seed_store(dir.path(), SESSION_ID, Some("read"), history);
-        let open = SessionHistory::stored(address, 3, 2);
+        let open = SessionHistory::stored(address, 3, 2, []);
 
         assert!(open.any_transcript_visible_before(2).unwrap());
         assert!(open.any_transcript_visible_before(3).unwrap());
@@ -1197,7 +1214,7 @@ mod tests {
             (0..130).map(|index| HistoryItem::user(protocol::Content::text(index.to_string()))),
         );
         let address = seed_store(dir.path(), SESSION_ID, Some("read"), history.clone());
-        let mut open = SessionHistory::stored(address, history.len(), 130);
+        let mut open = SessionHistory::stored(address, history.len(), 130, []);
 
         let duplicate_context = protocol::HistoryAppend::set_context(
             HistoryItem::note(protocol::HistoryNote::context("old context")),

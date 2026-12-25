@@ -127,11 +127,15 @@ local function usage(context, width)
   return out
 end
 
-local function compaction()
+local function compaction(status, info)
   local compact = smelt.state.get("compact")
-  local automatic = smelt.settings.auto_compact or smelt.settings.unattended
-  local parts = { automatic and string.format("auto at %d%%", math.floor(threshold() * 100 + 0.5)) or "manual" }
-  local total = compact.total or 0
+  local parts = {}
+  -- Other agents decide on their own when to compact.
+  if status.provider ~= "claude-code" and status.provider ~= "acp" then
+    local automatic = smelt.settings.auto_compact or smelt.settings.unattended
+    parts[1] = automatic and string.format("auto at %d%%", math.floor(threshold() * 100 + 0.5)) or "manual"
+  end
+  local total = info.compaction_count or 0
   parts[#parts + 1] = total > 0 and plural(total, "run") or muted("none yet")
   local failures = compact.failures or 0
   if failures > 0 then parts[#parts + 1] = { { text = failures .. " failed", style = { fg = "WarningMsg" } } } end
@@ -169,7 +173,7 @@ local function context_block(status, info)
     { "tokens", joined(traffic) },
     { "cache", cache, prio = 2 },
     { "cost", cost_value, prio = 2 },
-    { "compaction", compaction(), prio = 2 },
+    { "compaction", compaction(status, info), prio = 2 },
   } }
 end
 

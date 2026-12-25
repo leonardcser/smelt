@@ -731,6 +731,15 @@ impl Session {
         ))
     }
 
+    /// How often smelt compacted the context. An agent that manages its own
+    /// context leaves history notes instead.
+    pub fn compaction_count(&self) -> usize {
+        self.checkpoint_events
+            .iter()
+            .filter(|event| event.kind == "compaction")
+            .count()
+    }
+
     /// Replaces the model context before history item `first_live_index` with
     /// `summary`. Returns whether it did: `false` without a summary, or for an
     /// index past `history_len`.

@@ -38,6 +38,10 @@ const RECORD_FOR_BLOCK: &str = "SELECT min(idx) FROM transcript WHERE sid = ?1 A
 const BLOCK_AT_RECORD: &str = "SELECT block_idx FROM transcript WHERE sid = ?1 AND idx = ?2";
 const RECORD_FOR_HISTORY: &str =
     "SELECT min(idx) FROM transcript WHERE sid = ?1 AND history_idx = ?2";
+/// History notes of compactions, found through their transcript markers.
+const RECORDED_COMPACTIONS: &str = "SELECT h.idx FROM transcript t
+     JOIN history h ON h.sid = t.sid AND h.idx = t.history_idx
+     WHERE t.sid = ?1 AND t.kind = 'compacted' AND h.note_kind = 'compaction'";
 
 /// Decodes [`TRANSCRIPT_COLUMNS`] starting at column `first`.
 pub(crate) fn transcript_from_row_at(
@@ -317,6 +321,24 @@ impl SessionReader {
             .query_row(params![self.sid, signed(end)], |row| row.get::<_, i64>(0))
             .optional()?
             .map_or(0, unsigned))
+    }
+
+    /// Where an agent that manages its own context, such as Claude Code,
+    /// compacted it.
+    pub fn history_compactions(&self) -> Result<Vec<u64>> {
+        let recorded = self
+            .conn
+            .prepare_cached("SELECT 1 FROM transcript WHERE sid = ?1 LIMIT 1")?
+            .exists([self.sid])?;
+        // Sessions that never had a transcript have no index of their notes.
+        let sql = if recorded {
+            RECORDED_COMPACTIONS
+        } else {
+            "SELECT idx FROM history WHERE sid = ?1 AND note_kind = 'compaction'"
+        };
+        let mut statement = self.conn.prepare_cached(sql)?;
+        let indices = statement.query_map([self.sid], |row| row.get(0).map(unsigned))?;
+        Ok(indices.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn history_last_user_index_before(&self, end: u64) -> Result<Option<u64>> {
@@ -797,7 +819,7 @@ mod tests {
 
     #[test]
     fn block_and_history_lookups_seek_an_index() {
-        for sql in [RECORD_FOR_BLOCK, RECORD_FOR_HISTORY] {
+        for sql in [RECORD_FOR_BLOCK, RECORD_FOR_HISTORY, RECORDED_COMPACTIONS] {
             crate::db::assert_query_seeks(sql);
         }
     }

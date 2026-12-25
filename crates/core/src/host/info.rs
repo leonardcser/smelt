@@ -21,6 +21,7 @@ pub struct SessionInfo {
     pub message_count: usize,
     pub message_count_approximate: bool,
     pub turn_count: usize,
+    pub compaction_count: usize,
     pub usage: protocol::TokenUsage,
     pub worktree: WorktreeInfo,
 }
@@ -59,6 +60,7 @@ impl SessionInfo {
             message_count: message_count.unwrap_or(history.len()),
             message_count_approximate: message_count.is_none(),
             turn_count: history.navigation().user_turn_count(),
+            compaction_count: session.compaction_count() + history.navigation().compaction_count(),
             usage: session.session_usage.clone(),
             worktree: WorktreeInfo {
                 managed: project.managed_worktree,

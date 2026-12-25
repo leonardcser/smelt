@@ -108,16 +108,6 @@ local function set_consecutive_failures(n)
 	state.consecutive_failures = n
 end
 
-local function record_compaction(kind, data)
-	prediction.reset()
-	state.total = (state.total or 0) + 1
-	state[kind] = (state[kind] or 0) + 1
-	state.last_phase = data.trigger
-	state.last_tokens_before = data.trigger_tokens
-	state.last_first_live_message_index = data.first_live_message_index
-	set_consecutive_failures(0)
-end
-
 local function record_failure()
 	state.failures = (state.failures or 0) + 1
 	set_consecutive_failures(consecutive_failures + 1)
@@ -319,7 +309,8 @@ local function install(job, kind, reply, detached)
 		end
 		data.target = installed and "session" or "request"
 		log_job(job, "installed")
-		record_compaction(kind, data)
+		prediction.reset()
+		set_consecutive_failures(0)
 		if detached then
 			session._set_compaction_preview(nil)
 			local messages = checkpointed_messages(detached, job.summary, boundary)
@@ -458,6 +449,7 @@ end
 local function reset_session()
 	discard("session")
 	prediction.reset_session()
+	state.failures = 0
 	set_consecutive_failures(0)
 end
 
