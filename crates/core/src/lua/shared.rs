@@ -481,6 +481,8 @@ pub struct SessionServices {
     workspace: Arc<dyn smelt_tools::workspace::Workspace>,
     /// Launch declarations, frozen once argv was parsed against them.
     launch: Arc<std::sync::OnceLock<LaunchInputs>>,
+    /// The diffs that UIs elsewhere show.
+    pub(crate) kept_diffs: Arc<super::kept_diffs::KeptDiffs>,
     /// What this process is to the session. The launcher knows it before any
     /// config loads.
     frontend: Arc<Mutex<crate::FrontendKind>>,
@@ -520,6 +522,7 @@ impl SessionServices {
             http_client: Arc::new(smelt_tools::http::Client::default()),
             workspace,
             launch: Arc::new(std::sync::OnceLock::new()),
+            kept_diffs: Arc::default(),
             frontend: Arc::new(Mutex::new(frontend)),
         }
     }

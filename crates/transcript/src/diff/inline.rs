@@ -57,7 +57,11 @@ impl Diff {
         let mut new: Option<Range<usize>> = None;
         for raw in 0..=self.lines.len() {
             let kind = self.lines.get(raw).map(|line| line.kind);
-            if kind == Some(Kind::Meta) && self.source(raw, false).starts_with("\\ No newline") {
+            if kind == Some(Kind::Meta)
+                && self
+                    .source(raw)
+                    .is_some_and(|text| text.starts_with("\\ No newline"))
+            {
                 continue;
             }
             if !matches!(kind, Some(Kind::Add | Kind::Delete))
@@ -101,25 +105,18 @@ fn rows_with_budget(
         if cancelled() {
             return None;
         }
-        let small = block.old.len() + block.new.len() <= MAX_LINE_ALIGNMENT_LINES
-            && block
-                .old
-                .clone()
-                .chain(block.new.clone())
-                .map(|raw| diff.lines[raw].end - diff.lines[raw].start)
-                .sum::<usize>()
-                <= ALIGN_BYTES;
-        let pairs: Vec<_> = if small {
-            let old: Vec<_> = block
-                .old
-                .clone()
-                .map(|raw| display_text(diff.source(raw, false)))
-                .collect();
-            let new: Vec<_> = block
-                .new
-                .clone()
-                .map(|raw| display_text(diff.source(raw, false)))
-                .collect();
+        let mut left = ALIGN_BYTES;
+        let mut texts = |lines: &Range<usize>| -> Option<Vec<_>> {
+            let texts = lines.clone().map(|raw| {
+                let text = diff.source(raw)?;
+                left = left.checked_sub(text.len())?;
+                Some(display_text(text))
+            });
+            texts.collect()
+        };
+        let small = block.old.len() + block.new.len() <= MAX_LINE_ALIGNMENT_LINES;
+        let small = small.then(|| Some((texts(&block.old)?, texts(&block.new)?)));
+        let pairs: Vec<_> = if let Some((old, new)) = small.flatten() {
             align_changed_lines_deadline(
                 &old.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
                 &new.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
@@ -164,8 +161,10 @@ fn rows_with_budget(
             {
                 continue;
             }
-            let old_text = old.map_or("", |raw| diff.source(raw, false));
-            let new_text = new.map_or("", |raw| diff.source(raw, false));
+            let text = |raw: Option<usize>| raw.map_or(Some(""), |raw| diff.source(raw));
+            let (Some(old_text), Some(new_text)) = (text(old), text(new)) else {
+                continue;
+            };
             // Extremely long lines retain their row emphasis. Bound both the
             // comparison input and its deadline, not just the number of rows.
             if old_text.len() + new_text.len() > PAIR_BYTES {

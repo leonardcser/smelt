@@ -444,6 +444,7 @@ pub(crate) async fn change_hunks(
         }
         argv.push("-".into());
         let patch = diff.patch(&parts, reverse);
+        let patch = patch.ok_or("the text of the changes is not here")?;
         checked(git_input(&root, &argv, patch.as_bytes(), &cancel).await?)?;
     }
     let whole: Vec<_> = whole.into_iter().map(|file| files[file].clone()).collect();
@@ -1442,14 +1443,27 @@ mod tests {
         assert!((0..folded).any(|row| view.toggle_fold(row).is_some()));
         let rows = shown(&view);
         assert!(rows.len() as u64 > folded);
-        let data = serde_json::to_string(&view.to_data()).unwrap();
-        let other = DiffView::from_data(serde_json::from_str(&data).unwrap());
+        let sent = serde_json::to_string(&view.to_data().unwrap()).unwrap();
+        let other = DiffView::from_data(serde_json::from_str(&sent).unwrap());
         assert_eq!(statuses(&view.diff), statuses(&other.diff));
         assert_eq!(rows, shown(&other));
         let selected = |view: &DiffView, row| view.selection(row..=row);
         for row in 0..rows.len() as u64 {
             assert_eq!(selected(&view, row), selected(&other, row), "row {row}");
         }
+
+        let closed = (0..rows.len())
+            .rev()
+            .filter(|row| rows[*row].starts_with('▶'));
+        for row in closed {
+            let marker = view.toggle_fold(row as u64);
+            assert!(marker.is_some());
+            assert_eq!(marker, other.toggle_fold(row as u64));
+        }
+        let same = |row: &(&String, &String)| row.0 == row.1;
+        let (rows, others) = (shown(&view), shown(&other));
+        assert_eq!(rows.len(), others.len());
+        assert!(!rows.iter().zip(&others).all(|row| same(&row)));
 
         run(root, &["commit", "-qm", "changed"]);
         let comparison = review::comparison(

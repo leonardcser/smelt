@@ -298,6 +298,41 @@ fn a_terminal_reads_files_and_asks_aside_on_another_machine() {
         assert!(Instant::now() < deadline, "{}", screen.contents());
         screen.read();
     }
+
+    // Lines in a closed fold come once it opens, and one hunk is staged alone.
+    git(&[
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "harbor",
+    ]);
+    let log = |first: &str, last: &str| {
+        let between: String = (0..900).map(|n| format!("entry {n}\n")).collect();
+        std::fs::write(work.join("log.md"), format!("{first}\n{between}{last}\n")).unwrap();
+    };
+    log("calm", "dusk");
+    git(&["add", "log.md"]);
+    log("storm", "dawn");
+    screen.type_text("r");
+    screen.wait_for("894 unchanged lines");
+    screen.wait_for("+ dawn");
+    // In the patch, from the first hunk to the fold after it.
+    screen.type_text("\x1bw}");
+    screen.type_text("jjjjj\r");
+    screen.wait_for("entry 12");
+    screen.type_text("\r}");
+    screen.wait_for("+ dawn");
+    screen.type_text("s");
+    let staged = || git(&["--no-optional-locks", "show", ":log.md"]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !staged().ends_with("dawn\n") {
+        assert!(Instant::now() < deadline, "{}", screen.contents());
+        screen.read();
+    }
+    assert!(staged().starts_with("calm\n"));
     screen.type_text("q");
     screen.wait_for("test-model");
 

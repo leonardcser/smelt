@@ -7,8 +7,9 @@
 //!     and fit the width unless one segment is wider,
 //!   - a well-formed `git diff` parses to its files, paths, statuses and
 //!     change counts, and each file regenerated with every change kept,
-//!     forward or reverse, gives back its hunks; any other text parses and
-//!     regenerates without panicking,
+//!     forward or reverse, gives back its hunks, and its view shows the same
+//!     rows in another process; any other text parses and regenerates without
+//!     panicking,
 //!   - edit-diff highlights are ordered char-boundary ranges of their line,
 //!   - `@file` references end on char boundaries and name text before them,
 //!   - the prompt projection after each edit matches a full reparse and maps
@@ -18,6 +19,7 @@ use arbitrary::{Arbitrary, Unstructured};
 use serde::{Deserialize, Serialize};
 use smelt_buffer::attachment::Attachment;
 use smelt_buffer::buffer::{BufCreateOpts, BufId, Buffer};
+use smelt_buffer::document::RowSource;
 use smelt_buffer::inline_line::{InlineLine, InlineRun};
 use smelt_core::theme::Theme;
 use smelt_text::cell_width;
@@ -28,7 +30,7 @@ use smelt_transcript::content::highlight::{
 };
 use smelt_transcript::content::markdown_ir::{parse_markdown, MarkdownNode};
 use smelt_transcript::content::markdown_stream::MarkdownStream;
-use smelt_transcript::diff::Diff;
+use smelt_transcript::diff::{Diff, DiffView};
 use smelt_transcript::transcript_model::BlockHistory;
 use smelt_view::prompt_parser::PromptBufferParser;
 use std::sync::Arc;
@@ -369,13 +371,23 @@ fn patch_round_trip(files: &[PatchFile]) {
         );
         for reverse in [false, true] {
             assert_eq!(
-                diff.patch(&[(index, vec![diff.file_lines(index)])], reverse),
-                want.regenerated,
+                diff.patch(&[(index, vec![diff.file_lines(index)])], reverse)
+                    .as_ref(),
+                Some(&want.regenerated),
                 "regenerated {:?} (reverse: {reverse}) from:\n{patch}",
                 want.path
             );
         }
     }
+    let view = DiffView::new(Arc::new(diff), 3);
+    let data = serde_json::to_string(&view.to_data()).expect("a view serializes");
+    let other = DiffView::from_data(serde_json::from_str(&data).expect("its data reads back"));
+    let rows = |view: &DiffView| -> Vec<_> {
+        let rows = view.rows(0..u64::MAX, &Theme::default()).into_iter();
+        rows.map(|row| (row.text, row.decoration.source_line))
+            .collect()
+    };
+    assert_eq!(rows(&view), rows(&other), "sent {data} from:\n{patch}");
 }
 
 /// `file` as `git diff` writes it, and what parsing it must give back.
@@ -559,7 +571,10 @@ fn patch_text(patch: String) {
         .map(|file| (file, vec![diff.file_lines(file)]))
         .collect();
     for reverse in [false, true] {
-        Diff::parse(diff.patch(&all, reverse));
+        Diff::parse(
+            diff.patch(&all, reverse)
+                .expect("a parsed diff has its text"),
+        );
     }
 }
 

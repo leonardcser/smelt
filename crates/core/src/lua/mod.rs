@@ -10,6 +10,7 @@ pub mod doc;
 pub mod event_stream;
 pub mod hooks;
 pub mod index;
+mod kept_diffs;
 pub mod keymaps;
 mod load_error;
 pub mod lua_type;

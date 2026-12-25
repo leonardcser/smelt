@@ -5,42 +5,57 @@
 
 local internal = __smelt_internal
 
--- `value` as data. A diff becomes `{ ["$diff"] = data }`, and a function
--- `{ ["$callback"] = n }` with its place in `callbacks`, if there are any.
-local function packed(value, callbacks)
+-- `value` as data. `send(diff)` gives the data of a diff, which becomes
+-- `{ ["$diff"] = data }`. A function becomes `{ ["$callback"] = n }` with its
+-- place in `callbacks`.
+local function packed(value, send, callbacks)
   local kind = type(value)
   if kind == "function" and callbacks then
     callbacks[#callbacks + 1] = value
     return { ["$callback"] = #callbacks }
   end
-  if kind == "userdata" and value ~= smelt.json.null then return { ["$diff"] = internal.diff.__pack(value) } end
+  if kind == "userdata" and value ~= smelt.json.null then return { ["$diff"] = send(value) } end
   if kind ~= "table" then return value end
   local data = setmetatable({}, getmetatable(value))
-  for key, item in pairs(value) do data[key] = packed(item, callbacks) end
+  for key, item in pairs(value) do data[key] = packed(item, send, callbacks) end
   return data
 end
 
--- What `packed` made data of. A function gives its arguments to
--- `callback(n, ...)`.
-local function unpacked(value, callback)
+-- What `packed` made data of. `receive(data)` gives the diff of its data, and a
+-- function gives its arguments to `callback(n, ...)`.
+local function unpacked(value, receive, callback)
   if type(value) ~= "table" then return value end
   local id, diff = value["$callback"], value["$diff"]
   if id and callback then return function(...) callback(id, ...) end end
-  if diff then return internal.await("smelt.git.diff", internal.diff.__unpack, diff) end
-  for key, item in pairs(value) do value[key] = unpacked(item, callback) end
+  if diff then return receive(diff) end
+  for key, item in pairs(value) do value[key] = unpacked(item, receive, callback) end
   return value
 end
+
+local function received(start, data)
+  local diff, err = internal.await("smelt.git.diff", start, data)
+  return diff or error(err, 0)
+end
+
+-- What only a UI calls in the session, for the diffs that it shows.
+local FOR_UI = {
+  ["$diff.text"] = function(id, lines) return internal.diff.__kept_text(id, lines) end,
+  ["$diff.release"] = function(id) internal.diff.__release(id) end,
+}
 
 -- Run a public function for a UI elsewhere and report its results. The UI may
 -- take what its callbacks get, and stop it once `cancelled` resumes a wait.
 function internal.remote.serve(path, args, reply, callback, cancelled)
   local call = smelt.spawn(function()
     local ok, results = pcall(function()
-      unpacked(args, callback)
-      local fn = smelt
-      for name in path:gmatch("[^.]+") do fn = type(fn) == "table" and fn[name] or nil end
+      unpacked(args, function(data) return received(internal.diff.__receive_back, data) end, callback)
+      local fn = FOR_UI[path]
+      if not fn then
+        fn = smelt
+        for name in path:gmatch("[^.]+") do fn = type(fn) == "table" and fn[name] or nil end
+      end
       if type(fn) ~= "function" then error("the session has no smelt." .. path, 0) end
-      return packed(table.pack(fn(table.unpack(args, 1, args.n))))
+      return packed(table.pack(fn(table.unpack(args, 1, args.n))), internal.diff.__send)
     end)
     if not ok then return reply(false, tostring(results)) end
     reply(true, table.unpack(results, 1, results.n))
@@ -205,11 +220,13 @@ internal.remote.homes = {
 
 if smelt.frontend.runs_session() then return end
 
+local received_diff
+
 -- Call `smelt.<path>` in the session and return its packed results. Callbacks
 -- in `args` run in this task meanwhile, and the call stops with the task.
 local function request(path, args)
   local callbacks = {}
-  local call = internal.remote.__call(path, packed(args, callbacks))
+  local call = internal.remote.__call(path, packed(args, internal.diff.__send_back, callbacks))
   local results
   repeat
     local next, err = internal.await("smelt." .. path, function() return call:next() end)
@@ -219,7 +236,7 @@ local function request(path, args)
   until results
   local values = { n = #results }
   for i, value in ipairs(results) do
-    if value ~= smelt.json.null then values[i] = unpacked(value) end
+    if value ~= smelt.json.null then values[i] = unpacked(value, received_diff) end
   end
   return values
 end
@@ -227,6 +244,34 @@ end
 local function elsewhere(path, args)
   local results = request(path, args)
   return table.unpack(results, 1, results.n)
+end
+
+-- Get the lines of the diff that the session keeps as `id` when `loader` wants
+-- them, until no view of the diff is left.
+local function load_text(id, loader)
+  local told = false
+  local wanted = loader:wanted()
+  while wanted do
+    local ok, err = #wanted > 0, nil
+    if ok then
+      ok, err = pcall(function() loader:fill(wanted, (elsewhere("$diff.text", table.pack(id, wanted)))) end)
+      -- It was cancelled.
+      if type(err) == "table" then error(err, 0) end
+      if not ok and not told then smelt.notify.error("cannot show all lines: " .. tostring(err)) end
+      told = not ok
+    end
+    if not ok then smelt.task.external(function(task) loader:resume(task) end) end
+    wanted = loader:wanted()
+  end
+  elsewhere("$diff.release", table.pack(id))
+end
+
+function received_diff(data)
+  local diff = received(internal.diff.__receive, data)
+  local id, loader = internal.diff.__loader(diff)
+  -- The diff may outlive the task that asked for it.
+  internal.spawn_reader(function() load_text(id, loader) end)
+  return diff
 end
 
 -- How many different questions keep their answers, for each function.
@@ -368,6 +413,7 @@ if not smelt.frontend.on_session_machine() then
       return own(command, here_opts)
     end)
   end
+
   local own_cwd, session = smelt.os.cwd, smelt.sessions.get
 
   function here.sessions.get(id)

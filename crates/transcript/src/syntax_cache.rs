@@ -75,6 +75,12 @@ impl<T> Chunks<T> {
         }
     }
 
+    /// The chunks that start in `starts`.
+    pub fn range(&self, starts: std::ops::Range<usize>) -> impl Iterator<Item = &T> {
+        let chunks = self.entries.range(starts);
+        chunks.map(|(_, (_, _, chunk))| chunk.as_ref())
+    }
+
     /// Keep visible chunks even when one unusually long row exceeds the
     /// target. Report evictions so speculative work isn't repeated in a loop.
     pub fn evict(&mut self, pinned: impl Fn(usize) -> bool, mut removed: impl FnMut(usize)) {

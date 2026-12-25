@@ -12,9 +12,14 @@ use smelt_buffer::document::{DocumentRow, DocumentSnapshot, DocumentViewport, Ro
 use smelt_buffer::text::display_text;
 use smelt_buffer::theme::{intern, intern_anonymous_style, HlGroup, Theme};
 
+mod data;
 mod inline;
+mod late;
 mod syntax;
 pub mod tree;
+pub use data::ViewData;
+pub use late::TextLoader;
+use late::{LateText, Place};
 use syntax::{Chunk, SyntaxCache};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,8 +34,7 @@ enum Kind {
 
 #[derive(Clone, Copy, Debug)]
 struct Line {
-    start: usize,
-    end: usize,
+    text: Place,
     old: u32,
     new: u32,
     kind: Kind,
@@ -105,6 +109,8 @@ pub struct Diff {
     changes: Vec<inline::ChangeBlock>,
     max_old: u32,
     max_new: u32,
+    /// The text that comes after the diff, if some does.
+    late: Option<LateText>,
 }
 
 impl Diff {
@@ -138,6 +144,7 @@ impl Diff {
             changes: Vec::with_capacity(total(|part| part.changes.len())),
             max_old: 0,
             max_new: 0,
+            late: None,
         };
         let mut files = Vec::with_capacity(diff.files.capacity());
         for part in &parts {
@@ -153,8 +160,7 @@ impl Diff {
             let start = diff.lines.len();
             diff.lines
                 .extend(part.lines[from.clone()].iter().map(|line| Line {
-                    start: line.start + bytes,
-                    end: line.end + bytes,
+                    text: line.text.moved(bytes),
                     ..*line
                 }));
             let hunk = |row| part.hunks.partition_point(|hunk| *hunk < row);
@@ -192,18 +198,23 @@ impl Diff {
 
     /// Index some files of `section` of a larger diff, in the order of `patch`.
     pub fn part(section: Section, patch: String) -> Self {
+        Self::index(section, patch, false)
+    }
+
+    /// Index `patch`, which may have `runs` in place of lines (see [`data`]).
+    fn index(section: Section, patch: String, runs: bool) -> Self {
         let mut lines = Vec::new();
         let mut files: Vec<File> = Vec::new();
         let mut hunks = Vec::new();
         let (mut max_old, mut max_new) = (0, 0);
-        let (mut old, mut new) = (0u32, 0u32);
-        let (mut old_left, mut new_left) = (0u32, 0u32);
+        let mut at = Position::default();
         let mut offset = 0;
         let mut included = false;
         for raw in patch.split_inclusive('\n') {
             let text = raw.strip_suffix('\n').unwrap_or(raw);
             let start = offset;
             offset += raw.len();
+            let whole = Place::new(start..start + text.len());
             if text.starts_with("* Unmerged path ") {
                 included = false;
                 continue;
@@ -224,17 +235,8 @@ impl Diff {
                     start: lines.len(),
                     source_ordered: true,
                 });
-                lines.push(Line {
-                    start,
-                    end: start + text.len(),
-                    old: 0,
-                    new: 0,
-                    kind: Kind::File,
-                });
-                old = 0;
-                new = 0;
-                old_left = 0;
-                new_left = 0;
+                at = Position::default();
+                lines.push(at.line(Kind::File, whole));
                 continue;
             }
             if !included {
@@ -243,62 +245,47 @@ impl Diff {
             let Some(file) = files.last_mut() else {
                 continue;
             };
-            if old_left > 0 || new_left > 0 {
-                let kind = match text.as_bytes().first() {
-                    Some(b' ') if old_left > 0 && new_left > 0 => Kind::Context,
-                    Some(b'+') if new_left > 0 => Kind::Add,
-                    Some(b'-') if old_left > 0 => Kind::Delete,
-                    Some(b'\\') => Kind::Meta,
-                    _ => {
-                        old_left = 0;
-                        new_left = 0;
-                        Kind::Meta
+            if at.old_left > 0 || at.new_left > 0 {
+                let run = data::parse_run(text).filter(|_| runs);
+                let (kind, count, place) = match run {
+                    Some((kind, count)) => (kind, count, Place::LATE),
+                    None => {
+                        let source = Place::new(start + 1..start + text.len());
+                        (data::body_kind(text), 1, source)
                     }
                 };
-                if matches!(kind, Kind::Context | Kind::Add | Kind::Delete) {
+                let count = count.min(at.left(kind));
+                if count > 0 {
                     if matches!(kind, Kind::Add | Kind::Delete)
-                        && lines
-                            .last()
-                            .is_some_and(|line| matches!(line.kind, Kind::Context | Kind::Hunk))
+                        && lines.last().is_some_and(|line: &Line| {
+                            matches!(line.kind, Kind::Context | Kind::Hunk)
+                        })
                     {
                         hunks.push(lines.len());
                     }
-                    lines.push(Line {
-                        start: start + 1,
-                        end: start + text.len(),
-                        old,
-                        new,
-                        kind,
-                    });
-                    if kind != Kind::Add {
-                        old = old.saturating_add(1);
-                        old_left -= 1;
-                    }
-                    if kind != Kind::Delete {
-                        new = new.saturating_add(1);
-                        new_left -= 1;
-                    }
-                    if kind == Kind::Add {
-                        file.additions += 1;
-                    }
-                    if kind == Kind::Delete {
-                        file.deletions += 1;
+                    lines.extend((0..count).map(|_| at.next(kind, place)));
+                    match kind {
+                        Kind::Add => file.additions += u64::from(count),
+                        Kind::Delete => file.deletions += u64::from(count),
+                        _ => {}
                     }
                     continue;
                 }
+                if !text.starts_with('\\') {
+                    (at.old_left, at.new_left) = (0, 0);
+                }
             }
             if let Some((a, b, c, d)) = hunk_range(text) {
-                file.source_ordered &= a >= old && c >= new;
-                (old, old_left, new, new_left) = (a, b, c, d);
+                file.source_ordered &= a >= at.old && c >= at.new;
+                at = Position {
+                    old: a,
+                    old_left: b,
+                    new: c,
+                    new_left: d,
+                };
                 max_old = max_old.max(a.saturating_add(b).saturating_sub(1));
                 max_new = max_new.max(c.saturating_add(d).saturating_sub(1));
-                lines.push(Line {
-                    start,
-                    end: start + text.len(),
-                    old,
-                    new,
-                    kind: Kind::Hunk,
-                });
+                lines.push(at.line(Kind::Hunk, whole));
             } else if let Some(path) = text.strip_prefix("--- ") {
                 let path = patch_path(path);
                 if path != b"/dev/null" {
@@ -336,13 +323,7 @@ impl Diff {
                 if text.starts_with("old mode ") && file.status == "M" {
                     file.status = "T";
                 }
-                lines.push(Line {
-                    start,
-                    end: start + text.len(),
-                    old,
-                    new,
-                    kind: Kind::Meta,
-                });
+                lines.push(at.line(Kind::Meta, whole));
             }
         }
         let mut diff = Self {
@@ -354,6 +335,7 @@ impl Diff {
             changes: Vec::new(),
             max_old,
             max_new,
+            late: None,
         };
         diff.index_changes();
         diff
@@ -379,32 +361,27 @@ impl Diff {
         for (kind, text) in std::iter::once((Kind::File, "")).chain(notes) {
             let start = diff.patch.len();
             diff.patch.push_str(text);
-            diff.lines.push(Line {
-                start,
-                end: diff.patch.len(),
-                old: 0,
-                new: 0,
-                kind,
-            });
+            let text = Place::new(start..diff.patch.len());
+            diff.lines.push(Position::default().line(kind, text));
             diff.patch.push('\n');
         }
         diff
     }
 
-    /// The part of the patch that file `index` was read from.
-    fn file_text(&self, index: usize) -> &str {
-        let lines = &self.lines[self.file_lines(index)];
-        let text = lines.first().zip(lines.last());
-        text.map_or("", |(first, last)| {
-            smelt_buffer::text::slice(&self.patch, first.start..last.end)
-        })
+    /// The text of raw line `raw` without its sign, or `None` if it is not here
+    /// yet.
+    fn source(&self, raw: usize) -> Option<&str> {
+        match self.lines[raw].text.range() {
+            Some(range) => Some(smelt_buffer::text::slice(&self.patch, range)),
+            None => self.late.as_ref()?.get(raw),
+        }
     }
 
-    fn source(&self, raw: usize, newline: bool) -> &str {
-        let line = self.lines[raw];
-        let end =
-            line.end + usize::from(newline && self.patch.as_bytes().get(line.end) == Some(&b'\n'));
-        smelt_buffer::text::slice(&self.patch, line.start..end)
+    /// The file that raw line `raw` is in.
+    fn file_of(&self, raw: usize) -> Option<usize> {
+        self.files
+            .partition_point(|file| file.start <= raw)
+            .checked_sub(1)
     }
 
     /// Raw lines of file `index`: its header, then its hunks.
@@ -479,30 +456,33 @@ impl Diff {
     /// whose changes it keeps. Other changes turn into what the target
     /// already has: forward, a deletion stays as context and an addition
     /// goes; with `reverse`, which applies the patch backwards, an addition
-    /// stays and a deletion goes.
-    pub fn patch(&self, files: &[(usize, Vec<Range<usize>>)], reverse: bool) -> String {
+    /// stays and a deletion goes. `None` if some text is not here yet.
+    pub fn patch(&self, files: &[(usize, Vec<Range<usize>>)], reverse: bool) -> Option<String> {
         let mut out = String::new();
         for (file, kept) in files {
-            self.file_patch(*file, kept, reverse, &mut out);
+            self.file_patch(*file, kept, reverse, &mut out)?;
         }
-        out
+        Some(out)
     }
 
-    fn file_patch(&self, file: usize, kept: &[Range<usize>], reverse: bool, out: &mut String) {
+    fn file_patch(
+        &self,
+        file: usize,
+        kept: &[Range<usize>],
+        reverse: bool,
+        out: &mut String,
+    ) -> Option<()> {
         let lines = self.file_lines(file);
         let Some(first_hunk) = lines
             .clone()
             .find(|&raw| self.lines[raw].kind == Kind::Hunk)
         else {
-            return;
+            return Some(());
         };
-        let text = |raw: usize| {
-            let line = self.lines[raw];
-            smelt_buffer::text::slice(&self.patch, line.start..line.end)
-        };
+        let start = |raw: usize| Some(self.lines[raw].text.range()?.start);
         out.push_str(smelt_buffer::text::slice(
             &self.patch,
-            self.lines[lines.start].start..self.lines[first_hunk].start,
+            start(lines.start)?..start(first_hunk)?,
         ));
         let is_kept = |raw: usize| kept.iter().any(|range| range.contains(&raw));
         // Git matches the preimage, old forward and new in reverse, against
@@ -512,8 +492,9 @@ impl Diff {
         let mut shift: i64 = 0;
         let mut raw = first_hunk;
         while raw < lines.end {
-            let Some((old_start, old_len, new_start, new_len)) = hunk_range(text(raw)) else {
-                return;
+            let Some((old_start, old_len, new_start, new_len)) = hunk_range(self.source(raw)?)
+            else {
+                return Some(());
             };
             let (pre_start, pre_len) = if reverse {
                 (new_start, new_len)
@@ -528,7 +509,7 @@ impl Diff {
                 // A "\ No newline" marker belongs to the line before it.
                 if kind == Kind::Meta {
                     if shown {
-                        body.push_str(text(raw));
+                        body.push_str(self.source(raw)?);
                         body.push('\n');
                     }
                     raw += 1;
@@ -547,7 +528,7 @@ impl Diff {
                     // Reverse application reads `-` lines as the postimage.
                     post_len += i64::from(prefix != if reverse { '+' } else { '-' });
                     body.push(prefix);
-                    body.push_str(text(raw));
+                    body.push_str(self.source(raw)?);
                     body.push('\n');
                 }
                 raw += 1;
@@ -577,6 +558,7 @@ impl Diff {
             ));
             out.push_str(&body);
         }
+        Some(())
     }
 
     /// Retained patch and row indexes, excluding the bounded viewport syntax cache.
@@ -585,6 +567,52 @@ impl Diff {
             + self.lines.capacity() * std::mem::size_of::<Line>()
             + self.hunks.capacity() * std::mem::size_of::<usize>()
             + self.changes.capacity() * std::mem::size_of::<inline::ChangeBlock>()
+    }
+}
+
+/// Where a patch is in the sources of a file, and how many lines of each the
+/// current hunk still has.
+#[derive(Clone, Copy, Default)]
+struct Position {
+    old: u32,
+    new: u32,
+    old_left: u32,
+    new_left: u32,
+}
+
+impl Position {
+    /// A line here that is in neither source.
+    fn line(&self, kind: Kind, text: Place) -> Line {
+        Line {
+            text,
+            old: self.old,
+            new: self.new,
+            kind,
+        }
+    }
+
+    /// How many lines of `kind` the hunk may still have.
+    fn left(&self, kind: Kind) -> u32 {
+        match kind {
+            Kind::Context => self.old_left.min(self.new_left),
+            Kind::Add => self.new_left,
+            Kind::Delete => self.old_left,
+            _ => 0,
+        }
+    }
+
+    /// The next line of the hunk, which has one of `kind` left.
+    fn next(&mut self, kind: Kind, text: Place) -> Line {
+        let line = self.line(kind, text);
+        if kind != Kind::Add {
+            self.old = self.old.saturating_add(1);
+            self.old_left -= 1;
+        }
+        if kind != Kind::Delete {
+            self.new = self.new.saturating_add(1);
+            self.new_left -= 1;
+        }
+        line
     }
 }
 
@@ -780,6 +808,12 @@ struct Projection {
 }
 
 impl Projection {
+    /// The first raw line of each open fold.
+    fn open_folds(&self) -> HashSet<usize> {
+        let open = self.segments.iter().filter(|segment| segment.expanded);
+        open.map(|segment| segment.raw.start).collect()
+    }
+
     fn reindex(&mut self) {
         let mut start = 0;
         for segment in &mut self.segments {
@@ -829,44 +863,6 @@ impl Projection {
                     (raw - segment.raw.start) as u64 + u64::from(segment.fold)
                 }
         })
-    }
-}
-
-/// A diff view as data, for another process.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct ViewData {
-    comparison: bool,
-    context: usize,
-    files: Vec<FileData>,
-    commits: Vec<tree::CommitSection>,
-    /// The first raw row of each open fold.
-    expanded: HashSet<usize>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct FileData {
-    section: Section,
-    status: String,
-    path: Vec<u8>,
-    /// The patch of the file, or the notes on why it has none.
-    text: String,
-}
-
-impl FileData {
-    fn index(self) -> Diff {
-        let known = ["A", "C", "D", "M", "R", "T", "U", "?"];
-        let status = known.into_iter().find(|known| *known == self.status);
-        let status = status.unwrap_or("M");
-        if self.text.starts_with("diff --git ") {
-            let mut part = Diff::part(self.section, self.text);
-            for file in &mut part.files {
-                file.status = status;
-            }
-            return part;
-        }
-        // The first line stands for the file.
-        let notes: Vec<_> = self.text.lines().skip(1).collect();
-        Diff::listed(self.path, self.section, status, &notes)
     }
 }
 
@@ -928,37 +924,30 @@ impl DiffView {
         }
     }
 
-    pub fn to_data(&self) -> ViewData {
-        let files = self.diff.files.iter().enumerate();
-        let projection = self.projection.lock().unwrap();
-        let open = projection.segments.iter().filter(|s| s.expanded);
-        ViewData {
-            comparison: self.diff.comparison,
-            context: self.context,
-            files: files
-                .map(|(index, file)| FileData {
-                    section: file.section,
-                    status: file.status.to_owned(),
-                    path: file.raw_path.clone(),
-                    text: self.diff.file_text(index).to_owned(),
-                })
-                .collect(),
-            commits: self.commits.to_vec(),
-            expanded: open.map(|segment| segment.raw.start).collect(),
-        }
+    /// Unchanged lines that closed folds leave around each change.
+    pub fn context(&self) -> usize {
+        self.context
     }
 
-    pub fn from_data(data: ViewData) -> Self {
-        let parts = data.files.into_iter().map(FileData::index).collect();
-        let diff = Arc::new(Diff::join(parts, data.comparison));
-        let view = Self::with_commits(diff, data.context, data.commits);
-        let mut projection = view.projection.lock().unwrap();
+    /// The first raw line of each open fold.
+    pub fn open_folds(&self) -> HashSet<usize> {
+        self.projection.lock().unwrap().open_folds()
+    }
+
+    /// The same view with only the folds open that start at `open`.
+    pub fn with_open_folds(self, open: &HashSet<usize>) -> Self {
+        let mut projection = self.projection.lock().unwrap();
         for segment in &mut projection.segments {
-            segment.expanded = segment.fold && data.expanded.contains(&segment.raw.start);
+            segment.expanded = segment.fold && open.contains(&segment.raw.start);
         }
         projection.reindex();
         drop(projection);
-        view
+        self
+    }
+
+    /// Gets the text that this view and its forks came without.
+    pub fn loader(&self) -> TextLoader {
+        TextLoader::new(self)
     }
 
     pub fn tree(&self) -> tree::DiffTree {
@@ -987,10 +976,7 @@ impl DiffView {
 
     pub fn file_at(&self, row: u64) -> Option<usize> {
         let raw = self.projection.lock().unwrap().raw_row(row)?;
-        self.diff
-            .files
-            .partition_point(|file| file.start <= raw)
-            .checked_sub(1)
+        self.diff.file_of(raw)
     }
 
     pub fn hunk(&self, row: u64, forward: bool) -> Option<u64> {
@@ -1232,7 +1218,8 @@ impl DiffView {
 
     fn line(&self, raw: usize, syntax: Option<&Chunk>, theme: &Theme) -> DocumentRow {
         let line = self.diff.lines[raw];
-        let source = self.diff.source(raw, false);
+        // A line shows blank until its text is here.
+        let source = self.diff.source(raw).unwrap_or_default();
         let file_section = |file: &File| {
             // Name the section only when the files span more than one.
             let files = &self.diff.files;
@@ -1313,21 +1300,24 @@ impl DiffView {
                 Kind::Delete => 2,
                 _ => 0,
             };
-            let first = syntax.spans.partition_point(|span| span.end <= line.start);
-            let (mut byte, mut source_byte) = (usize::from(prefix), line.start);
+            // Spans end at bytes of the source of the whole chunk.
+            let shown = syntax.source_range(raw);
+            // The text may have come after them.
+            let spans = shown.filter(|shown| shown.len() == source.len());
+            let (base, spans) = spans.map_or((0, &[][..]), |shown| {
+                let first = syntax.spans.partition_point(|span| span.end <= shown.start);
+                (shown.start, &syntax.spans[first..])
+            });
+            let (mut byte, mut source_byte) = (usize::from(prefix), 0);
             let mut cells = smelt_buffer::text::CellCursor::new(&row.text);
-            for span in &syntax.spans[first..] {
-                let end = span.end.min(line.end);
+            for span in spans {
+                let end = (span.end - base).min(source.len());
                 let start_col = cells.cell(byte);
                 // Span columns saturate at `u16::MAX`; nothing past it can show.
                 if start_col >= usize::from(u16::MAX) {
                     break;
                 }
-                byte += display_text(smelt_buffer::text::slice(
-                    &self.diff.patch,
-                    source_byte..end,
-                ))
-                .len();
+                byte += display_text(smelt_buffer::text::slice(source, source_byte..end)).len();
                 let end_col = cells.cell(byte);
                 row.spans.push(Span {
                     col_start: start_col.min(u16::MAX as usize) as u16,
@@ -1338,7 +1328,7 @@ impl DiffView {
                     on_cursor_row: false,
                 });
                 source_byte = end;
-                if end == line.end {
+                if end == source.len() {
                     break;
                 }
             }
@@ -1387,12 +1377,7 @@ impl RowSource for DiffView {
         let projection = self.projection.lock().unwrap();
         let selected = projection
             .raw_row(viewport.cursor.unwrap_or(viewport.rows.start))
-            .and_then(|raw| {
-                self.diff
-                    .files
-                    .partition_point(|file| file.start <= raw)
-                    .checked_sub(1)
-            });
+            .and_then(|raw| self.diff.file_of(raw));
         // Warm the first screen of the previous and next file, as stepping
         // to one shows it from its header. Folds make that screen reach far
         // into a long file's patch, never past its end.
@@ -1549,7 +1534,10 @@ impl RowSource for DiffView {
             }
             // Rendered rows show the source as `display_text` after a prefix
             // that search never matches, so the source alone decides.
-            visit(row, Some(&display_text(self.diff.source(raw, false))));
+            visit(
+                row,
+                Some(&display_text(self.diff.source(raw).unwrap_or_default())),
+            );
         }
         true
     }
@@ -1817,11 +1805,11 @@ mod tests {
                 Kind::Context | Kind::Add => 1,
                 _ => continue,
             };
-            let text = view.diff.source(raw, true);
+            let source = view.diff.source(raw).unwrap();
+            let text = &format!("{source}\n");
             if line.kind == Kind::Context {
                 parsers[0].line(text, |_, _| {});
             }
-            let source = view.diff.source(raw, false);
             let cell = |byte: usize| {
                 let prefix = display_text(smelt_buffer::text::slice(source, 0..byte));
                 smelt_buffer::text::byte_to_cell(&prefix, prefix.len())
@@ -2021,7 +2009,8 @@ mod tests {
         let (chunks, bytes, parsed) = view.syntax.stats();
         // The visible chunk and its neighbor, plus two for the last screen.
         assert_eq!(chunks, 4);
-        assert!(bytes < 2048);
+        // Each row has its offset, but equal runs share one span.
+        assert!(bytes < 2048 + chunks * 128 * std::mem::size_of::<u32>());
         assert!(parsed <= 256, "viewport parsed {parsed} rows");
     }
 
@@ -2240,14 +2229,14 @@ mod tests {
         let only_first = view.selection(first..=first + 1).unwrap();
         assert!(only_first.whole.is_empty());
         assert_eq!(
-            view.diff.patch(&only_first.partial, false),
+            view.diff.patch(&only_first.partial, false).unwrap(),
             "diff --git a/a b/a\n@@ -1,12 +1,12 @@\n-old\n+new\n".to_string()
                 + &" context\n".repeat(10)
                 + " old end\n"
         );
         let only_second = view.selection(second..=second).unwrap();
         assert_eq!(
-            view.diff.patch(&only_second.partial, true),
+            view.diff.patch(&only_second.partial, true).unwrap(),
             "diff --git a/a b/a\n@@ -1,12 +1,12 @@\n new\n".to_string()
                 + &" context\n".repeat(10)
                 + "-old end\n+new end\n\\ No newline at end of file\n"
@@ -2277,13 +2266,13 @@ mod tests {
         let diff = Diff::parse(original.to_string());
         let all = diff.file_lines(0);
         let second = diff.hunks(0, 3)[1].clone();
-        assert_eq!(diff.patch(&[(0, vec![all])], false), original);
+        assert_eq!(diff.patch(&[(0, vec![all])], false).unwrap(), original);
         assert_eq!(
-            diff.patch(&[(0, vec![second.clone()])], false),
+            diff.patch(&[(0, vec![second.clone()])], false).unwrap(),
             "diff --git a/c b/c\n@@ -10,1 +10,2 @@\n d\n+z\n"
         );
         assert_eq!(
-            diff.patch(&[(0, vec![second])], true),
+            diff.patch(&[(0, vec![second])], true).unwrap(),
             "diff --git a/c b/c\n@@ -8,1 +8,2 @@\n d\n+z\n"
         );
     }

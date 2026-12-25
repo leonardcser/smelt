@@ -4,7 +4,7 @@
 
 use smelt_buffer::document::ViewId;
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -40,16 +40,33 @@ pub(super) struct SyntaxRange {
 #[derive(Debug)]
 pub(super) struct Chunk {
     pub raw: Range<usize>,
+    /// Where the source of each row ends in that of all rows together.
+    ends: Vec<u32>,
     pub spans: Vec<SyntaxRange>,
     pub inline: Arc<[inline::InlineRow]>,
     syntax_ready: bool,
+    /// More text of the file came. It shows until its replacement is ready.
+    stale: AtomicBool,
     scopes: Vec<Vec<Scope>>,
     colors: Mutex<(u64, Arc<[[HlGroup; 3]]>)>,
 }
 
 impl Chunk {
+    /// Where the source of raw row `raw` is in that of the chunk.
+    pub fn source_range(&self, raw: usize) -> Option<Range<usize>> {
+        let row = raw - self.raw.start;
+        let end = *self.ends.get(row)? as usize;
+        let start = row.checked_sub(1).map_or(0, |row| self.ends[row] as usize);
+        Some(start..end)
+    }
+
+    fn is_ready(&self) -> bool {
+        self.syntax_ready && !self.stale.load(Ordering::Acquire)
+    }
+
     fn bytes(&self) -> usize {
-        self.spans.capacity() * std::mem::size_of::<SyntaxRange>()
+        self.ends.capacity() * std::mem::size_of::<u32>()
+            + self.spans.capacity() * std::mem::size_of::<SyntaxRange>()
             + self.inline.len() * std::mem::size_of::<inline::InlineRow>()
             + self
                 .inline
@@ -157,7 +174,11 @@ struct State {
     prefetch: Vec<Request>,
     attempted: HashSet<usize>,
     chunks: Chunks<Chunk>,
+    /// How many times late text of a file came.
+    texts: HashMap<usize, u64>,
     wake: Option<crate::Wake>,
+    /// Wakes what gets late text once other rows are requested.
+    loader: Option<crate::Wake>,
     /// The worker is waiting with no visible or speculative work left.
     idle: bool,
 }
@@ -211,7 +232,7 @@ impl State {
                             && self
                                 .chunks
                                 .get(&r.start)
-                                .is_none_or(|chunk| !chunk.syntax_ready)
+                                .is_none_or(|chunk| !chunk.is_ready())
                     })
                     .copied(),
             )
@@ -221,11 +242,10 @@ impl State {
     /// Every row `view` shows has its syntax.
     fn view_ready(&self, view: ViewId) -> bool {
         self.views.get(&view).is_none_or(|demand| {
-            demand.visible.iter().all(|request| {
-                self.chunks
-                    .get(&request.start)
-                    .is_some_and(|chunk| chunk.syntax_ready)
-            })
+            demand
+                .visible
+                .iter()
+                .all(|request| self.chunks.get(&request.start).is_some_and(Chunk::is_ready))
         })
     }
 
@@ -235,9 +255,13 @@ impl State {
             .filter(|r| {
                 self.chunks
                     .get(&r.start)
-                    .is_none_or(|chunk| !chunk.syntax_ready)
+                    .is_none_or(|chunk| !chunk.is_ready())
             })
             .copied()
+    }
+
+    fn text_version(&self, file: usize) -> u64 {
+        self.texts.get(&file).copied().unwrap_or_default()
     }
 
     fn publish(&mut self, chunk: Chunk) {
@@ -296,6 +320,37 @@ impl SyntaxCache {
         self.shared.state.lock().unwrap().wake = Some(wake);
     }
 
+    pub fn set_loader(&self, wake: crate::Wake) {
+        self.shared.state.lock().unwrap().loader = Some(wake);
+    }
+
+    /// The raw rows of the chunks that views show, and of those they may show
+    /// next.
+    pub fn requested(&self) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+        let state = self.shared.state.lock().unwrap();
+        let rows = |requests: &[Request]| requests.iter().map(|r| r.start..r.end).collect();
+        (rows(&state.wanted), rows(&state.prefetch))
+    }
+
+    /// Show the text of `rows`, which just came, and highlight their files
+    /// again: it can change the syntax of any row after it.
+    pub fn text_came(&self, diff: &Diff, rows: &[usize]) {
+        let mut files: Vec<_> = rows.iter().filter_map(|raw| diff.file_of(*raw)).collect();
+        files.dedup();
+        let mut state = self.shared.state.lock().unwrap();
+        for file in files {
+            *state.texts.entry(file).or_default() += 1;
+            for chunk in state.chunks.range(diff.file_lines(file)) {
+                chunk.stale.store(true, Ordering::Release);
+            }
+        }
+        self.shared.generation.fetch_add(1, Ordering::Release);
+        self.shared.changed.notify_one();
+        if let Some(wake) = &state.wake {
+            wake.wake();
+        }
+    }
+
     pub fn generation(&self) -> u64 {
         self.shared.generation.load(Ordering::Acquire)
     }
@@ -338,6 +393,9 @@ impl SyntaxCache {
             state.reconcile();
             self.shared.request.fetch_add(1, Ordering::Release);
             self.shared.changed.notify_one();
+            if let Some(loader) = &state.loader {
+                loader.wake();
+            }
         }
     }
 
@@ -404,9 +462,12 @@ impl Drop for SyntaxCache {
     fn drop(&mut self) {
         // Pair the condition-variable notification with its mutex so a worker
         // cannot miss shutdown between testing the flag and going to sleep.
-        let _state = self.shared.state.lock().unwrap();
+        let mut state = self.shared.state.lock().unwrap();
         self.shared.stopped.store(true, Ordering::Release);
         self.shared.changed.notify_one();
+        if let Some(loader) = state.loader.take() {
+            loader.wake();
+        }
     }
 }
 
@@ -419,12 +480,10 @@ fn requests(diff: &Diff, rows: impl Iterator<Item = usize>) -> Vec<Request> {
         ) {
             continue;
         }
-        let file = diff.files.partition_point(|file| file.start <= raw) - 1;
-        let start = diff.files[file].start;
-        let end = diff
-            .files
-            .get(file + 1)
-            .map_or(diff.lines.len(), |f| f.start);
+        let Some(file) = diff.file_of(raw) else {
+            continue;
+        };
+        let Range { start, end } = diff.file_lines(file);
         let start = start + (raw - start) / CHUNK_ROWS * CHUNK_ROWS;
         let request = Request {
             file,
@@ -467,11 +526,7 @@ fn interrupted(
 /// Both sides of `file`, highlighted over the rows of the patch.
 fn file_sides(diff: &Diff, file: usize) -> DiffSides {
     let meta = &diff.files[file];
-    let end = diff
-        .files
-        .get(file + 1)
-        .map_or(diff.lines.len(), |f| f.start);
-    let rows = (meta.start..end).filter_map(|raw| {
+    let rows = diff.file_lines(file).filter_map(|raw| {
         let side = match diff.lines[raw].kind {
             Kind::Hunk => RowSide::Gap,
             Kind::Context => RowSide::Both,
@@ -490,20 +545,20 @@ fn file_sides(diff: &Diff, file: usize) -> DiffSides {
     )
 }
 
-/// Source text of a patch row; hunk headers and other rows are gaps.
+/// Source text of a patch row; hunk headers, other rows and rows whose text is
+/// not here yet are gaps.
 fn row_text(diff: &Diff, raw: usize) -> Option<Cow<'_, str>> {
-    matches!(
-        diff.lines[raw].kind,
-        Kind::Add | Kind::Delete | Kind::Context
-    )
-    .then(|| Cow::Borrowed(diff.source(raw, false)))
+    let kind = diff.lines[raw].kind;
+    matches!(kind, Kind::Add | Kind::Delete | Kind::Context)
+        .then(|| diff.source(raw).map(Cow::Borrowed))
+        .flatten()
 }
 
 fn run(diff: Arc<Diff>, shared: Arc<Shared>) {
     // Most recently used last.
-    let mut files: Vec<(usize, DiffSides)> = Vec::new();
+    let mut files: Vec<(usize, u64, DiffSides)> = Vec::new();
     loop {
-        let (request, version, inline) = {
+        let (request, version, text, inline, shown) = {
             let mut state = shared.state.lock().unwrap();
             loop {
                 if shared.stopped.load(Ordering::Acquire) {
@@ -511,54 +566,60 @@ fn run(diff: Arc<Diff>, shared: Arc<Shared>) {
                 }
                 if let Some(request) = state.next(&diff) {
                     state.idle = false;
-                    let inline = state
-                        .chunks
-                        .get(&request.start)
+                    let version = shared.request.load(Ordering::Acquire);
+                    let text = state.text_version(request.file);
+                    let chunk = state.chunks.get(&request.start);
+                    let inline = chunk
+                        .filter(|chunk| !chunk.stale.load(Ordering::Acquire))
                         .map(|chunk| Arc::clone(&chunk.inline));
-                    break (request, shared.request.load(Ordering::Acquire), inline);
+                    break (request, version, text, inline, chunk.is_some());
                 }
                 state.idle = true;
                 state = shared.changed.wait(state).unwrap();
             }
         };
         let version = std::cell::Cell::new(version);
-        let Some(inline) = inline else {
-            let Some(rows) = inline::rows(&diff, request.start..request.end, || {
-                interrupted(&shared, &diff, request, &version)
-            }) else {
-                continue;
-            };
-            let changed = !rows.is_empty();
-            let mut state = shared.state.lock().unwrap();
-            state.publish(Chunk {
-                raw: request.start..request.end,
-                spans: Vec::new(),
-                inline: rows.into(),
-                syntax_ready: false,
-                scopes: Vec::new(),
-                colors: Mutex::default(),
-            });
-            if changed && state.wanted.contains(&request) {
-                shared.generation.fetch_add(1, Ordering::Release);
-                if let Some(wake) = &state.wake {
-                    wake.wake();
+        let inline = match inline {
+            Some(inline) => inline,
+            None => {
+                let Some(rows) = inline::rows(&diff, request.start..request.end, || {
+                    interrupted(&shared, &diff, request, &version)
+                }) else {
+                    continue;
+                };
+                if !shown {
+                    let changed = !rows.is_empty();
+                    let chunk = Chunk {
+                        raw: request.start..request.end,
+                        ends: Vec::new(),
+                        spans: Vec::new(),
+                        inline: rows.into(),
+                        syntax_ready: false,
+                        stale: AtomicBool::new(false),
+                        scopes: Vec::new(),
+                        colors: Mutex::default(),
+                    };
+                    publish(&shared, request, text, chunk, changed);
+                    continue;
                 }
+                rows.into()
             }
-            continue;
         };
-        let at = match files.iter().position(|(file, _)| *file == request.file) {
+        // More text of a file changes how it parses.
+        files.retain(|(file, parsed, _)| *file != request.file || *parsed == text);
+        let at = match files.iter().position(|(file, ..)| *file == request.file) {
             Some(at) => at,
             None => {
                 if files.len() == PARSED_FILES {
                     files.remove(0);
                 }
-                files.push((request.file, file_sides(&diff, request.file)));
+                files.push((request.file, text, file_sides(&diff, request.file)));
                 files.len() - 1
             }
         };
         let entry = files.remove(at);
         files.push(entry);
-        let sides = &files.last().unwrap().1;
+        let sides = &files.last().unwrap().2;
         #[cfg(test)]
         let parsed = crate::content::highlight::source::PARSED_LINES.with(std::cell::Cell::get);
         let scoped = sides.scopes(
@@ -576,8 +637,9 @@ fn run(diff: Arc<Diff>, shared: Arc<Shared>) {
             continue;
         };
         let mut spans: Vec<SyntaxRange> = Vec::new();
+        let mut ends = Vec::with_capacity(scoped.lines.len());
+        let mut start = 0;
         for (raw, runs) in (request.start..).zip(&scoped.lines) {
-            let start = diff.lines[raw].start;
             for &(end, scope) in runs {
                 match spans.last_mut() {
                     Some(last) if last.scope == scope => last.end = start + end,
@@ -587,31 +649,37 @@ fn run(diff: Arc<Diff>, shared: Arc<Shared>) {
                     }),
                 }
             }
+            start += row_text(&diff, raw).map_or(0, |text| text.len());
+            ends.push(start as u32);
         }
-        let scopes = scoped.stacks;
-        publish_syntax(&shared, request, spans, scopes, inline);
+        let chunk = Chunk {
+            raw: request.start..request.end,
+            ends,
+            spans,
+            inline,
+            syntax_ready: true,
+            stale: AtomicBool::new(false),
+            scopes: scoped.stacks,
+            colors: Mutex::new((0, Arc::default())),
+        };
+        publish(&shared, request, text, chunk, true);
     }
 }
 
-fn publish_syntax(
-    shared: &Shared,
-    request: Request,
-    spans: Vec<SyntaxRange>,
-    scopes: Vec<Vec<Scope>>,
-    inline: Arc<[inline::InlineRow]>,
-) {
+/// Publish `chunk`, made with version `text` of its file, unless more text came
+/// meanwhile. Shows it if it has `changed` what a view shows.
+fn publish(shared: &Shared, request: Request, text: u64, chunk: Chunk, changed: bool) {
     let mut state = shared.state.lock().unwrap();
-    state.publish(Chunk {
-        raw: request.start..request.end,
-        spans,
-        inline,
-        syntax_ready: true,
-        scopes,
-        colors: Mutex::new((0, Arc::default())),
-    });
-    if state.wanted.contains(&request) {
+    if state.text_version(request.file) != text {
+        return;
+    }
+    let ready = chunk.syntax_ready;
+    state.publish(chunk);
+    if changed && state.wanted.contains(&request) {
         shared.generation.fetch_add(1, Ordering::Release);
-        shared.published.notify_all();
+        if ready {
+            shared.published.notify_all();
+        }
         if let Some(wake) = &state.wake {
             wake.wake();
         }
@@ -632,10 +700,12 @@ mod tests {
         });
         state.publish(Chunk {
             raw: 0..128,
+            ends: Vec::new(),
             spans: Vec::with_capacity(CACHE_BYTES / std::mem::size_of::<SyntaxRange>() + 1),
             scopes: Vec::new(),
             inline: Arc::default(),
             syntax_ready: true,
+            stale: AtomicBool::new(false),
             colors: Mutex::default(),
         });
         assert!(state.chunks.bytes > CACHE_BYTES);
@@ -647,10 +717,12 @@ mod tests {
         }];
         state.publish(Chunk {
             raw: 128..256,
+            ends: Vec::new(),
             spans: Vec::new(),
             scopes: Vec::new(),
             inline: Arc::default(),
             syntax_ready: true,
+            stale: AtomicBool::new(false),
             colors: Mutex::default(),
         });
         assert_eq!(state.chunks.bytes, 0);
