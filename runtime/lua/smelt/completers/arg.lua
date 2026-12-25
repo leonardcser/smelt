@@ -2,6 +2,7 @@
 
 local paths = require("smelt.completers.paths")
 local file_row = require("smelt.widgets.file_row")
+local slot = require("smelt.slot")
 
 -- Both keys fill the operand with the selected row; Enter then runs the
 -- command. With the picker closed, Enter runs the text as typed.
@@ -88,13 +89,8 @@ local function build_placeholder(args, max_width)
   return nil
 end
 
--- Counts the updates, so one that waited for its arguments knows it is late.
-local latest = 0
-
-local function show(cmd, text)
-  local current = latest
-  local args = command_args(cmd)
-  if latest ~= current or not args or #args == 0 then return end
+local function show(args, text)
+  if not args or #args == 0 then return end
   local buf = prompt_buf()
   if not buf then return end
 
@@ -113,22 +109,24 @@ local function show(cmd, text)
   })
 end
 
-local function update()
-  latest = latest + 1
+local hint = slot.new()
+
+local function clear()
+  hint:cancel()
   local buf = prompt_buf()
-  if not buf then return end
-  buf:clear_ns(ns)
+  if buf then buf:clear_ns(ns) end
+end
+
+local function update()
+  clear()
   local text = __smelt_internal.prompt.__command_text()
   local cmd = text and find_cmd(text, smelt.prompt.cursor())
-  if cmd then smelt.spawn(function() show(cmd, text) end) end
+  if not cmd then return end
+  hint:run(cmd.name, function() return command_args(cmd) end, function(args) show(args, text) end)
 end
 
 local win = smelt.prompt.win
 win:on("text_changed", update)
 win:on("resized", update)
 smelt.signal.on("model", update)
-smelt.events.on("cmd_pre", function()
-  latest = latest + 1
-  local buf = prompt_buf()
-  if buf then buf:clear_ns(ns) end
-end)
+smelt.events.on("cmd_pre", clear)

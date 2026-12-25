@@ -14,6 +14,26 @@ fn slash_completion_tab_accepts_command_name() {
     assert_eq!(app.state().prompt_text, "/tab-accept-regression ");
 }
 
+#[test]
+fn argument_hint_goes_away_when_the_completed_command_runs() {
+    let mut app = TestApp::builder().build();
+    assert!(app.run_lua(
+        r#"smelt.cmd.register("hinted-regression", function() end, { args = { "<hint-operand>" } })"#
+    ));
+
+    app.type_text("/hinted-regression");
+    app.press(KeyCode::Tab);
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("<hint-operand>"), "{frame}");
+    app.press_mod(KeyCode::Char('u'), KeyModifiers::CONTROL);
+
+    app.type_text("/hinted-regression");
+    app.press(KeyCode::Enter);
+    let frame = app.render_to_frame().text();
+    assert_eq!(app.state().prompt_text, "");
+    assert!(!frame.contains("<hint-operand>"), "{frame}");
+}
+
 /// Finish a streamed text block by starting a tool call, which refreshes the autocomplete sources.
 fn stream_text_then_tool_call(app: &mut TestApp) {
     app.feed_one(SourceEvent::engine(EngineEvent::Turn(
