@@ -48,12 +48,27 @@ impl TuiApp {
         }
     }
 
-    /// Local quit checks still apply, and nothing the user has open is lost. A
-    /// restart brings the UIs elsewhere back with what they hold.
+    /// Unless the session has to stop now, local quit checks still apply and
+    /// nothing the user has open is lost. A restart brings the UIs elsewhere
+    /// back with what they hold.
     pub(super) fn exit_for_control(&mut self, intent: ExitIntent) -> Result<(), String> {
+        if intent != ExitIntent::StopNow {
+            if let Some(reason) = self.reason_to_stay(intent) {
+                return Err(reason);
+            }
+        }
+        match intent {
+            ExitIntent::Restart => self.request_restart(false)?,
+            ExitIntent::StopNow if self.quit_is_pending() => {}
+            ExitIntent::Stop | ExitIntent::StopNow => self.request_quit(None),
+        }
+        Ok(())
+    }
+
+    fn reason_to_stay(&mut self, intent: ExitIntent) -> Option<String> {
         let lua = self.lua.execution();
         let continues = matches!(intent, ExitIntent::Restart) && self.engine_state().turn_active;
-        let reason = if self.quit_is_pending() {
+        if self.quit_is_pending() {
             Some("smelt is already exiting".into())
         } else if !continues && self.prompt_input_is_busy() {
             Some("background work is running".into())
@@ -71,14 +86,6 @@ impl TuiApp {
             Some(held.into())
         } else {
             crate::lua::scope_app(self, || smelt_core::lua::with_control(|| lua.quit_reason()))
-        };
-        if let Some(reason) = reason {
-            return Err(reason);
         }
-        match intent {
-            ExitIntent::Restart => self.request_restart(false)?,
-            ExitIntent::Stop => self.request_quit(None),
-        }
-        Ok(())
     }
 }

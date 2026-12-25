@@ -37,7 +37,7 @@ smelt session send <id> --wait 'Summarize the changes'
 | `run`      | Run a [registered command](#registered-commands).                                              |
 | `last`     | Read the last nonempty assistant reply.                                                        |
 | `watch`    | Follow inventory changes or live events.                                                       |
-| `stop`     | Ask an idle session to shut down gracefully.                                                   |
+| `stop`     | End an idle session. Add `--now` to end a busy one too.                                        |
 | `restart`  | Ask an idle session to restart and resume its saved conversation.                              |
 
 `ask`, `send` and `steer` take literal text, or `-` for stdin. `ask` and `steer`
@@ -187,10 +187,9 @@ read-only or ephemeral sessions and terminal drafts. The error names the
 reason, such as `2 inputs queued`. Restart requires saved history. The session
 keeps its ID, so the same commands work once it is back.
 
-To end a busy session, `cancel` its turn first. That ends only the turn: queued
-submissions run next unless you `withdraw` them, and background commands keep
-running. An agent like Claude Code can take a moment to stop, so retry `stop`
-while it says that work is running.
+`stop --now` ends a busy session: its turn, its background commands and what is
+queued. It also drops the drafts and dialogs of whoever has it open. The history
+stays, so the session can resume later. Sandboxed agents cannot use it.
 
 ### In the background
 

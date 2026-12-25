@@ -10,6 +10,8 @@ use std::collections::VecDeque;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ExitIntent {
     Stop,
+    /// Whatever still runs or is unsent.
+    StopNow,
     Restart,
 }
 

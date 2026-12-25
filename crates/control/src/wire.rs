@@ -45,7 +45,12 @@ pub enum Operation {
         viewer: Option<Viewer>,
     },
     Restart,
-    Stop,
+    Stop {
+        /// End what runs and drop what the user left unsent, instead of
+        /// refusing.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        now: bool,
+    },
     Messages {
         #[serde(default = "default_message_limit")]
         limit: usize,

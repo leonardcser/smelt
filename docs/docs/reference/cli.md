@@ -168,7 +168,8 @@ or `/control on`. Add `--json` to print JSON. `<SESSION>` is an ID, or `HOST/ID`
 | `smelt session cancel <SESSION> [--turn ID]`                    | Stop the running turn                                                                                              |
 | `smelt session run <SESSION> <COMMAND> [ARG...]`                | Run a [command](commands.md)                                                                                       |
 | `smelt session approve <SESSION> <REQUEST>`, `deny`             | Answer a permission request                                                                                        |
-| `smelt session restart <SESSION>`, `stop`                       | Restart or end the session                                                                                         |
+| `smelt session restart <SESSION>`                               | Restart the session                                                                                                |
+| `smelt session stop <SESSION> [--now]`                          | End the session, even if it is busy                                                                                |
 | `smelt control --stdio`, `--public-key`                         | Speak [JSON-RPC](control-protocol.md), or print the approver key                                                   |
 
 The resources are `models`, `providers`, `modes`, `usage`, `permissions`, `commands`, `requests`,

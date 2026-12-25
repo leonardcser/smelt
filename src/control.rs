@@ -17,7 +17,7 @@ const LIVE: &[(&str, &str)] = &[
     ("get", "Inspect a session or one of its resources"),
     ("last", "Read the latest assistant text"),
     ("restart", "Restart an idle saved session"),
-    ("stop", "Gracefully stop an idle saved session"),
+    ("stop", "Stop a saved session, if it is idle"),
     ("run", "Run an exposed command with argument words"),
     ("send", "Queue a literal user prompt"),
     ("wait", "Wait for a submission's result"),
@@ -130,6 +130,9 @@ pub fn session_commands(mut parent: Command) -> Command {
                         .value("KEY")
                         .help("Retry key: the same key and text are sent once"),
                 ),
+            "stop" => cmd.flag(
+                Flag::new("now").help("End what it still runs, and drop unsent text"),
+            ),
             "steer" | "cancel" => cmd.flag(
                 Flag::new("turn")
                     .value("ID")
@@ -514,6 +517,7 @@ async fn run(name: &str, args: &Matches, exe: Option<&Path>) -> Result<(), Sessi
                         .run(words.next().expect("required command"), words.collect())
                         .await?
                 }
+                "stop" if args.flag("now") => client.stop_now().await?,
                 "stop" => client.stop().await?,
                 "restart" => client.restart().await?,
                 "withdraw" => client.withdraw(required("submission")).await?,

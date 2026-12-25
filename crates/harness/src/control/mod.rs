@@ -480,11 +480,11 @@ fn dispatch(
             };
             Ok(Response::Follow(runtime.feed.follow(follower)?, connection))
         }
-        Operation::Stop | Operation::Restart => {
-            let intent = if matches!(operation, Operation::Restart) {
-                ExitIntent::Restart
-            } else {
-                ExitIntent::Stop
+        Operation::Stop { .. } | Operation::Restart => {
+            let intent = match operation {
+                Operation::Restart => ExitIntent::Restart,
+                Operation::Stop { now: true } => ExitIntent::StopNow,
+                _ => ExitIntent::Stop,
             };
             owner.check_exit(intent)?;
             owner.exit(intent)?;

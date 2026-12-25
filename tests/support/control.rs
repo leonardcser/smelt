@@ -1244,6 +1244,47 @@ end, {headless=true, control=true})
 }
 
 #[test]
+fn a_busy_session_stops_only_when_told_to_stop_now() {
+    for terminal in [false, true] {
+        let dir = Home::new();
+        let home = dir.path();
+        let (mut cmd, request) = model(home, "", 1);
+        cmd.env("TERM", "xterm-256color").env("NO_COLOR", "1");
+        let mut pty = None;
+        let mut owner = if terminal {
+            cmd.arg("--control");
+            let (mut master, owner) = spawn_in_pty(cmd);
+            wait_screen(&mut master, &mut pty_terminal(), "test-model");
+            pty = Some(master);
+            owner
+        } else {
+            worker(cmd)
+        };
+        let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
+        let session = discover(&mut rpc);
+        for text in ["runs", "is queued"] {
+            rpc.call("sessions/send", json!({"session":session,"text":text}));
+        }
+        let _unanswered = request();
+        if let Some(pty) = &mut pty {
+            pty.write_all(b"a draft").unwrap();
+        }
+        assert!(!session_cli(home, &["stop", &session]).status.success());
+        assert!(owner.child.try_wait().unwrap().is_none());
+
+        let stopped = session_cli(home, &["stop", &session, "--now"]);
+        assert!(stopped.status.success(), "{stopped:?}");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while owner.child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "it still runs");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let history = session_cli(home, &["get", &session, "messages"]);
+        assert!(String::from_utf8_lossy(&history.stdout).contains("runs"));
+    }
+}
+
+#[test]
 fn repeated_remote_stop_cannot_override_a_local_quit_check() {
     let dir = Home::new();
     let home = dir.path();

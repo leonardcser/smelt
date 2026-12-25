@@ -160,7 +160,8 @@ Every method here requires `session`.
 | `sessions/usage`                    | Optional `refresh` provider name                  | `tokens`, `cost_usd` and `accounts` with `fetched_at_ms` and `report`                        |
 | `sessions/commands`                 | None                                              | Array of `{name, desc, args, spec?, busy, headless}`                                         |
 | `sessions/requests`                 | None                                              | Requests that wait for a decision                                                            |
-| `sessions/restart`, `sessions/stop` | None                                              | Accepted for graceful shutdown                                                               |
+| `sessions/restart`                  | None                                              | Accepted if idle                                                                             |
+| `sessions/stop`                     | Optional `now` to end running work too            | Accepted if idle or `now`                                                                    |
 
 Accepted means `{"accepted":true}`.
 

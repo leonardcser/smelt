@@ -57,7 +57,7 @@ pub struct Session {
     /// MCP servers had their startup limit to list tools.
     mcp_ready: bool,
     engine_closed: bool,
-    /// Its own Lua ended the session.
+    /// Its own Lua or another program ended the session.
     stopped: bool,
 }
 
@@ -105,11 +105,15 @@ impl SessionFrontend for Session {
     }
 
     fn exit(&mut self, intent: ExitIntent) -> Result<(), String> {
-        if self.serving || !self.lua_commands.is_empty() || !self.commands.is_empty() {
+        let pending = self.serving || !self.lua_commands.is_empty() || !self.commands.is_empty();
+        if pending && intent != ExitIntent::StopNow {
             return Err("session has pending commands".into());
         }
         if intent == ExitIntent::Restart {
             return Err("only a session of its own process can restart".into());
+        }
+        if intent == ExitIntent::StopNow {
+            self.cancel_turn();
         }
         self.stopped = true;
         Ok(())

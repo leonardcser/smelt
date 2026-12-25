@@ -202,8 +202,13 @@ impl Client {
     pub async fn turns(&self, after: u64, limit: usize) -> Result<crate::TurnPage, SessionError> {
         self.invoke(Operation::Turns { after, limit }).await
     }
+    /// End the session, unless it works or its user has something open.
     pub async fn stop(&self) -> Result<Decision, SessionError> {
-        self.invoke(Operation::Stop).await
+        self.invoke(Operation::Stop { now: false }).await
+    }
+    /// End the session whatever it does. What is saved stays.
+    pub async fn stop_now(&self) -> Result<Decision, SessionError> {
+        self.invoke(Operation::Stop { now: true }).await
     }
     pub async fn restart(&self) -> Result<Decision, SessionError> {
         self.invoke(Operation::Restart).await

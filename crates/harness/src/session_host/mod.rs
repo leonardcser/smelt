@@ -430,6 +430,10 @@ pub trait SessionFrontend: smelt_core::host::SessionOps + Sized {
         &mut self,
         intent: operations::ExitIntent,
     ) -> Result<(), protocol::session::SessionError> {
+        if intent == operations::ExitIntent::StopNow {
+            // It saves what it can on the way out, as when its user quits.
+            return Ok(());
+        }
         let restarts = intent == operations::ExitIntent::Restart;
         // A restart waits for what a turn runs, then goes on with the turn.
         if !(restarts && self.engine_state().turn_active) {

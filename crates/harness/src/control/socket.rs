@@ -111,7 +111,7 @@ async fn serve(
     let (reply, rx) = oneshot::channel();
     let (ack, flushed) = matches!(
         envelope.operation,
-        super::Operation::Stop | super::Operation::Restart
+        super::Operation::Stop { .. } | super::Operation::Restart
     )
     .then(oneshot::channel)
     .unzip();

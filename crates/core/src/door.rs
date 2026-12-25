@@ -390,7 +390,8 @@ fn open_to_commands(operation: &Operation) -> bool {
             | Operation::Ask { .. }
             | Operation::Steer { .. }
             | Operation::Cancel { .. }
-            | Operation::Stop
+            // What the user has open is not for an agent to drop.
+            | Operation::Stop { now: false }
     )
 }
 
