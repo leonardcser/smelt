@@ -2,10 +2,11 @@
 use crate::startup::{prepare_launch, Launch};
 use smelt_cli::{Command, Flag, Matches, Operand};
 use smelt_control::SessionError;
-use smelt_control::{self as control, Client, Decision, Host, Role, Start};
+use smelt_control::{self as control, Client, Decision, GuestName, Host, Role, Start};
 use smelt_session::SessionStorage;
 use std::io::{IsTerminal, Write};
 use std::path::Path;
+use std::time::Duration;
 
 const LIVE: &[(&str, &str)] = &[
     (
@@ -195,7 +196,32 @@ pub fn command() -> Command {
             Flag::new("public-key")
                 .help("Derive the public approval key from a hex Ed25519 seed on stdin"),
         )
+        .flag(
+            Flag::new("share")
+                .value("DESTINATION")
+                .help("Let agents on another machine, reached with ssh, message the sessions here"),
+        )
+        .flag(
+            Flag::new("as")
+                .value("NAME")
+                .parsed::<GuestName>()
+                .help("What that machine calls this one"),
+        )
+        .flag(
+            Flag::new("accept")
+                .value("NAME")
+                .parsed::<GuestName>()
+                .help("Serve the machine on stdin and stdout, which shares its sessions, as NAME")
+                .hidden(),
+        )
+        .requires("share", "as")
+        .requires("as", "share")
         .conflict("stdio", "public-key")
+        .conflict("stdio", "share")
+        .conflict("stdio", "accept")
+        .conflict("public-key", "share")
+        .conflict("public-key", "accept")
+        .conflict("share", "accept")
 }
 
 pub fn try_run(runtime: &tokio::runtime::Runtime, exe: Option<&Path>) -> bool {
@@ -290,6 +316,31 @@ fn json_line(value: &impl serde::Serialize) -> Result<(), SessionError> {
 fn launch() -> Launch {
     prepare_launch(std::env::args_os(), smelt_paths::process_cwd())
 }
+
+/// How long to wait before connecting again to a machine that sessions are
+/// shared with.
+const SHARE_AGAIN: Duration = Duration::from_secs(5);
+
+/// Lets agents on the machine `with` message the sessions here, until killed.
+async fn share(with: &str, name: &GuestName) -> Result<(), SessionError> {
+    let here = Host::here();
+    let machine = here.host(with);
+    eprintln!("agents on {with} can message the sessions here, as {name}/<id>");
+    let mut told = String::new();
+    loop {
+        let ended = control::share(here.clone(), &machine, name).await;
+        let ended = ended.map_or_else(
+            |error| error.to_string(),
+            |()| "the connection ended".into(),
+        );
+        if ended != told {
+            eprintln!("{with}: {ended}; trying again");
+            told = ended;
+        }
+        tokio::time::sleep(SHARE_AGAIN).await;
+    }
+}
+
 /// Prints the sessions of `host` each time one changes, or the events of one.
 async fn watch(host: Host, args: &Matches) -> Result<(), SessionError> {
     let client = match args.value("session") {
@@ -334,7 +385,7 @@ async fn reader_gone() {
         if unsafe { libc::poll(&mut output, 1, 0) } > 0 {
             return;
         }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 
@@ -355,7 +406,17 @@ async fn run(name: &str, args: &Matches, exe: Option<&Path>) -> Result<(), Sessi
         "control" if args.flag("public-key") => {
             return line(&control::public_key(&seed()?)?);
         }
-        "control" => return Err("specify --stdio or --public-key".into()),
+        "control" if args.flag("accept") => {
+            let name = args.get("accept").expect("it has a value");
+            control::accept(&name, tokio::io::stdin(), tokio::io::stdout()).await?;
+            // The runtime would wait for a read of standard input that never ends.
+            std::process::exit(0);
+        }
+        "control" if args.flag("share") => {
+            let with = args.value("share").expect("it has a value");
+            return share(with, &args.get("as").expect("required flag")).await;
+        }
+        "control" => return Err("specify --stdio, --share or --public-key".into()),
         "start" => {
             let wait = args.flag("wait");
             let task = args.value("task").map(str::to_owned).map(prompt);

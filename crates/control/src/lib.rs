@@ -46,11 +46,14 @@ mod bridge;
 mod client;
 pub mod door;
 mod follow;
+mod guest;
 mod host;
 mod inspection;
 mod local;
 mod program;
 pub mod public_status;
+#[cfg_attr(not(unix), path = "reception_unsupported.rs")]
+mod reception;
 mod remote;
 #[cfg_attr(not(unix), path = "shared_unsupported.rs")]
 mod shared;
@@ -70,6 +73,7 @@ pub use bridge::serve;
 pub use client::{Client, CommandInfo, Decision, EventStream, Receipt, Request, Submission};
 use door::Door;
 pub use follow::{Answered, Doing, Follow, FollowHandle, Followed};
+pub use guest::{accept, share, GuestName};
 pub use host::Host;
 pub use inspection::*;
 pub use local::Here;

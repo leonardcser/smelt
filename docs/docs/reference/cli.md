@@ -171,6 +171,7 @@ or `/control on`. Add `--json` to print JSON. `<SESSION>` is an ID, or `HOST/ID`
 | `smelt session restart <SESSION>`                               | Restart the session                                                                                                |
 | `smelt session stop <SESSION> [--now]`                          | End the session, even if it is busy                                                                                |
 | `smelt control --stdio`, `--public-key`                         | Speak [JSON-RPC](control-protocol.md), or print the approver key                                                   |
+| `smelt control --share HOST --as NAME`                          | Let agents on another machine [message the sessions here](../guide/control.md#let-another-machine-reach-yours)     |
 
 The resources are `models`, `providers`, `modes`, `usage`, `permissions`, `commands`, `requests`,
 `submissions`, `turns` and `messages`. Some take options:

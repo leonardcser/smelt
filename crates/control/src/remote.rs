@@ -1,10 +1,12 @@
 //! Another machine, reached through a command that runs
-//! `smelt control --stdio` there, such as `ssh`.
+//! `smelt control --stdio` there, such as `ssh`, or over a connection that the
+//! machine opened itself.
 //!
 //! The command starts with the first request and again with the first one after
 //! it ended, so a link outlives every connection to the machine.
 use crate::program::{login_shell, ssh, Program, PIPES, TERMINAL};
 use crate::public_status::Inventory;
+use crate::reception;
 use crate::shared::{self, Lane};
 use crate::stream::Stream;
 use crate::wire::{self, Envelope, Operation, Reply, Say};
@@ -28,6 +30,10 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 pub(crate) const PROTOCOL_VERSION: u64 = 1;
 /// Opening a connection may wake a machine or ask for a key's passphrase.
 const OPEN: Duration = Duration::from_secs(60);
+/// How often to look whether a machine that connected by itself is still there,
+/// and how long it may take to answer. One that sleeps does not hang up.
+const CHECK: Duration = Duration::from_secs(10);
+const ANSWER: Duration = Duration::from_secs(10);
 /// How long to wait before trying to reach a lost host again.
 pub(crate) const RETRY_HOST: Duration = Duration::from_secs(1);
 /// The notification with a part of an answer.
@@ -47,43 +53,63 @@ pub(crate) struct Remote {
 
 struct Link {
     name: String,
-    /// The name is what `ssh` calls the machine.
-    ssh: bool,
+    way: Way,
     /// The options for programs to share a connection, once needed.
     shared: OnceLock<Vec<String>>,
-    command: Box<dyn Fn() -> Command + Send + Sync>,
     connection: tokio::sync::Mutex<Option<Arc<Connection>>>,
 }
 
+/// How to connect to a machine.
+enum Way {
+    /// Over the connection that the machine opened to this one, or with `ssh`.
+    Name,
+    Command(Box<dyn Fn() -> Command + Send + Sync>),
+    /// It connected by itself, and only it can do so again.
+    Guest,
+}
+
 impl Remote {
-    pub(crate) fn ssh(destination: &str) -> Self {
-        let name = destination.to_owned();
-        let destination = name.clone();
-        Self::new(name, true, move || {
-            let bridge = login_shell("exec smelt control --stdio");
-            let shared = shared::options(Lane::Sessions, &destination);
-            let ssh = ssh(&with(&PIPES, &shared), &destination, bridge);
-            ssh.command().expect("it has a name")
-        })
+    pub(crate) fn named(name: &str) -> Self {
+        Self::new(name.to_owned(), Way::Name, None)
     }
 
     pub(crate) fn through(
         name: String,
         command: impl Fn() -> Command + Send + Sync + 'static,
     ) -> Self {
-        Self::new(name, false, command)
+        Self::new(name, Way::Command(Box::new(command)), None)
     }
 
-    fn new(name: String, ssh: bool, command: impl Fn() -> Command + Send + Sync + 'static) -> Self {
+    /// The machine that answers on `input` what `output` asks.
+    pub(crate) async fn guest(
+        name: String,
+        input: impl AsyncRead + Unpin + Send + 'static,
+        output: impl AsyncWrite + Unpin + Send + 'static,
+    ) -> Result<Self, SessionError> {
+        let connection = Connection::new(input, output);
+        connection.check(OPEN).await?;
+        Ok(Self::new(name, Way::Guest, Some(Arc::new(connection))))
+    }
+
+    fn new(name: String, way: Way, connection: Option<Arc<Connection>>) -> Self {
         Self {
             link: Arc::new(Link {
                 name,
-                ssh,
+                way,
                 shared: OnceLock::new(),
-                command: Box::new(command),
-                connection: Default::default(),
+                connection: connection.into(),
             }),
             beyond: None,
+        }
+    }
+
+    /// Returns once the connection to it ends or it no longer answers.
+    pub(crate) async fn lost(&self) {
+        while let Ok(open) = self.link.connection().await {
+            if open.check(ANSWER).await.is_err() {
+                return;
+            }
+            let _ = timeout(CHECK, open.ended.cancelled()).await;
         }
     }
 
@@ -124,7 +150,7 @@ impl Remote {
     }
 
     fn over_ssh(&self, options: &[&str], mut program: Program) -> Result<Program, SessionError> {
-        if !self.link.ssh {
+        if !matches!(self.link.way, Way::Name) {
             let name = &self.link.name;
             return Err(format!("only ssh runs programs elsewhere, not {name}").into());
         }
@@ -264,51 +290,79 @@ impl Link {
     }
 
     async fn open(&self) -> Result<Connection, SessionError> {
-        let mut command = (self.command)();
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|error| {
-                let program = command.as_std().get_program().to_string_lossy();
-                format!("cannot run {program}: {error}")
-            })?;
-        let input = child.stdin.take().expect("piped");
-        let output = child.stdout.take().expect("piped");
-        let mut errors = child.stderr.take().expect("piped").take(64 * 1024);
-        let connection = Connection::new(output, input);
-        let initialized = timeout(OPEN, connection.initialize());
-        let error = match initialized.await {
-            Ok(Ok(())) => {
-                let ended = connection.ended.clone();
-                tokio::spawn(async move {
-                    // Unread errors would block the command.
-                    let drain = async {
-                        let _ = tokio::io::copy(errors.get_mut(), &mut tokio::io::sink()).await;
-                        std::future::pending::<()>().await;
-                    };
-                    tokio::select! {
-                        _ = ended.cancelled() => {}
-                        _ = child.wait() => {}
-                        _ = drain => {}
+        match &self.way {
+            Way::Guest => Err(ControlError::Disconnected.into()),
+            Way::Command(command) => run(command()).await,
+            Way::Name => {
+                if let Some((input, output)) = reception::connect(&self.name).await {
+                    let connection = Connection::new(input, output);
+                    connection.check(OPEN).await?;
+                    return Ok(connection);
+                }
+                run(over_ssh(&self.name)).await.map_err(|error| {
+                    if !reception::was_here(&self.name) {
+                        return error;
                     }
-                });
-                return Ok(connection);
+                    let name = &self.name;
+                    format!("{name} is not connected to this machine now, and ssh says: {error}")
+                        .into()
+                })
             }
-            Ok(Err(error)) => error,
-            Err(_) => "the host did not answer in time".into(),
-        };
-        // The command knows better why it failed.
-        let _ = child.start_kill();
-        let mut printed = String::new();
-        let _ = timeout(Duration::from_secs(1), errors.read_to_string(&mut printed)).await;
-        Err(match printed.trim() {
-            "" => error,
-            printed => printed.into(),
-        })
+        }
     }
+}
+
+/// The `ssh` that serves the sessions of the machine `destination`.
+fn over_ssh(destination: &str) -> Command {
+    let bridge = login_shell("exec smelt control --stdio");
+    let shared = shared::options(Lane::Sessions, destination);
+    let ssh = ssh(&with(&PIPES, &shared), destination, bridge);
+    ssh.command().expect("it has a name")
+}
+
+/// Talks to what `command` runs.
+async fn run(mut command: Command) -> Result<Connection, SessionError> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| {
+            let program = command.as_std().get_program().to_string_lossy();
+            format!("cannot run {program}: {error}")
+        })?;
+    let input = child.stdin.take().expect("piped");
+    let output = child.stdout.take().expect("piped");
+    let mut errors = child.stderr.take().expect("piped").take(64 * 1024);
+    let connection = Connection::new(output, input);
+    let error = match connection.check(OPEN).await {
+        Ok(()) => {
+            let ended = connection.ended.clone();
+            tokio::spawn(async move {
+                // Unread errors would block the command.
+                let drain = async {
+                    let _ = tokio::io::copy(errors.get_mut(), &mut tokio::io::sink()).await;
+                    std::future::pending::<()>().await;
+                };
+                tokio::select! {
+                    _ = ended.cancelled() => {}
+                    _ = child.wait() => {}
+                    _ = drain => {}
+                }
+            });
+            return Ok(connection);
+        }
+        Err(error) => error,
+    };
+    // The command knows better why it failed.
+    let _ = child.start_kill();
+    let mut printed = String::new();
+    let _ = timeout(Duration::from_secs(1), errors.read_to_string(&mut printed)).await;
+    Err(match printed.trim() {
+        "" => error,
+        printed => printed.into(),
+    })
 }
 
 fn answer<T: DeserializeOwned>(value: Value) -> Result<T, SessionError> {
@@ -398,8 +452,12 @@ impl Connection {
         }
     }
 
-    async fn initialize(&self) -> Result<(), SessionError> {
-        let host = self.request("initialize", Value::Null).await?;
+    /// Fails unless a smelt that this one understands answers within `limit`.
+    async fn check(&self, limit: Duration) -> Result<(), SessionError> {
+        let asked = timeout(limit, self.request("initialize", Value::Null));
+        let host = asked
+            .await
+            .map_err(|_| "the host did not answer in time")??;
         match host["version"].as_u64() {
             Some(PROTOCOL_VERSION) => Ok(()),
             _ => Err(ControlError::Unsupported.into()),

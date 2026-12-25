@@ -539,3 +539,77 @@ fn an_agent_works_on_another_machine_and_its_terminal_moves_there() {
     let listed: Value = serde_json::from_str(&machines.session(&["list", "--json"])).unwrap();
     assert_eq!(listed["sessions"].as_array().unwrap().len(), 1, "{listed}");
 }
+
+#[test]
+fn a_machine_shares_its_sessions_for_messages_only() {
+    let machines = Machines::new();
+    let (here, there) = (machines.here.path(), machines.there.path());
+    let (cmd, request) = model(here, "", 1);
+    let _session = worker(cmd);
+    let share = || {
+        let mut cmd = machines.local(command(here));
+        spawn_owner(cmd.args(["control", "--share", "box", "--as", "laptop"]))
+    };
+    let first = share();
+
+    let mut cmd = machines.local(command(there));
+    let mut rpc = RpcPeer::start(there, cmd.args(["control", "--stdio"]));
+    let mut ask = |method: &str, params: Value| {
+        rpc.send(json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params}));
+        next(&rpc)
+    };
+    let mut session = || {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let answer = ask("sessions/list", json!({"host":"laptop"}));
+            if let Some(id) = answer["result"]["sessions"][0]["session"]["id"].as_str() {
+                break id.to_owned();
+            }
+            assert!(Instant::now() < deadline, "{answer}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let id = session();
+    // Another one waits until the name is free.
+    let second = share();
+    std::thread::sleep(Duration::from_millis(500));
+    drop(first);
+    assert_eq!(session(), id);
+
+    let message = json!({"host":"laptop", "session":id, "from":"box/agent", "text":"please pull"});
+    let answer = ask("sessions/message", message);
+    assert_eq!(answer["result"]["accepted"], true, "{answer}");
+    let (_stream, body) = request();
+    let told = body["messages"].to_string();
+    assert!(told.contains("please pull") && told.contains("box/agent"));
+
+    let mut refusal = |method: &str, params: Value| {
+        let answer = ask(method, params);
+        answer["error"]["message"].as_str().unwrap().to_owned()
+    };
+    for (method, params) in [
+        ("sessions/start", json!({"host":"laptop"})),
+        ("sessions/usage_totals", json!({"host":"laptop"})),
+        ("sessions/list", json!({"host":"laptop/box"})),
+        ("sessions/get", json!({"host":"laptop", "session":id})),
+        (
+            "sessions/messages",
+            json!({"host":"laptop", "session":id, "limit":1}),
+        ),
+        (
+            "sessions/send",
+            json!({"host":"laptop", "session":id, "text":"hi"}),
+        ),
+        (
+            "sessions/message",
+            json!({"host":"laptop/box", "session":id, "from":"a", "text":"b"}),
+        ),
+    ] {
+        let refused = refusal(method, params);
+        assert!(refused.contains("only lists"), "{method}: {refused}");
+    }
+    drop(second);
+    std::thread::sleep(Duration::from_millis(500));
+    let gone = refusal("sessions/list", json!({"host":"laptop"}));
+    assert!(gone.contains("laptop is not connected"), "{gone}");
+}

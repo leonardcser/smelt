@@ -250,6 +250,28 @@ machine, which sees you as its own user.
 - **Further away:** `gateway/dev-vm/<id>` is the session that `gateway` calls `dev-vm/<id>`.
 - **Not over SSH:** Run `smelt control --stdio` there any other way, such as with `docker exec -i`, and speak the [protocol](../reference/control-protocol.md). It serves everything on its standard input and output.
 
+### Let another machine reach yours
+
+A laptop can reach a server, but the server often can't reach the laptop. Run
+this on the laptop, and agents on `dev-vm` can message the sessions of the
+laptop as `laptop/<id>` until you stop it:
+
+```bash
+smelt control --share dev-vm --as laptop
+```
+
+Everything goes back over the SSH connection that the laptop opens. The laptop
+needs no SSH server and no open port, and the other machine gets no key to it.
+The [peers plugin](../extend/bundled-plugins.md#peers) uses it with
+`hosts = { "laptop" }` on `dev-vm`.
+
+- **What the other machine can do:** List the running sessions, with their titles and directories, and send [messages between agents](../reference/control-protocol.md#messages-between-agents). It can't read conversations, speak as you, start or stop sessions, or go on to other machines. The laptop enforces this.
+- **Who can do it there:** Every process under your account, except sandboxed commands.
+- **When the connection ends:** Messages fail until the laptop is back, and it connects again by itself. If it sleeps, the other machine notices within 20 seconds.
+- **Names:** While the laptop is connected, its name comes before an SSH host of the same name.
+
+### Which machines agents reach
+
 Agents reach other machines only if you list those for
 [delegate](../extend/bundled-plugins.md#delegate) or
 [peers](../extend/bundled-plugins.md#peers).
@@ -307,13 +329,13 @@ and read or search what is saved. `session(address)` returns a `Client` without
 asking anybody. `program(..)` gives the command that runs a program on that machine from
 this one, in your terminal. Every host has the same methods:
 
-| Host                           | Sessions of                                                             |
-| ------------------------------ | ----------------------------------------------------------------------- |
-| `Host::here()`                 | This machine, as far as they run                                        |
-| `Host::from(Here { .. })`      | This machine, with your own reader of saved ones and your own launcher  |
-| `Host::ssh("dev-vm")`          | Another machine                                                         |
-| `Host::through(name, command)` | Wherever `command` runs `smelt control --stdio`, also on this machine   |
-| `host.host("dev-vm")`          | The machine that `host` calls `dev-vm`                                  |
+| Host                           | Sessions of                                                                                       |
+| ------------------------------ | ------------------------------------------------------------------------------------------------- |
+| `Host::here()`                 | This machine, as far as they run                                                                  |
+| `Host::from(Here { .. })`      | This machine, with your own reader of saved ones and your own launcher                            |
+| `Host::ssh("dev-vm")`          | Another machine, or one that [shares its sessions](#let-another-machine-reach-yours) by that name |
+| `Host::through(name, command)` | Wherever `command` runs `smelt control --stdio`, also on this machine                             |
+| `host.host("dev-vm")`          | The machine that `host` calls `dev-vm`                                                            |
 
 An app that needs everything on this machine too, without linking the storage,
 uses `Host::through` with `smelt control --stdio`.

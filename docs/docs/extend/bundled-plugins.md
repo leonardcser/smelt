@@ -255,6 +255,9 @@ With `hosts`, sessions on other machines are peers too, if they work in a projec
 require("smelt.plugins.peers").setup({ hosts = { "dev-vm" }, name = "laptop" })
 ```
 
+If a machine can't be reached with `ssh`, it can
+[share its sessions](../guide/control.md#let-another-machine-reach-yours) instead.
+
 An agent only sees what is sent to it, not the other conversation. A message can wake
 an idle agent and cost tokens. Any process of your user can send one, so only turn it
 on if you trust them.

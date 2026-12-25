@@ -58,9 +58,10 @@ impl Host {
     }
 
     /// The machine `destination` names for `ssh`, with whatever its config
-    /// says about it.
+    /// says about it. One that [`share`](crate::share)s its sessions with this
+    /// machine under that name is asked over its own connection instead.
     pub fn ssh(destination: &str) -> Self {
-        Self(Place::Remote(Remote::ssh(destination)))
+        Self(Place::Remote(Remote::named(destination)))
     }
 
     /// The machine where `command` runs `smelt control --stdio`.
@@ -76,8 +77,8 @@ impl Host {
         Door::from_env().map(|door| Self(Place::Door(door)))
     }
 
-    /// The machine that this one calls `name`. What `name` says is up to the
-    /// `ssh` of this one, and a `/` leads on from there.
+    /// The machine that this one calls `name`, as in [`Host::ssh`]. A `/` leads
+    /// on from there.
     pub fn host(&self, name: &str) -> Self {
         let (next, beyond) = match name.split_once('/') {
             Some((next, beyond)) => (next, Some(beyond)),
@@ -87,7 +88,7 @@ impl Host {
             Place::Here(local) => {
                 let mut remotes = local.remotes.lock().unwrap_or_else(|e| e.into_inner());
                 let remote = remotes.entry(next.to_owned());
-                Place::Remote(remote.or_insert_with(|| Remote::ssh(next)).clone())
+                Place::Remote(remote.or_insert_with(|| Remote::named(next)).clone())
             }
             Place::Door(door) => Place::Door(door.host(next)),
             Place::Remote(remote) => Place::Remote(remote.host(next)),

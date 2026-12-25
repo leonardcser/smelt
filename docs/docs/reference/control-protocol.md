@@ -38,6 +38,10 @@ Every method and subscription takes `host`, a machine that this one reaches as
 that machine names them, without `host`. If it can't be reached, the request
 fails with what `ssh` printed.
 
+A machine that [shares its sessions](../guide/control.md#let-another-machine-reach-yours)
+is found by the name it chose. It answers only `initialize`, `sessions/list` and
+`sessions/message`.
+
 Any request about a session also takes `caller`, the ID of the session that
 asks. It is only a label.
 

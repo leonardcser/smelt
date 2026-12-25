@@ -59,11 +59,43 @@ fn target(host: &Host, params: &mut Value) -> Result<Host, rpc::RpcError> {
     Ok(name.map_or_else(|| host.clone(), |name| host.host(&name)))
 }
 
+/// What a controller may ask for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Grant {
+    Everything,
+    /// Only which sessions run here, and to give them messages from agents.
+    Messages,
+}
+
+impl Grant {
+    fn has(self, method: &str) -> bool {
+        match self {
+            Self::Everything => true,
+            Self::Messages => matches!(method, "initialize" | "sessions/list" | "sessions/message"),
+        }
+    }
+
+    /// Fails for what the controller may not do.
+    fn check(self, method: &str, params: &Value) -> Result<(), rpc::RpcError> {
+        // This machine may reach others, which nobody shared.
+        let leads_on = || {
+            let session = params["session"].as_str().unwrap_or_default();
+            !params["host"].is_null() || session.contains('/')
+        };
+        if self.has(method) && (self == Self::Everything || !leads_on()) {
+            return Ok(());
+        }
+        let refused = "this machine only lists its own sessions and takes messages for them";
+        Err(rpc::RpcError::new(-32000, refused))
+    }
+}
+
 /// What a host answers besides its sessions.
 const METHODS: [&str; 6] = ["find", "list", "saved", "search", "start", "usage_totals"];
 
 async fn call(
     host: &Host,
+    grant: Grant,
     method: &str,
     mut params: Value,
     outstanding: usize,
@@ -76,7 +108,10 @@ async fn call(
             return Ok(json!({
                 "version": PROTOCOL_VERSION,
                 "smelt": env!("CARGO_PKG_VERSION"),
-                "methods": Operation::methods().chain(METHODS).collect::<Vec<_>>(),
+                "methods": Operation::methods()
+                    .chain(METHODS)
+                    .filter(|name| grant.has(&format!("sessions/{name}")))
+                    .collect::<Vec<_>>(),
             }))
         }
         "sessions/list" => return Ok(json!(host.list().await.map_err(failure)?)),
@@ -316,6 +351,16 @@ pub async fn serve(
     output: impl AsyncWrite + Unpin,
     host: Host,
 ) -> Result<(), String> {
+    serve_only(input, output, host, Grant::Everything).await
+}
+
+/// Answers what `grant` allows, and refuses everything else.
+pub(crate) async fn serve_only(
+    input: impl AsyncRead + Unpin,
+    output: impl AsyncWrite + Unpin,
+    host: Host,
+    grant: Grant,
+) -> Result<(), String> {
     let mut reader = FrameReader::new("controller", BufReader::new(input));
     let mut writer = FrameWriter::new("controller", output);
     let (messages, mut outgoing) = mpsc::channel::<(CancellationToken, Value)>(16);
@@ -367,7 +412,9 @@ pub async fn serve(
             Some(Frame::Json(value)) => match rpc::parse(value) {
                 Some(rpc::Incoming::Request { id, method, params }) => {
                     let outstanding = tasks.len();
-                    if method == "sessions/unsubscribe" {
+                    if let Err(error) = grant.check(&method, &params) {
+                        rpc::response(&id, Err(error))
+                    } else if method == "sessions/unsubscribe" {
                         let ended = running.remove(&params["subscription"].to_string());
                         if let Some(request) = &ended {
                             request.cancel.cancel();
@@ -410,7 +457,7 @@ pub async fn serve(
                                     },
                                     Some(Ok(None)) => Ok(json!({})),
                                     Some(Err(error)) => Err(error),
-                                    None => call(&host, &method, params, outstanding).await,
+                                    None => call(&host, grant, &method, params, outstanding).await,
                                 };
                                 out.send(rpc::response(&id, result)).await;
                             };
