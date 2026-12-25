@@ -5,6 +5,7 @@
 //! it ended, so a link outlives every connection to the machine.
 use crate::program::{login_shell, ssh, Program, PIPES, TERMINAL};
 use crate::public_status::Inventory;
+use crate::shared::{self, Lane};
 use crate::stream::Stream;
 use crate::wire::{self, Envelope, Operation, Reply, Say};
 use crate::{ControlError, Match, SavedSession, SessionError, Start, UsageGroup, UsageQuery};
@@ -15,7 +16,7 @@ use smelt_jsonrpc as rpc;
 use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, BufReader};
 use tokio::process::Command;
@@ -48,6 +49,8 @@ struct Link {
     name: String,
     /// The name is what `ssh` calls the machine.
     ssh: bool,
+    /// The options for programs to share a connection, once needed.
+    shared: OnceLock<Vec<String>>,
     command: Box<dyn Fn() -> Command + Send + Sync>,
     connection: tokio::sync::Mutex<Option<Arc<Connection>>>,
 }
@@ -58,7 +61,8 @@ impl Remote {
         let destination = name.clone();
         Self::new(name, true, move || {
             let bridge = login_shell("exec smelt control --stdio");
-            let ssh = ssh(&PIPES, &destination, bridge);
+            let shared = shared::options(Lane::Sessions, &destination);
+            let ssh = ssh(&with(&PIPES, &shared), &destination, bridge);
             ssh.command().expect("it has a name")
         })
     }
@@ -75,6 +79,7 @@ impl Remote {
             link: Arc::new(Link {
                 name,
                 ssh,
+                shared: OnceLock::new(),
                 command: Box::new(command),
                 connection: Default::default(),
             }),
@@ -126,7 +131,11 @@ impl Remote {
         for name in self.beyond.iter().flat_map(|beyond| beyond.rsplit('/')) {
             program = program.over_ssh(options, name)?;
         }
-        program.over_ssh(options, &self.link.name)
+        let name = &self.link.name;
+        let shared = || shared::options(Lane::Programs, name);
+        let shared = self.link.shared.get_or_init(shared);
+        // The machines on the way know nothing of the sockets here.
+        program.over_ssh(&with(options, shared), name)
     }
 
     pub(crate) async fn find(&self, selector: &str) -> Result<String, SessionError> {
@@ -237,6 +246,11 @@ fn parts(envelope: Envelope) -> Result<(String, Value), SessionError> {
         params["caller"] = caller.into();
     }
     Ok((method, params))
+}
+
+fn with<'a>(options: &[&'a str], shared: &'a [String]) -> Vec<&'a str> {
+    let shared = shared.iter().map(String::as_str);
+    options.iter().copied().chain(shared).collect()
 }
 
 impl Link {

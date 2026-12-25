@@ -240,7 +240,8 @@ smelt --resume "$agent"
 
 The name is anything `ssh` understands. That machine needs smelt installed, and
 nothing else: SSH provides login and encryption, and no port or service has to
-run. Log in with keys, since smelt has no place to ask for a password. Files, models, keys and
+run. smelt opens at most two connections to a machine and shares them among
+everything it does there. Log in with keys, since smelt has no place to ask for a password. Files, models, keys and
 permissions are those of that machine, which sees you as its own user.
 
 - **When the connection drops,** the session works on. A `wait` goes on once the machine is back. The outcome of a `send` can be unknown, so [use a key](#results) to repeat it.

@@ -52,6 +52,8 @@ mod local;
 mod program;
 pub mod public_status;
 mod remote;
+#[cfg_attr(not(unix), path = "shared_unsupported.rs")]
+mod shared;
 #[cfg_attr(not(unix), path = "socket_unsupported.rs")]
 mod socket;
 mod start;

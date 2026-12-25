@@ -315,9 +315,17 @@ fn a_program_goes_through_every_machine_on_the_way() {
     };
     assert_eq!(Host::here().program(vim.clone()).unwrap(), vim);
 
-    let ssh = ["ssh", "-t", "-o", "LogLevel=ERROR", "--", "b"];
-    let inner = Host::ssh("b").program(vim.clone()).unwrap().argv;
-    assert_eq!(inner[..6], ssh);
+    // The first words, the machine and what runs there.
+    let ssh = |argv: Vec<String>| {
+        let at = argv.iter().position(|word| word == "--").unwrap();
+        (
+            argv[..2].join(" "),
+            argv[at + 1].clone(),
+            argv[at + 2].clone(),
+        )
+    };
+    let (first, machine, inner) = ssh(Host::ssh("b").program(vim.clone()).unwrap().argv);
+    assert_eq!((&*first, &*machine), ("ssh -t", "b"));
     // What the shells there make of it.
     let shell = |line: &str| {
         let line = line.replace("exec ", "").replace(r#""$SHELL" -lc"#, "echo");
@@ -327,13 +335,14 @@ fn a_program_goes_through_every_machine_on_the_way() {
         String::from_utf8(output.unwrap().stdout).unwrap()
     };
     assert_eq!(
-        shell(&inner[6]),
+        shell(&inner),
         "cd '/work' && env 'A=b c' 'vim' 'it'\\''s.md'\n"
     );
 
     let outer = Host::ssh("a").host("b").program(vim).unwrap().argv;
-    assert_eq!(outer[5], "a");
-    assert!(shell(&outer[6]).starts_with("env 'ssh' '-t' '-o' 'LogLevel=ERROR' '--' 'b' "));
+    let (_, machine, outer) = ssh(outer);
+    assert_eq!(machine, "a");
+    assert!(shell(&outer).starts_with("env 'ssh' '-t' '-o' 'LogLevel=ERROR' '--' 'b' "));
 
     let custom = Host::through("vm", || Command::new("true"));
     assert!(custom.program(Program::default()).is_err());

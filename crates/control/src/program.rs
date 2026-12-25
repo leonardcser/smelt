@@ -6,7 +6,7 @@ use tokio::process::Command;
 pub(crate) const TERMINAL: [&str; 3] = ["-t", "-o", "LogLevel=ERROR"];
 /// Those for one that uses pipes. A connection that went silent ends, so it can
 /// open again.
-pub(crate) const PIPES: [&str; 3] = ["-T", "-o", "ServerAliveInterval=10"];
+pub(crate) const PIPES: [&str; 3] = ["-T", "-o", "ServerAliveInterval=5"];
 
 /// A program such as an editor or a shell.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -23,7 +23,7 @@ impl Program {
     /// The `ssh` that runs it on the machine `destination`.
     pub(crate) fn over_ssh(
         self,
-        options: &[&str],
+        options: &[impl AsRef<str>],
         destination: &str,
     ) -> Result<Self, SessionError> {
         if self.argv.is_empty() {
@@ -58,10 +58,12 @@ impl Program {
 }
 
 /// The `ssh` that runs `line` on the machine `destination`.
-pub(crate) fn ssh(options: &[&str], destination: &str, line: String) -> Program {
-    let words = [&["ssh"], options, &["--", destination, &line]].concat();
+pub(crate) fn ssh(options: &[impl AsRef<str>], destination: &str, line: String) -> Program {
+    let options = options.iter().map(AsRef::as_ref);
+    let words = ["ssh"].into_iter().chain(options);
+    let words = words.chain(["--", destination, &line]);
     Program {
-        argv: words.into_iter().map(str::to_owned).collect(),
+        argv: words.map(str::to_owned).collect(),
         ..Program::default()
     }
 }
