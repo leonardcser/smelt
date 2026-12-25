@@ -1528,7 +1528,8 @@ async fn a_host_follows_a_session_through_lost_connections_and_restarts() {
     client.restart().await.unwrap();
     let restarted = async {
         loop {
-            if let Some(Followed::Update(update)) = follow.next().await.unwrap() {
+            let followed = follow.next().await.unwrap();
+            if let Followed::Update(update) = followed.expect("the session comes back") {
                 let reset = update.reset;
                 mirror.apply(update).unwrap();
                 if reset {

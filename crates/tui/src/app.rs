@@ -3157,7 +3157,7 @@ impl TuiApp {
 
         self.release_terminal().await;
         self.leave_session().await;
-        self.tell_viewers_the_end().await;
+        self.tell_followers_the_end().await;
         self.platform.shutdown();
         if let Some(error) = persistence_error {
             eprintln!("smelt: persistence shutdown incomplete: {error}");

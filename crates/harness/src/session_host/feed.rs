@@ -10,7 +10,7 @@ use smelt_control::Queued;
 use smelt_session::document::EarlierRead;
 use smelt_session::RecordLog;
 use std::collections::{BTreeMap, VecDeque};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 /// How much of the transcript a client that starts over gets at once. It
 /// reads earlier entries when it needs them.
@@ -33,6 +33,8 @@ pub struct Feed {
     /// The last events, with the revision of each.
     events: VecDeque<(u64, Event)>,
     followers: Vec<(Follower, oneshot::Sender<Next>)>,
+    /// Each connection that follows holds a receiver, also between updates.
+    connections: watch::Sender<()>,
     /// Some follower got an update of this opening.
     told: bool,
     /// The UIs that are present go on with this session.
@@ -101,6 +103,7 @@ impl Feed {
     pub(crate) fn replaced(self) -> Self {
         Self {
             followers: self.followers,
+            connections: self.connections,
             ..Self::default()
         }
     }
@@ -123,6 +126,21 @@ impl Feed {
     /// The process ends, which every follower hears last.
     pub fn end(&mut self, ended: Ended) {
         self.ended = Some(ended);
+    }
+
+    /// Held by a connection for as long as it follows.
+    pub(crate) fn connect(&self) -> watch::Receiver<()> {
+        self.connections.subscribe()
+    }
+
+    /// Whether any connection follows.
+    pub fn is_followed(&self) -> bool {
+        !self.connections.is_closed()
+    }
+
+    /// Waits until no connection follows any more. Cancel safe.
+    pub async fn left(&self) {
+        self.connections.closed().await;
     }
 
     /// What comes next for `follower`, once there is something.

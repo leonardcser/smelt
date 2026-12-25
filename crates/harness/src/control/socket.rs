@@ -136,10 +136,10 @@ async fn serve(
                 }
                 return Ok(None);
             }
-            Ok(Response::Follow(update, presence)) => {
+            Ok(Response::Follow(update, connection)) => {
                 let ack: Reply = Ok(serde_json::Value::Null);
                 writer.write(&serde_json::json!(ack)).await?;
-                return Ok(Some((update, presence)));
+                return Ok(Some((update, connection)));
             }
             Ok(response) => response.reply().wait().await,
             Err(error) => Err(error),
@@ -161,7 +161,7 @@ async fn serve(
         _ = reader.read() => None,
         () = revoked => None,
     };
-    if let (Some((update, _presence)), Some(follower)) = (followed, follower) {
+    if let (Some((update, _connection)), Some(follower)) = (followed, follower) {
         follower.stream(update, &mut reader, &mut writer).await?;
     }
     Ok(())

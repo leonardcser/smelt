@@ -466,7 +466,11 @@ fn dispatch(
                 before,
                 shows: shows || presence.is_some(),
             };
-            Ok(Response::Follow(runtime.feed.follow(follower)?, presence))
+            let connection = Connection {
+                _presence: presence,
+                _follows: runtime.feed.connect(),
+            };
+            Ok(Response::Follow(runtime.feed.follow(follower)?, connection))
         }
         Operation::Stop | Operation::Restart => {
             let intent = if matches!(operation, Operation::Restart) {
@@ -705,6 +709,12 @@ fn dispatch(
     }
 }
 
+/// What the session knows of a connection that follows it, until it drops this.
+struct Connection {
+    _presence: Option<Presence>,
+    _follows: watch::Receiver<()>,
+}
+
 /// Only the connection waits. Dropping it releases the receiver without
 /// withdrawing a submitted turn or keeping a detached waiter alive.
 enum Response {
@@ -713,7 +723,7 @@ enum Response {
     Events(Observer),
     /// The next update, once there is one.
     #[cfg_attr(not(unix), allow(dead_code))]
-    Follow(oneshot::Receiver<Next>, Option<Presence>),
+    Follow(oneshot::Receiver<Next>, Connection),
     Usage(Providers, Usage, Option<String>),
     Ready(Value),
     Page(conversation::Read),

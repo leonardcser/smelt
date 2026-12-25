@@ -8,7 +8,7 @@ use smelt_core::host::SessionOps;
 use super::handoff::Handoff;
 use super::TuiApp;
 
-/// How long the UIs elsewhere may take to hear that the session ends.
+/// How long followers elsewhere may take to hear that the session ends.
 const FAREWELL: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The same for the UI that started a session which ends at once.
@@ -243,8 +243,8 @@ impl TuiApp {
         self.exit.as_ref().is_some_and(|exit| exit.next.is_some())
     }
 
-    /// The last word to the UIs that show the session from elsewhere.
-    pub(super) async fn tell_viewers_the_end(&mut self) {
+    /// The last word to whoever follows the session from elsewhere.
+    pub(super) async fn tell_followers_the_end(&mut self) {
         use smelt_harness::{control::Endpoint, session_host::feed};
         if !self.runs_session() {
             return;
@@ -265,12 +265,13 @@ impl TuiApp {
             loop {
                 feed::publish(self);
                 let runtime = &mut self.conversation.runtime;
-                if runtime.viewers.is_empty() && (runtime.feed.told() || !awaited) {
+                let followed = runtime.feed.is_followed();
+                if !followed && (runtime.feed.told() || !awaited) {
                     break;
                 }
                 tokio::select! {
                     call = Endpoint::receive(&mut runtime.control) => call.serve(self).await,
-                    _ = runtime.viewers.lost() => {}
+                    () = runtime.feed.left(), if followed => {}
                 }
             }
         };
