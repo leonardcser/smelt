@@ -528,6 +528,15 @@ impl<R: RecordLog> SessionDocument<R> {
         summary
     }
 
+    /// Whether the whole task of the session is done. A turn that starts makes
+    /// this false.
+    pub fn set_completed(&mut self, completed: bool) {
+        if self.session.turns.completed != completed {
+            std::sync::Arc::make_mut(&mut self.session.turns).completed = completed;
+            self.changes.record(None);
+        }
+    }
+
     /// Keep the input that waits for a turn, or none.
     pub fn set_queue(&mut self, queue: Option<serde_json::Value>) {
         if self.session.queue.as_deref() == queue.as_ref() {

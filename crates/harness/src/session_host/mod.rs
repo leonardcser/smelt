@@ -108,9 +108,7 @@ impl<R: RecordLog, I: SessionInput> SessionRuntime<R, I> {
         match outcome {
             Some(TurnOutcome::Failed) => (PublicState::NeedsAttention, Some(PublicReason::Error)),
             Some(TurnOutcome::Cancelled) => (PublicState::Idle, Some(PublicReason::Interrupted)),
-            _ if core.session_control.is_completed(&self.open.session().id) => {
-                (PublicState::Completed, None)
-            }
+            _ if self.open.document().turns().is_completed() => (PublicState::Completed, None),
             _ if core.has_pending_continuation() => (PublicState::Waiting, None),
             Some(TurnOutcome::Complete) if view.focused == Some(false) => (
                 PublicState::NeedsAttention,
@@ -215,8 +213,9 @@ impl<R: RecordLog, I: SessionInput> SessionRuntime<R, I> {
         keep_checkpoint_at_boundary: bool,
         identity: smelt_session::ContextTokenIdentity,
     ) -> Option<protocol::TurnMeta> {
-        self.open
-            .document_mut()
+        let document = self.open.document_mut();
+        document.set_completed(false);
+        document
             .apply_history(smelt_session::document::HistoryMutation::RewindTo {
                 index,
                 user_turn_count: Some(user_turn_count),

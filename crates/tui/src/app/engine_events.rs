@@ -531,6 +531,11 @@ impl TuiApp {
         if working {
             if between_turns {
                 self.core.session_control.begin_native_work(session_id);
+                self.conversation
+                    .runtime
+                    .open
+                    .document_mut()
+                    .set_completed(false);
             }
             if self.native_ui.busy.is_none() {
                 // The indicator continues the turn's timer.
@@ -548,12 +553,18 @@ impl TuiApp {
         }
         if between_turns {
             let applies = self.completion_can_apply();
-            if let Some(warning) = self
+            let completion = self
                 .core
                 .session_control
-                .finish_native_work(session_id, applies)
-            {
-                self.notify_warn(warning.into());
+                .finish_native_work(session_id, applies);
+            match completion {
+                Some(Ok(())) => {
+                    let open = &mut self.conversation.runtime.open;
+                    open.document_mut().set_completed(true);
+                    self.save_session();
+                }
+                Some(Err(warning)) => self.notify_warn(warning.into()),
+                None => {}
             }
         }
         self.start_next_queued_input_if_idle();
@@ -593,11 +604,11 @@ impl TuiApp {
     /// Forgets the retained native session and releases everything scoped to it.
     pub(super) fn end_native_session(&mut self) {
         if let Some(session) = self.core.native_session.take() {
-            if let Some(warning) = self
+            let completion = self
                 .core
                 .session_control
-                .finish_native_work(&session, false)
-            {
+                .finish_native_work(&session, false);
+            if let Some(Err(warning)) = completion {
                 self.notify_warn(warning.into());
             }
         }

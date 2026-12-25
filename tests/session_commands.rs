@@ -48,9 +48,7 @@ async fn session_complete_targets_owning_turn_after_cwd_changes() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(!control.is_completed("session-a"));
-    assert!(control.finish_turn("session-a", 7, true).is_none());
-    assert!(control.is_completed("session-a"));
+    assert_eq!(control.finish_turn("session-a", 7, true), Some(Ok(())));
     control.begin_turn("session-a", 8);
     assert!(
         !run(env).await.status.success(),
@@ -82,8 +80,7 @@ async fn session_complete_targets_owning_turn_after_cwd_changes() {
     )
     .await;
     assert!(!output.is_error, "{}", output.content);
-    assert!(control.finish_turn("session-a", 8, true).is_none());
-    assert!(control.is_completed("session-a"));
+    assert_eq!(control.finish_turn("session-a", 8, true), Some(Ok(())));
 }
 
 #[test]

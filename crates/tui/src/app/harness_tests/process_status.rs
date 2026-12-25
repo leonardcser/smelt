@@ -182,7 +182,6 @@ async fn public_status_completed_survives_focus_until_next_turn() {
     use smelt_control::public_status::PublicState;
     let mut app = TestApp::builder().build();
     app.start_turn(1);
-    let session = app.session_id();
     request_session_completion(&app, 1).await;
     assert_eq!(app.public_status_state_reason().0, PublicState::Busy);
     app.discard_turn(crate::app::TurnEnd::Complete);
@@ -204,10 +203,34 @@ async fn public_status_completed_survives_focus_until_next_turn() {
     assert!(app.run_lua(r#"smelt.settings.auto_continue = 'always'"#));
     app.discard_turn(crate::app::TurnEnd::Complete);
     assert_eq!(app.public_status_state_reason().0, PublicState::Busy);
-    assert!(!app.tui.core.session_control.is_completed(&session));
+    assert!(!app.tui.conversation.document().turns().is_completed());
     assert!(app
         .toast()
         .is_some_and(|notice| notice.summary.contains("session completion not applied")));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_completed_session_stays_completed_in_its_next_process() {
+    use smelt_control::public_status::PublicState;
+    let guard = test_home_guard();
+    let mut app = TestApp::builder().build_with_test_home_guard(&guard);
+    let session = app.session_id();
+    app.session_append_history(protocol::HistoryItem::user(protocol::Content::text(
+        "wrap up",
+    )));
+    app.start_turn(1);
+    request_session_completion(&app, 1).await;
+    app.discard_turn(crate::app::TurnEnd::Complete);
+    app.save_session_and_flush();
+    drop(app);
+
+    let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
+    resumed.load_session_by_id(&session);
+    assert_eq!(
+        resumed.public_status_state_reason().0,
+        PublicState::Completed
+    );
 }
 
 #[cfg(unix)]
@@ -217,7 +240,6 @@ async fn public_status_completion_is_invalidated_by_history_changes() {
     for reset in [false, true] {
         let mut app = TestApp::builder().build();
         app.start_turn(1);
-        let session = app.session_id();
         request_session_completion(&app, 1).await;
         app.discard_turn(crate::app::TurnEnd::Complete);
         assert_eq!(app.public_status_state_reason().0, PublicState::Completed);
@@ -226,7 +248,6 @@ async fn public_status_completion_is_invalidated_by_history_changes() {
         } else {
             app.rewind_to_start();
         }
-        assert!(!app.tui.core.session_control.is_completed(&session));
         assert_ne!(app.public_status_state_reason().0, PublicState::Completed);
     }
 }

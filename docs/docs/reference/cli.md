@@ -133,11 +133,11 @@ requests. The environment variable `SMELT_REQUEST_AUDIT` wins over it.
 
 ### smelt session
 
-| Command                              | Description                                                         |
-| ------------------------------------ | ------------------------------------------------------------------- |
-| `smelt session doctor [ID] [--json]` | Check the session database, and the size of one session             |
-| `smelt session backup <OUTPUT>`      | Copy all sessions to a new file. It never overwrites one.           |
-| `smelt session complete`             | Mark the session as completed. Run it from the agent's `bash` tool. |
+| Command                              | Description                                                                               |
+| ------------------------------------ | ----------------------------------------------------------------------------------------- |
+| `smelt session doctor [ID] [--json]` | Check the session database, and the size of one session                                   |
+| `smelt session backup <OUTPUT>`      | Copy all sessions to a new file. It never overwrites one.                                 |
+| `smelt session complete`             | Mark the session as completed, until it works again. Run it from the agent's `bash` tool. |
 
 `doctor` and `backup` are safe while smelt runs, and `doctor` exits with 1 if it finds a
 problem.

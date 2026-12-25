@@ -26,7 +26,6 @@ pub(crate) struct Completion {
     session: String,
     scope: Option<Scope>,
     requested: bool,
-    completed: bool,
 }
 
 impl Completion {
@@ -93,7 +92,14 @@ impl SessionControl {
         *self.state.lock().unwrap() = Completion::begin(session, Scope::Turn(turn));
     }
 
-    pub fn finish_turn(&self, session: &str, turn: u64, eligible: bool) -> Option<&'static str> {
+    /// The turn ended. Returns whether the completion it asked for applies, if
+    /// it asked for one, or else why not.
+    pub fn finish_turn(
+        &self,
+        session: &str,
+        turn: u64,
+        eligible: bool,
+    ) -> Option<Result<(), &'static str>> {
         self.finish(session, Scope::Turn(turn), eligible)
     }
 
@@ -105,26 +111,31 @@ impl SessionControl {
         }
     }
 
-    pub fn finish_native_work(&self, session: &str, eligible: bool) -> Option<&'static str> {
+    /// As [`Self::finish_turn`], for work between turns.
+    pub fn finish_native_work(
+        &self,
+        session: &str,
+        eligible: bool,
+    ) -> Option<Result<(), &'static str>> {
         self.finish(session, Scope::Native, eligible)
     }
 
-    fn finish(&self, session: &str, scope: Scope, eligible: bool) -> Option<&'static str> {
+    fn finish(
+        &self,
+        session: &str,
+        scope: Scope,
+        eligible: bool,
+    ) -> Option<Result<(), &'static str>> {
         let mut state = self.state.lock().unwrap();
         if state.session != session || state.scope != Some(scope) {
             return None;
         }
-        let rejected = state.requested && !eligible;
-        state.completed = eligible && state.requested;
-        state.requested = false;
         state.scope = None;
-        rejected
-            .then_some("session completion not applied: the work failed or more work is pending")
-    }
-
-    pub fn is_completed(&self, session: &str) -> bool {
-        let state = self.state.lock().unwrap();
-        state.session == session && state.completed
+        std::mem::take(&mut state.requested).then_some(if eligible {
+            Ok(())
+        } else {
+            Err("session completion not applied: the work failed or more work is pending")
+        })
     }
 
     /// Captured before spawning, so a delayed shell cannot acquire a later turn's identity.
@@ -188,8 +199,7 @@ mod tests {
 
         control.begin_turn("session-a", 2);
         request_completion(socket, "session-a", None).await.unwrap();
-        assert!(control.finish_turn("session-a", 2, true).is_none());
-        assert!(control.is_completed("session-a"));
+        assert_eq!(control.finish_turn("session-a", 2, true), Some(Ok(())));
 
         assert!(
             request_completion(socket, "session-a", None).await.is_err(),
@@ -216,21 +226,18 @@ mod tests {
         request_completion(socket, "session-a", Some(1))
             .await
             .unwrap();
-        assert!(!control.is_completed("session-a"));
-        assert!(control.finish_turn("session-a", 1, true).is_none());
-        assert!(control.is_completed("session-a"));
-        assert!(!control.is_completed("session-b"));
+        assert!(control.finish_turn("session-b", 1, true).is_none());
+        assert_eq!(control.finish_turn("session-a", 1, true), Some(Ok(())));
         assert!(request_completion(socket, "session-a", Some(1))
             .await
             .is_err());
         control.begin_turn("session-a", 2);
-        assert!(!control.is_completed("session-a"));
         request_completion(socket, "session-a", Some(2))
             .await
             .unwrap();
-        assert!(control.finish_turn("session-a", 2, false).is_some());
+        let rejected = control.finish_turn("session-a", 2, false);
+        assert!(rejected.is_some_and(|applies| applies.is_err()));
         assert!(control.finish_turn("session-a", 2, false).is_none());
-        assert!(!control.is_completed("session-a"));
         control.begin_turn("session-b", 1);
         assert!(request_completion(socket, "session-a", Some(2))
             .await
@@ -253,28 +260,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reset_invalidates_pending_and_completed_work() {
+    async fn reset_invalidates_pending_work() {
         let control = SessionControl::default();
         control.initialize().unwrap();
-        for eligible in [false, true] {
-            control.begin_turn("session", 1);
-            let env = control.shell_env();
-            request_completion(&env[CONTROL_SOCKET_ENV], "session", Some(1))
-                .await
-                .unwrap();
-            if eligible {
-                assert!(control.finish_turn("session", 1, true).is_none());
-                assert!(control.is_completed("session"));
-            }
-            control.reset();
-            assert!(control.shell_env().is_empty());
-            assert!(!control.is_completed("session"));
-            assert!(
-                request_completion(&env[CONTROL_SOCKET_ENV], "session", Some(1))
-                    .await
-                    .is_err()
-            );
-        }
+        control.begin_turn("session", 1);
+        let env = control.shell_env();
+        let request = || request_completion(&env[CONTROL_SOCKET_ENV], "session", Some(1));
+        request().await.unwrap();
+        control.reset();
+        assert!(control.shell_env().is_empty());
+        assert!(request().await.is_err());
+        assert!(control.finish_turn("session", 1, true).is_none());
     }
 
     #[tokio::test]

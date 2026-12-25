@@ -442,12 +442,14 @@ pub fn finish(host: &mut impl SessionFrontend, end: TurnEnd) {
     settle(host.runtime_mut(), id, end, now);
     let session_id = host.session_id();
     let complete = end == TurnEnd::Complete && host.completion_can_apply();
-    if let Some(warning) = host
+    let completion = host
         .core()
         .session_control
-        .finish_turn(&session_id, id, complete)
-    {
-        host.warn(warning.to_owned());
+        .finish_turn(&session_id, id, complete);
+    match completion {
+        Some(Ok(())) => host.open_session_mut().document_mut().set_completed(true),
+        Some(Err(warning)) => host.warn(warning.to_owned()),
+        None => {}
     }
 }
 

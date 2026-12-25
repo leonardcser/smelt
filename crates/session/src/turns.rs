@@ -59,6 +59,9 @@ pub struct TurnLog {
     turns: VecDeque<Turn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expired_through: Option<u64>,
+    /// The agent said that its whole task is done, and did not work since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) completed: bool,
 }
 
 impl Turn {
@@ -109,6 +112,10 @@ impl TurnLog {
 
     pub fn last(&self) -> Option<&Turn> {
         self.turns.back()
+    }
+
+    pub fn is_completed(&self) -> bool {
+        self.completed
     }
 
     pub fn last_finished(&self) -> Option<TurnSummary> {
@@ -168,6 +175,7 @@ impl TurnLog {
     /// A turn that an earlier process of the session left open goes on under
     /// its ID, for the same submission.
     pub(crate) fn start(&mut self, id: u64, started_at_ms: u64, submission: Option<Submission>) {
+        self.completed = false;
         if let Some(turn) = self.turns.iter_mut().rev().find(|turn| turn.id == id) {
             turn.end = None;
             return;
