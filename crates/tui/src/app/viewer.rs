@@ -295,6 +295,9 @@ impl Viewer {
         if let Some(retry) = &mut work.retry {
             retry.remaining_ms = retry.remaining_ms.saturating_sub(passed);
         }
+        if let Some(foreground) = &mut work.foreground {
+            foreground.waited_ms += passed;
+        }
         work
     }
 

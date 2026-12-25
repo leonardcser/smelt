@@ -989,10 +989,12 @@ impl TuiApp {
         }
     }
 
-    /// How many running calls wait for work they can leave in the background,
-    /// and how long the oldest has waited.
-    fn foreground_wait(&self) -> (usize, std::time::Duration) {
+    /// The running calls that wait for work they can leave in the background.
+    fn foreground_wait(&self) -> Option<smelt_control::Foreground> {
         let calls = self.core.foreground_calls();
+        if calls.is_empty() {
+            return None;
+        }
         let turn = self.conversation.active();
         let started_at = turn
             .map_or(&[][..], |turn| turn.pending.as_slice())
@@ -1005,7 +1007,10 @@ impl TuiApp {
         let waited = started_at.map_or(std::time::Duration::ZERO, |started_at| {
             now.saturating_duration_since(started_at)
         });
-        (calls.len(), waited)
+        Some(smelt_control::Foreground {
+            count: calls.len() as u32,
+            waited_ms: waited.as_millis() as u64,
+        })
     }
 
     pub(crate) fn turn_input_is_active(&self) -> bool {
@@ -2017,6 +2022,7 @@ impl TuiApp {
                 attempt,
                 remaining_ms,
             }),
+            foreground: self.foreground_wait(),
             tokens_per_second: self.working.display_tps(),
         }
     }
@@ -2030,6 +2036,7 @@ impl TuiApp {
             outcome,
             elapsed_ms,
             retry,
+            foreground,
             tokens_per_second,
             ..
         } = self.work();
@@ -2058,13 +2065,13 @@ impl TuiApp {
         self.core
             .signals
             .publish_if_changed("work_elapsed_ms", elapsed_ms);
-        let (foreground, waited) = self.foreground_wait();
         self.core
             .signals
-            .publish_if_changed("work_foreground_count", foreground as u32);
-        self.core
-            .signals
-            .publish_if_changed("work_foreground_elapsed_ms", waited.as_millis() as u64);
+            .publish_if_changed("work_foreground_count", foreground.map_or(0, |f| f.count));
+        self.core.signals.publish_if_changed(
+            "work_foreground_elapsed_ms",
+            foreground.map_or(0, |f| f.waited_ms),
+        );
         self.core
             .signals
             .publish_if_changed("work_outcome", outcome.unwrap_or_default());

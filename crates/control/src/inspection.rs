@@ -59,6 +59,7 @@ pub struct Work {
     /// The time goes on.
     pub running: bool,
     pub retry: Option<Retry>,
+    pub foreground: Option<Foreground>,
     pub tokens_per_second: Option<f64>,
 }
 
@@ -69,6 +70,14 @@ pub struct Retry {
     pub remaining_ms: u64,
 }
 
+/// The running calls that wait for work they can leave in the background.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Foreground {
+    pub count: u32,
+    /// How long the oldest has waited.
+    pub waited_ms: u64,
+}
+
 impl Work {
     /// The same work at any time of its progress.
     pub fn timeless(&self) -> Self {
@@ -77,6 +86,10 @@ impl Work {
             retry: self.retry.map(|retry| Retry {
                 remaining_ms: 0,
                 ..retry
+            }),
+            foreground: self.foreground.map(|foreground| Foreground {
+                waited_ms: 0,
+                ..foreground
             }),
             ..self.clone()
         }

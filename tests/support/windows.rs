@@ -468,6 +468,32 @@ fn a_window_shows_the_background_commands_of_its_session() {
     screen.wait_for("command is completed");
 }
 
+#[test]
+fn a_window_knows_how_long_its_session_waits_for_a_command() {
+    let dir = Home::new();
+    let home = dir.path();
+    let (mut cmd, request) = model(
+        home,
+        "smelt.statusline:add('wait', { signals = { 'work_foreground_elapsed_ms' }, render = function()
+             local count = smelt.signal.get('work_foreground_count')
+             local waited = smelt.signal.get('work_foreground_elapsed_ms')
+             return count > 0 and waited > 500 and { text = count .. ' waits' } or nil
+         end })",
+        2,
+    );
+    cmd.args(["--control", "--mode", "read"]);
+    let mut screen = Screen::open(cmd);
+    screen.wait_for("test-model");
+    screen.type_text("run it\r");
+    let command = "until [ -e finish ]; do sleep 0.1; done";
+    call_tool(request().0, "bash", json!({"command":command}));
+    screen.wait_for("1 waits");
+    screen.type_text("\x07");
+    answer(request().0, "it goes on");
+    screen.wait_for("it goes on");
+    screen.wait_for("1 proc");
+}
+
 /// Send the session answers that fill more than a terminal nobody reads
 /// takes, as when its connection drops.
 fn flood(rpc: &mut RpcPeer, session: &str, request: &impl Fn() -> (TcpStream, Value)) {

@@ -869,7 +869,7 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     state("work_busy"),
     session_state("work_continuation_token"),
     state("work_elapsed_ms"),
-    session_state("work_foreground_count"),
+    state("work_foreground_count"),
     state("work_foreground_elapsed_ms"),
     state("work_label"),
     state("work_outcome"),
