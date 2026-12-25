@@ -228,9 +228,10 @@ fn a_window_names_and_reaches_the_message_of_a_turn_longer_than_it_loads_at_once
         },
         smelt_core::BlockOrigin::History(0),
     );
-    // 1 MiB, of which a window first gets the last quarter.
-    for part in 0..64 {
-        let text = format!("part {part} starts\n\n{}", "more of it\n\n".repeat(1400));
+    // 6 MiB, more than one update brings. A window first gets the last 256 KiB.
+    for part in 0..384 {
+        let more = "more of it\n\n".repeat(1400);
+        let text = format!("part {part} starts\n\n{more}part {part} ends");
         session.history.push(protocol::HistoryItem::assistant(
             protocol::AssistantStep::terminal(
                 Some(protocol::Content::text(&text)),
@@ -257,10 +258,12 @@ fn a_window_names_and_reaches_the_message_of_a_turn_longer_than_it_loads_at_once
     commit_session_fixture(&home.join("state/smelt"), &session, records.collect());
 
     let mut screen = Screen::attach(home, &session.id);
-    screen.wait_for("more of it");
+    screen.wait_for("part 383 ends");
     screen.wait_for(&format!("↑ {question}"));
     screen.type_text("\x1b[<0;5;1M\x1b[<0;5;1m");
     screen.wait_for("part 0 starts");
+    screen.type_text("\x1b[1;5F");
+    screen.wait_for("part 383 ends");
 }
 
 #[test]

@@ -1334,9 +1334,7 @@ fn tail_clamped_user_reveal_keeps_top_pill_on_the_viewport_top_message() {
 
     let record_index = 22;
     let block_id = app.conversation_probe().transcript().history().window()[record_index];
-    assert!(app
-        .tui
-        .reveal_transcript_target_at_top(record_index, block_id, 1, false));
+    assert!(app.tui.reveal_transcript_target_at_top(block_id, 1, false));
     app.render_silent();
     let lines = transcript_viewport_lines(&app);
     let target_row = lines

@@ -256,17 +256,17 @@ misses nothing.
 
 An update has these fields. All but `cursor` can be absent:
 
-| Field        | Meaning                                                                                                                                                                  |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `cursor`     | Names what you have seen. Opaque.                                                                                                                                        |
-| `reset`      | Forget everything before you apply this update                                                                                                                           |
-| `changed`    | The `key` of your last [action](#act-as-the-user) that this update shows. Every action with a `key` that the session did brings an update, also if nothing else changed. |
-| `parts`      | The small documents that changed, each whole                                                                                                                             |
-| `events`     | What happened, as `{name, payload}`, such as `turn_end` or `notice`. Changes nothing by itself.                                                                          |
-| `transcript` | `records`, the number of saved entries, and `changes`                                                                                                                    |
-| `earlier`    | `{before, entries}`, oldest first. Without entries, the page could not be read.                                                                                          |
-| `moved`      | `{session, elsewhere?}`: the user [went on to another session](#when-the-user-moves-on).                                                                                 |
-| `ended`      | `{restarts?, code, message?}`: the process ends. If it `restarts`, updates go on by themselves.                                                                          |
+| Field        | Meaning                                                                                                                                                                                                                                                                                                                                                           |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cursor`     | Names what you have seen. Opaque.                                                                                                                                                                                                                                                                                                                                 |
+| `reset`      | Forget everything before you apply this update                                                                                                                                                                                                                                                                                                                    |
+| `changed`    | The `key` of your last [action](#act-as-the-user) that this update shows. Every action with a `key` that the session did brings an update, also if nothing else changed.                                                                                                                                                                                          |
+| `parts`      | The small documents that changed, each whole                                                                                                                                                                                                                                                                                                                      |
+| `events`     | What happened, as `{name, payload}`, such as `turn_end` or `notice`. Changes nothing by itself.                                                                                                                                                                                                                                                                   |
+| `transcript` | `records`, the number of saved entries, and `changes`                                                                                                                                                                                                                                                                                                             |
+| `earlier`    | `{before, entries, prompt?}`: the entries before that one, oldest first. `prompt` is `{id, text}`, the user's last message before them. With `reset` there are no entries, and `prompt` is the message above the ones you got. While it can't be read, updates go on without it and it follows later. If it is missing with `reset`, ask with `sessions/earlier`. |
+| `moved`      | `{session, elsewhere?}`: the user [went on to another session](#when-the-user-moves-on).                                                                                                                                                                                                                                                                          |
+| `ended`      | `{restarts?, code, message?}`: the process ends. If it `restarts`, updates go on by themselves.                                                                                                                                                                                                                                                                   |
 
 | Part       | Content                                                                                  |
 | ---------- | ---------------------------------------------------------------------------------------- |
@@ -300,11 +300,11 @@ you don't have. If `append` doesn't fit, subscribe again without `since`.
 These take the `subscription`. They reach the session in the order you send them, on the
 connection that shows it:
 
-| Method                | Parameters                                  | Effect                                               |
-| --------------------- | ------------------------------------------- | ---------------------------------------------------- |
-| `sessions/act`        | `subscription`, `session`, `action`, `key?` | [Act as the user](#act-as-the-user)                  |
-| `sessions/earlier`    | `subscription`, `before`                    | An update brings the page of entries before that one |
-| `sessions/start_over` | `subscription`                              | The next update has everything again, with `reset`   |
+| Method                | Parameters                                  | Effect                                                                                                   |
+| --------------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `sessions/act`        | `subscription`, `session`, `action`, `key?` | [Act as the user](#act-as-the-user)                                                                      |
+| `sessions/earlier`    | `subscription`, `before`, `through?`        | An update brings the page of entries before that one, or all back to `through`, as far as one update can |
+| `sessions/start_over` | `subscription`                              | The next update has everything again, with `reset`                                                       |
 
 ### Call a function with callbacks
 

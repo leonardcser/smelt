@@ -11,11 +11,12 @@ mod status;
 pub(crate) use session::ViewerAccess;
 
 use super::queue::{QueueStage, QueuedRow};
+use super::transcript::TranscriptNavigationDirection;
 use super::{remote_input, NotificationOperation, TuiApp};
 use crate::input::{PromptCut, PromptSubmission};
 use crate::smelt_edit::RowIndex;
 use protocol::ask::Ask;
-use protocol::feed::{Ended, Event, Moved, Update};
+use protocol::feed::{Earlier, Ended, Event, Moved, Update};
 use smelt_control::wire::Operation;
 use smelt_control::{
     Acted, Action, Afterwards, Client, Follow, FollowHandle, Followed, ModelInfo, Prompt, Queued,
@@ -26,6 +27,7 @@ use smelt_core::messages::{MessageKind, Notice};
 use smelt_core::projects::SavedProjects;
 use smelt_core::{ActiveModel, ModelAvailability};
 use smelt_transcript::feed::Replica;
+use smelt_transcript::transcript_model::BlockId;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::time::{Duration, Instant};
@@ -105,6 +107,14 @@ impl News {
     }
 }
 
+/// A block that the user goes to once its entry arrives.
+#[derive(Clone, Copy)]
+pub(super) struct Heading {
+    pub(super) block_id: BlockId,
+    pub(super) top_padding: RowIndex,
+    pub(super) move_cursor: bool,
+}
+
 pub(crate) struct Viewer {
     client: Client,
     /// Takes what the user does.
@@ -131,6 +141,7 @@ pub(crate) struct Viewer {
     work_at: Instant,
     /// The page of earlier entries that was asked for, by the entry after it.
     fetching: Option<u64>,
+    heading: Option<Heading>,
     /// The session that Lua knows of.
     announced: Option<String>,
     /// The directory that this UI took from the session.
@@ -196,6 +207,7 @@ impl Viewer {
             work: Work::default(),
             work_at: now,
             fetching: None,
+            heading: None,
             announced: None,
             cwd: None,
             projects: Vec::new(),
@@ -230,6 +242,7 @@ impl Viewer {
         self.client = self.client.host().session(session).as_user();
         self.session = self.session.in_session(session);
         self.fetching = None;
+        self.heading = None;
         self.restarts = false;
     }
 
@@ -684,10 +697,9 @@ impl TuiApp {
         if update.reset {
             transcript.clear();
         }
-        // A page that cannot be read is not worth asking for again.
-        let page = update.earlier.as_ref();
-        if update.reset || page.is_some_and(|page| !page.entries.is_empty()) {
+        if update.reset {
             viewer.fetching = None;
+            viewer.heading = None;
         }
         if viewer
             .replica
@@ -697,6 +709,7 @@ impl TuiApp {
             viewer.session.start_over();
             return;
         }
+        let brings_page = update.earlier.is_some();
         if let Some(work) = part(update, "work") {
             viewer.work = work;
             viewer.work_at = now;
@@ -729,6 +742,17 @@ impl TuiApp {
         }
         for event in &update.events {
             self.relay_event(event);
+        }
+        if brings_page {
+            let heading = self.viewer_mut().and_then(|viewer| viewer.heading.take());
+            if let Some(Heading {
+                block_id,
+                top_padding,
+                move_cursor,
+            }) = heading
+            {
+                self.reveal_transcript_target_at_top(block_id, top_padding, move_cursor);
+            }
         }
         if update.reset {
             self.finish_transcript_turn();
@@ -913,24 +937,56 @@ impl TuiApp {
             .map_or(0, |rows| rows as RowIndex)
     }
 
+    /// The last message of the user before the entries that this UI has, if that
+    /// is what a search for `roles` in `direction` finds there.
+    pub(crate) fn prompt_above(
+        &self,
+        roles: &[&str],
+        direction: TranscriptNavigationDirection,
+    ) -> Option<&protocol::feed::Prompt> {
+        let found = roles == ["user"] && direction == TranscriptNavigationDirection::Previous;
+        self.viewer().filter(|_| found)?.replica.prompt()
+    }
+
+    /// Goes to the message above the entries that this UI has once it arrives.
+    /// Returns whether `heading` is that message.
+    pub(super) fn head_for(&mut self, heading: Heading) -> bool {
+        let Some(viewer) = self.viewer_mut() else {
+            return false;
+        };
+        let above = viewer.replica.prompt();
+        let found = above.is_some_and(|prompt| prompt.id == heading.block_id.get());
+        viewer.heading = found.then_some(heading);
+        found
+    }
+
+    /// The user moved the cursor or the view of the transcript meanwhile.
+    pub(super) fn forget_heading(&mut self) {
+        if let Some(viewer) = self.viewer_mut() {
+            viewer.heading = None;
+        }
+    }
+
     /// Asks for the entries before the first known one once the user comes
-    /// near them, or while they hold the message that the shown text answers.
+    /// near them or is headed there, or to learn which message is above.
     pub(super) fn fetch_earlier_entries(&mut self) {
-        let Some(viewer) = self.viewer().filter(|viewer| viewer.fetching.is_none()) else {
-            return;
-        };
-        let transcript = self.conversation.transcript();
-        let Some(first) = viewer.replica.earliest(transcript.history()) else {
-            return;
-        };
         let screen = u64::from(self.layout.viewport_rows());
         let near = self.transcript_scroll_top() <= screen * FETCH_AHEAD;
-        if !near && transcript.previous_navigation_block(&["user"]).is_some() {
+        let super::Role::Viewer(viewer) = &mut self.role else {
+            return;
+        };
+        if !near && viewer.heading.is_none() && viewer.replica.prompt_known() {
             return;
         }
-        if let Some(viewer) = self.viewer_mut() {
-            viewer.fetching = Some(first);
-            viewer.session.fetch_earlier(first);
+        let history = self.conversation.transcript().history();
+        let Some(first) = viewer.replica.earliest(history) else {
+            return;
+        };
+        if viewer.fetching.replace(first) != Some(first) {
+            viewer.session.fetch_earlier(Earlier {
+                before: first,
+                through: viewer.heading.map(|heading| heading.block_id.get()),
+            });
         }
     }
 

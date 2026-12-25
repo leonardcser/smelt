@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock, Weak};
 
-use protocol::feed::{Entry, TranscriptUpdate};
+use protocol::feed::{Earlier, Page, TranscriptUpdate};
 use protocol::{HistoryItem, ReasoningEffort, TokenUsage, TurnMeta};
 
 use super::{ContextCheckpoint, ContextTokenIdentity, Session, SessionStoreAddress};
@@ -62,13 +62,13 @@ pub trait RecordLog {
     /// The changes since [`Self::feed_revision`] was `revision`. `None` when
     /// they can no longer be told, and a follower has to start over.
     fn entry_changes(&self, revision: u64) -> Option<TranscriptUpdate>;
-    /// The entries right before entry `before`, up to about `bytes` of them.
-    fn earlier_entries(&self, before: u64, bytes: usize) -> EarlierRead;
+    /// The entries that `wanted` names, up to about `bytes` of them.
+    fn earlier_entries(&self, wanted: Earlier, bytes: usize) -> EarlierRead;
 }
 
 /// Finishes a page of entries as they were when it was asked for. It may wait
 /// for storage. `None` when they can't be read now.
-pub type EarlierRead = Box<dyn FnOnce() -> Option<Vec<Entry>> + Send>;
+pub type EarlierRead = Box<dyn FnOnce() -> Option<Page> + Send>;
 
 /// Record changes captured for one save.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -197,8 +197,14 @@ impl RecordLog for NoRecords {
     fn entry_changes(&self, _: u64) -> Option<TranscriptUpdate> {
         Some(TranscriptUpdate::default())
     }
-    fn earlier_entries(&self, _: u64, _: usize) -> EarlierRead {
-        Box::new(|| None)
+    fn earlier_entries(&self, wanted: Earlier, _: usize) -> EarlierRead {
+        Box::new(move || {
+            Some(Page {
+                before: wanted.before,
+                entries: Vec::new(),
+                prompt: None,
+            })
+        })
     }
 }
 

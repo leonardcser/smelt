@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use protocol::feed::TranscriptUpdate;
+use protocol::feed::{Earlier, TranscriptUpdate};
 use protocol::HistoryItem;
 use smelt_session::document::{DocumentChange, EarlierRead, HistoryMutation};
 use smelt_session::SessionDocument;
@@ -102,9 +102,9 @@ impl smelt_session::RecordLog for TranscriptDocument {
         self.history().entry_changes(revision)
     }
 
-    fn earlier_entries(&self, before: u64, bytes: usize) -> EarlierRead {
-        let page = self.history().earlier_entries(before, bytes);
-        let store = self.store_address().filter(|_| !page.is_complete());
+    fn earlier_entries(&self, wanted: Earlier, bytes: usize) -> EarlierRead {
+        let page = self.history().earlier_entries(wanted, bytes);
+        let store = self.store_address().filter(|_| !page.in_memory());
         let store = store.cloned();
         Box::new(move || {
             let reader = store.and_then(|store| store.reader().ok());
@@ -1427,11 +1427,13 @@ mod tests {
         let mut entries = latest;
         loop {
             let before = entries.first()?.id;
-            let page = document.records().earlier_entries(before, bytes)()?;
-            if page.is_empty() {
+            let page = document
+                .records()
+                .earlier_entries(Earlier::before(before), bytes)()?;
+            if page.entries.is_empty() {
                 return Some(entries);
             }
-            entries.splice(..0, page);
+            entries.splice(..0, page.entries);
         }
     }
 
@@ -1454,7 +1456,7 @@ mod tests {
             changes.into_iter().map(entry).collect::<Vec<_>>()
         };
         let mut state = 7_u64;
-        let (mut paged, mut from_store) = (0, 0);
+        let (mut paged, mut from_store, mut above_known) = (0, 0, 0);
         for step in 0..600 {
             state = state
                 .wrapping_mul(6_364_136_223_846_793_005)
@@ -1489,6 +1491,16 @@ mod tests {
             }
             let bytes = 200 + choice as usize % 2_000;
             let expected = latest(&whole, usize::MAX);
+            let last = latest(&document, bytes).first().map(|entry| entry.id);
+            if let Some(page) =
+                last.and_then(|id| document.records().earlier_entries(Earlier::before(id), 0)())
+            {
+                let known = expected.iter().take_while(|entry| Some(entry.id) != last);
+                let above = known.filter(|entry| entry.kind == "user").last();
+                let id = page.prompt.map(|prompt| prompt.id);
+                assert_eq!(id, above.map(|entry| entry.id), "step {step}");
+                above_known += usize::from(id.is_some());
+            }
             if let Some(entries) = page_back(&document, latest(&document, bytes), bytes) {
                 assert_eq!(entries, expected, "step {step}");
                 paged += 1;
@@ -1496,6 +1508,7 @@ mod tests {
             }
         }
         assert!(paged > 300 && from_store > 150, "{paged} {from_store}");
+        assert!(above_known > 150, "{above_known}");
     }
 
     #[test]

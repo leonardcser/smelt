@@ -93,7 +93,6 @@ pub(crate) fn block_snapshot_table(
 #[derive(Clone, Debug)]
 pub(crate) struct LuaTranscriptTarget {
     session_id: String,
-    record_index: usize,
     block_id: smelt_transcript::transcript_model::BlockId,
     role: &'static str,
     first_line: String,
@@ -106,7 +105,6 @@ impl LuaTranscriptTarget {
     ) -> Self {
         Self {
             session_id,
-            record_index: block.record_index,
             block_id: block.block_id,
             role: block.role,
             first_line: block.first_line,
@@ -163,9 +161,16 @@ impl LuaTranscriptView {
             {
                 return None;
             }
-            transcript
-                .navigation_block(anchor, &[role], direction)
-                .map(|block| LuaTranscriptTarget::from_block(session_id, block))
+            if let Some(block) = transcript.navigation_block(anchor, &[role], direction) {
+                return Some(LuaTranscriptTarget::from_block(session_id, block));
+            }
+            let prompt = app.prompt_above(&[role], direction)?;
+            Some(LuaTranscriptTarget {
+                session_id,
+                block_id: smelt_transcript::transcript_model::BlockId::new(prompt.id),
+                role,
+                first_line: prompt.text.clone(),
+            })
         })
         .flatten()
     }
@@ -716,8 +721,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 let top_padding = opts.top_padding.unwrap_or_else(|| app.transcript_top_inset());
                 match align {
                     LuaTranscriptRevealAlign::Top => app.conversation.session().id == target.session_id
-                        && app.reveal_transcript_target_at_top(target.record_index,
-                        target.block_id,
+                        && app.reveal_transcript_target_at_top(target.block_id,
                         top_padding,
                         move_cursor),
                 }

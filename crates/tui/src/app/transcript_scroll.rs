@@ -308,6 +308,7 @@ impl TuiApp {
         mut restore: TranscriptProjectionRestore,
         local_scroll_top: Option<RowIndex>,
     ) {
+        self.forget_heading();
         if matches!(&intent, TranscriptScrollIntent::UserDelta { .. })
             && restore.cursor_screen_row.is_none()
         {

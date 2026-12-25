@@ -1027,7 +1027,6 @@ mod tests {
         assert!(app.tui.reveal_transcript_record_block(LAST, 0, true));
         app.render_silent();
         assert!(app.tui.reveal_transcript_target_at_top(
-            LAST,
             smelt_transcript::transcript_model::BlockId::new(LAST as u64),
             0,
             true,

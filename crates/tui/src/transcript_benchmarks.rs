@@ -980,8 +980,7 @@ fn prepare_burst_bench_position(app: &mut TestApp, position: BurstBenchPosition)
                 / 2;
             let block_id = smelt_transcript::transcript_model::BlockId::new(record as u64);
             assert!(
-                app.tui
-                    .reveal_transcript_target_at_top(record, block_id, 1, true),
+                app.tui.reveal_transcript_target_at_top(block_id, 1, true),
                 "middle record reveal failed for record {record} and block {block_id:?}"
             );
         }

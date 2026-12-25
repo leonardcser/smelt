@@ -9,7 +9,7 @@ use crate::transcript_model::{
     Block, BlockHistory, BlockId, BlockOrigin, Change, ContentChannel, Status, ToolState,
     TranscriptBlockRecordWithId,
 };
-use protocol::feed::{Desync, Entry, EntryChange, TranscriptUpdate, Update};
+use protocol::feed::{Desync, Earlier, Entry, EntryChange, Page, Prompt, TranscriptUpdate, Update};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -215,17 +215,19 @@ impl BlockHistory {
         }
     }
 
-    /// The entries right before `before`, up to about `bytes` of them, as the
+    /// The entries that `wanted` names, up to about `bytes` of them, as the
     /// session holds them now. What left memory is read from the store with
     /// [`EarlierEntries::read`].
-    pub fn earlier_entries(&self, before: u64, bytes: usize) -> EarlierEntries {
-        let before = BlockId::new(before);
+    pub fn earlier_entries(&self, wanted: Earlier, bytes: usize) -> EarlierEntries {
+        let before = BlockId::new(wanted.before);
         let resident = self.resident_blocks().collect::<Vec<_>>();
         let position = resident.iter().position(|(_, id, _)| *id == before);
         let mut earlier = EarlierEntries {
-            before,
+            wanted,
             start: None,
             entries: VecDeque::new(),
+            prompts: Vec::new(),
+            resident_from: usize::MAX,
             bytes,
             kept: Vec::new(),
             stored: self.stored_layout().is_some(),
@@ -249,16 +251,40 @@ impl BlockHistory {
                 rest = older;
             }
             earlier.start = Some(start);
+            let records = rest.iter().rev().filter(|(_, _, persisted)| *persisted);
+            let run = (0..start.0).rev().zip(records);
+            let run = run.take_while(|(expected, (record, ..))| expected == record);
+            earlier.resident_from = start.0 - run.count();
         }
-        if !earlier.is_complete() {
+        if !earlier.has_entries() {
             earlier.kept = rest
                 .iter()
                 .filter(|(_, id, persisted)| !persisted || self.is_unsaved(*id))
                 .map(|(record, id, persisted)| (*record, *persisted, self.entry(*id)))
                 .collect();
         }
+        earlier.prompts = rest
+            .iter()
+            .filter(|(_, id, _)| self.block_kind(*id) == Some(PROMPT_KIND))
+            .filter_map(|(record, id, persisted)| {
+                let prompt = prompt(id.get(), self.first_line(*id)?)?;
+                Some(((*record, *persisted), prompt))
+            })
+            .collect();
         earlier
     }
+}
+
+/// The kind of the entries that hold what the user said.
+const PROMPT_KIND: &str = "user";
+
+/// How long the text of a [`Prompt`] may get.
+const PROMPT_BYTES: usize = 512;
+
+/// `None` for a message without text.
+fn prompt(id: u64, first_line: String) -> Option<Prompt> {
+    let text = smelt_buffer::text::grapheme_prefix(&first_line, PROMPT_BYTES).to_owned();
+    (!text.is_empty()).then_some(Prompt { id, text })
 }
 
 /// `block` as a finished, saved entry.
@@ -298,12 +324,27 @@ pub struct Replica {
     started: bool,
     /// Saved entries of the whole transcript.
     records: u64,
+    /// The last message of the user before the known entries.
+    prompt: Option<Prompt>,
+    /// Whether the session told `prompt`, or that there is none.
+    prompt_known: bool,
 }
 
 impl Replica {
     /// Saved entries before the first one in `history`.
     pub fn earlier(&self, history: &BlockHistory) -> u64 {
         self.records.saturating_sub(history.record_count() as u64)
+    }
+
+    /// The last message of the user before the first entry in `history`.
+    pub fn prompt(&self) -> Option<&Prompt> {
+        self.prompt.as_ref()
+    }
+
+    /// Whether [`Self::prompt`] is up to date. If not, a page of earlier entries
+    /// brings it.
+    pub fn prompt_known(&self) -> bool {
+        self.prompt_known
     }
 
     /// The entry to ask for more before, while there are any.
@@ -326,7 +367,7 @@ impl Replica {
             history.clear();
             *self = Self {
                 started: true,
-                records: 0,
+                ..Self::default()
             };
         } else if !self.started {
             return Err(Desync::new("nothing is known yet"));
@@ -334,6 +375,10 @@ impl Replica {
         if let Some(transcript) = &update.transcript {
             let complete = self.earlier(history) == 0;
             for change in &transcript.changes {
+                if let EntryChange::Remove { id } = change {
+                    let removed = self.prompt.take_if(|prompt| prompt.id == *id);
+                    self.prompt_known &= removed.is_none();
+                }
                 apply_change(history, change, complete)?;
             }
             self.records = transcript.records;
@@ -346,6 +391,8 @@ impl Replica {
                     insert(history, after, entry);
                     after = Some(BlockId::new(entry.id));
                 }
+                self.prompt.clone_from(&page.prompt);
+                self.prompt_known = true;
             }
         }
         Ok(())
@@ -466,11 +513,17 @@ const STORED_CHUNK: usize = 64;
 
 /// A page of entries, of which some may have to come from the store.
 pub struct EarlierEntries {
-    before: BlockId,
+    wanted: Earlier,
     /// The first record in the page or behind it, with its block. `None` while
     /// only the store knows where `before` is.
     start: Option<(usize, Option<BlockId>)>,
     entries: VecDeque<Entry>,
+    /// Known messages of the user, oldest first: the record each one is or
+    /// comes before, and whether it is saved.
+    prompts: Vec<((usize, bool), Prompt)>,
+    /// Memory has every record from this one up to where the page was before the
+    /// store was read.
+    resident_from: usize,
     /// How much more the page may hold.
     bytes: usize,
     /// Entries before `start` that the store lacks or holds an older version
@@ -486,26 +539,42 @@ fn row_bytes(row: &smelt_store::StoredTranscriptBlock) -> usize {
 }
 
 impl EarlierEntries {
-    /// Whether the page needs nothing from the store.
-    pub fn is_complete(&self) -> bool {
+    /// Whether memory has all of the page.
+    pub fn in_memory(&self) -> bool {
+        // And every record between the page and the message before it.
+        let prompt = self.prompts.last().map_or(0, |((record, _), _)| *record);
+        self.has_entries() && prompt >= self.resident_from
+    }
+
+    fn has_entries(&self) -> bool {
         self.bytes == 0 || self.start.is_some_and(|(record, _)| record == 0)
     }
 
     fn push(&mut self, entry: Entry, bytes: usize) {
-        self.bytes = self.bytes.saturating_sub(bytes.max(1));
+        self.bytes = match self.wanted.through == Some(entry.id) {
+            true => 0,
+            false => self.bytes.saturating_sub(bytes.max(1)),
+        };
         self.entries.push_front(entry);
     }
 
-    /// The page, oldest first. `None` when it can't be read now, or when the
-    /// transcript no longer has the entry it was asked for.
-    pub fn read(mut self, reader: Option<&smelt_store::SessionReader>) -> Option<Vec<Entry>> {
-        if !self.is_complete() {
+    /// The page. `None` when it can't be read now. It has no entries when the
+    /// transcript no longer has the one it was asked for.
+    pub fn read(mut self, reader: Option<&smelt_store::SessionReader>) -> Option<Page> {
+        if !self.in_memory() {
             let reader = reader.filter(|_| self.stored)?;
             reader
                 .read_snapshot(|reader| self.read_stored(reader))
                 .ok()??;
         }
-        Some(self.entries.into())
+        let start = self.start.map(|(record, _)| (record, true));
+        let mut prompts = self.prompts.into_iter();
+        let prompt = prompts.rfind(|(place, _)| Some(*place) < start);
+        Some(Page {
+            before: self.wanted.before,
+            entries: self.entries.into(),
+            prompt: prompt.map(|(_, prompt)| prompt),
+        })
     }
 
     fn read_stored(
@@ -521,9 +590,12 @@ impl EarlierEntries {
                 }
                 start
             }
-            None => match reader.transcript_record_index_for_block_idx(self.before.get())? {
-                Some(start) => start,
-                None => return Ok(None),
+            None => match reader.transcript_record_index_for_block_idx(self.wanted.before)? {
+                Some(start) => {
+                    self.start = Some((start, None));
+                    start
+                }
+                None => return Ok(Some(())),
             },
         };
         let mut kept = std::mem::take(&mut self.kept);
@@ -535,18 +607,19 @@ impl EarlierEntries {
             if rows.len() != end - chunk {
                 return Ok(None);
             }
-            for (record, row) in (chunk..end).zip(rows).rev() {
+            for (at, row) in (chunk..end).zip(rows).rev() {
                 // What sits between this record and the one after it.
                 while let Some((_, _, local)) =
-                    kept.pop_if(|(at, persisted, _)| *at > record && !*persisted)
+                    kept.pop_if(|(record, persisted, _)| *record > at && !*persisted)
                 {
                     self.push(local, 0);
                 }
                 if self.bytes == 0 {
-                    return Ok(Some(()));
+                    break;
                 }
-                if let Some((_, _, newer)) = kept.pop_if(|(at, ..)| *at == record) {
+                if let Some((_, _, newer)) = kept.pop_if(|(record, ..)| *record == at) {
                     self.push(newer, row_bytes(&row));
+                    self.start = Some((at, None));
                     continue;
                 }
                 let bytes = row_bytes(&row);
@@ -555,16 +628,43 @@ impl EarlierEntries {
                 };
                 let tool = record.tool_state.as_ref();
                 self.push(entry(block_id, &record.block, record.origin, tool), bytes);
+                self.start = Some((at, None));
             }
             end = chunk;
         }
-        if end == 0 {
+        if self.start.is_some_and(|(record, _)| record == 0) {
             // Entries that are never saved may come before every record.
             while let Some((_, _, local)) = kept.pop() {
                 self.push(local, 0);
             }
         }
+        self.find_stored_prompt(reader)?;
         Ok(Some(()))
+    }
+
+    /// Adds the last message of the user before the page that the store has.
+    fn find_stored_prompt(
+        &mut self,
+        reader: &smelt_store::SessionReader,
+    ) -> smelt_store::Result<()> {
+        let last = self.start.and_then(|(record, _)| record.checked_sub(1));
+        let Some(last) = last else {
+            return Ok(());
+        };
+        let Some(found) = reader.transcript_record_before_kind(PROMPT_KIND, last)? else {
+            return Ok(());
+        };
+        let place = (found.record_index.get(), true);
+        // Memory may hold a newer version.
+        if let Err(at) = self
+            .prompts
+            .binary_search_by_key(&place, |(place, _)| *place)
+        {
+            if let Some(prompt) = prompt(found.profile.block_idx, found.profile.first_line) {
+                self.prompts.insert(at, (place, prompt));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -648,7 +748,7 @@ mod tests {
             let running = (!self.running.is_empty())
                 .then(|| random.below(self.running.len() as u64) as usize);
             let history = &mut self.transcript.history;
-            match random.below(23) {
+            match random.below(24) {
                 0..=4 => self.parser.append_streaming_text(history, &text),
                 5 => self.parser.append_streaming_thinking(history, &text),
                 6 => self.parser.flush_streaming_text(history),
@@ -759,6 +859,14 @@ mod tests {
                     self.drafts.clear();
                     self.transcript.truncate_records(keep as usize);
                 }
+                22 => {
+                    self.transcript.push(Block::User {
+                        text,
+                        image_labels: Vec::new(),
+                        command: false,
+                        sent_at_ms: None,
+                    });
+                }
                 _ => {
                     self.transcript.push_with_origin(
                         Block::CodeLine {
@@ -771,14 +879,23 @@ mod tests {
             }
         }
 
-        fn update(&self, cursor: Option<&Cursor>, bytes: usize) -> Update {
+        /// Brings the entries before `before` too, if memory has them.
+        fn update(&self, cursor: Option<&Cursor>, before: Option<u64>, bytes: usize) -> Update {
             let history = &self.transcript.history;
             let changes =
                 cursor.and_then(|cursor| history.entry_changes(cursor.0.parse().unwrap()));
+            let reset = changes.is_none();
+            let transcript = changes.unwrap_or_else(|| history.latest_entries(bytes));
+            let (before, bytes) = match transcript.changes.first() {
+                Some(EntryChange::Insert { entry, .. }) if reset => (Some(entry.id), 0),
+                _ => (before.filter(|_| !reset), bytes),
+            };
+            let page = before.map(|before| history.earlier_entries(Earlier::before(before), bytes));
             Update {
                 cursor: Cursor(history.change_revision().to_string()),
-                reset: changes.is_none(),
-                transcript: Some(changes.unwrap_or_else(|| history.latest_entries(bytes))),
+                reset,
+                transcript: Some(transcript),
+                earlier: page.and_then(|page| page.read(None)).map(Box::new),
                 ..Update::default()
             }
         }
@@ -799,6 +916,7 @@ mod tests {
     fn a_client_that_keeps_disconnecting_ends_with_what_the_session_holds() {
         let mut resets = 0;
         let mut updates = 0;
+        let (mut pages, mut prompts) = (0, 0);
         for seed in 1..=300 {
             let mut random = Random(0x9e37_79b9_7f4a_7c15 ^ seed);
             let mut conversation = Conversation::new();
@@ -810,8 +928,10 @@ mod tests {
                 conversation.step(&mut random);
                 match random.below(8) {
                     0..=2 => {
-                        let update = conversation.update(mirror.cursor(), bytes);
+                        let before = mirror.earliest().filter(|_| random.below(4) == 0);
+                        let update = conversation.update(mirror.cursor(), before, bytes);
                         updates += 1;
+                        pages += usize::from(!update.reset && update.earlier.is_some());
                         resets += usize::from(update.reset);
                         let sent = serde_json::to_string(&update).unwrap();
                         let update: Update = serde_json::from_str(&sent).unwrap();
@@ -823,6 +943,8 @@ mod tests {
                             .unwrap_or_else(|error| panic!("{context}: {error}"));
                         assert_same_entries(&entries(&copy), mirror.entries(), &context);
                         assert_eq!(replica.earlier(&copy), mirror.earlier(), "{context}");
+                        assert_eq!(replica.prompt(), mirror.prompt(), "{context}");
+                        prompts += usize::from(mirror.prompt().is_some());
                         assert!(copy.residence_is_consistent(), "{context}");
                         let records = copy.record_count();
                         assert!(copy.records_resident(0..records), "{context}");
@@ -834,15 +956,17 @@ mod tests {
                         }
                     }
                     // The session sent an update that never arrived.
-                    3 => drop(conversation.update(mirror.cursor(), bytes)),
+                    3 => drop(conversation.update(mirror.cursor(), None, bytes)),
                     _ => {}
                 }
             }
-            let update = conversation.update(mirror.cursor(), bytes);
+            let update = conversation.update(mirror.cursor(), None, bytes);
             mirror.apply(update).unwrap();
 
             let mut latest = Mirror::default();
-            latest.apply(conversation.update(None, usize::MAX)).unwrap();
+            latest
+                .apply(conversation.update(None, None, usize::MAX))
+                .unwrap();
             let common = mirror.entries().len().min(latest.entries().len());
             let end =
                 |mirror: &Mirror| mirror.entries()[mirror.entries().len() - common..].to_vec();
@@ -855,6 +979,10 @@ mod tests {
             );
         }
         assert!(resets * 4 < updates, "{resets} of {updates} started over");
+        assert!(
+            pages > 100 && prompts > 100,
+            "{pages} pages, {prompts} prompts"
+        );
     }
 
     #[test]

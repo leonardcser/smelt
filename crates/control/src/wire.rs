@@ -2,7 +2,7 @@
 use super::{
     default_message_limit, Action, Image, SessionChange, SessionError, SubmissionId, View, Viewer,
 };
-use protocol::feed::Cursor;
+use protocol::feed::{Cursor, Earlier};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use strum::VariantNames;
@@ -39,6 +39,9 @@ pub enum Operation {
         /// Send the entries before this one first.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<u64>,
+        /// See [`Earlier::through`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        through: Option<u64>,
         /// The caller is a UI in front of a user. The session counts on it for
         /// as long as it follows.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -200,8 +203,8 @@ pub enum Say {
     /// Nobody waits for the answer to the request `id` any more. A call to a
     /// function stops.
     Forget { id: u64 },
-    /// Send the entries before the entry `before`.
-    Earlier { before: u64 },
+    /// Send entries that come before the ones it has.
+    Earlier(Earlier),
     /// Send everything again.
     StartOver,
 }

@@ -42,10 +42,12 @@ pub struct Update {
     pub events: Vec<Event>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript: Option<TranscriptUpdate>,
-    /// The entries right before the one that the client asked about, oldest
-    /// first. Absent while they can't be read.
+    /// What comes before the entry that the client asked about, once it can be
+    /// read. An update that starts from nothing has a page without entries, for
+    /// the [`Page::prompt`] above the ones it brings. It may lack that when it
+    /// can't be read, and then the client has to ask.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub earlier: Option<Page>,
+    pub earlier: Option<Box<Page>>,
 }
 
 /// The session that takes the place of another in front of its user.
@@ -80,10 +82,42 @@ pub struct Event {
     pub payload: Value,
 }
 
+/// Which entries a client wants that it does not have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Earlier {
+    /// The ones right before this one.
+    pub before: u64,
+    /// All of them back to this one, as far as one update can. Otherwise some.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through: Option<u64>,
+}
+
+impl Earlier {
+    pub fn before(before: u64) -> Self {
+        Self {
+            before,
+            through: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Page {
     pub before: u64,
+    /// The entries right before `before`, oldest first.
     pub entries: Vec<Entry>,
+    /// The last message of the user that comes before all of these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<Prompt>,
+}
+
+/// A message of the user, for a client that does not have its entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Prompt {
+    /// The ID of its entry.
+    pub id: u64,
+    /// The start of its first line that is not blank.
+    pub text: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -177,6 +211,7 @@ pub struct Mirror {
     parts: BTreeMap<String, Value>,
     records: u64,
     entries: Vec<Entry>,
+    prompt: Option<Prompt>,
 }
 
 impl Mirror {
@@ -192,6 +227,12 @@ impl Mirror {
     /// The known end of the transcript, oldest first.
     pub fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+
+    /// The last message of the user before the first known entry, if the session
+    /// told it. A page of earlier entries does.
+    pub fn prompt(&self) -> Option<&Prompt> {
+        self.prompt.as_ref()
     }
 
     /// Saved entries before the first known one.
@@ -230,9 +271,15 @@ impl Mirror {
             }
             self.records = transcript.records;
         }
-        if let Some(Page { before, entries }) = update.earlier {
+        if let Some(page) = update.earlier {
+            let Page {
+                before,
+                entries,
+                prompt,
+            } = *page;
             if self.entries.first().is_some_and(|first| first.id == before) {
                 self.entries.splice(..0, entries);
+                self.prompt = prompt;
             }
         }
         self.cursor = Some(update.cursor);
@@ -243,6 +290,7 @@ impl Mirror {
     fn change(&mut self, change: EntryChange, complete: bool) -> Result<(), Desync> {
         match change {
             EntryChange::Remove { id } => {
+                self.prompt.take_if(|prompt| prompt.id == id);
                 if let Some(index) = self.position(id) {
                     self.entries.remove(index);
                 }

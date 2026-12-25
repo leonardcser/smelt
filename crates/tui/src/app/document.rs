@@ -130,6 +130,9 @@ impl TuiApp {
         click_count: u8,
         now: std::time::Instant,
     ) -> (Status, Option<CopyOutput>) {
+        if win == crate::app::TRANSCRIPT_WIN {
+            self.forget_heading();
+        }
         let (buf, state, vim_mode, view, vim_enabled, cursor) = {
             let Some(win_ref) = self.ui.win(win) else {
                 return (Status::Ignored, None);
@@ -263,6 +266,9 @@ impl TuiApp {
         viewport_rows: u16,
         now: std::time::Instant,
     ) -> Option<CopyOutput> {
+        if win == crate::app::TRANSCRIPT_WIN {
+            self.forget_heading();
+        }
         let (
             buf,
             mut state,

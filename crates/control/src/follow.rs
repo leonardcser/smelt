@@ -5,7 +5,7 @@ use crate::remote::RETRY_HOST;
 use crate::stream::{Next, Stream};
 use crate::wire::{Operation, Reply, Say};
 use crate::{Acted, Action, Client, ControlError, SessionError, Viewer};
-use protocol::feed::{Cursor, Ended, Moved, Update};
+use protocol::feed::{Cursor, Earlier, Ended, Moved, Update};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::future::Future;
@@ -80,7 +80,7 @@ enum Order {
     Act(Asked),
     Forget(u64),
     Present(Viewer),
-    Earlier(u64),
+    Earlier(Earlier),
     StartOver,
 }
 
@@ -236,8 +236,8 @@ impl FollowHandle {
     }
 
     /// See [`Follow::fetch_earlier`].
-    pub fn fetch_earlier(&self, before: u64) {
-        let _ = self.orders.send(Order::Earlier(before));
+    pub fn fetch_earlier(&self, earlier: Earlier) {
+        let _ = self.orders.send(Order::Earlier(earlier));
     }
 
     /// See [`Follow::start_over`].
@@ -319,12 +319,12 @@ impl Follow {
         }
     }
 
-    /// Bring the entries before the entry `before` with an update. That has an
-    /// empty page if they can't be read now.
-    pub fn fetch_earlier(&mut self, before: u64) {
-        self.before = Some(before);
+    /// Bring the entries `earlier` with an update, once they can be read. The page
+    /// is empty if the transcript no longer has the one they come before.
+    pub fn fetch_earlier(&mut self, earlier: Earlier) {
+        self.before = Some(earlier.before);
         if let Some(source) = &mut self.source {
-            source.say(Say::Earlier { before });
+            source.say(Say::Earlier(earlier));
         }
     }
 
@@ -354,7 +354,7 @@ impl Follow {
                     });
                 }
             }
-            Order::Earlier(before) => self.fetch_earlier(before),
+            Order::Earlier(earlier) => self.fetch_earlier(earlier),
             Order::StartOver => self.start_over(),
         }
     }

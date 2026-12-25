@@ -20,6 +20,7 @@ use crate::session_host::schedule::{self, Literal};
 
 use crate::session_host::SessionFrontend;
 use protocol::ask::{Approval, Ask, ConfirmChoice};
+use protocol::feed::Earlier;
 use protocol::{DeliveryEvent, HistoryNote};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{json, Value};
@@ -462,6 +463,7 @@ fn dispatch(
         Operation::Follow {
             since,
             before,
+            through,
             viewer,
         } => {
             let viewer = viewer.filter(|_| session == owner.session_id());
@@ -470,7 +472,7 @@ fn dispatch(
             let follower = Follower {
                 session,
                 since,
-                before,
+                earlier: before.map(|before| Earlier { before, through }),
                 shows: shows || presence.is_some(),
                 last_action,
             };

@@ -325,7 +325,7 @@ fn say(
         }
         // It cancels the request instead.
         Say::Forget { .. } => return None,
-        Say::Earlier { before } => handle.fetch_earlier(before),
+        Say::Earlier(earlier) => handle.fetch_earlier(earlier),
         Say::StartOver => handle.start_over(),
     }
     Some(Ok(None))

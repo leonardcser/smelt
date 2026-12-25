@@ -239,6 +239,7 @@ impl Client {
         self.stream(Operation::Follow {
             since: since.cloned(),
             before,
+            through: None,
             viewer: viewer.cloned(),
         })
         .await

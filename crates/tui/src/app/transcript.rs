@@ -2206,7 +2206,7 @@ impl TranscriptDocument {
         })
     }
 
-    fn record_index_for_block_id(&self, block_id: BlockId) -> Option<usize> {
+    pub(crate) fn record_index_for_block_id(&self, block_id: BlockId) -> Option<usize> {
         let history = self.history();
         if let Some(index) = history.record_index(block_id) {
             return Some(index);
@@ -2218,14 +2218,6 @@ impl TranscriptDocument {
         }
         self.total_count()?;
         self.stored_record_index_for_block_idx(block_id.get())
-    }
-
-    pub(crate) fn record_matches_block_id(&self, record_index: usize, block_id: BlockId) -> bool {
-        if let Some(resident) = self.history().block_at_record(record_index) {
-            return resident == block_id;
-        }
-        self.total_count().is_some()
-            && self.stored_record_index_for_block_idx(block_id.get()) == Some(record_index)
     }
 
     /// The record of stored block `block_idx`, while the store's record
@@ -2686,7 +2678,7 @@ impl TranscriptDocument {
             })
     }
 
-    /// The block that [`Self::navigation_block`] finds above the viewport.
+    #[cfg(test)]
     pub(crate) fn previous_navigation_block(
         &self,
         roles: &[&str],
@@ -7095,7 +7087,11 @@ mod document_tests {
             ..Update::default()
         };
         let page = Update {
-            earlier: Some(Page { before, entries }),
+            earlier: Some(Box::new(Page {
+                before,
+                entries,
+                prompt: None,
+            })),
             ..Update::default()
         };
         let mut document = TranscriptDocument::from_transcript(Transcript::new());
@@ -9403,20 +9399,22 @@ impl TuiApp {
         self.reveal_transcript_block(record_index, None, top_padding, cursor)
     }
 
+    /// Returns whether the transcript has the block. One that this UI does not
+    /// have yet is shown once it arrives.
     pub(crate) fn reveal_transcript_target_at_top(
         &mut self,
-        record_index: usize,
         block_id: BlockId,
         top_padding: crate::smelt_edit::RowIndex,
         move_cursor: bool,
     ) -> bool {
-        if !self
-            .conversation
-            .transcript()
-            .record_matches_block_id(record_index, block_id)
-        {
-            return false;
-        }
+        let transcript = self.conversation.transcript();
+        let Some(record_index) = transcript.record_index_for_block_id(block_id) else {
+            return self.head_for(super::viewer::Heading {
+                block_id,
+                top_padding,
+                move_cursor,
+            });
+        };
         let cursor = move_cursor.then_some(TranscriptRevealCursor::TextStart);
         self.reveal_transcript_block(record_index, Some(block_id), top_padding, cursor)
     }
@@ -9452,10 +9450,17 @@ impl TuiApp {
             .conversation
             .transcript_mut()
             .block_jump(&self.lua, width, from, &roles, direction, count);
-        let Some(block) = block else {
-            return false;
-        };
         let top_inset = self.transcript_top_inset();
+        let Some(block) = block else {
+            let above = self.prompt_above(&roles, direction).map(|prompt| prompt.id);
+            return above.is_some_and(|id| {
+                self.head_for(super::viewer::Heading {
+                    block_id: BlockId::new(id),
+                    top_padding: top_inset,
+                    move_cursor: true,
+                })
+            });
+        };
         self.reveal_transcript_block(
             block.record_index,
             Some(block.block_id),

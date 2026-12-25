@@ -4,7 +4,7 @@
 //! slow one gets fewer, larger updates and the session keeps nothing for it.
 use super::schedule::SessionInput;
 use super::{inspect, SessionFrontend};
-use protocol::feed::{Cursor, Ended, Event, Moved, Page, Update};
+use protocol::feed::{Cursor, Earlier, Ended, EntryChange, Event, Moved, Update};
 use serde_json::{json, Value};
 use smelt_control::Queued;
 use smelt_session::document::EarlierRead;
@@ -18,6 +18,9 @@ use tokio::sync::{oneshot, watch};
 const LATEST_BYTES: usize = 256 * 1024;
 /// How much a page of earlier entries holds.
 const PAGE_BYTES: usize = 256 * 1024;
+/// How much a page holds that reaches back to an entry the client asked for.
+/// It fits in one frame.
+const REACH_BYTES: usize = 4 * 1024 * 1024;
 /// How many events are kept for a client that is behind.
 const LATEST_EVENTS: usize = 64;
 
@@ -64,7 +67,7 @@ impl LastAction {
 pub(crate) struct Follower {
     pub session: String,
     pub since: Option<Cursor>,
-    pub before: Option<u64>,
+    pub earlier: Option<Earlier>,
     /// It is a UI, which goes where its user goes.
     pub shows: bool,
     /// Of its connection.
@@ -74,7 +77,7 @@ pub(crate) struct Follower {
 /// An update that may still need entries from storage.
 pub(crate) struct Next {
     update: Update,
-    earlier: Option<(u64, EarlierRead)>,
+    earlier: Option<EarlierRead>,
 }
 
 impl From<Update> for Next {
@@ -92,10 +95,9 @@ impl Next {
             mut update,
             earlier,
         } = self;
-        if let Some((before, read)) = earlier {
-            let entries = tokio::task::spawn_blocking(read).await.ok().flatten();
-            let entries = entries.unwrap_or_default();
-            update.earlier = Some(Page { before, entries });
+        if let Some(read) = earlier {
+            let page = tokio::task::spawn_blocking(read).await.ok().flatten();
+            update.earlier = page.map(Box::new);
         }
         update
     }
@@ -234,7 +236,7 @@ impl Feed {
         };
         let since = follower.since.as_ref();
         let since = since.and_then(|cursor| self.position(cursor));
-        if since == Some(now) && follower.before.is_none() {
+        if since == Some(now) && follower.earlier.is_none() {
             return None;
         }
         let changes = since
@@ -248,8 +250,21 @@ impl Feed {
             }
             None => (0, Some(records.latest_entries(LATEST_BYTES))),
         };
-        // One that starts over no longer has the entry it asked about.
-        let earlier = follower.before.filter(|_| !reset);
+        let (wanted, bytes) = match follower.earlier.filter(|_| !reset) {
+            Some(wanted) if wanted.through.is_some() => (Some(wanted), REACH_BYTES),
+            Some(wanted) => (Some(wanted), PAGE_BYTES),
+            // One that starts over no longer has the entry it asked about. It
+            // only learns which message comes before its first one.
+            None => {
+                let changes = transcript.as_ref().filter(|_| reset);
+                let first = changes.and_then(|transcript| transcript.changes.first());
+                let first = first.and_then(|first| match first {
+                    EntryChange::Insert { entry, .. } => Some(Earlier::before(entry.id)),
+                    _ => None,
+                });
+                (first, 0)
+            }
+        };
         let parts = self.parts.iter();
         let update = Update {
             cursor: self.cursor(now),
@@ -274,7 +289,7 @@ impl Feed {
         };
         Some(Next {
             update,
-            earlier: earlier.map(|before| (before, records.earlier_entries(before, PAGE_BYTES))),
+            earlier: wanted.map(|wanted| records.earlier_entries(wanted, bytes)),
         })
     }
 }
@@ -365,7 +380,7 @@ mod tests {
         Follower {
             session: String::new(),
             since: since.map(|update| update.cursor.clone()),
-            before: None,
+            earlier: None,
             shows: true,
             last_action,
         }
