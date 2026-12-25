@@ -65,6 +65,13 @@ session.id = nil
 ---@type fun(): table
 session.info = nil
 
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- Read image `index` of the user message at `history_index` off the UI
+--- thread, as a `data:` URL. Must run in a yieldable task. Returns `nil, err`
+--- when there is none.
+---@type fun(history_index: integer, index: integer): string?, string?
+session.message_image = nil
+
 --- Return the model-visible message list for the next request as full `protocol::Message` rows, preserving multipart content, provider reasoning blocks, and tool metadata. If the session has a context checkpoint, this is the checkpoint summary plus retained live tail; otherwise it is the persisted transcript. Read-only.
 ---@type fun(): table
 session.model_messages = nil

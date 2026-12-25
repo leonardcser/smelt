@@ -11,23 +11,6 @@ fn wait_for_screen(app: &mut TestApp, text: &str) -> String {
     wait_until(app, text, |app| app.render_to_frame().text().contains(text))
 }
 
-fn wait_until(app: &mut TestApp, what: &str, mut done: impl FnMut(&mut TestApp) -> bool) -> String {
-    let deadline = wait_deadline();
-    while !done(app) {
-        while let Some(event) = app.try_recv_app_event() {
-            app.handle_app_event(event);
-        }
-        app.settle_lua();
-        let frame = app.render_to_frame().text();
-        assert!(
-            std::time::Instant::now() < deadline,
-            "missing {what}:\n{frame}"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    app.render_to_frame().text()
-}
-
 /// Open `script` with `smelt.program.open`, as Lua global `program`. The title
 /// keeps the script itself off the screen.
 fn open(app: &mut TestApp, script: &str, opts: &str) {

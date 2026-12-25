@@ -660,7 +660,7 @@
 ---@field max_response_bytes? integer Cut the body at this many bytes and set `truncated`.
 ---@field max_retries? integer Most times to try again after a transient failure.
 
---- An immutable image: a prompt attachment or a transcript image. The handle keeps the original bytes, even after the prompt or transcript changes, so release it with the view that shows it.
+--- An immutable image: a prompt attachment, a transcript image or one made with `smelt.image.new`. The handle keeps the original bytes, even after the prompt or transcript changes, so release it with the view that shows it.
 ---@class smelt.image.Image
 ---@field key fun(self: smelt.image.Image): integer Opaque content key, shared by identical images.
 ---@field label fun(self: smelt.image.Image): string Name to show for the image, such as its file name.
@@ -1956,6 +1956,11 @@
 ---@field section? "above"|"marker"|"prefix"|"tail"|"annotation"|"right" Built-ins keep their section by default; others use `annotation`.
 ---@field tool? string Only for calls of this tool.
 ---@field order? number Position in the section.
+
+--- An image that the transcript shows.
+---@class smelt.transcript.Image
+---@field label string Name to show for the image, such as its file name.
+---@field read fun(): smelt.image.Image?, string? Get the image, from the session if need be. Must run in a yieldable task. Returns `nil, err` when it cannot be read, or its message is gone.
 
 --- Options for `smelt.transcript.move_block`.
 ---@class smelt.transcript.MoveBlockOpts

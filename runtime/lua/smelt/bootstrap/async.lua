@@ -103,6 +103,37 @@ if smelt.transcript then
     return internal.await("smelt.transcript.references", internal.transcript.__references, opts)
   end
 
+  --- An image that the transcript shows.
+  ---@class smelt.transcript.Image
+  ---@field label string Name to show for the image, such as its file name.
+  ---@field read fun(): smelt.image.Image?, string? Get the image, from the session if need be. Must run in a yieldable task. Returns `nil, err` when it cannot be read, or its message is gone.
+
+  --- Return the image under the transcript cursor: the one behind an image
+  --- label of a user message, or the one a tool call shows as its
+  --- `display_content` field named `image`, else the first one it returned to
+  --- the model. For a call with several lines of text, only its image label
+  --- counts. Nil if absent.
+  ---@tier ui_host
+  ---@type fun(): smelt.transcript.Image?
+  function smelt.transcript.image_at_cursor()
+    local found = internal.transcript.__image_at_cursor()
+    if not found then return nil end
+    local guard = smelt.guard({ "session", "history" })
+    local function read()
+      if found.image then return found.image end
+      require_yieldable("smelt.transcript.Image.read")
+      local ok, data_url, err = pcall(smelt.session.message_image, found.history_index, found.index)
+      if not ok then
+        if type(data_url) == "table" and data_url.kind == "cancelled" then error(data_url, 0) end
+        return nil, tostring(data_url)
+      end
+      if not guard:alive() then return nil, "the message is gone" end
+      if not data_url then return nil, err end
+      return smelt.image.new(data_url, found.label)
+    end
+    return { label = found.label, read = read }
+  end
+
   local function loaded(name, request)
     require_yieldable(name)
     local result = smelt.task.external(function(id)
@@ -185,6 +216,16 @@ if smelt.session then
     local request = internal.session.__prepare_rewind_points(before)
     if type(request) == "table" then return request, nil end
     return internal.await("smelt.session.rewind_points", internal.session.__rewind_points, request)
+  end
+
+  --- Read image `index` of the user message at `history_index` off the UI
+  --- thread, as a `data:` URL. Must run in a yieldable task. Returns `nil, err`
+  --- when there is none.
+  ---@see smelt.image.new
+  ---@tier ui_host
+  ---@type fun(history_index: integer, index: integer): string?, string?
+  function smelt.session.message_image(history_index, index)
+    return internal.await("smelt.session.message_image", internal.session.__message_image, history_index, index)
   end
 
   --- Save a copy of the current session as a new one, and stay in this one.

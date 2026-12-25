@@ -22,6 +22,24 @@ fn wait_for_frame(app: &mut TestApp, text: &str) -> String {
     }
 }
 
+/// Paint and deliver what background work did until `done`. Returns the screen.
+fn wait_until(app: &mut TestApp, what: &str, mut done: impl FnMut(&mut TestApp) -> bool) -> String {
+    let deadline = wait_deadline();
+    while !done(app) {
+        while let Some(event) = app.try_recv_app_event() {
+            app.handle_app_event(event);
+        }
+        app.settle_lua();
+        let frame = app.render_to_frame().text();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "missing {what}:\n{frame}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    app.render_to_frame().text()
+}
+
 mod agents;
 mod cmdline;
 mod compaction;

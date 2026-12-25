@@ -41,8 +41,12 @@ transcript.get_tool_presentation = nil
 transcript.header = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Return the image under the transcript cursor: the one behind an image label of a user message, or the one a tool call shows as its `display_content` field named `image`, else the first one it returned to the model. For a call with several lines of text, only its image label counts. Nil if absent.
----@type fun(): smelt.image.Image?
+--- Return the image under the transcript cursor: the one behind an image
+--- label of a user message, or the one a tool call shows as its
+--- `display_content` field named `image`, else the first one it returned to
+--- the model. For a call with several lines of text, only its image label
+--- counts. Nil if absent.
+---@type fun(): smelt.transcript.Image?
 transcript.image_at_cursor = nil
 
 --- Bump the renderer generation after changing closed-over state that affects

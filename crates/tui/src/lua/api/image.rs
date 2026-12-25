@@ -4,12 +4,14 @@
 
 use std::sync::Arc;
 
+use smelt_buffer::attachment::Attachment;
 use smelt_view::picture::{Align, Image, Picture};
 
 use super::buf::LuaBuf;
 use mlua::prelude::*;
-use smelt_core::lua::doc::{record_class, visibility_for_type};
+use smelt_core::lua::doc::{record_class, visibility_for_type, Tier};
 use smelt_core::lua::lua_type::{LuaClassDecl, LuaType};
+use smelt_core::lua::module::LuaMod;
 
 pub(crate) struct LuaImage(pub(crate) Image);
 struct LuaPicture(Arc<Picture>);
@@ -99,11 +101,11 @@ impl mlua::UserData for LuaPicture {
     }
 }
 
-pub(super) fn register() {
+pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     record_class(LuaClassDecl {
         name: "smelt.image.Image",
         visibility: visibility_for_type("smelt.image.Image"),
-        doc: "An immutable image: a prompt attachment or a transcript image. The handle keeps the original bytes, even after the prompt or transcript changes, so release it with the view that shows it.",
+        doc: "An immutable image: a prompt attachment, a transcript image or one made with `smelt.image.new`. The handle keeps the original bytes, even after the prompt or transcript changes, so release it with the view that shows it.",
         fields: smelt_core::class_methods! {
             "smelt.image.Image";
             "key" => fn() -> i64, "Opaque content key, shared by identical images.",
@@ -122,12 +124,19 @@ pub(super) fn register() {
             "buffer" => fn() -> LuaBuf, "Create a read-only buffer with the picture's rows and graphics metadata.",
         },
     });
+    LuaMod::extend(lua, smelt.get("image")?, "smelt.image", Tier::UiHost).fn_(
+        "new",
+        "Make an image to show from a `data:` URL, such as `smelt.image.read_as_data_url` returns. `label` is the name to show for it.",
+        &["data_url", "label"],
+        |_, (data_url, label): (String, String)| {
+            Ok(LuaImage(Image::attachment(Attachment::image(label, data_url))))
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use smelt_buffer::attachment::Attachment;
     use smelt_view::picture;
 
     #[tokio::test]

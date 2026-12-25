@@ -21,6 +21,12 @@ image.display_snapshot = nil
 ---@type fun(p: string): string
 image.label_from_path = nil
 
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- Make an image to show from a `data:` URL, such as `smelt.image.read_as_data_url` returns. `label` is the name to show for it.
+---@see smelt.image.read_as_data_url
+---@type fun(data_url: string, label: string): smelt.image.Image
+image.new = nil
+
 --- Read and base64-encode a file as a `data:` URL off the main thread. Without
 --- `mime`, the MIME type is sniffed from the image bytes, falling back to the
 --- file extension. Returns `nil, err` when the file cannot be read.

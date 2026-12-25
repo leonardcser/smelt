@@ -32,6 +32,18 @@ smelt.image.label_from_path(p: string): string
 
 Return a display label for an image path.
 
+## `smelt.image.new`
+
+```lua
+smelt.image.new(data_url: string, label: string): smelt.image.Image
+```
+
+Make an image to show from a `data:` URL, such as `smelt.image.read_as_data_url` returns. `label` is the name to show for it.
+
+**UI only:** It raises in headless mode.
+
+Types: [`smelt.image.Image`](image.md#smeltimageimage)
+
 ## `smelt.image.read_as_data_url`
 
 ```lua
@@ -46,7 +58,7 @@ file extension. Returns `nil, err` when the file cannot be read.
 
 ### `smelt.image.Image`
 
-An immutable image: a prompt attachment or a transcript image. The handle keeps the original bytes, even after the prompt or transcript changes, so release it with the view that shows it.
+An immutable image: a prompt attachment, a transcript image or one made with `smelt.image.new`. The handle keeps the original bytes, even after the prompt or transcript changes, so release it with the view that shows it.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |

@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use smelt_buffer::attachment::Attachment;
 use smelt_session::document::{
     HistoryMutation, MetadataMutation, TurnStateMutation, UsageMutation,
 };
@@ -9,7 +8,7 @@ use smelt_transcript::transcript_model::BlockId;
 use smelt_view::picture::Image;
 
 use super::stream_reveal::{Baseline, StreamReveal};
-use super::transcript::TranscriptDocument;
+use super::transcript::{TranscriptDocument, TranscriptImage};
 use super::transcript_mutation::{StreamMutation, TranscriptChange, TranscriptMutation};
 
 use super::{
@@ -253,21 +252,21 @@ impl ConversationRuntime {
     }
 
     /// The image behind label `label` of user message block `id`.
-    pub(crate) fn transcript_message_image(&self, id: BlockId, label: usize) -> Option<Image> {
+    pub(crate) fn transcript_message_image(
+        &self,
+        id: BlockId,
+        label: usize,
+    ) -> Option<TranscriptImage> {
         let history = self.transcript().history();
         let (name, image) = history.block(id)?.labelled_image(label)?;
-        let Some(smelt_core::BlockOrigin::History(item)) = history.block_origin(id) else {
+        let Some(smelt_core::BlockOrigin::History(history_index)) = history.block_origin(id) else {
             return None;
         };
-        let items = self.document().history_range(item..item + 1).ok()?;
-        let protocol::HistoryItem::User { content, .. } = items.first()? else {
-            return None;
-        };
-        let (_, data_url) = content.images().nth(image)?;
-        Some(Image::attachment(Attachment::image(
-            name.to_owned(),
-            data_url.to_owned(),
-        )))
+        Some(TranscriptImage::Sent {
+            label: name.to_owned(),
+            history_index,
+            image,
+        })
     }
 
     pub(crate) fn with_transcript_display_document<R>(

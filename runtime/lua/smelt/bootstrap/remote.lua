@@ -84,7 +84,7 @@ smelt.here = smelt
 local WAITS = {
   "auth.managed_usage", "auth.redeem_usage_reset", "auth.request",
   "process.spawn_bg",
-  "session.fork_aside", "session.rewind_points",
+  "session.fork_aside", "session.message_image", "session.rewind_points",
   "sessions.list", "sessions.live", "sessions.search",
   "worktree.enter",
 }
@@ -169,7 +169,7 @@ local OWN = {
   "engine.cancel", "engine.on_context_limit", "engine.on_prepare_request", "engine.on_response",
   "engine.state", "engine.summary_prefix",
   "files.filter", "files.rules",
-  "image.label_from_path",
+  "image.label_from_path", "image.new",
   "mcp.register",
   "model.fast", "model.set", "model.set_fast", "model.status",
   "os.cwd", "os.exe_path", "os.getenv", "os.open_url", "os.platform", "os.setenv", "os.unsetenv",

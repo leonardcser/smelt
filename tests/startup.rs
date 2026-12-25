@@ -701,6 +701,72 @@ fn promoted_queued_turn_preserves_previous_assistant_answer() {
     }
 }
 
+/// The terminal shows a session of another process, which alone has the image.
+#[test]
+fn sent_image_opens_full_screen_in_terminal() {
+    const LABEL: &str = "[red shot.png]";
+    const RED_PIXEL: &[u8] = b"\x89PNG\x0d\x0a\x1a\x0a\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc8!'\x07\x00\x02\xb6\x01\x054\xa6u\xaa\x00\x00\x00\x00IEND\xaeB`\x82";
+    let root = tempfile::tempdir().unwrap();
+    let picture = root.path().join("red shot.png");
+    std::fs::write(&picture, RED_PIXEL).unwrap();
+    // Nobody answers there. The message is saved all the same.
+    let provider = TcpListener::bind("127.0.0.1:0").unwrap();
+    let config = root.path().join("init.lua");
+    std::fs::write(
+        &config,
+        format!(
+            r#"
+smelt.settings.autoupgrade = "off"
+smelt.provider.register("local", {{
+  type = "openai-compatible", api_base = "http://{}", models = {{ "test-model" }},
+}})
+smelt.events.on("ready", function() smelt.model.set("local/test-model") end)
+"#,
+            provider.local_addr().unwrap()
+        ),
+    )
+    .unwrap();
+    let mut command = isolated_smelt_command(root.path());
+    command
+        .args(["--config", config.to_str().unwrap()])
+        .env("TERM", "xterm-256color");
+    let (mut master, mut process) = spawn_in_pty(command);
+    let mut captured = Vec::new();
+    let mut terminal = pty_terminal();
+    let mut wait_for = |what: &str, found: &dyn Fn(&vt100::Screen) -> Option<(usize, usize)>| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let previous_len = captured.len();
+            drain_pty(&mut master, &mut captured);
+            terminal.process(&captured[previous_len..]);
+            assert!(process.child.try_wait().unwrap().is_none(), "smelt exited");
+            if let Some(at) = found(terminal.screen()) {
+                return (master.try_clone().unwrap(), at);
+            }
+            let screen = terminal.screen().contents();
+            assert!(Instant::now() < deadline, "no {what}:\n{screen}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let position = |screen: &vt100::Screen, text: &str| {
+        let screen = screen.contents();
+        let mut rows = screen.lines().enumerate();
+        rows.find_map(|(row, line)| Some((row, line[..line.find(text)?].chars().count())))
+    };
+    let (mut keys, _) = wait_for("model", &|screen| position(screen, "local/test-model"));
+    write!(keys, "\x1b[200~{}\x1b[201~", picture.display()).unwrap();
+    let (mut keys, (prompt_row, _)) = wait_for("attachment", &|screen| position(screen, LABEL));
+    keys.write_all(b" what is this\r").unwrap();
+    let (mut keys, (row, column)) = wait_for("sent message", &|screen| {
+        position(screen, LABEL).filter(|(row, _)| *row + 2 < prompt_row)
+    });
+    let (row, column) = (row + 1, column + 3);
+    write!(keys, "\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m\r").unwrap();
+    wait_for("open image", &|screen| {
+        position(screen, "red shot.png · 100%").and_then(|_| position(screen, "▀▀▀▀"))
+    });
+}
+
 fn check_queued_answer(promote: bool, ephemeral: bool) {
     let root = tempfile::tempdir().unwrap();
     let provider = TcpListener::bind("127.0.0.1:0").unwrap();

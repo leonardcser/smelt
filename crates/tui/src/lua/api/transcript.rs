@@ -794,14 +794,33 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             })
         },
     )?;
-    m.declaration_fn(
-        "image_at_cursor",
-        "Return the image under the transcript cursor: the one behind an image label of a user message, or the one a tool call shows as its `display_content` field named `image`, else the first one it returned to the model. For a call with several lines of text, only its image label counts. Nil if absent.",
+    // `{ label, image }`, or `{ label, history_index, index }` for an image that
+    // only the history of the session holds.
+    m.private_live_only_fn(
+        "__image_at_cursor",
         &[],
-        |_, ()| -> LuaResult<Option<super::image::LuaImage>> {
-            Ok(crate::lua::try_with_app(|app| app.transcript_image_at_cursor())
-                .flatten()
-                .map(super::image::LuaImage))
+        |lua, ()| -> LuaResult<Option<mlua::Table>> {
+            use crate::app::transcript::TranscriptImage;
+            let Some(image) = crate::lua::with_app(|app| app.transcript_image_at_cursor())? else {
+                return Ok(None);
+            };
+            let table = lua.create_table()?;
+            match image {
+                TranscriptImage::Shown(image) => {
+                    table.set("label", image.label())?;
+                    table.set("image", super::image::LuaImage(image))?;
+                }
+                TranscriptImage::Sent {
+                    label,
+                    history_index,
+                    image,
+                } => {
+                    table.set("label", label)?;
+                    table.set("history_index", LuaIndex(history_index))?;
+                    table.set("index", LuaIndex(image))?;
+                }
+            }
+            Ok(Some(table))
         },
     )?;
     m.declaration_fn(

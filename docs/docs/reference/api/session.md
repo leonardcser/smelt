@@ -125,6 +125,21 @@ smelt.session.info(): table
 
 Return current session metadata as `{ id, title?, slug?, first_user_message?, parent_id?, created_at_ms, updated_at_ms, session_cwd?, artifact_dir, ephemeral, history_count, message_count, message_count_approximate, turn_count, tokens, worktree }`. `artifact_dir` is the absolute directory for artifacts the session owns, such as plans: `artifacts/<id>/` under the state directory, or a temporary directory removed at exit for an ephemeral session. `worktree` is `{ managed, project, branch, name, path }`. Live model, context and cost readings are in `status()`.
 
+## `smelt.session.message_image`
+
+```lua
+smelt.session.message_image(
+  history_index: integer,
+  index: integer
+): string?, string?
+```
+
+Read image `index` of the user message at `history_index` off the UI
+thread, as a `data:` URL. Must run in a yieldable task. Returns `nil, err`
+when there is none.
+
+**UI only:** It raises in headless mode.
+
 ## `smelt.session.model_messages`
 
 ```lua

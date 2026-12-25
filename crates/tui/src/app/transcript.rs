@@ -8960,6 +8960,19 @@ mod document_tests {
 mod adapters;
 pub(crate) use adapters::{ResumePreviewCache, TranscriptDisplayDocument};
 
+/// An image that the transcript shows.
+pub(crate) enum TranscriptImage {
+    /// The transcript holds its contents.
+    Shown(smelt_view::picture::Image),
+    /// Image `image` of the message at `history_index`. Only the history of the
+    /// session has its contents, which another process may run.
+    Sent {
+        label: String,
+        history_index: usize,
+        image: usize,
+    },
+}
+
 /// The complete output of a transcript block, for reading it in full.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TranscriptOutput {
@@ -9239,20 +9252,23 @@ impl TuiApp {
 
     /// The image under the transcript cursor: the one behind a label, or the
     /// one a tool call shows or read when its text leaves nothing to unfold.
-    pub(crate) fn transcript_image_at_cursor(&mut self) -> Option<smelt_view::picture::Image> {
+    pub(crate) fn transcript_image_at_cursor(&mut self) -> Option<TranscriptImage> {
         let win = self.transcript_win();
         let pos = win.viewer_doc_cursor(self.ui.buf(win.buf)?)?;
         let id = self.transcript_block_at_row(Some(pos.row))?;
+        let tool_image = |conversation: &super::conversation::ConversationRuntime| {
+            let image = conversation.transcript_tool_image(id)?;
+            Some(TranscriptImage::Shown(image))
+        };
         match self.document_span_action_at(crate::app::TRANSCRIPT_WIN, pos) {
             Some(smelt_core::buffer::SpanAction::ViewImage(label)) => self
                 .conversation
                 .transcript_message_image(id, label)
-                .or_else(|| self.conversation.transcript_tool_image(id)),
+                .or_else(|| tool_image(&self.conversation)),
             _ => {
                 let state = self.conversation.transcript().history().tool_state(id)?;
                 let text = &state.output.as_ref()?.content;
-                (text.read().logical_line_count() <= 1)
-                    .then(|| self.conversation.transcript_tool_image(id))?
+                (text.read().logical_line_count() <= 1).then(|| tool_image(&self.conversation))?
             }
         }
     }

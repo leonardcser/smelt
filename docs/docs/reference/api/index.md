@@ -102,7 +102,7 @@ Everything a config or plugin can call, under the global `smelt` table. New to i
 - [`smelt.frontend`](frontend.md): Query whether the frontend can prompt a user (TUI vs headless).
 - [`smelt.fuzzy`](fuzzy.md): Fuzzy-match ranking: Smith-Waterman alignment that favors path and word boundaries.
 - [`smelt.html`](html.md): Convert HTML documents to markdown or plain text.
-- [`smelt.image`](image.md): Image file detection and base64 data-URL loading.
+- [`smelt.image`](image.md) (some UI only): Image file detection and base64 data-URL loading.
 - [`smelt.json`](json.md): Encode/decode JSON for Lua plugins.
 - [`smelt.list`](list.md) (UI only): Selectable list of arbitrary items.
 - [`smelt.log`](log.md): Structured JSONL log entries written to the engine log file.

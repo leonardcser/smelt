@@ -585,6 +585,9 @@ fn sent_image_opens_from_its_label_in_the_transcript() {
                     }
                 }
             }
+            wait_until(&mut app, "the image to load", |app| {
+                !app.render_to_frame().text().contains("loading image")
+            });
             let frame = app.render_to_frame();
             let shown = ["clipboard.png", "copy.png"]
                 .into_iter()

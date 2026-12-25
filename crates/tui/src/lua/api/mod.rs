@@ -258,7 +258,7 @@ impl LuaRuntime {
             ApiVisibility::Public,
         );
         work::register(lua, &smelt)?;
-        image::register();
+        image::register(lua, &smelt)?;
         prompt::register(lua, &smelt)?;
         confirm::register(lua, &smelt)?;
         layout::register(lua, &smelt, shared)?;

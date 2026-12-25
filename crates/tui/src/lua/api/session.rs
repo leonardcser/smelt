@@ -229,6 +229,26 @@ pub(super) fn register(
             }))
         },
     )?;
+    let messages = Arc::clone(&shared.core);
+    m.private_live_only_fn(
+        "__message_image",
+        &["history_index", "index"],
+        move |_, (message, index): (LuaIndex, LuaIndex)| -> LuaResult<u64> {
+            let read = crate::lua::with_app(|app| {
+                let history = app.conversation.document().history();
+                history.range_read(message.0..message.0.saturating_add(1))
+            })?;
+            Ok(messages.start_blocking(move || {
+                let items = read.read()?;
+                let Some(protocol::HistoryItem::User { content, .. }) = items.first() else {
+                    return Err("no user message there".to_owned());
+                };
+                let image = content.images().nth(index.0);
+                let (_, data_url) = image.ok_or("the message has no such image")?;
+                Ok(data_url.to_owned())
+            }))
+        },
+    )?;
     m.live_only_fn(
         "rewind_to",
         "Rewind the session to the user turn at `history_index`, as `rewind_points()` returns it, putting that turn's text back in the prompt. Stored targets prepare in the background and apply only if the session and draft remain unchanged.",

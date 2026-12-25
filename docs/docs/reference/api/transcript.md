@@ -83,14 +83,18 @@ Types: [`smelt.transcript.Header`](transcript.md#smelttranscriptheader)
 ## `smelt.transcript.image_at_cursor`
 
 ```lua
-smelt.transcript.image_at_cursor(): smelt.image.Image?
+smelt.transcript.image_at_cursor(): smelt.transcript.Image?
 ```
 
-Return the image under the transcript cursor: the one behind an image label of a user message, or the one a tool call shows as its `display_content` field named `image`, else the first one it returned to the model. For a call with several lines of text, only its image label counts. Nil if absent.
+Return the image under the transcript cursor: the one behind an image
+label of a user message, or the one a tool call shows as its
+`display_content` field named `image`, else the first one it returned to
+the model. For a call with several lines of text, only its image label
+counts. Nil if absent.
 
 **UI only:** It raises in headless mode.
 
-Types: [`smelt.image.Image`](image.md#smeltimageimage)
+Types: [`smelt.transcript.Image`](transcript.md#smelttranscriptimage)
 
 ## `smelt.transcript.invalidate_renderer`
 
@@ -558,6 +562,15 @@ The renderer context with the current header's block and timing. Reading
 | `section` | `"above"\|"marker"\|"prefix"\|"tail"\|"annotation"\|"right"` |  | Built-ins keep their section by default; others use `annotation`. |
 | `tool` | `string` |  | Only for calls of this tool. |
 | `order` | `number` |  | Position in the section. |
+
+### `smelt.transcript.Image`
+
+An image that the transcript shows.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `label` | `string` | yes | Name to show for the image, such as its file name. |
+| `read` | `fun(): smelt.image.Image?, string?` | yes | Get the image, from the session if need be. Must run in a yieldable task. Returns `nil, err` when it cannot be read, or its message is gone. |
 
 ### `smelt.transcript.MoveBlockOpts`
 
