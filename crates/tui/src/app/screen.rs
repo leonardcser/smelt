@@ -110,7 +110,6 @@ impl TuiApp {
         });
         self.follow_terminal_size();
         self.set_terminal_focus(true);
-        self.ui.force_redraw();
         self.request_urgent_render();
         Ok(())
     }
@@ -171,12 +170,16 @@ impl TuiApp {
         }
     }
 
+    /// Draws the next frame in full, even at the size from before: the terminal
+    /// can have dropped cells at a size in between, and waits for a frame of
+    /// this one.
     fn follow_terminal_size(&mut self) {
         if let Ok((width, height)) = smelt_term::size() {
             if (width, height) != (self.last_width, self.last_height) {
                 self.handle_resize(width, height);
             }
         }
+        self.ui.force_redraw();
     }
 
     /// Batches frames, not input: each wheel tick has its own target and
