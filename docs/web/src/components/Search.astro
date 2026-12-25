@@ -3,7 +3,7 @@
 const { version } = Astro.props;
 ---
 
-<dialog id="search" aria-label="Search the docs" data-index={`/${version}/pagefind/pagefind.js`}>
+<dialog aria-label="Search the docs" data-index={`/${version}/pagefind/pagefind.js`}>
   <input
     type="search"
     placeholder="Search the docs"
@@ -17,7 +17,7 @@ const { version } = Astro.props;
 
 <script>
   import { setUpSearch } from "../scripts/search";
-  setUpSearch(document.querySelector<HTMLDialogElement>("#search")!);
+  setUpSearch(document.querySelector<HTMLDialogElement>("dialog[data-index]")!);
 </script>
 
 <style>
