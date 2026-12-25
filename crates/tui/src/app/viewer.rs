@@ -781,10 +781,12 @@ impl TuiApp {
             return;
         }
         let before = viewer.announced.replace(shown.clone());
-        let signals = &mut self.core.signals;
         if let Some(before) = before {
+            self.bump_epoch("session_epoch");
+            let signals = &mut self.core.signals;
             signals.emit_dyn("session_ended", std::rc::Rc::new(before));
         }
+        let signals = &mut self.core.signals;
         signals.emit_dyn("session_started", std::rc::Rc::new(shown));
     }
 
