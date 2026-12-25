@@ -3567,14 +3567,21 @@ impl BlockHistory {
     /// The block right after resident block `id` in the transcript, when it
     /// is resident too.
     pub fn block_after(&self, id: BlockId) -> Option<BlockId> {
+        let first_outside_window = |record| {
+            let tail = self.tail.first().filter(|_| self.tail_start() == record);
+            tail.copied().or_else(|| self.pinned.get(record))
+        };
         match self.residence(id)? {
-            Residence::Window(index) => self.window.get(index + 1).copied().or_else(|| {
-                (index + 1 == self.window.len() && self.window_end() == self.tail_start())
-                    .then(|| self.tail.first().copied())
-                    .flatten()
-            }),
+            Residence::Window(index) => {
+                let next = self.window.get(index + 1).copied();
+                next.or_else(|| first_outside_window(self.window_end()))
+            }
             Residence::Tail(index) => self.tail.get(index + 1).copied(),
-            Residence::Pinned(_) => None,
+            Residence::Pinned(record) => {
+                let window = self.window.first();
+                let window = window.filter(|_| self.window_start == record + 1);
+                window.copied().or_else(|| first_outside_window(record + 1))
+            }
         }
     }
 

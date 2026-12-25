@@ -823,6 +823,15 @@ mod tests {
                             .unwrap_or_else(|error| panic!("{context}: {error}"));
                         assert_same_entries(&entries(&copy), mirror.entries(), &context);
                         assert_eq!(replica.earlier(&copy), mirror.earlier(), "{context}");
+                        assert!(copy.residence_is_consistent(), "{context}");
+                        let records = copy.record_count();
+                        assert!(copy.records_resident(0..records), "{context}");
+                        // The user scrolls, so the window shows some of the copy.
+                        if records > 0 && random.below(3) == 0 {
+                            let start = random.below(records as u64) as usize;
+                            let end = start + 1 + random.below(8) as usize;
+                            copy.install_window(start..end, Vec::new(), None);
+                        }
                     }
                     // The session sent an update that never arrived.
                     3 => drop(conversation.update(mirror.cursor(), bytes)),
