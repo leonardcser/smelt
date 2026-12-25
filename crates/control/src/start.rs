@@ -1,8 +1,8 @@
 //! Starts a session in a process of its own. It belongs to nobody: it outlives
 //! whoever started it, and any client that knows its ID can use it.
-use crate::local::{ended, runs};
+use crate::local::{ended, runs, HANDOVER};
 use crate::public_status::{read_status_for_pid, StatusReport};
-use crate::{wire, Client, Host, Receipt, SessionError};
+use crate::{wire, Client, ControlError, Host, Receipt, SessionError};
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -11,7 +11,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 use tokio::process::{Child, Command};
-use tokio::time::{sleep, timeout};
+use tokio::time::{sleep, timeout, Instant};
 
 /// Loading a large session or a slow config takes seconds, not minutes.
 const READY: Duration = Duration::from_secs(60);
@@ -82,6 +82,15 @@ impl Start {
         Some(crate::approval::encode(digest.as_ref()))
     }
 
+    /// Whether giving the task again after `error` cannot give it twice.
+    fn may_repeat(&self, error: ControlError) -> bool {
+        match error {
+            ControlError::UnknownSession => true,
+            ControlError::Disconnected => self.key.is_some(),
+            _ => false,
+        }
+    }
+
     fn args(&self) -> impl Iterator<Item = String> {
         let flag = |name: &str, value: &Option<String>| {
             // Attached, so a value can never read as another flag.
@@ -122,16 +131,27 @@ impl Launcher {
             let (session, starting) = self.launch(&start).await?;
             return starting.with_task(session, start).await;
         };
-        ended(&known).await?;
         let runs = || runs(&known, |report| Ok(report.messages));
-        if runs()? {
-            return give_task(known.clone(), start).await;
-        }
-        match self.launch(&start).await {
-            Ok((session, starting)) => starting.with_task(session, start).await,
-            // Someone else started it first.
-            Err(_) if runs()? => give_task(known.clone(), start).await,
-            Err(error) => Err(error),
+        let deadline = Instant::now() + HANDOVER;
+        loop {
+            ended(&known).await?;
+            let given = if runs()? {
+                give_task(known.clone(), start.clone()).await
+            } else {
+                match self.launch(&start).await {
+                    Ok((session, starting)) => return starting.with_task(session, start).await,
+                    // Someone else started it first.
+                    Err(_) if runs()? => give_task(known.clone(), start.clone()).await,
+                    Err(error) => return Err(error),
+                }
+            };
+            match given {
+                // Its process ended meanwhile.
+                Err(SessionError::Control(error))
+                    if start.may_repeat(error) && Instant::now() < deadline => {}
+                given => return given,
+            }
+            sleep(Duration::from_millis(20)).await;
         }
     }
 
@@ -327,4 +347,62 @@ fn create_log(dir: &Path) -> std::io::Result<(PathBuf, File)> {
         options.mode(0o600);
     }
     Ok((path.clone(), options.open(path)?))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::public_status::{control_path, StatusPublisher};
+    use serde_json::json;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+
+    #[tokio::test]
+    async fn a_keyed_task_goes_out_again_when_its_session_hangs_up() {
+        let environment = smelt_test_support::ProcessEnvironmentGuard::capture();
+        let dir = tempfile::tempdir().unwrap();
+        environment.set_var("XDG_RUNTIME_DIR", dir.path());
+        let start = Start {
+            task: Some("review".into()),
+            key: Some("one".into()),
+            ..Start::default()
+        };
+        let session = start.keyed_session().unwrap();
+        let mut status = StatusPublisher::new().unwrap();
+        let report = json!({
+            "messages": true, "state": "idle", "focused": false, "running_procs": 0,
+            "running_agents": 0, "workspace": {"cwd": "/", "root": "/", "project": "p"},
+            "session": {"id": session, "created_at_ms": 0},
+        });
+        status
+            .publish(serde_json::from_value(report).unwrap())
+            .unwrap();
+        let listener = UnixListener::bind(control_path(std::process::id()).unwrap()).unwrap();
+        let owner = std::thread::spawn(move || {
+            let read = || {
+                let (stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                (stream, line)
+            };
+            let (hangs_up, first) = read();
+            drop(hangs_up);
+            let (mut stream, second) = read();
+            assert_eq!(first, second);
+            let submission = protocol::session::SubmissionId::new(1);
+            let accepted =
+                json!({"Ok": {"submission": submission, "key": "one", "accepted": true}});
+            writeln!(stream, "{accepted}").unwrap();
+        });
+
+        let launcher = Launcher {
+            exe: "false".into(),
+            logs: dir.path().join("logs"),
+            config: Vec::new(),
+        };
+        let started = launcher.start(start).await.unwrap();
+        assert_eq!(started.session, session);
+        assert!(started.submission.is_some());
+        owner.join().unwrap();
+    }
 }
