@@ -7,7 +7,7 @@ not listed. Releases are also published on
 <!-- >>> RELEASES -->
 | Version | Date | Highlights |
 | --- | --- | --- |
-| [0.12.1](0.12.1.md) | 2026-12-25 | Fixes for scrolling, selection, queued messages and images in 0.12.0. |
+| [0.12.1](0.12.1.md) | 2026-12-25 | Fixes for mode display, scrolling, selection, queued messages and images in 0.12.0. |
 | [0.12.0](0.12.0.md) | 2026-12-24 | Keep sessions running after you leave, edit files inside smelt and work across projects. |
 | [0.11.0](0.11.0.md) | 2026-12-14 | Run smelt in ACP clients, message sessions across worktrees, and start compaction in the background. Plugins now load through init.lua. |
 | [0.10.0](0.10.0.md) | 2026-12-09 | Idle sessions restart into new versions, herdr and Rex reopen smelt sessions after a restart, paths and links open from any transcript text, /fast works with Claude Code, and a reorganized Lua API. |
