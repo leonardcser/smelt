@@ -31,6 +31,14 @@ fn failure(err: SessionError) -> rpc::RpcError {
     error
 }
 
+/// Reads parameters that may all be left out.
+fn optional<T: Default + serde::de::DeserializeOwned>(params: Value) -> Result<T, rpc::RpcError> {
+    if params.is_null() {
+        return Ok(T::default());
+    }
+    serde_json::from_value(params).map_err(|e| rpc::RpcError::invalid_params(e.to_string()))
+}
+
 /// Takes a text parameter that any method may have.
 fn text(params: &mut Value, name: &str) -> Result<Option<String>, rpc::RpcError> {
     match params
@@ -83,8 +91,7 @@ async fn call(
             return Ok(json!({ "matches": matches }));
         }
         "sessions/usage_totals" => {
-            let query: UsageQuery = serde_json::from_value(params)
-                .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+            let query: UsageQuery = optional(params)?;
             let totals = host.usage(&query).await.map_err(failure)?;
             return Ok(json!({ "totals": totals }));
         }
@@ -145,12 +152,7 @@ impl Subscription {
     async fn open(host: &Host, mut params: Value) -> Result<Self, rpc::RpcError> {
         let host = target(host, &mut params)?;
         let caller = text(&mut params, "caller")?;
-        let params: Subscribe = if params.is_null() {
-            Subscribe::default()
-        } else {
-            serde_json::from_value(params)
-                .map_err(|e| rpc::RpcError::invalid_params(e.to_string()))?
-        };
+        let params: Subscribe = optional(params)?;
         let Some(session) = params.session else {
             if params.events || params.updates {
                 return Err(rpc::RpcError::invalid_params("expected a session ID"));
