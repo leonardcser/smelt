@@ -21,6 +21,26 @@ order. Requests run side by side.
 `methods` it serves, as names after `sessions/`. New methods, fields and events
 can appear in any version. Ignore those you don't know.
 
+### Long answers
+
+A frame can be up to 16 MiB, and a long one holds up those behind it. Send
+`"params":{"joins_pieces":true}` with `initialize` to get long frames in pieces instead, with other
+frames in between. Each piece is a line of its own:
+
+```text
+~7+{"jsonrpc":"2.0","id":3,"result":{"sess
+~7.ions":[]}}
+```
+
+The number tells frames apart. After `+` more pieces follow, `.` is the last one, and `-` means the
+rest never comes. Join the bytes after the mark as they are: a piece can end inside a character.
+Confirm every piece with its size in bytes, without the number and mark, or the host stops sending
+pieces after 256 KiB:
+
+```json
+{"jsonrpc":"2.0","method":"$/received","params":{"bytes":42}}
+```
+
 `sessions/list` returns `{sessions, incompatible}` with every running session,
 whatever it accepts. `incompatible` has the `pid`, `version` and `session` ID of each running smelt whose status this
 version can't read, with or without control. Requests to it fail with

@@ -50,6 +50,7 @@ mod guest;
 mod host;
 mod inspection;
 mod local;
+mod outbox;
 mod program;
 pub mod public_status;
 #[cfg_attr(not(unix), path = "reception_unsupported.rs")]

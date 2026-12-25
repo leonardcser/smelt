@@ -1,5 +1,6 @@
 //! Serves the sessions of a host over JSON-RPC, to a client on any machine.
-use crate::remote::{PART, PROTOCOL_VERSION};
+use crate::outbox::{Outbox, Queue};
+use crate::remote::{CONFIRM, JOINS, PART, PROTOCOL_VERSION};
 use crate::wire::{Operation, Say, Started};
 use crate::{
     Answered, Client, ControlError, Doing, EventStream, Follow, FollowHandle, Followed, Host,
@@ -257,14 +258,13 @@ async fn write_response(
     writer: &mut FrameWriter<impl tokio::io::AsyncWrite + Unpin>,
     message: &Value,
 ) -> Result<(), String> {
-    writer
-        .write_or_else(message, || {
-            rpc::response(
-                &message["id"],
-                Err(failure(ControlError::ResponseTooLarge.into())),
-            )
-        })
-        .await
+    writer.write_or_else(message, || too_large(message)).await
+}
+
+/// The answer in place of `message`, which exceeds the frame limit.
+fn too_large(message: &Value) -> Value {
+    let error = failure(ControlError::ResponseTooLarge.into());
+    rpc::response(&message["id"], Err(error))
 }
 
 #[tokio::test]
@@ -331,19 +331,6 @@ fn say(
     Some(Ok(None))
 }
 
-struct Outbox {
-    messages: mpsc::Sender<(CancellationToken, Value)>,
-    cancel: CancellationToken,
-}
-
-impl Outbox {
-    /// False once the bridge stops writing.
-    async fn send(&self, message: Value) -> bool {
-        let message = (self.cancel.clone(), message);
-        self.messages.send(message).await.is_ok()
-    }
-}
-
 /// Answers requests from one controller about the sessions of `host`. They run side by side, and a
 /// subscription is a request that keeps notifying until it is cancelled.
 pub async fn serve(
@@ -363,16 +350,19 @@ pub(crate) async fn serve_only(
 ) -> Result<(), String> {
     let mut reader = FrameReader::new("controller", BufReader::new(input));
     let mut writer = FrameWriter::new("controller", output);
-    let (messages, mut outgoing) = mpsc::channel::<(CancellationToken, Value)>(16);
+    let (messages, mut outgoing) = mpsc::channel(16);
+    let mut queue = Queue::default();
     let mut tasks = tokio::task::JoinSet::new();
     let mut running = HashMap::<String, Running>::new();
     let mut sequence = 0;
     loop {
         let frame = tokio::select! {
-            Some((cancel, message)) = outgoing.recv() => {
-                if !cancel.is_cancelled() {
-                    write_response(&mut writer, &message).await?;
-                }
+            Some(message) = outgoing.recv() => {
+                queue.push(message, too_large)?;
+                continue;
+            }
+            _ = std::future::ready(()), if queue.ready() => {
+                queue.write(&mut writer).await?;
                 continue;
             }
             Some(done) = tasks.join_next(), if !tasks.is_empty() => {
@@ -395,13 +385,17 @@ pub(crate) async fn serve_only(
                 for request in running.values().filter(|r| r.subscription.is_some()) {
                     request.cancel.cancel();
                 }
+                queue.stop_confirming();
                 return tokio::time::timeout(Duration::from_secs(6), async {
-                    while let Some((cancel, message)) = outgoing.recv().await {
-                        if !cancel.is_cancelled() {
-                            write_response(&mut writer, &message).await?;
+                    loop {
+                        while queue.ready() {
+                            queue.write(&mut writer).await?;
                         }
+                        let Some(message) = outgoing.recv().await else {
+                            return Ok(());
+                        };
+                        queue.push(message, too_large)?;
                     }
-                    Ok(())
                 })
                 .await
                 .map_err(|_| "input closed with outstanding requests")?;
@@ -412,6 +406,9 @@ pub(crate) async fn serve_only(
             Some(Frame::Json(value)) => match rpc::parse(value) {
                 Some(rpc::Incoming::Request { id, method, params }) => {
                     let outstanding = tasks.len();
+                    if method == "initialize" && params[JOINS] == true {
+                        queue.join();
+                    }
                     if let Err(error) = grant.check(&method, &params) {
                         rpc::response(&id, Err(error))
                     } else if method == "sessions/unsubscribe" {
@@ -479,6 +476,10 @@ pub(crate) async fn serve_only(
                         &params["id"],
                         Err(rpc::RpcError::new(-32800, "request cancelled")),
                     )
+                }
+                Some(rpc::Incoming::Notification { method, params }) if method == CONFIRM => {
+                    queue.confirm(params["bytes"].as_u64().unwrap_or(0));
+                    continue;
                 }
                 Some(rpc::Incoming::Invalid) => rpc::response(
                     &Value::Null,

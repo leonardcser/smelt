@@ -39,6 +39,10 @@ const ANSWER: Duration = Duration::from_secs(10);
 pub(crate) const RETRY_HOST: Duration = Duration::from_secs(1);
 /// The notification with a part of an answer.
 pub(crate) const PART: &str = "sessions/part";
+/// The parameter of `initialize` that says that this end joins frames in pieces,
+/// and the notification of how many bytes of them arrived.
+pub(crate) const JOINS: &str = "joins_pieces";
+pub(crate) const CONFIRM: &str = "$/received";
 /// How many notifications wait for a slow subscriber before it loses the
 /// subscription, and follows again from what it has.
 const PENDING: usize = 256;
@@ -436,7 +440,13 @@ impl Connection {
         let ended = CancellationToken::new();
         let mut writer = FrameWriter::new("host", output);
         // Login shells may print before smelt does.
-        let mut reader = FrameReader::agent("host", BufReader::new(input));
+        let confirm = outgoing.downgrade();
+        let mut reader = FrameReader::agent("host", BufReader::new(input)).joining(move |bytes| {
+            if let Some(confirm) = confirm.upgrade() {
+                let params = json!({"bytes": bytes});
+                let _ = confirm.send(rpc::notification(CONFIRM, params));
+            }
+        });
         let write = async move {
             while let Some(message) = messages.recv().await {
                 if writer.write(&message).await.is_err() {
@@ -475,7 +485,7 @@ impl Connection {
 
     /// Fails unless a smelt that this one understands answers within `limit`.
     async fn check(&self, limit: Duration) -> Result<(), SessionError> {
-        let asked = timeout(limit, self.request("initialize", Value::Null));
+        let asked = timeout(limit, self.request("initialize", json!({JOINS: true})));
         let host = asked
             .await
             .map_err(|_| "the host did not answer in time")??;

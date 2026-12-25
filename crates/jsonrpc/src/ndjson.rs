@@ -1,8 +1,13 @@
 //! Newline-delimited JSON frames over any byte stream: an agent's or MCP
 //! server's stdio, or smelt's own when a client runs it as an agent. Reading
 //! and writing are separate halves, so one task may read while another writes.
+//!
+//! A peer that can join them may get a long frame in pieces, with other frames
+//! in between. A piece is a line `~<number><mark><bytes>`: the number tells
+//! frames apart, and the mark says whether more follow (see [`Piece`]).
 
 use serde_json::Value;
+use std::collections::HashMap;
 use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -17,6 +22,38 @@ pub enum Frame {
     Malformed,
 }
 
+/// What a piece of a frame is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Piece {
+    /// More follow.
+    Part,
+    Last,
+    /// The rest never comes, so the peer forgets the frame.
+    Dropped,
+}
+
+impl Piece {
+    const ALL: [Self; 3] = [Self::Part, Self::Last, Self::Dropped];
+
+    fn mark(self) -> u8 {
+        match self {
+            Self::Part => b'+',
+            Self::Last => b'.',
+            Self::Dropped => b'-',
+        }
+    }
+
+    /// The number, kind and bytes of the piece in `line`.
+    fn parse(line: &[u8]) -> Option<(u64, Self, &[u8])> {
+        let line = line.strip_prefix(b"~")?;
+        let line = line.strip_suffix(b"\n").unwrap_or(line);
+        let digits = line.iter().position(|b| !b.is_ascii_digit())?;
+        let number = std::str::from_utf8(&line[..digits]).ok()?.parse().ok()?;
+        let piece = Self::ALL.into_iter().find(|p| p.mark() == line[digits])?;
+        Some((number, piece, &line[digits + 1..]))
+    }
+}
+
 pub struct FrameReader<R> {
     /// The peer's name in messages, such as "Claude Code".
     name: String,
@@ -26,6 +63,15 @@ pub struct FrameReader<R> {
     discarding: bool,
     /// Skip lines that are not JSON objects: agents print diagnostics on stdout.
     skip_noise: bool,
+    /// The peer may send frames in pieces.
+    joining: Option<Box<Joining>>,
+}
+
+struct Joining {
+    /// The frames that are not complete yet.
+    frames: HashMap<u64, Vec<u8>>,
+    /// Told the size of each piece that arrives.
+    received: Box<dyn FnMut(usize) + Send>,
 }
 
 impl<R: AsyncBufRead + Unpin> FrameReader<R> {
@@ -37,6 +83,19 @@ impl<R: AsyncBufRead + Unpin> FrameReader<R> {
             frame: Vec::new(),
             discarding: false,
             skip_noise: false,
+            joining: None,
+        }
+    }
+
+    /// Joins frames that come in pieces. `received` gets the size of each piece
+    /// that arrives.
+    pub fn joining(self, received: impl FnMut(usize) + Send + 'static) -> Self {
+        Self {
+            joining: Some(Box::new(Joining {
+                frames: HashMap::new(),
+                received: Box::new(received),
+            })),
+            ..self
         }
     }
 
@@ -93,18 +152,62 @@ impl<R: AsyncBufRead + Unpin> FrameReader<R> {
                 return Ok(Some(Frame::Malformed));
             }
             let frame = std::mem::take(&mut self.frame);
+            if let Some((joining, piece)) = self.joining.as_mut().zip(Piece::parse(&frame)) {
+                match joining.join(piece) {
+                    Some(frame) => return Ok(Some(frame)),
+                    None => continue,
+                }
+            }
             if frame.iter().all(u8::is_ascii_whitespace) || self.is_noise(&frame) {
                 continue;
             }
-            return Ok(Some(
-                serde_json::from_slice(&frame).map_or(Frame::Malformed, Frame::Json),
-            ));
+            return Ok(Some(parse(&frame)));
         }
     }
 
     fn is_noise(&self, frame: &[u8]) -> bool {
         self.skip_noise && frame.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{')
     }
+}
+
+impl Joining {
+    /// Takes a piece, and returns the frame that it completes.
+    fn join(&mut self, (number, piece, bytes): (u64, Piece, &[u8])) -> Option<Frame> {
+        (self.received)(bytes.len());
+        let frame = self.frames.entry(number).or_default();
+        // One byte too many marks a frame that is too long.
+        let room = (MAX_FRAME_BYTES + 1).saturating_sub(frame.len());
+        frame.extend_from_slice(&bytes[..bytes.len().min(room)]);
+        if piece == Piece::Part {
+            return None;
+        }
+        let frame = self.frames.remove(&number)?;
+        (piece == Piece::Last).then(|| match frame.len() {
+            0..=MAX_FRAME_BYTES => parse(&frame),
+            _ => Frame::Malformed,
+        })
+    }
+}
+
+fn parse(frame: &[u8]) -> Frame {
+    serde_json::from_slice(frame).map_or(Frame::Malformed, Frame::Json)
+}
+
+/// The line of `message` without its end, or that of `oversized` if it exceeds
+/// the reader's limit. Checks the complete envelope, including the newline.
+pub fn encode_or_else(
+    message: &Value,
+    oversized: impl FnOnce() -> Value,
+) -> Result<Vec<u8>, String> {
+    let bytes = serde_json::to_vec(message).map_err(|e| e.to_string())?;
+    if bytes.len() < MAX_FRAME_BYTES {
+        return Ok(bytes);
+    }
+    let bytes = serde_json::to_vec(&oversized()).map_err(|e| e.to_string())?;
+    if bytes.len() < MAX_FRAME_BYTES {
+        return Ok(bytes);
+    }
+    Err("the error response exceeds the frame limit".into())
 }
 
 pub struct FrameWriter<W> {
@@ -139,27 +242,33 @@ impl<W: AsyncWrite + Unpin> FrameWriter<W> {
         self.write_frame(bytes).await
     }
 
-    /// Use the protocol's error response if the encoded line would exceed
-    /// the reader's limit. Check the complete envelope, including the newline.
+    /// Writes `message`, or `oversized` if it exceeds the reader's limit.
     pub async fn write_or_else(
         &mut self,
         message: &Value,
         oversized: impl FnOnce() -> Value,
     ) -> Result<(), String> {
-        let mut bytes = serde_json::to_vec(message).map_err(|e| e.to_string())?;
-        if bytes.len() >= MAX_FRAME_BYTES {
-            bytes = serde_json::to_vec(&oversized()).map_err(|e| e.to_string())?;
-            if bytes.len() >= MAX_FRAME_BYTES {
-                return Err(format!(
-                    "{} error response exceeds the frame limit",
-                    self.name
-                ));
-            }
-        }
+        let bytes = encode_or_else(message, oversized);
+        let bytes = bytes.map_err(|error| format!("{}: {error}", self.name))?;
         self.write_frame(bytes).await
     }
 
-    async fn write_frame(&mut self, mut bytes: Vec<u8>) -> Result<(), String> {
+    /// Writes some bytes of the encoded frame `number` to a peer that joins
+    /// them.
+    pub async fn write_piece(
+        &mut self,
+        number: u64,
+        piece: Piece,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        let mut line = format!("~{number}").into_bytes();
+        line.push(piece.mark());
+        line.extend_from_slice(bytes);
+        self.write_frame(line).await
+    }
+
+    /// Writes an encoded frame.
+    pub async fn write_frame(&mut self, mut bytes: Vec<u8>) -> Result<(), String> {
         bytes.push(b'\n');
         let name = &self.name;
         let writer = self
@@ -230,6 +339,35 @@ mod tests {
                 Frame::Json(json!([1])),
                 Frame::Json(json!({"a": 1}))
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn pieces_of_several_frames_join_with_others_in_between() {
+        let (first, second) = (json!({"text": "é\n"}), json!({"b": 2}));
+        let bytes = serde_json::to_vec(&first).unwrap();
+        // Splits a character.
+        let (start, end) = bytes.split_at(10);
+        let mut writer = FrameWriter::new("peer", Vec::new());
+        writer.write_piece(1, Piece::Part, start).await.unwrap();
+        writer.write_piece(2, Piece::Part, b"{").await.unwrap();
+        writer.write(&second).await.unwrap();
+        writer.write_piece(2, Piece::Dropped, b"").await.unwrap();
+        writer.write_piece(1, Piece::Last, end).await.unwrap();
+        let written = writer.writer.unwrap();
+        let (sizes, received) = std::sync::mpsc::channel();
+        let mut reader = FrameReader::agent("peer", written.as_slice())
+            .joining(move |bytes| sizes.send(bytes).unwrap());
+        assert_eq!(
+            frames(&mut reader).await,
+            [Frame::Json(second.clone()), Frame::Json(first)]
+        );
+        assert_eq!(received.try_iter().sum::<usize>(), bytes.len() + 1);
+        let mut reader = FrameReader::agent("peer", written.as_slice());
+        assert_eq!(
+            frames(&mut reader).await,
+            [Frame::Json(second)],
+            "agents print noise"
         );
     }
 
