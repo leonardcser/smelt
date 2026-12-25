@@ -12,6 +12,7 @@ pub(crate) use session::ViewerAccess;
 use super::queue::{QueueStage, QueuedRow};
 use super::{remote_input, NotificationOperation, TuiApp};
 use crate::input::{PromptCut, PromptSubmission};
+use crate::smelt_edit::RowIndex;
 use protocol::ask::Ask;
 use protocol::feed::{Ended, Event, Moved, Update};
 use smelt_control::wire::Operation;
@@ -32,7 +33,7 @@ use tokio::time::timeout;
 
 /// How many screens of the transcript are left above the viewport when the
 /// viewer asks for the entries before them.
-const FETCH_AHEAD: u64 = 2;
+const FETCH_AHEAD: u64 = 10;
 
 /// How long the session may take to end or to go on alone.
 const LEAVE: Duration = Duration::from_secs(5);
@@ -848,6 +849,24 @@ impl TuiApp {
         self.core
             .signals
             .relay_event(&event.name, event.payload.clone());
+    }
+
+    /// Rows of the entries before the first known one, if they are as tall as
+    /// the known ones.
+    pub(super) fn estimated_rows_above_transcript(&self) -> RowIndex {
+        let Some(viewer) = self.viewer() else {
+            return 0;
+        };
+        let history = self.conversation.transcript().history();
+        let known = history.record_count() as u128;
+        let rows = self
+            .transcript_win()
+            .viewport
+            .map_or(0, |viewport| viewport.total_rows);
+        let earlier = u128::from(viewer.replica.earlier(history));
+        (earlier * u128::from(rows))
+            .checked_div(known)
+            .map_or(0, |rows| rows as RowIndex)
     }
 
     /// Asks for the entries before the first known one once the user comes

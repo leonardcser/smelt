@@ -1918,12 +1918,14 @@ impl TuiApp {
         let Some(buf) = self.ui.buf(w.buf) else {
             return smelt_core::signals::ViewportPos::default();
         };
-        let viewport_rows = w.viewport.map(|v| v.rect.height).unwrap_or(1);
-        let metrics = crate::smelt_edit::ViewportMetrics::new(
-            w.scroll_top(),
-            w.scroll_row_total(buf),
-            viewport_rows,
-        );
+        let metrics = match w.viewport.and_then(|viewport| viewport.scrollbar) {
+            Some(bar) => bar.metrics(w.scroll_top()),
+            None => crate::smelt_edit::ViewportMetrics::new(
+                w.scroll_top(),
+                w.scroll_row_total(buf),
+                w.viewport.map_or(1, |viewport| viewport.rect.height),
+            ),
+        };
         smelt_core::signals::ViewportPos {
             scroll_pct: metrics.scroll_pct,
         }

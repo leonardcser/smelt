@@ -500,7 +500,8 @@ impl TuiApp {
     }
 
     /// Paint each transcript-backed thumb where a pending scrollbar seek is
-    /// headed while its record window loads.
+    /// headed while its record window loads, and among the entries that this
+    /// UI does not have yet.
     fn sync_transcript_scrollbar_displays(&mut self) {
         let windows = [
             Some(crate::app::TRANSCRIPT_WIN),
@@ -520,6 +521,9 @@ impl TuiApp {
                 window.set_scrollbar_display_scroll_top(pending);
             }
         }
+        let rows_above = self.estimated_rows_above_transcript();
+        self.transcript_win_mut()
+            .set_scrollbar_rows_above(rows_above);
     }
 
     fn transcript_document_for_window(

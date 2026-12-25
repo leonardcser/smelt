@@ -372,6 +372,8 @@ pub struct ScrollbarState {
     /// The largest `scroll_top`; past the bottom when the window scrolls
     /// past the end.
     max_scroll_top: RowIndex,
+    /// Rows of the document above the first one the window holds.
+    rows_above: RowIndex,
     display_scroll_top: Option<RowIndex>,
     drag_fraction: Option<(u64, u64)>,
 }
@@ -383,6 +385,7 @@ impl ScrollbarState {
             total_rows,
             viewport_rows,
             max_scroll_top: tail_scroll_top(total_rows, viewport_rows),
+            rows_above: 0,
             display_scroll_top: None,
             drag_fraction: None,
         })
@@ -397,11 +400,23 @@ impl ScrollbarState {
 
     pub fn metrics(&self, scroll_top: RowIndex) -> ViewportMetrics {
         ViewportMetrics::with_max_scroll(
-            scroll_top,
-            self.total_rows,
+            scroll_top.saturating_add(self.rows_above),
+            self.total_rows.saturating_add(self.rows_above),
             self.viewport_rows,
-            self.max_scroll_top,
+            self.max_scroll_top.saturating_add(self.rows_above),
         )
+    }
+
+    /// A thumb position fraction as a fraction of the rows the window holds.
+    /// Rows above them count as the first one.
+    pub fn held_fraction(&self, (numerator, denominator): (u64, u64)) -> (u64, u64) {
+        if self.rows_above == 0 {
+            return (numerator, denominator);
+        }
+        let all = u128::from(self.max_scroll_top.saturating_add(self.rows_above));
+        let row = u128::from(numerator.min(denominator)) * all / u128::from(denominator.max(1));
+        let held = (row as RowIndex).saturating_sub(self.rows_above);
+        (held, self.max_scroll_top.max(1))
     }
 
     /// Metrics of the thumb as painted. A drag pointer owns the thumb, so row
@@ -417,6 +432,10 @@ impl ScrollbarState {
 
     pub(crate) fn set_drag_fraction(&mut self, fraction: Option<(u64, u64)>) {
         self.drag_fraction = fraction;
+    }
+
+    pub fn set_rows_above(&mut self, rows: RowIndex) {
+        self.rows_above = rows;
     }
 
     pub fn set_display_scroll_top(&mut self, scroll_top: Option<RowIndex>) {
@@ -1672,6 +1691,18 @@ impl Window {
             .and_then(|viewport| viewport.scrollbar.as_mut())
         {
             scrollbar.set_display_scroll_top(scroll_top);
+        }
+    }
+
+    /// Counts `rows` of the document above the ones this window holds in its
+    /// scrollbar.
+    pub fn set_scrollbar_rows_above(&mut self, rows: RowIndex) {
+        if let Some(scrollbar) = self
+            .viewport
+            .as_mut()
+            .and_then(|viewport| viewport.scrollbar.as_mut())
+        {
+            scrollbar.set_rows_above(rows);
         }
     }
 
@@ -4864,6 +4895,23 @@ mod tests {
         assert_eq!(bar.metrics(100).thumb_top, committed);
         bar.set_display_scroll_top(None);
         assert_eq!(bar.display_metrics(100).thumb_top, committed);
+    }
+
+    #[test]
+    fn scrollbar_counts_the_rows_above_those_the_window_holds() {
+        let mut bar = ScrollbarState::new(0, 100, 10).expect("overflowing scrollbar");
+        let all = ScrollbarState::new(0, 1_000, 10).expect("overflowing scrollbar");
+        bar.set_rows_above(900);
+
+        for row in [0, 50, 90] {
+            let (held, whole) = (bar.metrics(row), all.metrics(900 + row));
+            assert_eq!(held.thumb_top, whole.thumb_top);
+            assert_eq!(held.thumb_size, whole.thumb_size);
+            assert_eq!(held.scroll_pct, whole.scroll_pct);
+        }
+        assert_eq!(bar.held_fraction((1, 2)), (0, 90));
+        assert_eq!(bar.held_fraction((945, 990)), (45, 90));
+        assert_eq!(bar.held_fraction((9, 9)), (90, 90));
     }
 
     #[test]

@@ -219,9 +219,11 @@ impl TuiApp {
         };
         let target = self.transcript_scroll_target(owner)?;
         let window_scroll_before = self.ui.win(owner).map_or(0, |window| window.scroll_top());
+        let bar = self.ui.win(owner)?.viewport.and_then(|view| view.scrollbar);
         let intent = self
             .ui
             .scrollbar_pointer_fraction(owner, me.row)
+            .map(|fraction| bar.map_or(fraction, |bar| bar.held_fraction(fraction)))
             .map(
                 |(numerator, denominator)| TranscriptScrollIntent::ScrollbarFraction {
                     numerator,
