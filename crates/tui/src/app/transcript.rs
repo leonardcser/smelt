@@ -2621,11 +2621,15 @@ impl TranscriptDocument {
     /// containing the anchor below its first row counts as the previous one.
     pub(crate) fn navigation_block(
         &self,
-        anchor: TranscriptSemanticAnchor,
+        mut anchor: TranscriptSemanticAnchor,
         roles: &[&str],
         direction: TranscriptNavigationDirection,
     ) -> Option<TranscriptNavigationBlock> {
         let _perf = smelt_perf::perf::begin("transcript:navigation:block_from_anchor");
+        // Records that came in above moved it.
+        if let Some(record) = self.history().record_index(anchor.block_id) {
+            anchor.record_index = record;
+        }
         if direction == TranscriptNavigationDirection::Previous && anchor.row_offset > 0 {
             if let Some(block) = self.containing_navigation_block(anchor, roles) {
                 return Some(block);
@@ -3534,8 +3538,13 @@ impl TranscriptDocument {
         self.history().is_stable_scroll_anchor(anchor.block_id)
     }
 
+    /// The block of `anchor`, or the one now in its place when it is gone.
     fn current_block_id_for_content_anchor(&self, anchor: TranscriptContentAnchor) -> BlockId {
-        self.history()
+        let history = self.history();
+        if history.contains(anchor.block_id) {
+            return anchor.block_id;
+        }
+        history
             .block_at_record(anchor.record_index)
             .unwrap_or(anchor.block_id)
     }
@@ -5408,9 +5417,7 @@ impl TranscriptDocument {
                     let TranscriptSearchAnchor::Content(candidate) = matched.anchor else {
                         return false;
                     };
-                    candidate.record_index == target.record_index
-                        && candidate.block_id == target.block_id
-                        && candidate.node_index == target.node_index
+                    candidate.block_id == target.block_id
                         && matched.match_ordinal == fallback.match_ordinal
                 }) {
                     return matched;
@@ -7051,6 +7058,126 @@ mod document_tests {
             "rows observed above the window shift its coordinate with the content"
         );
         assert!(buf.lines().iter().any(|line| line.contains("block 64")));
+    }
+
+    /// A copy of a transcript of 100 blocks that knows the last 40, and the
+    /// update that brings the others.
+    fn copy_without_earlier_entries() -> (
+        TranscriptDocument,
+        smelt_transcript::feed::Replica,
+        protocol::feed::Update,
+    ) {
+        use protocol::feed::{EntryChange, Page, Update};
+
+        let mut source = Transcript::new();
+        for index in 0..100 {
+            source.push(Block::Text {
+                content: format!("block {index}").into(),
+            });
+        }
+        let mut latest = source.history.latest_entries(usize::MAX);
+        let recent = latest.changes.split_off(60);
+        let entries: Vec<_> = std::mem::replace(&mut latest.changes, recent)
+            .into_iter()
+            .filter_map(|change| match change {
+                EntryChange::Insert { entry, .. } => Some(entry),
+                _ => None,
+            })
+            .collect();
+        let Some(EntryChange::Insert { after, entry }) = latest.changes.first_mut() else {
+            panic!("expected an entry");
+        };
+        *after = None;
+        let before = entry.id;
+        let start = Update {
+            reset: true,
+            transcript: Some(latest),
+            ..Update::default()
+        };
+        let page = Update {
+            earlier: Some(Page { before, entries }),
+            ..Update::default()
+        };
+        let mut document = TranscriptDocument::from_transcript(Transcript::new());
+        let mut replica = smelt_transcript::feed::Replica::default();
+        replica.apply(document.history_mut(), &start).unwrap();
+        assert_eq!(replica.earlier(document.history()), 60);
+        (document, replica, page)
+    }
+
+    #[test]
+    fn a_scrolled_view_stays_on_its_text_when_earlier_entries_arrive() {
+        let lua = LuaRuntime::new();
+        let theme = Theme::default();
+        let (width, viewport_rows) = (80, 10);
+        let (mut document, mut replica, page) = copy_without_earlier_entries();
+        let mut buf = Buffer::new(crate::smelt_edit::BufId(409), Default::default());
+        let mut scroll = |document: &mut TranscriptDocument, top, rows| {
+            document.set_pending_scroll_intent(TranscriptScrollIntent::UserDelta { rows });
+            let input = TranscriptViewportProjectionInput {
+                fallback_scroll_top: top,
+                follow_tail: false,
+                width_changed: false,
+                previous_width: None,
+            };
+            let plan = plan_viewport_after_loads(document, &lua, width, input, viewport_rows);
+            let shown = document.project_planned(&lua, &mut buf, &theme, plan);
+            let first = (shown.clamped_scroll - shown.row_base) as usize;
+            (shown.clamped_scroll, buf.lines()[first..first + 2].join(""))
+        };
+        let (top, _) = scroll(&mut document, 0, 20);
+        let (top, shown) = scroll(&mut document, top, 2);
+        assert!(shown.contains("block 71"), "{shown}");
+        let previous = |document: &TranscriptDocument| {
+            let block = document.previous_navigation_block(&["assistant"]).unwrap();
+            block.first_line
+        };
+        let before = previous(&document);
+
+        replica.apply(document.history_mut(), &page).unwrap();
+        assert_eq!(previous(&document), before);
+        let (_, shown) = scroll(&mut document, top, -2);
+        assert!(shown.contains("block 70"), "{shown}");
+    }
+
+    #[test]
+    fn a_selection_stays_on_its_text_when_earlier_entries_arrive() {
+        let lua = LuaRuntime::new();
+        let width = 80;
+        let (mut document, mut replica, page) = copy_without_earlier_entries();
+        let row_of = |document: &mut TranscriptDocument, text: &str| {
+            let blocks = document.materialize_block_snapshots(&lua, width);
+            let block = blocks.iter().find(|block| block.first_line == text);
+            block.unwrap().first_row
+        };
+        let marks = |start, end| crate::smelt_edit::DocMarks {
+            last_visual: None,
+            cursor: crate::smelt_edit::DocPosition {
+                row: end,
+                byte_col: 5,
+            },
+            selection_anchor: Some(crate::smelt_edit::DocPosition {
+                row: start,
+                byte_col: 2,
+            }),
+            press: None,
+            unit_range: None,
+            view_top: Some(start),
+        };
+        let shown = marks(
+            row_of(&mut document, "block 70"),
+            row_of(&mut document, "block 75"),
+        );
+        assert_eq!(document.keep_marks(&lua, width, shown, true), shown);
+
+        replica.apply(document.history_mut(), &page).unwrap();
+        let kept = document.keep_marks(&lua, width, shown, true);
+        let moved = marks(
+            row_of(&mut document, "block 70"),
+            row_of(&mut document, "block 75"),
+        );
+        assert_ne!(moved, shown);
+        assert_eq!(kept, moved);
     }
 
     #[test]
