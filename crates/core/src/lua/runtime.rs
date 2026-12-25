@@ -1712,10 +1712,9 @@ impl LuaRuntime {
     /// action of that frame's scope instance. A Lua callback gets a context
     /// table with the binding's `scope` plus `chord_ctx`. A native action is
     /// left to the host, which `action` told about it, and consumes the key.
-    /// A callback that returns `false` passes the key to what its binding
-    /// overrides, such as the scope's default for the chord, then to the
-    /// outer frames. When the instance does not implement the action, the
-    /// key goes on to the outer frames.
+    /// A callback that returns `false`, or an action the instance does not
+    /// implement, passes the key to what its binding overrides, such as the
+    /// scope's default for the chord, then to the outer frames.
     pub fn run_keymap(
         &self,
         frames: &[super::keymaps::Frame<'_>],
@@ -1729,7 +1728,7 @@ impl LuaRuntime {
         }
         let mut start = 0;
         let mut passed = false;
-        // User bindings that passed the key on, so what they override runs.
+        // User bindings that did not take the key, so what they override runs.
         let mut skip = Vec::new();
         while start < frames.len() {
             let (frame, bound, user) = {
@@ -1767,15 +1766,14 @@ impl LuaRuntime {
                 None => continue,
             };
             match result {
-                Ok(KeymapResult::NoBinding) => continue,
-                Ok(KeymapResult::PassThrough) => {
-                    passed = true;
+                Ok(KeymapResult::Consumed) => return KeymapResult::Consumed,
+                Ok(declined) => {
+                    passed |= declined == KeymapResult::PassThrough;
                     if let Some(user) = user {
                         skip.push(user);
                         start = frame;
                     }
                 }
-                Ok(_) => return KeymapResult::Consumed,
                 Err(e) => {
                     self.record_error(format!("keymap `{chord}`: {e}"));
                     return KeymapResult::Consumed;

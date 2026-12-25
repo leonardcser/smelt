@@ -232,6 +232,22 @@ fn overlay_scopes_run_chords_and_pass_declined_keys_outward() {
 }
 
 #[test]
+fn a_binding_to_an_unimplemented_action_leaves_the_key_its_default() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        smelt.keymap.set("", "q", function() _G.outer = (_G.outer or 0) + 1 end)
+        smelt.keymap.set("n", "q", "missing", { scope = "dialog.view" })
+        smelt.dialog.new({ title = "viewer", panels = { { smelt.ui.text({ text = "read only", interactive = true }) } }, scope = "dialog.viewer" })
+        "#,
+    )
+    .unwrap();
+    app.type_char('q');
+    assert!(app.state().active_modal.is_none());
+    assert_eq!(count(&mut app, "outer"), 0);
+}
+
+#[test]
 fn normal_mode_scope_keys_stay_out_of_text_inputs() {
     let mut app = TestApp::builder().build();
     assert!(app.run_lua(
