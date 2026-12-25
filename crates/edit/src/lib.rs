@@ -2872,7 +2872,7 @@ impl Ui {
         self.break_click_chain();
         for (win_id, win) in self.wins.iter_mut() {
             if Some(*win_id) == captured {
-                win.document_view_state_mut().cancel_pointer_drag();
+                win.document_view_state_mut().cancel_pointer_press();
             } else {
                 win.clear_mouse_state();
             }
@@ -2950,7 +2950,7 @@ impl Ui {
             return None;
         }
         let win = self.wins.get(&win_id)?;
-        if win.viewport?.rect.height == 0 || !win.drag_active() {
+        if win.viewport?.rect.height == 0 || !win.drag_scrolls() {
             return None;
         }
         let edge = self

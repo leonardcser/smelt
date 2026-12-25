@@ -384,7 +384,7 @@ fn prepare_transcript_window(
             state.cursor = cursor;
             win.set_document_view_state(state);
         }
-        win.follow_pointer_drag(buf);
+        win.follow_pointer(buf);
         if let Some(range) = transcript_cursor_range {
             if win.set_viewer_doc_cursor(buf, range.start) {
                 placed = settled_search_match;

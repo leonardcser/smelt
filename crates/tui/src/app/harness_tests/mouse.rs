@@ -1241,3 +1241,121 @@ fn clicks_on_a_path_with_a_file_icon_copy_what_they_highlight() {
         );
     }
 }
+
+/// Text blocks that fill the screen, then a running tool that shows the last
+/// lines of its output.
+fn text_above_running_tool_app() -> (TestApp, protocol::InvocationId) {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(80, 24);
+    for index in 0..12 {
+        app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+            content: format!("block{index} has words{index}").into(),
+        });
+    }
+    app.start_turn(1);
+    let tool = start_bash(&mut app, "first");
+    for line in 0..8 {
+        stream_line(&mut app, tool, &format!("output line{line} streams"));
+    }
+    app.follow_transcript_tail();
+    app.render_silent();
+    (app, tool)
+}
+
+fn start_bash(app: &mut TestApp, call_id: &str) -> protocol::InvocationId {
+    app.tool_started(
+        call_id,
+        "bash",
+        std::collections::HashMap::from([("command".into(), serde_json::json!("cargo test"))]),
+    )
+}
+
+fn stream_line(app: &mut TestApp, invocation_id: protocol::InvocationId, line: &str) {
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        protocol::TurnEvent::ToolOutput {
+            invocation_id,
+            call_id: "first".into(),
+            line: line.into(),
+        },
+    )));
+    app.render_silent();
+}
+
+/// Double-clicks `word` while `change` happens before the release. Returns
+/// the text copied and the text left highlighted.
+fn double_click_during(
+    app: &mut TestApp,
+    word: &str,
+    change: impl FnOnce(&mut TestApp),
+) -> (String, Option<String>) {
+    use crossterm::event::{MouseButton, MouseEventKind};
+
+    let cell = app.screen_position(word).expect("word on screen");
+    app.mouse(MouseEventKind::Down(MouseButton::Left), cell);
+    app.mouse(MouseEventKind::Up(MouseButton::Left), cell);
+    app.mouse(MouseEventKind::Down(MouseButton::Left), cell);
+    change(app);
+    app.render_silent();
+    app.mouse(MouseEventKind::Up(MouseButton::Left), cell);
+
+    let copied = app.core_probe().clipboard.kill_ring.current().text().into();
+    let win = app.transcript_window();
+    let highlighted = win.document_view.yank_flash.map(|flash| {
+        let (start, end) = (flash.range.start, flash.range.end);
+        assert_eq!(start.row, end.row);
+        let buf = app.ui_probe().buf(win.buf).expect("transcript buffer");
+        let row = buf.get_line(win.local_row(start.row) as usize);
+        smelt_buffer::text::slice(row.expect("row"), start.byte_col..end.byte_col).into()
+    });
+    (copied, highlighted)
+}
+
+#[test]
+fn double_click_keeps_its_word_while_a_second_tool_shrinks_the_transcript() {
+    let (mut app, _) = text_above_running_tool_app();
+    let row_before = app.screen_position("words10").unwrap().1;
+
+    let (copied, highlighted) = double_click_during(&mut app, "words10", |app| {
+        start_bash(app, "second");
+    });
+
+    let row_after = app.screen_position("words10").unwrap().1;
+    assert_ne!(row_before, row_after, "the text moved under the pointer");
+    assert_eq!(copied, "words10");
+    assert_eq!(highlighted.as_deref(), Some("words10"));
+}
+
+#[test]
+fn double_click_in_streaming_output_follows_its_word() {
+    let (mut app, tool) = text_above_running_tool_app();
+
+    let (copied, highlighted) = double_click_during(&mut app, "line6", |app| {
+        stream_line(app, tool, "output next streams");
+    });
+    assert_eq!(copied, "line6");
+    assert_eq!(highlighted.as_deref(), Some("line6"));
+
+    app.clock.advance(std::time::Duration::from_secs(1));
+    let (copied, highlighted) = double_click_during(&mut app, "line7", |app| {
+        for line in 0..8 {
+            stream_line(app, tool, &format!("output later{line} streams"));
+        }
+    });
+    assert_eq!(copied, "line7");
+    assert_eq!(highlighted, None, "its line left the output shown");
+}
+
+#[test]
+fn press_on_the_top_row_scrolls_only_once_it_drags() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+
+    let mut app = row_document_transcript_app(100, false);
+    let top = app.transcript_window().viewport.unwrap().rect.y;
+    assert_eq!(top, 0, "the transcript starts on the first terminal row");
+
+    send_pointer(&mut app, MouseEventKind::Down(MouseButton::Left), (top, 2));
+    assert!(!app.tick_drag_autoscroll_with_transcript_intent());
+
+    send_pointer(&mut app, MouseEventKind::Drag(MouseButton::Left), (top, 5));
+    assert!(app.tick_drag_autoscroll_with_transcript_intent());
+}

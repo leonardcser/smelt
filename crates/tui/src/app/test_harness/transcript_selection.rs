@@ -395,7 +395,7 @@ impl TestApp {
         self.transcript_selection_mouse(down, cell);
         self.transcript_scroll_probe_render();
         let state = self.transcript_selection_state();
-        let pressed = state.pointer_drag_active();
+        let pressed = state.pointer_press_active();
         let unit_text = state
             .marks()
             .unit_range
@@ -452,7 +452,7 @@ impl TestApp {
             return;
         };
         self.transcript_scroll_probe.selection.pointer.unit_text = None;
-        let pressed = self.transcript_selection_state().pointer_drag_active();
+        let pressed = self.transcript_selection_state().pointer_press_active();
         let highlighted = pressed.then(|| self.transcript_selection_copy()).flatten();
         let expected = self.transcript_clipboard_after(highlighted);
         checks::applies("a released drag copies its highlight", expected.is_some());
@@ -483,7 +483,7 @@ impl TestApp {
             return;
         };
         let state = self.transcript_selection_state();
-        if !state.pointer_drag_active() {
+        if !state.pointer_press_active() {
             // A focus change or keyboard input ended the press.
             self.transcript_scroll_probe.selection.pointer = PointerState::default();
             return;
@@ -621,7 +621,7 @@ impl TestApp {
     fn ready_for_transcript_motion(&self) -> bool {
         self.transcript_vim_mode() == VimMode::Normal
             && !self.tui.transcript_win().vim_has_pending_input()
-            && !self.transcript_selection_state().pointer_drag_active()
+            && !self.transcript_selection_state().pointer_press_active()
     }
 
     /// Return whether `gv` restored a selection. If the previous Visual `y`

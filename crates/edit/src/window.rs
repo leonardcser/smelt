@@ -1881,7 +1881,7 @@ impl Window {
     /// Reposition the document-view cursor so it sits at its requested screen
     /// row in the current layout. Cursor restoration can either skip or update
     /// an active selection. A pointer drag keeps its own end under the
-    /// pointer, see [`Self::follow_pointer_drag`].
+    /// pointer, see [`Self::follow_pointer`].
     pub fn restore_document_view_screen_rows(
         &mut self,
         buf: &Buffer,
@@ -2013,7 +2013,7 @@ impl Window {
     pub fn selection_active(&self) -> bool {
         let row_selection = self.document_view_state_ref().active
             && (self.document_view_state_ref().selection_anchor.is_some()
-                || self.document_view_state_ref().pointer_drag_active());
+                || self.document_view_state_ref().pointer_press_active());
         self.selection_anchor().is_some()
             || row_selection
             || (self.vim_enabled()
@@ -2608,7 +2608,7 @@ impl Window {
         text.drag_anchor_line = None;
         text.pending_press = None;
         text.pending_press_includes_cell = false;
-        text.document_view.cancel_pointer_drag();
+        text.document_view.cancel_pointer_press();
     }
 
     /// Finish a staged single-click because keyboard input is taking over.
@@ -3601,7 +3601,7 @@ impl Window {
 
         if self.document_view_state_ref().active {
             self.set_scroll(new_scroll, buf);
-            self.follow_pointer_drag(buf);
+            self.follow_pointer(buf);
             return true;
         }
 
@@ -3630,6 +3630,7 @@ impl Window {
         if total == 0 || viewport_rows == 0 || delta == 0 {
             return;
         }
+        self.scroll_under_pointer();
         let max_scroll = self.clamp_scroll_top(total, viewport_rows, buf);
         if self.is_following_tail() {
             let cursor_row = self.absolute_cursor_row();
@@ -6632,10 +6633,14 @@ mod tests {
         };
         let (status, range) = row_mouse(&mut w, &buf, event, mouse_ctx, now);
         assert_eq!(status, Status::Capture);
-        assert!(range.is_none());
 
         // selection_anchor should be set to the word range
         let state = w.document_view_state_ref();
+        assert_eq!(
+            range.map(|range| (Some(range.start), range.end)),
+            Some((state.selection_anchor, state.cursor)),
+            "the press returns what it selects"
+        );
         assert_eq!(
             state.selection_anchor,
             Some(DocPosition {
@@ -6683,9 +6688,13 @@ mod tests {
         };
         let (status, range) = row_mouse(&mut w, &buf, event, mouse_ctx, now);
         assert_eq!(status, Status::Capture);
-        assert!(range.is_none());
 
         let state = w.document_view_state_ref();
+        assert_eq!(
+            range.map(|range| (Some(range.start), range.end)),
+            Some((state.selection_anchor, state.cursor)),
+            "the press returns what it selects"
+        );
         assert_eq!(
             state.selection_anchor,
             Some(DocPosition {
@@ -6743,9 +6752,13 @@ mod tests {
         };
         let (status, range) = row_mouse(&mut w, &buf, event, mouse_ctx, now);
         assert_eq!(status, Status::Capture);
-        assert!(range.is_none());
 
         let state = w.document_view_state_ref();
+        assert_eq!(
+            range.map(|range| (Some(range.start), range.end)),
+            Some((state.selection_anchor, state.cursor)),
+            "the press returns what it selects"
+        );
         assert_eq!(
             state.selection_anchor,
             Some(DocPosition {
@@ -7058,7 +7071,7 @@ mod tests {
             column: 3,
             modifiers: crossterm::event::KeyModifiers::empty(),
         };
-        row_mouse(&mut w, &buf, down, mouse_ctx, now);
+        let (_, copy) = row_mouse(&mut w, &buf, down, mouse_ctx, now);
 
         let up = MouseEvent {
             kind: MouseEventKind::Up(MouseButton::Left),
@@ -7066,7 +7079,8 @@ mod tests {
             column: 3,
             modifiers: crossterm::event::KeyModifiers::empty(),
         };
-        let (_, copy) = row_mouse(&mut w, &buf, up, mouse_ctx, now);
+        let (_, copy_on_release) = row_mouse(&mut w, &buf, up, mouse_ctx, now);
+        assert_eq!(copy_on_release, None, "the press already copied it");
         let range = copy.expect("double-click should yield a range");
         // double-click selects the word under cursor: "line" → bytes 0..4
         assert_eq!(range.start.row, 0);

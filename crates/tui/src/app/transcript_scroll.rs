@@ -171,7 +171,7 @@ impl WindowScrollSnapshot {
             && self.at_bottom
             && !window.selection_active()
             && document_view.selection_anchor.is_none()
-            && !document_view.pointer_drag_active()
+            && !document_view.pointer_press_active()
     }
 }
 
@@ -315,7 +315,7 @@ impl TuiApp {
                 .ui
                 .win(crate::app::TRANSCRIPT_WIN)
                 .filter(|win| {
-                    win.selection_active() && !win.document_view_state().pointer_drag_active()
+                    win.selection_active() && !win.document_view_state().pointer_press_active()
                 })
                 .and_then(|win| {
                     let viewport_rows = win.viewport?.rect.height;

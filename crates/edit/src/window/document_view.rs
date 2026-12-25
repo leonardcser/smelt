@@ -1,7 +1,7 @@
 use super::document_motion::{
     clamp_to_row_text, find_row, over_rows, resolve_rows, Edges, RowEnv, ScanBound, SCAN_LIMIT_ROWS,
 };
-use super::pointer::{PointerDrag, PointerView};
+use super::pointer::{PointerPress, PointerView};
 use super::*;
 use crate::jumplist::JumpMove;
 use crate::motions::{operator_span, resolve, Motion, Reach, Span, Use};
@@ -186,7 +186,7 @@ pub struct DocumentViewState {
     /// Last Visual selection, restored by `gv`.
     pub(crate) last_visual: Option<RowVisual>,
     /// The pointer press in progress, see [`super::pointer`].
-    pub(crate) pointer_drag: Option<PointerDrag>,
+    pub(crate) pointer_press: Option<PointerPress>,
 }
 
 impl DocumentViewState {
@@ -194,10 +194,10 @@ impl DocumentViewState {
         DocMarks {
             cursor: self.cursor,
             selection_anchor: self.selection_anchor,
-            press: self.pointer_drag.map(|drag| drag.press),
+            press: self.pointer_press.map(|press| press.position),
             unit_range: self
-                .pointer_drag
-                .and_then(|drag| drag.unit)
+                .pointer_press
+                .and_then(|press| press.unit)
                 .map(|unit| unit.range),
             last_visual: self.last_visual.map(|last| (last.anchor, last.cursor)),
             view_top: None,
@@ -215,11 +215,11 @@ impl DocumentViewState {
             last.anchor = anchor;
             last.cursor = cursor;
         }
-        if let Some(drag) = self.pointer_drag.as_mut() {
-            if let Some(press) = marks.press {
-                drag.press = press;
+        if let Some(press) = self.pointer_press.as_mut() {
+            if let Some(position) = marks.press {
+                press.position = position;
             }
-            if let (Some(unit), Some(range)) = (drag.unit.as_mut(), marks.unit_range) {
+            if let (Some(unit), Some(range)) = (press.unit.as_mut(), marks.unit_range) {
                 unit.range = range;
             }
         }
@@ -350,8 +350,8 @@ impl Window {
             return false;
         }
         let before = *self.document_view_state_ref();
-        if before.pointer_drag.is_some() {
-            self.follow_pointer_drag(buf);
+        if before.pointer_press.is_some() {
+            self.follow_pointer(buf);
         } else {
             self.refresh_row_cursor_columns(buf);
         }
@@ -390,11 +390,16 @@ impl Window {
         })
     }
 
-    /// Moves the end of a pointer drag's selection to the text under the
-    /// pointer, once the view scrolled or its rows changed.
-    pub fn follow_pointer_drag(&mut self, buf: &Buffer) {
+    /// The user scrolls this window, which makes a press in progress a drag.
+    pub fn scroll_under_pointer(&mut self) {
+        self.document_view_state_mut().scroll_under_pointer();
+    }
+
+    /// Fits the selection of a pointer press to the view, once it scrolled or
+    /// its rows changed.
+    pub fn follow_pointer(&mut self, buf: &Buffer) {
         let mut state = *self.document_view_state_ref();
-        if !state.active || state.pointer_drag.is_none() {
+        if !state.active || state.pointer_press.is_none() {
             return;
         }
         let Some(view) = self.pointer_view() else {
@@ -530,7 +535,15 @@ impl Window {
     pub fn drag_active(&self) -> bool {
         self.text_state().drag_endpoint.is_some()
             || (self.document_view_state_ref().active
-                && self.document_view_state_ref().pointer_drag.is_some())
+                && self.document_view_state_ref().pointer_press.is_some())
+    }
+
+    /// Whether the press in progress selects up to the pointer, so that a
+    /// pointer at a viewport edge scrolls.
+    pub(crate) fn drag_scrolls(&self) -> bool {
+        self.text_state().drag_endpoint.is_some()
+            || (self.document_view_state_ref().active
+                && self.document_view_state_ref().pointer_dragging())
     }
 
     pub fn row_selection_range(&self, buf: &Buffer, now: Instant) -> Option<DocRange> {
@@ -1484,7 +1497,7 @@ impl DocumentViewExecutor {
             | DocumentCommand::SetMark(_) => {}
             DocumentCommand::ClearSelection => {
                 state.selection_anchor = None;
-                state.pointer_drag = None;
+                state.pointer_press = None;
                 state.yank_flash = None;
             }
         }
@@ -1597,19 +1610,16 @@ impl DocumentViewExecutor {
         }
         let handled = match event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                state.press_pointer(document, view, event, click_count);
-                (Status::Capture, None)
+                let copy = state.press_pointer(document, view, event, click_count);
+                (Status::Capture, copy)
             }
             MouseEventKind::Drag(MouseButton::Left) => {
                 state.drag_pointer(document, view, event);
                 (Status::Consumed, None)
             }
             MouseEventKind::Up(MouseButton::Left) => {
-                let copy = state.release_pointer(document, view, event);
-                state.yank_flash = copy.map(|range| RowYankFlash {
-                    range,
-                    until: now + YANK_FLASH_DURATION,
-                });
+                let flash_until = now + YANK_FLASH_DURATION;
+                let copy = state.release_pointer(document, view, event, flash_until);
                 (Status::Consumed, copy)
             }
             _ => return (Status::Ignored, None),
@@ -2338,7 +2348,7 @@ mod tests {
         let mut state = state_for_rows(4);
         let mut mode = VimMode::Normal;
 
-        let (status, range) = DocumentViewExecutor::handle_mouse(
+        let (status, copied) = DocumentViewExecutor::handle_mouse(
             &mut state,
             &mut doc,
             mouse_event(MouseEventKind::Down(MouseButton::Left), 2, 1),
@@ -2349,7 +2359,6 @@ mod tests {
             Instant::now(),
         );
         assert_eq!(status, Status::Capture);
-        assert_eq!(range, None);
         assert_eq!(
             state.selection_anchor,
             Some(DocPosition {
@@ -2358,16 +2367,6 @@ mod tests {
             })
         );
         assert_eq!(state.cursor.byte_col, "soft".len());
-        let (_, copied) = DocumentViewExecutor::handle_mouse(
-            &mut state,
-            &mut doc,
-            mouse_event(MouseEventKind::Up(MouseButton::Left), 2, 1),
-            &mut pointer_view(test_viewport(4), 0),
-            2,
-            true,
-            &mut mode,
-            Instant::now(),
-        );
         assert_eq!(
             copied.map(|copied| copied.rows.range),
             Some(DocRange {
@@ -2382,7 +2381,19 @@ mod tests {
             })
         );
 
-        let (status, _) = DocumentViewExecutor::handle_mouse(
+        let (_, copied) = DocumentViewExecutor::handle_mouse(
+            &mut state,
+            &mut doc,
+            mouse_event(MouseEventKind::Up(MouseButton::Left), 2, 1),
+            &mut pointer_view(test_viewport(4), 0),
+            2,
+            true,
+            &mut mode,
+            Instant::now(),
+        );
+        assert_eq!(copied, None, "the press already copied it");
+
+        let (status, copied) = DocumentViewExecutor::handle_mouse(
             &mut state,
             &mut doc,
             mouse_event(MouseEventKind::Down(MouseButton::Left), 2, 2),
@@ -2393,16 +2404,6 @@ mod tests {
             Instant::now(),
         );
         assert_eq!(status, Status::Capture);
-        let (_, copied) = DocumentViewExecutor::handle_mouse(
-            &mut state,
-            &mut doc,
-            mouse_event(MouseEventKind::Up(MouseButton::Left), 2, 2),
-            &mut pointer_view(test_viewport(4), 0),
-            3,
-            true,
-            &mut mode,
-            Instant::now(),
-        );
         assert_eq!(
             copied.map(|copied| copied.rows.range),
             Some(DocRange {
@@ -2566,7 +2567,8 @@ mod tests {
             &mut mode,
             Instant::now(),
         );
-        assert!(selection.is_none());
+        let copied = selection.map(|copied| copied.rows.range);
+        assert_eq!(copied.map(|range| range.end), Some(state.cursor));
         assert_eq!(state.selection_anchor, Some(start));
         assert_eq!(state.cursor, end);
     }
@@ -2732,7 +2734,8 @@ mod tests {
             &mut VimMode::Normal,
             Instant::now(),
         );
-        assert!(selection.is_none());
+        let copied = selection.map(|copied| copied.rows.range);
+        assert_eq!(copied.map(|range| range.end), Some(state.cursor));
         assert_eq!(state.selection_anchor.unwrap().byte_col, 2);
         assert_eq!(state.cursor.byte_col, 4);
     }

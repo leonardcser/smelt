@@ -312,7 +312,7 @@ impl TuiApp {
                     | DocumentCommand::ScrollRows(_)
             );
         let selection_active_before =
-            state.selection_anchor.is_some() || state.pointer_drag_active();
+            state.selection_anchor.is_some() || state.pointer_press_active();
         let defer_local_transcript_scroll = local_transcript_command;
         let window_scroll_before = scroll_top;
         if defer_local_transcript_scroll {

@@ -1,30 +1,64 @@
 //! Pointer gestures on row documents: a press, the drag after it, and the
 //! selection they make.
 //!
-//! A [`PointerDrag`] keeps where the press landed and where the pointer is,
-//! as a cell of the viewport. Where the selection ends is never stored apart
-//! from that: [`DocumentViewState::follow_pointer`] reads it off the
-//! document under the pointer. So a drag event, a wheel scroll, an edge
-//! autoscroll and rows measured above all move the selection end the same
-//! way, to the text under the pointer.
+//! A press starts as a click and becomes a drag once the pointer leaves the
+//! cells it clicked or the user scrolls the view. A click selects its word or
+//! line, and copies it at once. The selection stays on that text while rows
+//! change around it, as when a tool streams output, even though other text
+//! then moves under the resting pointer.
+//!
+//! A drag selects up to the pointer. A [`PointerPress`] keeps where it
+//! landed and where the pointer is, as a cell of the viewport. Where the
+//! selection ends is never stored apart from that:
+//! [`DocumentViewState::follow_pointer`] reads it off the document under the
+//! pointer. So a drag event, a wheel scroll, an edge autoscroll and rows
+//! measured above all move the selection end the same way, to the text under
+//! the pointer.
 
 use super::document_view::{
     atomic_object_bounds, document_byte_col_at_cell, document_position_cell, document_row_string,
 };
 use super::*;
 use crate::row::{DisplayDocument, RowBreak};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::time::Instant;
 
 /// A primary-button press on a row document and the drag after it, until
 /// release. While it lasts it owns the selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PointerDrag {
+pub(crate) struct PointerPress {
     /// Where the press landed. A character drag selects from here.
-    pub(crate) press: DocPosition,
+    pub(crate) position: DocPosition,
     /// The word or line a double or triple click selected. The drag grows
     /// the selection by that unit and never shrinks it.
     pub(crate) unit: Option<UnitSelection>,
     /// The pointer cell, from the first content cell of the viewport.
     pointer: PointerCell,
+    gesture: Gesture,
+}
+
+/// What a press is so far.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gesture {
+    /// Holds the text it clicked.
+    Click(ClickedCells),
+    /// Selects up to the pointer.
+    Drag,
+}
+
+/// The cells a click holds: from `start` up to `end`, in reading order, as
+/// the viewport showed them at the press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ClickedCells {
+    pressed: PointerCell,
+    start: PointerCell,
+    end: PointerCell,
+}
+
+impl ClickedCells {
+    fn contains(&self, cell: PointerCell) -> bool {
+        cell == self.pressed || (self.start <= cell && cell < self.end)
+    }
 }
 
 /// The unit a multi-click press selects.
@@ -41,6 +75,91 @@ pub(crate) enum SelectionUnit {
 pub(crate) struct UnitSelection {
     unit: SelectionUnit,
     pub(crate) range: DocRange,
+    /// Hash of the text of `range`.
+    text: u64,
+    /// Hash of the whole rows of `range`.
+    rows_text: u64,
+}
+
+impl UnitSelection {
+    fn new<D: DisplayDocument + ?Sized>(
+        document: &mut D,
+        unit: SelectionUnit,
+        range: DocRange,
+    ) -> Self {
+        Self {
+            unit,
+            range,
+            text: range_hash(document, range),
+            rows_text: rows_hash(document, range),
+        }
+    }
+
+    /// The unit where its text is now, at most `reach` rows away. `None` when
+    /// it is on none of them.
+    fn on_its_text<D: DisplayDocument + ?Sized>(
+        self,
+        document: &mut D,
+        total_rows: RowIndex,
+        reach: RowIndex,
+    ) -> Option<Self> {
+        if range_hash(document, self.range) == self.text {
+            return Some(self);
+        }
+        let DocRange { start, end } = self.range;
+        let moved_to = |row: RowIndex| DocRange {
+            start: DocPosition { row, ..start },
+            end: DocPosition {
+                row: row + (end.row - start.row),
+                ..end
+            },
+        };
+        (1..=reach)
+            .flat_map(|distance| {
+                [
+                    start.row.checked_sub(distance),
+                    start.row.checked_add(distance),
+                ]
+            })
+            .flatten()
+            .map(moved_to)
+            .filter(|range| range.end.row < total_rows)
+            .find(|range| rows_hash(document, *range) == self.rows_text)
+            .map(|range| Self { range, ..self })
+    }
+}
+
+fn range_hash<D: DisplayDocument + ?Sized>(document: &mut D, range: DocRange) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for row in range.start.row..=range.end.row {
+        let text = document_row_string(document, row).unwrap_or_default();
+        let from = if row == range.start.row {
+            range.start.byte_col
+        } else {
+            0
+        };
+        let to = if row == range.end.row {
+            range.end.byte_col
+        } else {
+            text.len()
+        };
+        text::slice(&text, from..to).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn rows_hash<D: DisplayDocument + ?Sized>(document: &mut D, range: DocRange) -> u64 {
+    let whole_rows = DocRange {
+        start: DocPosition {
+            byte_col: 0,
+            ..range.start
+        },
+        end: DocPosition {
+            byte_col: usize::MAX,
+            ..range.end
+        },
+    };
+    range_hash(document, whole_rows)
 }
 
 impl SelectionUnit {
@@ -54,8 +173,9 @@ impl SelectionUnit {
 }
 
 /// A terminal cell measured from the first content cell of a viewport.
-/// Cells off the viewport keep their distance from it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Cells off the viewport keep their distance from it. They order as text
+/// reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct PointerCell {
     row: i32,
     col: i32,
@@ -91,6 +211,19 @@ impl PointerView {
         PointerCell {
             row: i32::from(event.row) - i32::from(rect.y),
             col: i32::from(event.column) - left,
+        }
+    }
+
+    /// The cell that shows `position`.
+    fn cell_of<D: DisplayDocument + ?Sized>(
+        &self,
+        document: &mut D,
+        position: DocPosition,
+    ) -> PointerCell {
+        let col = document_position_cell(document, position).unwrap_or(0);
+        PointerCell {
+            row: signed_cells(position.row) - signed_cells(self.scroll_top),
+            col: signed_cells(col as u64) - i32::from(self.scroll_left),
         }
     }
 
@@ -152,28 +285,43 @@ impl PointerHit {
 }
 
 impl DocumentViewState {
-    pub fn pointer_drag_active(&self) -> bool {
-        self.pointer_drag.is_some()
+    pub fn pointer_press_active(&self) -> bool {
+        self.pointer_press.is_some()
     }
 
-    /// Ends the drag in progress without copying, and drops the selection it
+    /// Whether the press in progress has become a drag.
+    pub(crate) fn pointer_dragging(&self) -> bool {
+        self.pointer_press
+            .is_some_and(|press| press.gesture == Gesture::Drag)
+    }
+
+    /// The user scrolls the view under the press in progress, which makes it
+    /// a drag.
+    pub(crate) fn scroll_under_pointer(&mut self) {
+        if let Some(press) = self.pointer_press.as_mut() {
+            press.gesture = Gesture::Drag;
+        }
+    }
+
+    /// Ends the press in progress without copying, and drops the selection it
     /// made.
-    pub fn cancel_pointer_drag(&mut self) {
-        if self.pointer_drag.take().is_some() {
+    pub fn cancel_pointer_press(&mut self) {
+        if self.pointer_press.take().is_some() {
             self.selection_anchor = None;
             self.selection_includes_cursor_cell = false;
         }
     }
 
-    /// Starts a drag at `event`. A double or triple click selects the word
-    /// or line there at once.
+    /// Starts a press at `event`. A double or triple click selects the word
+    /// or line there and returns its range, to copy it before its rows can
+    /// change.
     pub(crate) fn press_pointer<D: DisplayDocument + ?Sized>(
         &mut self,
         document: &mut D,
         view: PointerView,
         event: MouseEvent,
         click_count: u8,
-    ) {
+    ) -> Option<DocRange> {
         let total_rows = document.snapshot().total_rows;
         let pointer = view.cell(event);
         let hit = view.hit(total_rows, pointer);
@@ -189,82 +337,145 @@ impl DocumentViewState {
                 let range = unit_range_at(document, total_rows, unit, raw)?;
                 self.selection_anchor = Some(range.start);
                 self.cursor = range.end;
-                Some(UnitSelection { unit, range })
+                Some(UnitSelection::new(document, unit, range))
             });
-        self.pointer_drag = Some(PointerDrag {
-            press,
+        let range = unit.map(|unit| unit.range);
+        let (start, end) = range.map_or((pointer, pointer), |range| {
+            (
+                view.cell_of(document, range.start),
+                view.cell_of(document, range.end),
+            )
+        });
+        self.pointer_press = Some(PointerPress {
+            position: press,
             unit,
             pointer,
+            gesture: Gesture::Click(ClickedCells {
+                pressed: pointer,
+                start,
+                end,
+            }),
         });
+        range
     }
 
-    /// Moves the drag to `event`.
+    /// Moves the pointer to `event`, which makes the press a drag once it
+    /// leaves the clicked cells.
     pub(crate) fn drag_pointer<D: DisplayDocument + ?Sized>(
         &mut self,
         document: &mut D,
         view: PointerView,
         event: MouseEvent,
     ) {
-        let Some(drag) = self.pointer_drag.as_mut() else {
+        let Some(press) = self.pointer_press.as_mut() else {
             return;
         };
-        drag.pointer = view.cell(event);
+        press.pointer = view.cell(event);
+        if matches!(press.gesture, Gesture::Click(cells) if !cells.contains(press.pointer)) {
+            press.gesture = Gesture::Drag;
+        }
         self.follow_pointer(document, view);
     }
 
-    /// Ends the drag at `event` and returns the range it selected. A press
-    /// that never left its cell selects nothing.
+    /// Ends the press at `event` and flashes what it selected until
+    /// `flash_until`. Returns the range a drag selected, to copy it: a click
+    /// copied its own when it was pressed.
     pub(crate) fn release_pointer<D: DisplayDocument + ?Sized>(
         &mut self,
         document: &mut D,
         view: PointerView,
         event: MouseEvent,
+        flash_until: Instant,
     ) -> Option<DocRange> {
         if self.selection_anchor.is_some() {
             self.drag_pointer(document, view, event);
         }
+        let dragged = self.pointer_dragging();
         let range = self.selected_range(document, false).filter(|range| {
             (range.start.row, range.start.byte_col) < (range.end.row, range.end.byte_col)
         });
-        self.pointer_drag = None;
+        self.pointer_press = None;
         self.selection_anchor = None;
         self.selection_includes_cursor_cell = false;
-        range
+        self.yank_flash = range.map(|range| RowYankFlash {
+            range,
+            until: flash_until,
+        });
+        range.filter(|_| dragged)
     }
 
-    /// Sets the selection end to the text under the pointer now. Runs after
-    /// every drag event and every change to what the viewport shows.
+    /// Fits the selection of the press in progress to what the viewport shows
+    /// now. Runs after every drag event and every change to the rows or the
+    /// scroll.
     pub(crate) fn follow_pointer<D: DisplayDocument + ?Sized>(
         &mut self,
         document: &mut D,
         view: PointerView,
     ) {
-        let Some(drag) = self.pointer_drag else {
+        let Some(press) = self.pointer_press else {
             return;
         };
         let total_rows = document.snapshot().total_rows;
         if total_rows == 0 {
             return;
         }
+        match press.gesture {
+            Gesture::Click(_) => self.hold_click(document, total_rows, view, press),
+            Gesture::Drag => self.extend_drag(document, total_rows, view, press),
+        }
+    }
+
+    /// Keeps the unit a click selected on its text, and drops it once that
+    /// text is gone. A click without one only places the cursor.
+    fn hold_click<D: DisplayDocument + ?Sized>(
+        &mut self,
+        document: &mut D,
+        total_rows: RowIndex,
+        view: PointerView,
+        press: PointerPress,
+    ) {
+        let reach = RowIndex::from(view.viewport.rect.height);
+        let unit = press
+            .unit
+            .and_then(|unit| unit.on_its_text(document, total_rows, reach));
+        self.pointer_press = Some(PointerPress { unit, ..press });
+        self.selection_anchor = unit.map(|unit| unit.range.start);
+        self.cursor = match unit {
+            Some(unit) => unit.range.end,
+            None => view
+                .hit(total_rows, press.pointer)
+                .position(document, total_rows),
+        };
+    }
+
+    /// Moves the selection end of a drag to the text under the pointer.
+    fn extend_drag<D: DisplayDocument + ?Sized>(
+        &mut self,
+        document: &mut D,
+        total_rows: RowIndex,
+        view: PointerView,
+        press: PointerPress,
+    ) {
         let raw = view
-            .hit(total_rows, drag.pointer)
+            .hit(total_rows, press.pointer)
             .position(document, total_rows);
-        match drag.unit {
-            Some(selection) => {
-                let (anchor, cursor) = extend_unit_selection(document, total_rows, selection, raw);
-                self.selection_anchor = Some(anchor);
-                self.cursor = cursor;
-                self.selection_includes_cursor_cell = false;
-            }
-            None => {
-                let cursor = snap_drag_to_atomic(document, total_rows, raw, drag.press);
-                self.cursor = cursor;
-                self.selection_anchor = (cursor != drag.press).then_some(drag.press);
-                self.selection_includes_cursor_cell = true;
-            }
+        if let Some(unit) = press.unit {
+            let (anchor, cursor) = extend_unit_selection(document, total_rows, unit, raw);
+            self.selection_anchor = Some(anchor);
+            self.cursor = cursor;
+            self.selection_includes_cursor_cell = false;
+        } else {
+            let cursor = snap_drag_to_atomic(document, total_rows, raw, press.position);
+            self.cursor = cursor;
+            self.selection_anchor = (cursor != press.position).then_some(press.position);
+            self.selection_includes_cursor_cell = true;
         }
         self.yank_flash = None;
     }
+}
+
+fn signed_cells(cells: u64) -> i32 {
+    i32::try_from(cells).unwrap_or(i32::MAX)
 }
 
 /// Where a press on `raw` lands: on an atomic object, the edge nearer to it.
@@ -457,7 +668,8 @@ mod tests {
         let drag = event(MouseEventKind::Drag(MouseButton::Left), to.0, to.1);
         state.drag_pointer(document, view, drag);
         let up = event(MouseEventKind::Up(MouseButton::Left), to.0, to.1);
-        state.release_pointer(document, view, up)
+        state.release_pointer(document, view, up, Instant::now());
+        state.yank_flash.map(|flash| flash.range)
     }
 
     #[test]
@@ -520,9 +732,9 @@ mod tests {
         state.drag_pointer(&mut doc, view(6, 0), drag);
         assert!(state.selection_anchor.is_some());
 
-        state.cancel_pointer_drag();
+        state.cancel_pointer_press();
 
         assert_eq!(state.selection_anchor, None);
-        assert!(!state.pointer_drag_active());
+        assert!(!state.pointer_press_active());
     }
 }

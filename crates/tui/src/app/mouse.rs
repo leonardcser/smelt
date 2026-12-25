@@ -81,6 +81,9 @@ impl TuiApp {
 
     pub(crate) fn pan_window(&mut self, window: WinId, rows: isize, label: &str) -> bool {
         if let Some(target) = self.transcript_scroll_target(window) {
+            if let Some(win) = self.ui.win_mut(window) {
+                win.scroll_under_pointer();
+            }
             return self.apply_transcript_scroll_input(TranscriptScrollInputCandidate {
                 target,
                 label: label.into(),
@@ -464,10 +467,8 @@ impl TuiApp {
                 let yank = self
                     .handle_document_view_mouse_for_win(win, me, count, now)
                     .1;
-                if is_up {
-                    if let Some(out) = yank {
-                        self.yank_to_clipboard(out);
-                    }
+                if let Some(out) = yank {
+                    self.yank_to_clipboard(out);
                 }
             } else if self
                 .ui
@@ -511,10 +512,8 @@ impl TuiApp {
                 {
                     self.ui.set_focus(win);
                 }
-                if is_up {
-                    if let Some(out) = yank {
-                        self.yank_to_clipboard(out);
-                    }
+                if let Some(out) = yank {
+                    self.yank_to_clipboard(out);
                 }
             } else if is_down {
                 if let Some(target) = self
