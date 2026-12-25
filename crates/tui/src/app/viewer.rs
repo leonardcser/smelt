@@ -334,9 +334,7 @@ impl Viewer {
     fn act(&mut self, name: &'static str, action: Action, prompt: Option<Prompt>) {
         let what = status::What::of(&action);
         let (key, acted) = self.session.act_named(action);
-        if let Some(what) = what {
-            self.status.sent(key.clone(), what);
-        }
+        self.status.sent(key.clone(), what);
         let reports = self.reports.clone();
         tokio::spawn(async move {
             let news = match acted.await {

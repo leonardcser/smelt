@@ -40,7 +40,9 @@ impl Viewer {
             request: request.clone(),
             answer,
         };
+        let what = super::status::What::of(&action);
         let (key, acted) = self.session.act_named(action);
+        self.status.sent(key.clone(), what);
         let reports = self.reports.clone();
         tokio::spawn(async move {
             let news = match acted.await {

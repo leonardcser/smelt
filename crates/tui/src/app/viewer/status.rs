@@ -18,30 +18,32 @@ struct Sent {
     shown: bool,
 }
 
-/// The part of an action that this UI shows by itself.
+/// What this UI shows of an action by itself.
 pub(super) enum What {
     Change(SessionChange),
     /// The session may still decide whether it keeps the message after an
     /// update came.
     Message,
+    /// Nothing, but an update that names it shows those before it too.
+    Other,
 }
 
 impl What {
-    pub(super) fn of(action: &Action) -> Option<Self> {
+    pub(super) fn of(action: &Action) -> Self {
         match action {
-            Action::Submit { .. } => Some(Self::Message),
+            Action::Submit { .. } => Self::Message,
             Action::Operation { operation } => match &**operation {
-                Operation::Change(change) => Some(Self::Change(change.clone())),
-                _ => None,
+                Operation::Change(change) => Self::Change(change.clone()),
+                _ => Self::Other,
             },
-            _ => None,
+            _ => Self::Other,
         }
     }
 }
 
 impl Sent {
     fn is_over(&self) -> bool {
-        self.shown && (self.done || matches!(self.what, What::Change(_)))
+        self.shown && (self.done || !matches!(self.what, What::Message))
     }
 }
 
@@ -80,7 +82,11 @@ impl Status {
 
     /// The session did not do it, or gave it back.
     pub(super) fn undone(&mut self, key: &str) {
-        self.sent.retain(|sent| sent.key != key);
+        if let Some(sent) = self.sent.iter_mut().find(|sent| sent.key == key) {
+            // An update can still name it.
+            (sent.what, sent.done) = (What::Other, true);
+        }
+        self.sent.retain(|sent| !sent.is_over());
         self.combine();
     }
 
@@ -115,7 +121,7 @@ impl Status {
     pub(super) fn changes(&self) -> impl Iterator<Item = &SessionChange> {
         self.sent.iter().filter_map(|sent| match &sent.what {
             What::Change(change) => Some(change),
-            What::Message => None,
+            What::Message | What::Other => None,
         })
     }
 
@@ -196,5 +202,26 @@ mod tests {
         assert!(status.has_message());
         status.update(Some("message"), None);
         assert!(!status.has_message());
+    }
+
+    #[test]
+    fn an_update_that_names_a_cancel_shows_what_came_before_it() {
+        let cancelled = |gives_back: bool| {
+            let mut status = two_changes();
+            status.sent("message".into(), What::Message);
+            status.done("message");
+            status.sent("cancel".into(), What::of(&Action::Cancel));
+            match gives_back {
+                true => status.undone("cancel"),
+                false => status.done("cancel"),
+            }
+            assert!(status.has_message());
+            status.update(Some("cancel"), None);
+            status
+        };
+        for status in [cancelled(false), cancelled(true)] {
+            assert!(!status.has_message());
+            assert_eq!(status.changes().count(), 0);
+        }
     }
 }
