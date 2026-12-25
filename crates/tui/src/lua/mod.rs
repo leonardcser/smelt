@@ -691,6 +691,20 @@ impl LuaExecution {
         })
     }
 
+    /// Whether the user was just asked for a second request to quit.
+    pub(crate) fn quit_armed(&self) -> bool {
+        let result = smelt_core::lua::module::internal_api_function(
+            &self.core.lua,
+            "smelt.prompt",
+            "quit_armed",
+        )
+        .and_then(|armed| armed.call::<bool>(()));
+        result.unwrap_or_else(|error| {
+            self.core.record_error(format!("quit: {error}"));
+            false
+        })
+    }
+
     /// Why a controller, which cannot confirm, may not quit now. A broken
     /// check counts as a reason.
     pub(crate) fn quit_reason(&self) -> Option<String> {

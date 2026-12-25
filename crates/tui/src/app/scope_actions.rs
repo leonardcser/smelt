@@ -98,6 +98,9 @@ impl TuiApp {
         if repeats_clear {
             return EventOutcome::Noop;
         }
+        if self.quit_armed() {
+            return EventOutcome::Quit;
+        }
         // A paused continuation has no active work to cancel; Ctrl-C quits.
         let cancellable = self.session_works()
             || self.prompt_work_state().is_busy()
@@ -116,6 +119,11 @@ impl TuiApp {
     pub(crate) fn confirm_quit(&mut self) -> bool {
         let lua = self.lua.execution();
         crate::lua::scope_app(self, || lua.confirm_quit())
+    }
+
+    fn quit_armed(&mut self) -> bool {
+        let lua = self.lua.execution();
+        crate::lua::scope_app(self, || lua.quit_armed())
     }
 
     pub(crate) fn prompt_is_empty(&self) -> bool {

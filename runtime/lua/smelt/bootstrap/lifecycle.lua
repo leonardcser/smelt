@@ -62,14 +62,22 @@ end
 -- A second request within this window quits.
 local CONFIRM_MS = 5000
 local armed_until = 0
+
+-- Whether the next request quits. Ctrl+C then quits during a turn too, instead
+-- of stopping the turn.
+function __smelt_internal.prompt.quit_armed()
+  return smelt.time.monotonic_ms() < armed_until
+end
+
+-- Whoever sends a message goes on with the session.
+smelt.events.on("prompt_submit", function() armed_until = 0 end)
+
 function __smelt_internal.prompt.confirm_quit()
-  if smelt.time.monotonic_ms() < armed_until then return true end
+  if __smelt_internal.prompt.quit_armed() then return true end
   local reasons = collect(unsaved_checks, collect(quit_checks, {}))
   if #reasons == 0 then return true end
   armed_until = smelt.time.monotonic_ms() + CONFIRM_MS
-  -- During a turn Ctrl+C stops the turn, so only a command can ask to quit.
-  local again = smelt.engine.state().turn_active and "/exit" or "ctrl+c"
-  reasons[#reasons + 1] = again .. " again to quit"
+  reasons[#reasons + 1] = "ctrl+c again to quit"
   local glyphs = require("smelt.chrome.glyphs")
   smelt.notify.warn(table.concat(reasons, " " .. glyphs.sep .. " "))
   return false

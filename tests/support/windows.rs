@@ -536,7 +536,7 @@ fn a_session_that_needs_its_user_ends_with_its_terminal() {
 }
 
 #[test]
-fn leaving_a_running_turn_takes_a_second_exit() {
+fn exit_then_ctrl_c_leaves_a_running_turn() {
     let dir = Home::new();
     let home = dir.path();
     let (cmd, request) = model(home, "", 1);
@@ -546,8 +546,8 @@ fn leaving_a_running_turn_takes_a_second_exit() {
     let _stream = request();
     screen.wait_for("working");
     screen.type_text("/exit\r");
-    screen.wait_for("/detach keeps it running");
-    screen.type_text("/exit\r");
+    screen.wait_for("/detach keeps it running · ctrl+c again to quit");
+    screen.type_text("\x03");
     assert!(screen.closed().success());
 }
 

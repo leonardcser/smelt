@@ -71,7 +71,8 @@ smelt --resume <SESSION_ID>
   ends once it has nothing left to do or needs an answer, and stays saved.
 - After `/detach`, the session runs until you `/exit` it, even when you close the next terminal. When
   it needs an answer, it waits until you come back.
-- `/exit` ends the session. While the agent works, it asks you to repeat it.
+- `/exit` ends the session. While the agent or a command works, it asks you to press
+  `Ctrl+C` to confirm.
 - If you resume another session from a detached one, both keep running.
 
 `smelt session list` shows the running sessions. To start one in the background, use

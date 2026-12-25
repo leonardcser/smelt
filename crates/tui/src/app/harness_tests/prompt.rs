@@ -3305,6 +3305,20 @@ fn quitting_takes_a_second_request_while_a_quit_check_has_a_reason() {
 }
 
 #[test]
+fn ctrl_c_stops_the_turn_of_a_message_sent_after_a_quit_request() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(r#"smelt.quit_check("tests", function() return "tests running" end)"#)
+        .unwrap();
+    app.press_mod(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    app.type_text("go on");
+    app.press(KeyCode::Enter);
+    assert!(app.state().agent_running);
+    app.press_mod(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert!(!app.quit_requested() && !app.state().pending_quit);
+    assert!(!app.state().agent_running);
+}
+
+#[test]
 fn stash_and_unstash_keep_the_prompt_images() {
     let marker = crate::input::ATTACHMENT_MARKER;
     let mut app = TestApp::builder().with_vim(false).build();
