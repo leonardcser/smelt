@@ -748,7 +748,12 @@ impl TuiApp {
     }
 
     pub(super) fn interrupt_with_next_queued(&mut self) {
-        if self.defer_queued_interrupt() || self.defer_queued_compaction_handoff() {
+        if self.interrupt_has_to_wait() {
+            let steer = self.queue().request_ids().next();
+            self.prompt.interrupting_steer = steer;
+            return;
+        }
+        if self.defer_queued_compaction_handoff() {
             return;
         }
         // The cancel ends every steer of the turn, which the next turns take up.
@@ -758,6 +763,23 @@ impl TuiApp {
             self.conversation.runtime.turns.pause = None;
             self.start_next_queued_input();
         }
+    }
+
+    /// Whether interrupting now would lose a dequeued message, or the summary a
+    /// native agent is writing.
+    fn interrupt_has_to_wait(&self) -> bool {
+        self.prepares_queued_turn() || self.native_agent_compacts()
+    }
+
+    /// Interrupts for the steer that waited to, unless the agent read it
+    /// meanwhile. Returns whether it is still to be sent that way.
+    pub(super) fn resume_interrupt(&mut self) -> bool {
+        let steer = self.prompt.interrupting_steer.take();
+        let due = steer.is_some() && self.queue().request_ids().next() == steer;
+        if due {
+            self.interrupt_with_next_queued();
+        }
+        due
     }
 
     // ── Shared helpers ────────────────────────────────────────────────────

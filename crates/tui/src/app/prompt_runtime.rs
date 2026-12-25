@@ -17,6 +17,9 @@ pub(crate) struct PromptRuntime {
     /// The steer the agent reads next, since everything the turn waited for
     /// moved to the background.
     pub(super) cleared_steer: Option<protocol::SteerId>,
+    /// The steer the user asked to send now, which interrupts the turn once
+    /// that loses nothing.
+    pub(super) interrupting_steer: Option<protocol::SteerId>,
     last_published_text: std::sync::Arc<String>,
     last_published_source: Option<(BufId, u64)>,
     pub(crate) placeholders: PlaceholderState,
@@ -83,6 +86,7 @@ impl PromptRuntime {
             history,
             input,
             cleared_steer: None,
+            interrupting_steer: None,
             last_published_text: std::sync::Arc::default(),
             last_published_source: None,
             placeholders,

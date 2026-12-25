@@ -856,7 +856,7 @@ impl TuiApp {
             terminal_height: term_h,
             prompt_input_rows: input_rows,
             prompt_has_stash: self.prompt.input.has_stash(),
-            prompt_queue_revision: self.queue().revision(),
+            prompt_queue_revision: self.queue_revision(),
             dialog,
             dialog_buffers,
         };

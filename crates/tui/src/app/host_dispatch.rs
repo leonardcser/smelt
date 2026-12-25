@@ -16,6 +16,8 @@ pub(super) struct HostWorkState {
     /// The compaction the pending request hook runs; it ends with the hook.
     hook_compaction: Option<super::BusyToken>,
     context_recalculation: Option<super::BusyToken>,
+    /// A native agent compacts its own context, during a turn or between turns.
+    native_compaction: bool,
 }
 
 struct ProjectRequest {
@@ -99,10 +101,11 @@ impl TuiApp {
         }
     }
 
-    /// A native agent starts compacting its own context. The turn shows the
-    /// same phase and transcript preview as a smelt compaction, until
+    /// A native agent starts compacting its own context. A running turn shows
+    /// the same phase and transcript preview as a smelt compaction, until
     /// `end_native_compaction`.
     pub(crate) fn begin_native_compaction(&mut self) {
+        self.host_work.native_compaction = true;
         if !self.agent_is_running() {
             return;
         }
@@ -112,10 +115,17 @@ impl TuiApp {
     }
 
     pub(crate) fn end_native_compaction(&mut self) {
+        if !std::mem::take(&mut self.host_work.native_compaction) {
+            return;
+        }
         if let Some(token) = &self.host_work.context_recalculation {
             token.release();
         }
         self.sync_compaction_phase();
+    }
+
+    pub(super) fn native_agent_compacts(&self) -> bool {
+        self.host_work.native_compaction
     }
 
     pub(super) fn cancel_request_hook(&mut self) {

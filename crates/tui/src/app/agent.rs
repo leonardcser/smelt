@@ -73,12 +73,11 @@ struct PreparedTurn {
     rollback: Option<StagedTurnRollback>,
 }
 
-/// A submission keeps its display and interrupt policy through every phase.
+/// A submission keeps its display through every phase.
 #[derive(Default)]
 struct Submission {
     block_id: Option<smelt_transcript::transcript_model::BlockId>,
     restore_prompt: Option<PendingPromptRecovery>,
-    interrupt_after_dispatch: Option<protocol::SteerId>,
     /// Reports progress to whoever submitted the turn.
     reply: Option<smelt_core::host::TurnReply>,
 }
@@ -364,22 +363,13 @@ impl TuiApp {
         start
     }
 
-    /// Force can replace a direct prompt, but must not drop a dequeued message.
-    pub(super) fn defer_queued_interrupt(&mut self) -> bool {
-        let front = self.queue().request_ids().next();
-        let Some(pending) = self.conversation.submissions.pending.as_mut() else {
-            return false;
-        };
-        if !pending
-            .submission
-            .restore_prompt
-            .as_ref()
+    /// Whether the turn being prepared came from the queue. Force can replace
+    /// a direct prompt, but must not drop a dequeued message.
+    pub(super) fn prepares_queued_turn(&self) -> bool {
+        let pending = self.conversation.submissions.pending.as_ref();
+        pending
+            .and_then(|pending| pending.submission.restore_prompt.as_ref())
             .is_some_and(|input| input.from_queue)
-        {
-            return false;
-        }
-        pending.submission.interrupt_after_dispatch = front;
-        true
     }
 
     pub(super) fn handle_turn_input_prepared(&mut self, result: TurnInputPrepared) {
@@ -430,15 +420,11 @@ impl TuiApp {
             }
         };
         if !started {
+            self.prompt.interrupting_steer = None;
             return TurnStart::UNAVAILABLE;
         }
         // A forced request replaces this turn. Never also steer it into this turn.
-        if submission
-            .interrupt_after_dispatch
-            .is_some_and(|id| self.queue().request_ids().next() == Some(id))
-        {
-            self.interrupt_with_next_queued();
-        } else {
+        if !self.resume_interrupt() {
             schedule::steer(self);
         }
         TurnStart::Started
@@ -804,6 +790,7 @@ impl TuiApp {
 
     fn withdraw_submission(&mut self) -> Option<PendingTurn> {
         let pending = self.conversation.submissions.pending.take()?;
+        self.prompt.interrupting_steer = None;
         match &pending.phase {
             PendingPhase::Command(command) => command.preparation.cancel(),
             PendingPhase::Input { .. } => {
@@ -1330,6 +1317,7 @@ impl TuiApp {
         // committed, so the rest wait for the next turn again.
         self.record_turn_end(end);
         self.prompt.cleared_steer = None;
+        self.prompt.interrupting_steer = None;
         self.restore_returned_inputs();
         {
             let _perf = smelt_perf::perf::begin("tui:finish_turn:pump_lua");

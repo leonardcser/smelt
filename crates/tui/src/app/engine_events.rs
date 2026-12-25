@@ -496,7 +496,10 @@ impl TuiApp {
             })
             .expect("active turn enters engine event dispatch");
         match end {
-            SessionControl::Continue | SessionControl::NeedsConfirm(_) => true,
+            SessionControl::Continue | SessionControl::NeedsConfirm(_) => {
+                self.resume_interrupt();
+                true
+            }
             SessionControl::End(end) => {
                 self.discard_turn(end);
                 false
@@ -602,6 +605,7 @@ impl TuiApp {
             busy.release();
         }
         self.native_ui.pending.clear();
+        self.end_native_compaction();
         self.cancel_waiting_approvals(Origin::NativeSession);
         self.lua.cancel_native_session_tasks();
     }
@@ -678,6 +682,7 @@ impl TuiApp {
                 );
                 self.dispatch_scoped_control(result.control, &mut pending, Origin::NativeSession);
                 self.native_ui.pending = pending;
+                self.resume_interrupt();
             }
         }
     }

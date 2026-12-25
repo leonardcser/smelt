@@ -9,12 +9,11 @@ mod session;
 
 pub(crate) use session::ViewerAccess;
 
-use super::queue::{QueueStage, QueuedInput};
+use super::queue::{QueueStage, QueuedRow};
 use super::{remote_input, NotificationOperation, TuiApp};
 use crate::input::{PromptCut, PromptSubmission};
 use protocol::ask::Ask;
 use protocol::feed::{Ended, Event, Moved, Update};
-use protocol::Content;
 use smelt_control::wire::Operation;
 use smelt_control::{
     Acted, Action, Afterwards, Client, Follow, FollowHandle, Followed, ModelInfo, Prompt, Queued,
@@ -138,6 +137,9 @@ pub(crate) struct Viewer {
     commands: serde_json::Value,
     /// The requests of the session, by ID.
     asked: HashMap<String, asks::Shown>,
+    /// What waits in the session, which starts it itself.
+    queued: Vec<Queued>,
+    queue_revision: u64,
     /// Messages that no update shows yet, and those of them that the session
     /// took.
     submitted: u32,
@@ -190,6 +192,8 @@ impl Viewer {
             projects: Vec::new(),
             commands: serde_json::Value::Null,
             asked: HashMap::new(),
+            queued: Vec::new(),
+            queue_revision: 0,
             submitted: 0,
             taken: 0,
             news,
@@ -260,6 +264,25 @@ impl Viewer {
 
     pub(super) fn status(&self) -> Option<&Snapshot> {
         self.status.as_ref()
+    }
+
+    pub(super) fn has_queued(&self) -> bool {
+        !self.queued.is_empty()
+    }
+
+    pub(super) fn queue_revision(&self) -> u64 {
+        self.queue_revision
+    }
+
+    pub(super) fn queued_rows(&self) -> Vec<QueuedRow> {
+        let rows = self.queued.iter().map(|input| QueuedRow {
+            stage: match input.stage.as_str() {
+                "request" => QueueStage::Request,
+                _ => QueueStage::Turn,
+            },
+            text: input.text.clone(),
+        });
+        rows.collect()
     }
 
     pub(super) fn work(&self, now: Instant) -> Work {
@@ -657,12 +680,13 @@ impl TuiApp {
         if let Some(info) = part(update, "info") {
             viewer.info = Some(info);
         }
+        if let Some(queued) = part(update, "queue") {
+            viewer.queued = queued;
+            viewer.queue_revision += 1;
+        }
         if let Some(status) = part::<Snapshot>(update, "status") {
             viewer.status = Some(status);
             self.show_status();
-        }
-        if let Some(queued) = part::<Vec<Queued>>(update, "queue") {
-            self.show_queue(queued);
         }
         if let Some(commands) = update.parts.get("commands") {
             if let Some(viewer) = self.viewer_mut() {
@@ -797,20 +821,6 @@ impl TuiApp {
                 let _ = reports.send(News::Projects { roots, projects }).await;
             }
         });
-    }
-
-    fn show_queue(&mut self, queued: Vec<Queued>) {
-        let queue = self.queue_mut();
-        queue.clear();
-        for input in queued {
-            let stage = match input.stage.as_str() {
-                "request" => QueueStage::Request,
-                _ => QueueStage::Turn,
-            };
-            let content = Content::text(input.text.clone());
-            let sent_at_ms = input.sent_at_ms.unwrap_or_default();
-            queue.try_push(stage, QueuedInput::request(input.text, content, sent_at_ms));
-        }
     }
 
     /// Registers the commands that only the session has, so they can be typed

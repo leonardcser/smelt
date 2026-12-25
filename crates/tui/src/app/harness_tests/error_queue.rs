@@ -1979,6 +1979,70 @@ fn failed_native_compaction_returns_to_working() {
     assert!(app.state().notification.is_some(), "the failure is shown");
 }
 
+#[test]
+fn sending_now_waits_for_native_compaction_to_end() {
+    use protocol::{CompactionState, UiCommand};
+    let finished = CompactionState::Finished {
+        before_tokens: Some(27_445),
+        after_tokens: Some(1_192),
+    };
+    let failed = CompactionState::Failed { message: None };
+    for end in [finished, failed] {
+        let mut app = TestApp::builder().build();
+        app.start_turn(1);
+        app.engine_event(EngineEvent::Turn(TurnEvent::Compaction {
+            state: CompactionState::Started,
+        }));
+        app.type_text("run next");
+        for _ in 0..4 {
+            app.press(KeyCode::Enter);
+        }
+        assert_eq!(app.working_probe().phase_label(), Some("compacting"));
+        assert_eq!(app.state().queued_inputs, vec!["run next".to_string()]);
+        assert!(!app
+            .drain_engine_sends()
+            .iter()
+            .any(|command| matches!(command, UiCommand::Cancel | UiCommand::StartTurn(_))));
+
+        app.engine_event(EngineEvent::Turn(TurnEvent::Compaction { state: end }));
+        app.wait_for_turn_dispatch();
+        let commands = app.drain_engine_sends();
+        assert!(commands
+            .iter()
+            .any(|command| matches!(command, UiCommand::Cancel)));
+        assert!(commands
+            .iter()
+            .any(|command| matches!(command, UiCommand::StartTurn(payload)
+            if payload.input.provider_content().text_content() == "run next")));
+        assert!(app.state().queued_inputs.is_empty());
+    }
+}
+
+#[test]
+fn cancelling_a_native_compaction_drops_the_waiting_interrupt() {
+    use protocol::{CompactionState, UiCommand};
+    let mut app = TestApp::builder().build();
+    app.start_turn(1);
+    app.engine_event(EngineEvent::Turn(TurnEvent::Compaction {
+        state: CompactionState::Started,
+    }));
+    app.type_text("run next");
+    for _ in 0..3 {
+        app.press(KeyCode::Enter);
+    }
+    app.discard_turn(crate::app::TurnEnd::Cancelled);
+    app.engine_event(EngineEvent::Turn(TurnEvent::Compaction {
+        state: CompactionState::Stopped,
+    }));
+
+    assert!(!app.agent_running());
+    assert_eq!(app.state().prompt_text, "run next");
+    assert!(!app
+        .drain_engine_sends()
+        .iter()
+        .any(|command| matches!(command, UiCommand::StartTurn(_))));
+}
+
 /// Asserts that the limit paused the last turn and that it resumes on its own.
 fn assert_quota_pause_resumes(app: &mut TestApp) {
     app.drain_signals_pending();
@@ -2015,6 +2079,73 @@ fn native_state(app: &mut TestApp, session_id: &str, active: bool, working: bool
         active,
         working,
     }));
+}
+
+fn between_turns(app: &mut TestApp, session_id: &str, event: TurnEvent) {
+    app.feed_one(SourceEvent::engine(EngineEvent::NativeSessionEvent {
+        session_id: session_id.into(),
+        event: Box::new(EngineEvent::Turn(event)),
+    }));
+}
+
+#[test]
+fn sending_now_waits_for_a_native_compaction_that_began_between_turns() {
+    use protocol::{CompactionState, UiCommand};
+    let interrupts = |app: &mut TestApp| {
+        let commands = app.drain_engine_sends();
+        commands
+            .iter()
+            .any(|command| matches!(command, UiCommand::Cancel))
+    };
+    let mut app = isolated_app();
+    let session_id = complete_native_turn(&mut app);
+    native_state(&mut app, &session_id, true, true);
+    between_turns(
+        &mut app,
+        &session_id,
+        TurnEvent::Compaction {
+            state: CompactionState::Started,
+        },
+    );
+    app.type_text("first");
+    app.press(KeyCode::Enter);
+    app.press(KeyCode::Enter);
+    app.wait_for_turn_dispatch();
+    assert!(app.agent_running());
+    app.type_text("second");
+    for _ in 0..3 {
+        app.press(KeyCode::Enter);
+    }
+    assert!(!interrupts(&mut app));
+    assert_eq!(app.state().queued_inputs, vec!["second".to_string()]);
+
+    app.engine_event(EngineEvent::Turn(TurnEvent::Compaction {
+        state: CompactionState::Stopped,
+    }));
+    assert!(interrupts(&mut app));
+}
+
+#[test]
+fn a_native_session_that_ends_while_it_compacts_leaves_no_work_behind() {
+    let mut app = isolated_app();
+    let turn_id = start_canonical_turn(&mut app);
+    let session_id = app.session_snapshot().id;
+    native_state(&mut app, &session_id, true, true);
+    app.engine_event(EngineEvent::Turn(TurnEvent::Compaction {
+        state: protocol::CompactionState::Started,
+    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::TurnError {
+            message: "Claude Code exited".into(),
+            kind: None,
+            retry_at_ms: None,
+        },
+    )));
+    native_state(&mut app, &session_id, false, false);
+
+    assert!(!app.agent_running(), "turn {turn_id} ended");
+    assert!(!app.tui.busy_stack.is_busy());
+    assert_eq!(compaction_blocks(&app), (Vec::new(), false));
 }
 
 fn native_quota_error(app: &mut TestApp, session_id: &str) {

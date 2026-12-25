@@ -292,6 +292,41 @@ smelt.tools.register({
 }
 
 #[test]
+fn a_window_shows_a_queued_message_until_the_session_sends_it() {
+    let dir = Home::new();
+    let home = dir.path();
+    let (cmd, request) = model(home, "", 2);
+    let mut screen = Screen::open(cmd);
+    screen.wait_for("test-model");
+    screen.type_text("hello\r");
+    let (stream, _) = request();
+    screen.wait_for("working");
+    screen.type_text("typed meanwhile\r");
+    screen.wait_for("› typed meanwhile");
+    screen.type_text("a draft");
+    screen.wait_for("a draft");
+    let shown = screen.contents();
+    assert!(shown.contains("› typed meanwhile"), "{shown}");
+    assert_eq!(shown.matches("typed meanwhile").count(), 1, "{shown}");
+
+    answer(stream, "hi there");
+    let (stream, body) = request();
+    let messages = body["messages"].to_string();
+    assert_eq!(messages.matches("typed meanwhile").count(), 1, "{messages}");
+    answer(stream, "that one too");
+    screen.wait_for("that one too");
+    // With nothing left to do, Ctrl+C clears the draft and then quits.
+    screen.wait_for("● done");
+    screen.type_text("\x03");
+    while screen.contents().contains("a draft") {
+        screen.read();
+    }
+    std::thread::sleep(Duration::from_millis(600));
+    screen.type_text("\x03");
+    assert!(screen.closed().success());
+}
+
+#[test]
 fn a_crash_leaves_the_turn_and_the_queue_to_the_user() {
     let dir = Home::new();
     let home = dir.path();

@@ -412,7 +412,19 @@ impl super::TuiApp {
         &mut self.conversation.runtime.queue
     }
 
+    /// Changes whenever [`Self::queued_rows`] do.
+    pub(crate) fn queue_revision(&self) -> u64 {
+        match self.viewer() {
+            Some(viewer) => viewer.queue_revision(),
+            None => self.queue().revision(),
+        }
+    }
+
+    /// What waits in the session shown, which another process may run.
     pub(crate) fn queued_rows(&self) -> Vec<QueuedRow> {
+        if let Some(viewer) = self.viewer() {
+            return viewer.queued_rows();
+        }
         self.queue()
             .pending()
             .map(|(stage, input)| QueuedRow {

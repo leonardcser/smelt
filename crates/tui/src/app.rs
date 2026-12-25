@@ -1045,8 +1045,8 @@ impl TuiApp {
     /// return once it withdraws them; those it commits stay in the transcript
     /// instead. Returns whether any of it was queued.
     pub(crate) fn drain_queued_inputs_into_prompt(&mut self) -> bool {
-        if self.viewer().is_some() {
-            return self.queue().has_waiting()
+        if let Some(viewer) = self.viewer() {
+            return viewer.has_queued()
                 && self.act_elsewhere("take the queue back", smelt_control::Action::Unqueue);
         }
         for (_, queued) in self.queue().pending() {
@@ -1761,7 +1761,7 @@ impl TuiApp {
             .signals
             .publish_if_changed("keymap_pending", keymap_pending);
         let fast_mode = self.fast_mode_active();
-        let prompt_queue_revision = self.queue().revision();
+        let prompt_queue_revision = self.queue_revision();
         self.core.signals.publish_if_changed("fast_mode", fast_mode);
         self.publish_selection_signals();
         self.core
