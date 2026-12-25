@@ -6,7 +6,7 @@ import { ArrowLeft, ArrowRight } from "@lucide/svelte";
 import Contents from "../components/Contents.astro";
 import Sidebar from "../components/Sidebar.astro";
 import type { Heading } from "../docs/markdown";
-import { address, canonical, counterpart, flat, menu, type Page } from "../docs/pages";
+import { address, canonical, counterpart, flat, isChangelog, menu, type Page } from "../docs/pages";
 import { home, type Version } from "../docs/versions";
 import { REPO } from "../site";
 import Base from "./Base.astro";
@@ -30,7 +30,7 @@ const at = path ? -1 : order.findIndex((entry) => entry.file === file);
 const previous = at > 0 ? order[at - 1] : undefined;
 const next = at >= 0 ? order[at + 1] : undefined;
 // Search puts the guides first, then the reference, then what is about one plugin or release.
-const weight = file.startsWith("changelog/")
+const weight = isChangelog(file)
   ? "0.2"
   : file.startsWith("gallery/")
     ? "0.4"

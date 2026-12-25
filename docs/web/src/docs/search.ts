@@ -11,12 +11,13 @@ export function search(): AstroIntegration {
     hooks: {
       "astro:build:done": async ({ dir, logger }) => {
         const site = fileURLToPath(dir);
-        const shared = Object.values(SITE_PAGES).filter((path) => path !== "/");
+        const shared = new Set(Object.values(SITE_PAGES).map((path) => path.split("/")[1]));
+        shared.delete("");
         for (const { name } of versions) {
           const { index } = await createIndex({ writePlayground: false } as object);
           if (!index) throw new Error("Pagefind did not start");
-          for (const path of [`/${name}/`, ...shared]) {
-            const { errors } = await index.addDirectory({ path: site, glob: `${path.slice(1)}**/*.html` });
+          for (const folder of [name, ...shared]) {
+            const { errors } = await index.addDirectory({ path: site, glob: `${folder}/**/*.html` });
             if (errors.length) throw new Error(errors.join("\n"));
           }
           await index.writeFiles({ outputPath: `${site}/${name}/pagefind` });

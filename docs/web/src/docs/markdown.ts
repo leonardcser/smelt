@@ -22,6 +22,7 @@ export interface Rendered {
 }
 /** What the rules know about the page they render. */
 type Env = {
+  /** Whose pages it links to. */
   version: Version;
   page: Page;
   headings: Heading[];
@@ -213,7 +214,7 @@ md.core.ruler.after("headings", "rows", (state) => {
 });
 
 const missing = (env: Env, target: string) =>
-  new Error(`${env.version.name}: ${env.page.file} links to ${target}, which does not exist`);
+  new Error(`${env.page.version.name}: ${env.page.file} links to ${target}, which does not exist`);
 
 function href(env: Env, target: string): string {
   if (/^([a-z]+:|\/|#)/i.test(target)) return target;
@@ -222,26 +223,26 @@ function href(env: Env, target: string): string {
   const url = resolveLink(env.version, env.page.file, path);
   if (url) return url + rest;
   // A released page stays as it was. Main must not break.
-  if (env.version.ref === "main") throw missing(env, target);
+  if (env.page.version.ref === "main") throw missing(env, target);
   return "";
 }
 
-/** A file in the version's assets, from docs/docs. Pages count `..` from their file or from their address. */
+/** A file in the assets of the page's version, from docs/docs. Pages count `..` from their file or from their address. */
 function place(env: Env, path: string): string {
   const places = [posix.join(posix.dirname(env.page.file), path), path.replace(/^(\.\.\/)+/, "")];
-  const found = places.find((place) => existsSync(join(env.version.root, "docs/docs", place)));
+  const found = places.find((place) => existsSync(join(env.page.version.root, "docs/docs", place)));
   if (!found) throw missing(env, path);
   return found;
 }
 function asset(env: Env, target: string): string {
   const [, path, rest] = /^([^#?]*)(.*)$/.exec(target)!;
-  return `/${env.version.name}/${place(env, path)}${rest}`;
+  return `/${env.page.version.name}/${place(env, path)}${rest}`;
 }
 /** Older releases leave out how much room their recordings take. */
 function sized(env: Env, figure: string): string {
   const [, path] = /data-replay="([^"]+)"/.exec(figure) ?? [];
   if (!path || figure.includes("--cols")) return figure;
-  const { class: name, style } = room(join(env.version.root, "docs/docs", place(env, path)));
+  const { class: name, style } = room(join(env.page.version.root, "docs/docs", place(env, path)));
   return figure.replace('class="term"', `class="${name}" style="${style}"`);
 }
 
@@ -269,7 +270,7 @@ md.renderer.rules.html_inline = (tokens, i, _options, env) => raw(tokens[i].cont
 const SNIPPETS = ["docs/shots/plugins", "runtime/lua/smelt/plugins"];
 function withFiles(code: string, env: Env): string {
   return code.replace(/^--8<-- "([^"]+)"$/gm, (_, name) => {
-    const path = SNIPPETS.map((folder) => join(env.version.root, folder, name)).find(existsSync);
+    const path = SNIPPETS.map((folder) => join(env.page.version.root, folder, name)).find(existsSync);
     if (!path) throw missing(env, name);
     return readFileSync(path, "utf8").trimEnd();
   });

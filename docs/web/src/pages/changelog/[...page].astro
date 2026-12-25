@@ -1,0 +1,32 @@
+---
+// The changelog: its index and the notes of every release. It comes from main,
+// so corrections show at once, with links into the newest release.
+import type { GetStaticPaths } from "astro";
+import { render } from "../../docs/markdown";
+import { isChangelog, page, SITE_PAGES, slug } from "../../docs/pages";
+import { home, published } from "../../docs/versions";
+import Docs from "../../layouts/Docs.astro";
+
+export const getStaticPaths = (() =>
+  Object.keys(SITE_PAGES)
+    .filter(isChangelog)
+    .map((file) => ({
+      params: { page: slug(file).split("/")[1] || undefined },
+      props: { file },
+    }))) satisfies GetStaticPaths;
+
+const { file } = Astro.props;
+const [main] = published;
+const content = page(main, file);
+// The index has a row for each release. One that is not out yet has no page to link to.
+const out = (line: string) => {
+  const [, notes] = /^\| \[[^\]]+\]\(([^)]+\.md)\)/.exec(line) ?? [];
+  return !notes || `changelog/${notes}` in SITE_PAGES;
+};
+const body = content.body.split("\n").filter(out).join("\n");
+const { html, headings } = render(home, { ...content, body });
+---
+
+<Docs version={home} {file} page={content} {headings} source={{ file, ref: "main" }}>
+  <Fragment set:html={html} />
+</Docs>

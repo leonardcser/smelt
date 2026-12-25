@@ -15,7 +15,9 @@ export const getStaticPaths = (() => {
       outside.map((file): [string, string] => [`${name}/${slug(file)}`, SITE_PAGES[file]]),
     ),
   ];
-  return moved.filter(([from]) => from).map(([from, to]) => ({ params: { old: from.slice(0, -1) }, props: { to } }));
+  return moved
+    .filter(([from, to]) => from && `/${from}` !== to)
+    .map(([from, to]) => ({ params: { old: from.slice(0, -1) }, props: { to } }));
 }) satisfies GetStaticPaths;
 
 const { to } = Astro.props;

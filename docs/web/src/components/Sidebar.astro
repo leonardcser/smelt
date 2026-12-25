@@ -1,6 +1,6 @@
 ---
-// Which version, and its pages. On narrow screens the header's button opens it.
-import { counterpart, menu } from "../docs/pages";
+// Which version, and its pages. The changelog has no versions to choose from. On narrow screens the header's button opens it.
+import { counterpart, isChangelog, menu } from "../docs/pages";
 import { home, published, type Version } from "../docs/versions";
 import Entries from "./Entries.astro";
 import Links from "./Links.astro";
@@ -20,23 +20,25 @@ const shown = version === newest ? home : version;
     <Links />
   </div>
   <nav aria-label="Docs">
-    <label>
-      <span class="visually-hidden">Version of the docs</span>
-      <select data-versions autocomplete="off">
-        {choices.map((v) => (
-          <option value={counterpart(v, file)} selected={v === shown}>
-            {v.label}
-          </option>
-        ))}
-      </select>
-    </label>
+    {!isChangelog(file) && (
+      <label>
+        <span class="visually-hidden">Version of the docs</span>
+        <select data-versions autocomplete="off">
+          {choices.map((v) => (
+            <option value={counterpart(v, file)} selected={v === shown}>
+              {v.label}
+            </option>
+          ))}
+        </select>
+      </label>
+    )}
     <Entries entries={menu(version)} {version} {file} />
   </nav>
 </div>
 
 <script>
   const menu = document.querySelector<HTMLElement>("#menu")!;
-  menu.querySelector("[data-versions]")!.addEventListener("change", (event) => {
+  menu.querySelector("[data-versions]")?.addEventListener("change", (event) => {
     location.href = (event.target as HTMLSelectElement).value;
   });
   // Bring the page's own entry into view, without moving the page.
