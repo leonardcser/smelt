@@ -830,6 +830,7 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     session_event("input_submit"),
     state("keymap_pending"),
     state("mode"),
+    state("mode_pending"),
     state("model"),
     session_event("notice"),
     session_event("notice_invalidated"),
@@ -841,6 +842,7 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     event("prompt_submit"),
     event("ready"),
     state("reasoning"),
+    state("reasoning_pending"),
     session_event("reload"),
     session_state("running_agents"),
     session_state("running_procs"),
@@ -1164,9 +1166,11 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
 
     signals.declare("vim_mode", seeds.vim_mode);
     signals.declare("mode", seeds.mode);
+    signals.declare("mode_pending", false);
     signals.declare("auto_continue_status", None::<String>);
     signals.declare("model", seeds.model);
     signals.declare("reasoning", seeds.reasoning);
+    signals.declare("reasoning_pending", false);
     signals.declare("fast_mode", false);
     signals.declare("tokens_used", TokenUsage::default());
     signals.declare("cwd", seeds.cwd);

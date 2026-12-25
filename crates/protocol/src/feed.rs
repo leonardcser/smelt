@@ -20,6 +20,11 @@ pub struct Update {
     /// Forget everything before applying this.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reset: bool,
+    /// The key of the last change to the session that came on this connection
+    /// and that the update shows. It shows the ones before that too, and none
+    /// that came later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<String>,
     /// Where the user of the session went. A UI goes along, unless another
     /// process runs it. Otherwise it is the last update.
     #[serde(default, skip_serializing_if = "Option::is_none")]

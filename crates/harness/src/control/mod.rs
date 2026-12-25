@@ -4,7 +4,7 @@
 
 use crate::session_host::{
     act::{self, Done},
-    feed::{Follower, Next},
+    feed::{Follower, LastChange, Next},
     inspect::{self, Providers},
     observe::Observer,
     viewers::Presence,
@@ -52,6 +52,8 @@ pub struct Call {
     flushed: Option<oneshot::Receiver<()>>,
     /// It comes on the connection of a viewer that is present.
     shows: bool,
+    /// Of the connection it comes on.
+    last_change: LastChange,
     /// Takes what a function it calls gives before the answer.
     parts: Option<ApiCaller>,
 }
@@ -286,6 +288,7 @@ impl Call {
             reply,
             flushed,
             shows,
+            last_change,
             parts,
         } = self;
         if reply.is_closed() {
@@ -296,6 +299,7 @@ impl Call {
             from,
             slot,
             shows,
+            last_change,
             parts,
             remote: true,
         };
@@ -318,6 +322,7 @@ struct Caller {
     slot: Option<WaitSlot>,
     /// It is the connection of a viewer that is present.
     shows: bool,
+    last_change: LastChange,
     parts: Option<ApiCaller>,
     /// It reached the session through its endpoint. Otherwise it is Lua of the
     /// session itself, which runs with the authority of its task.
@@ -378,6 +383,7 @@ pub(crate) fn call(owner: &mut impl SessionFrontend, operation: Operation) -> Pe
         from: Some(owner.session_id()),
         slot: None,
         shows: false,
+        last_change: LastChange::default(),
         parts: None,
         remote: false,
     };
@@ -424,6 +430,7 @@ fn dispatch(
         from,
         slot,
         shows,
+        last_change,
         parts,
         remote,
     } = caller;
@@ -465,6 +472,7 @@ fn dispatch(
                 since,
                 before,
                 shows: shows || presence.is_some(),
+                last_change,
             };
             let connection = Connection {
                 _presence: presence,
@@ -540,20 +548,26 @@ fn dispatch(
         }
         Operation::Act {
             action: Action::Operation { operation },
-            ..
+            key,
         } => {
             if operation.streams() || matches!(*operation, Operation::Act { .. }) {
                 return Err("this operation is a request of its own".into());
             }
+            let changes = matches!(*operation, Operation::Change(_));
             let caller = Caller {
                 shows: false,
+                last_change: last_change.clone(),
                 session,
                 from,
                 slot,
                 parts: None,
                 remote: false,
             };
-            dispatch(*operation, owner, caller)
+            let response = dispatch(*operation, owner, caller)?;
+            if changes {
+                last_change.set(key);
+            }
+            Ok(response)
         }
         Operation::Act { action, key } => {
             if owner.runtime_mut().keys.repeats(key) {

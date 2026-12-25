@@ -1,6 +1,6 @@
 use crate::public_status::StatusReport;
 use protocol::session::TurnSummary;
-use protocol::{InvocationId, TokenUsage};
+use protocol::{InvocationId, ReasoningEffort, TokenUsage};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use tokio::sync::broadcast::{self, error::RecvError};
@@ -12,7 +12,7 @@ pub const fn default_message_limit() -> usize {
     20
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Snapshot {
     pub pid: u32,
     #[serde(flatten)]
@@ -24,6 +24,9 @@ pub struct Snapshot {
     pub mode_pending: bool,
     pub reasoning: String,
     pub reasoning_pending: bool,
+    /// The efforts that a user steps through, in order.
+    #[serde(default)]
+    pub reasoning_cycle: Vec<ReasoningEffort>,
     pub fast_mode: bool,
     pub context: Context,
     pub cost_usd: f64,
@@ -112,7 +115,7 @@ impl Work {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Context {
     pub tokens: Option<u32>,
     pub window: Option<u32>,
@@ -120,7 +123,7 @@ pub struct Context {
     pub recalculating: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ModelInfo {
     pub key: String,
     pub name: String,
@@ -132,11 +135,16 @@ pub struct ModelInfo {
     pub capabilities: Capabilities,
     pub pricing: Option<crate::Rates>,
 }
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Capabilities {
     pub input_modalities: Vec<String>,
     pub images: bool,
     pub reasoning: Option<bool>,
+    /// The efforts it is known to support.
+    #[serde(default)]
+    pub reasoning_efforts: Vec<ReasoningEffort>,
+    #[serde(default)]
+    pub default_reasoning_effort: Option<ReasoningEffort>,
     pub fast_mode: bool,
     pub tool_calling: bool,
     pub context_window: Option<u32>,

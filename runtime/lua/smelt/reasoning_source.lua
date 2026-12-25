@@ -66,7 +66,7 @@ function smelt.reasoning.source(opts)
     for _, effort in ipairs(opts.animate or { "persistent" }) do animated[effort] = true end
   end
   return {
-    signals = { "model", "reasoning", "session_epoch", "work_state", "tokens_used" },
+    signals = { "model", "reasoning", "reasoning_pending", "session_epoch", "work_state", "tokens_used" },
     render = function()
       local status = smelt.session.status and smelt.session.status() or {}
       local model = status.model or smelt.signal.get("model")

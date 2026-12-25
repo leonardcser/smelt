@@ -53,6 +53,7 @@ pub fn snapshot(owner: &mut impl SessionFrontend) -> Snapshot {
     let (availability, unavailable_reason) = selection.status();
     let status = owner.session_status();
     let projects = owner.core().projects.attached_roots();
+    let reasoning_cycle = owner.core().config.reasoning_cycle.clone();
     let queue_is_kept = owner.runtime().queue_is_kept();
     let open = owner.open_session();
     let model = status
@@ -68,6 +69,7 @@ pub fn snapshot(owner: &mut impl SessionFrontend) -> Snapshot {
         mode_pending: status.mode_pending,
         reasoning: status.reasoning,
         reasoning_pending: status.reasoning_pending,
+        reasoning_cycle,
         fast_mode: owner.fast_mode(),
         context: Context {
             tokens: status.context_tokens,
@@ -99,6 +101,7 @@ fn model_info(model: &ActiveModel, window: Option<u32>) -> ModelInfo {
     let rates = smelt_llm::resolve_rates(&model.config, catalog.pricing);
     let pricing = (rates.source != smelt_llm::PricingSource::None).then_some(rates);
     let caps = model.capabilities(window, catalog);
+    let reasoning = model.reasoning_catalog();
     ModelInfo {
         key: model.key.clone(),
         name: model.model_name.clone(),
@@ -112,6 +115,8 @@ fn model_info(model: &ActiveModel, window: Option<u32>) -> ModelInfo {
             images: caps.input_modalities.iter().any(|m| m == "image"),
             input_modalities: caps.input_modalities,
             reasoning: caps.supports_reasoning,
+            reasoning_efforts: reasoning.supported_reasoning_efforts,
+            default_reasoning_effort: reasoning.default_reasoning_effort,
             fast_mode: model.fast_mode_supported(),
             tool_calling: model.config.tool_calling(),
             context_window: caps.context_window,

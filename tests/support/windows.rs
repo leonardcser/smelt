@@ -551,6 +551,73 @@ fn a_window_knows_how_long_its_session_waits_for_a_command() {
     screen.wait_for("1 proc");
 }
 
+/// Waits until the statusline shows `mode` and the prompt bar `effort`.
+fn wait_selection(screen: &mut Screen, mode: &str, effort: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let shown = screen.contents();
+        let statusline = shown.lines().last().unwrap_or_default().to_owned();
+        let bar = shown
+            .lines()
+            .any(|line| line.contains("─") && line.contains(&format!("test-model {effort} ")));
+        if statusline.contains(&format!("{mode} ")) && bar {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{mode} {effort}:\n{shown}");
+        screen.read();
+    }
+}
+
+#[test]
+fn a_window_shows_the_mode_and_effort_that_its_session_has_after_every_key() {
+    const NEXT_MODE: &str = "\x1b[Z";
+    const NEXT_EFFORT: &str = "\x14";
+    let dir = Home::new();
+    let home = dir.path();
+    let (mut cmd, request) = model(home, "", 1);
+    cmd.args(["--control", "--mode", "read", "--reasoning-effort", "low"]);
+    cmd.args(["--reasoning-cycle", "low,medium,high"]);
+    let mut screen = Screen::open(cmd);
+    wait_selection(&mut screen, "read", "low");
+    let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
+    let session = discover(&mut rpc);
+    let mut check = |screen: &mut Screen, mode: &str, effort: &str| {
+        wait_selection(screen, mode, effort);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let status = rpc.call("sessions/get", json!({"session":session})).0;
+            if status["session"]["mode"] == mode && status["reasoning"] == effort {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{mode} {effort}: {status}");
+        }
+        // What the session says next changes nothing.
+        for _ in 0..10 {
+            screen.read();
+        }
+        wait_selection(screen, mode, effort);
+    };
+    screen.type_text(NEXT_EFFORT);
+    check(&mut screen, "read", "medium");
+    screen.type_text(NEXT_MODE);
+    check(&mut screen, "plan", "medium");
+    // Faster than the session answers.
+    for _ in 0..10 {
+        screen.type_text(NEXT_MODE);
+        screen.type_text(NEXT_EFFORT);
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    check(&mut screen, "yolo", "high");
+
+    screen.type_text("hello\r");
+    let (stream, _) = request();
+    screen.wait_for("working");
+    screen.type_text(NEXT_MODE);
+    screen.wait_for("read* ");
+    answer(stream, "hi there");
+    check(&mut screen, "read", "high");
+}
+
 /// Send the session answers that fill more than a terminal nobody reads
 /// takes, as when its connection drops.
 fn flood(rpc: &mut RpcPeer, session: &str, request: &impl Fn() -> (TcpStream, Value)) {

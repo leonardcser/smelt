@@ -5,6 +5,7 @@
 //! session runs.
 
 mod asks;
+mod changes;
 mod session;
 
 pub(crate) use session::ViewerAccess;
@@ -15,7 +16,6 @@ use crate::input::{PromptCut, PromptSubmission};
 use crate::smelt_edit::RowIndex;
 use protocol::ask::Ask;
 use protocol::feed::{Ended, Event, Moved, Update};
-use smelt_control::wire::Operation;
 use smelt_control::{
     Acted, Action, Afterwards, Client, Follow, FollowHandle, Followed, ModelInfo, Prompt, Queued,
     SessionChange, SessionError, Snapshot, Work,
@@ -78,6 +78,11 @@ pub(crate) enum News {
         error: SessionError,
         prompt: Option<Prompt>,
     },
+    /// Whether the session made the change `key`.
+    Changed {
+        key: String,
+        result: Result<(), SessionError>,
+    },
     /// The projects of the session, whose roots are `roots`.
     Projects {
         roots: Vec<String>,
@@ -120,6 +125,10 @@ pub(crate) struct Viewer {
     left: bool,
     replica: Replica,
     /// What the session last said about itself.
+    confirmed: Option<Snapshot>,
+    /// What the user changed since.
+    changes: changes::Changes,
+    /// Both together, which is what this UI shows.
     status: Option<Snapshot>,
     info: Option<SessionInfo>,
     turn: EngineState,
@@ -182,6 +191,8 @@ impl Viewer {
             restarts: false,
             left: false,
             replica: Replica::default(),
+            confirmed: None,
+            changes: changes::Changes::default(),
             status: None,
             info: None,
             turn: EngineState::default(),
@@ -338,8 +349,19 @@ impl Viewer {
     }
 
     fn change(&mut self, change: SessionChange) {
-        let operation = Box::new(Operation::Change(change));
-        self.act("change the session", Action::Operation { operation }, None);
+        let (key, made) = self.session.change(change.clone());
+        self.changes.sent(key.clone(), change);
+        self.combine_status();
+        let reports = self.reports.clone();
+        tokio::spawn(async move {
+            let result = made.await;
+            let _ = reports.send(News::Changed { key, result }).await;
+        });
+    }
+
+    fn combine_status(&mut self) {
+        let confirmed = self.confirmed.as_ref();
+        self.status = confirmed.map(|confirmed| self.changes.over(confirmed));
     }
 }
 
@@ -454,6 +476,8 @@ fn shown_model(model: &ModelInfo) -> ActiveModel {
         provider_type: model.provider_type.clone(),
         config: protocol::ModelConfig {
             supports_fast_mode: Some(model.capabilities.fast_mode),
+            supported_reasoning_efforts: Some(model.capabilities.reasoning_efforts.clone()),
+            default_reasoning_effort: model.capabilities.default_reasoning_effort.clone(),
             ..Default::default()
         },
         catalog: protocol::ModelCatalogMetadata {
@@ -520,6 +544,20 @@ impl TuiApp {
                     self.take_back(prompt);
                 }
             }
+            News::Changed { key, result } => {
+                let Some(viewer) = self.viewer_mut() else {
+                    return;
+                };
+                match result {
+                    Ok(()) => viewer.changes.made(&key),
+                    Err(error) => {
+                        viewer.changes.refused(&key);
+                        viewer.combine_status();
+                        self.notify_error(format!("cannot change the session: {error}"));
+                        self.show_status();
+                    }
+                }
+            }
             News::Failed {
                 action,
                 error,
@@ -532,7 +570,6 @@ impl TuiApp {
                     }
                     self.take_back(prompt);
                 }
-                self.show_status();
             }
             News::Projects { roots, projects } => {
                 if self.viewer().is_some_and(|viewer| viewer.projects == roots) {
@@ -688,8 +725,11 @@ impl TuiApp {
             viewer.queued = queued;
             viewer.queue_revision += 1;
         }
-        if let Some(status) = part::<Snapshot>(update, "status") {
-            viewer.status = Some(status);
+        let confirms = viewer.changes.shown(update.changed.as_deref());
+        let status = part::<Snapshot>(update, "status");
+        if confirms || status.is_some() {
+            viewer.confirmed = status.or(viewer.confirmed.take());
+            viewer.combine_status();
             self.show_status();
         }
         if let Some(commands) = update.parts.get("commands") {
@@ -733,13 +773,28 @@ impl TuiApp {
         }
     }
 
-    /// Copies what the session says about itself to where the UI and its Lua
-    /// read it.
+    /// Copies the status of the session to where the UI and its Lua read it.
     fn show_status(&mut self) {
-        let Some(snapshot) = self.viewer().and_then(Viewer::status) else {
+        let super::Role::Viewer(viewer) = &self.role else {
+            return;
+        };
+        let Some(snapshot) = viewer.status() else {
+            // The session said nothing yet, so the config tells how it starts.
+            let config = &mut self.core.config;
+            for change in viewer.changes.iter() {
+                match change {
+                    SessionChange::SetMode { mode } => config.mode = mode.clone(),
+                    SessionChange::SetReasoning { effort } => {
+                        config.reasoning_effort = effort.clone();
+                    }
+                    _ => {}
+                }
+            }
+            self.publish_selection_signals();
             return;
         };
         let status = session_status(snapshot);
+        let reasoning_cycle = snapshot.reasoning_cycle.clone();
         let session = snapshot.report.session.clone();
         let cwd = snapshot.report.workspace.cwd.clone();
         let (tokens, fast_mode) = (snapshot.tokens.clone(), snapshot.fast_mode);
@@ -763,6 +818,7 @@ impl TuiApp {
         if let Some(effort) = protocol::ReasoningEffort::parse(&status.reasoning) {
             config.reasoning_effort = effort;
         }
+        config.reasoning_cycle = reasoning_cycle;
         config.context_window = status.context_window;
         config.model_selection.active = status.active_model;
         self.publish_selection_signals();
@@ -974,15 +1030,9 @@ impl TuiApp {
 
     /// Changes the session, and shows it before the session says so.
     pub(crate) fn change_session(&mut self, change: SessionChange) {
-        let config = &mut self.core.config;
-        match &change {
-            SessionChange::SetMode { mode } => config.mode = mode.clone(),
-            SessionChange::SetReasoning { effort } => config.reasoning_effort = effort.clone(),
-            _ => {}
-        }
-        self.publish_selection_signals();
         if let Some(viewer) = self.viewer_mut() {
             viewer.change(change);
+            self.show_status();
         }
     }
 

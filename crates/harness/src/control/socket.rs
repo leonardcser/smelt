@@ -2,7 +2,7 @@
 //! slow reader nor a stalled owner may accumulate unbounded tasks or hold up the
 //! session loop.
 use super::{transport, Call, Envelope, Operation, Reply, Response};
-use crate::session_host::feed::Next;
+use crate::session_host::feed::{LastChange, Next};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use protocol::feed::{Cursor, Update};
 use smelt_control::wire::{Answer, Part, Say};
@@ -90,11 +90,13 @@ async fn serve(
     } else {
         None
     };
+    let last_change = LastChange::default();
     let follower = match operation {
         Operation::Follow { viewer, .. } => Some(Follower {
             session: envelope.session.clone(),
             from: envelope.from.clone(),
             shows: viewer.is_some(),
+            last_change: last_change.clone(),
             owner: tx.clone(),
         }),
         _ => None,
@@ -119,6 +121,7 @@ async fn serve(
         reply,
         flushed,
         shows: false,
+        last_change,
         parts: None,
     })
     .await
@@ -181,6 +184,8 @@ struct Follower {
     from: Option<String>,
     /// It is a UI, which goes along when the session starts over.
     shows: bool,
+    /// What the session made of what the user changed here.
+    last_change: LastChange,
     owner: mpsc::Sender<Call>,
 }
 
@@ -311,6 +316,7 @@ impl Follower {
             reply,
             flushed: None,
             shows: self.shows,
+            last_change: self.last_change.clone(),
             parts,
         };
         (call, response)

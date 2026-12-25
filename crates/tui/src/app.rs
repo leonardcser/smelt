@@ -909,10 +909,16 @@ impl TuiApp {
     }
 
     pub(crate) fn reasoning_effort_pending(&self) -> bool {
+        if let Some(status) = self.viewer().and_then(viewer::Viewer::status) {
+            return status.reasoning_pending;
+        }
         self.conversation.applied_reasoning_effort != self.core.config.reasoning_effort
     }
 
     pub(crate) fn mode_pending(&self) -> bool {
+        if let Some(status) = self.viewer().and_then(viewer::Viewer::status) {
+            return status.mode_pending;
+        }
         self.active_agent_turn_id().is_some()
             && self.conversation.applied_mode != self.core.config.mode
     }
@@ -1769,6 +1775,12 @@ impl TuiApp {
         let prompt_queue_revision = self.queue_revision();
         self.core.signals.publish_if_changed("fast_mode", fast_mode);
         self.publish_selection_signals();
+        self.core
+            .signals
+            .publish_if_changed("mode_pending", self.mode_pending());
+        self.core
+            .signals
+            .publish_if_changed("reasoning_pending", self.reasoning_effort_pending());
         self.core
             .signals
             .publish_if_changed("prompt_queue_revision", prompt_queue_revision);

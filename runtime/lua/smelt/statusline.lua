@@ -72,7 +72,7 @@ define("vim_mode", { "vim_mode" }, function()
   }
 end)
 
-define("mode", { "mode", "session_epoch" }, function()
+define("mode", { "mode", "mode_pending", "session_epoch" }, function()
   local status = smelt.session.status and smelt.session.status() or {}
   local mode = status.mode or {}
   local mode_name = mode.name or signal("mode")

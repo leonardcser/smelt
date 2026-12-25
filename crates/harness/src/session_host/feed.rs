@@ -10,6 +10,7 @@ use smelt_control::Queued;
 use smelt_session::document::EarlierRead;
 use smelt_session::RecordLog;
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex};
 use tokio::sync::{oneshot, watch};
 
 /// How much of the transcript a client that starts over gets at once. It
@@ -50,12 +51,30 @@ struct Part {
     value: Value,
 }
 
+/// The key of the last change to the session that a connection asked for and
+/// the session made.
+#[derive(Clone, Default)]
+pub(crate) struct LastChange(Arc<Mutex<Option<String>>>);
+
+impl LastChange {
+    pub(crate) fn set(&self, key: Option<String>) {
+        *self.0.lock().unwrap_or_else(|error| error.into_inner()) = key;
+    }
+
+    fn get(&self) -> Option<String> {
+        let key = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        key.clone()
+    }
+}
+
 pub(crate) struct Follower {
     pub session: String,
     pub since: Option<Cursor>,
     pub before: Option<u64>,
     /// It is a UI, which goes where its user goes.
     pub shows: bool,
+    /// Of its connection.
+    pub last_change: LastChange,
 }
 
 /// An update that may still need entries from storage.
@@ -234,6 +253,7 @@ impl Feed {
         let update = Update {
             cursor: self.cursor(now),
             reset,
+            changed: follower.last_change.get(),
             moved: None,
             ended: None,
             parts: parts

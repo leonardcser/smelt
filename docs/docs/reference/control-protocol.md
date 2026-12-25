@@ -231,16 +231,17 @@ misses nothing.
 
 An update has these fields. All but `cursor` can be absent:
 
-| Field        | Meaning                                                                                         |
-| ------------ | ----------------------------------------------------------------------------------------------- |
-| `cursor`     | Names what you have seen. Opaque.                                                               |
-| `reset`      | Forget everything before you apply this update                                                  |
-| `parts`      | The small documents that changed, each whole                                                    |
-| `events`     | What happened, as `{name, payload}`, such as `turn_end` or `notice`. Changes nothing by itself. |
-| `transcript` | `records`, the number of saved entries, and `changes`                                           |
-| `earlier`    | `{before, entries}`, oldest first. Without entries, the page could not be read.                 |
-| `moved`      | `{session, elsewhere?}`: the user [went on to another session](#when-the-user-moves-on).        |
-| `ended`      | `{restarts?, code, message?}`: the process ends. If it `restarts`, updates go on by themselves. |
+| Field        | Meaning                                                                                                    |
+| ------------ | ---------------------------------------------------------------------------------------------------------- |
+| `cursor`     | Names what you have seen. Opaque.                                                                          |
+| `reset`      | Forget everything before you apply this update                                                             |
+| `changed`    | The `key` of your last [`operation`](#act-as-the-user) that changed the session and that this update shows |
+| `parts`      | The small documents that changed, each whole                                                               |
+| `events`     | What happened, as `{name, payload}`, such as `turn_end` or `notice`. Changes nothing by itself.            |
+| `transcript` | `records`, the number of saved entries, and `changes`                                                      |
+| `earlier`    | `{before, entries}`, oldest first. Without entries, the page could not be read.                            |
+| `moved`      | `{session, elsewhere?}`: the user [went on to another session](#when-the-user-moves-on).                   |
+| `ended`      | `{restarts?, code, message?}`: the process ends. If it `restarts`, updates go on by themselves.            |
 
 | Part       | Content                                                                                  |
 | ---------- | ---------------------------------------------------------------------------------------- |
