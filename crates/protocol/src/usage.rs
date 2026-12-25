@@ -18,6 +18,32 @@ pub struct RequestUsage {
     pub background: bool,
 }
 
+/// What many model calls used together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct UsageTotal {
+    pub calls: u64,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub reasoning_tokens: u64,
+    /// Unknown when no call has a price.
+    pub cost_usd: Option<f64>,
+}
+
+impl std::ops::AddAssign for UsageTotal {
+    fn add_assign(&mut self, other: Self) {
+        self.calls += other.calls;
+        self.prompt_tokens += other.prompt_tokens;
+        self.completion_tokens += other.completion_tokens;
+        self.cache_read_tokens += other.cache_read_tokens;
+        self.cache_write_tokens += other.cache_write_tokens;
+        self.reasoning_tokens += other.reasoning_tokens;
+        let costs = [self.cost_usd, other.cost_usd];
+        self.cost_usd = costs.into_iter().flatten().reduce(|a, b| a + b);
+    }
+}
+
 /// Parsed token usage from an API response.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TokenUsage {

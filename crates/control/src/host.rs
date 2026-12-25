@@ -9,7 +9,7 @@ use crate::public_status::Inventory;
 use crate::remote::Remote;
 use crate::{
     wire, Client, ControlError, Door, Match, Program, SavedSession, SessionError, Start, Started,
-    Watch,
+    UsageGroup, UsageQuery, Watch,
 };
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -186,6 +186,19 @@ impl Host {
         }
     }
 
+    /// What all sessions used, deleted ones included, oldest first. The host
+    /// adds it up, so even a long time is a short answer.
+    pub async fn usage(&self, query: &UsageQuery) -> Result<Vec<UsageGroup>, SessionError> {
+        match &self.0 {
+            Place::Here(local) => {
+                let query = query.clone();
+                local::read(&local.here, move |store| store.usage(&query)).await
+            }
+            Place::Door(_) => Err(NOT_THROUGH_A_DOOR.into()),
+            Place::Remote(remote) => remote.usage(query).await,
+        }
+    }
+
     /// Starts a session in a process of its own. Returns once it accepts
     /// requests, which a session to resume may do already, and has its task.
     /// Dropping the future before that ends the process it started.
@@ -221,6 +234,16 @@ impl Host {
             Place::Here(_) => Ok(program),
             Place::Door(_) => Err(NOT_THROUGH_A_DOOR.into()),
             Place::Remote(remote) => remote.program(program),
+        }
+    }
+
+    /// Runs `program` on the host without a terminal, for this process to talk
+    /// to over its standard input and output.
+    pub fn command(&self, program: Program) -> Result<Command, SessionError> {
+        match &self.0 {
+            Place::Here(_) => program.command(),
+            Place::Door(_) => Err(NOT_THROUGH_A_DOOR.into()),
+            Place::Remote(remote) => remote.command(program),
         }
     }
 

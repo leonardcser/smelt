@@ -3,7 +3,7 @@ use crate::remote::{PART, PROTOCOL_VERSION};
 use crate::wire::{Operation, Say, Started};
 use crate::{
     Answered, Client, ControlError, Doing, EventStream, Follow, FollowHandle, Followed, Host,
-    SessionError, Start, Viewer, Watch,
+    SessionError, Start, UsageQuery, Viewer, Watch,
 };
 use protocol::feed::{Cursor, Update};
 use rpc::ndjson::{Frame, FrameReader, FrameWriter};
@@ -52,7 +52,7 @@ fn target(host: &Host, params: &mut Value) -> Result<Host, rpc::RpcError> {
 }
 
 /// What a host answers besides its sessions.
-const METHODS: [&str; 5] = ["find", "list", "saved", "search", "start"];
+const METHODS: [&str; 6] = ["find", "list", "saved", "search", "start", "usage_totals"];
 
 async fn call(
     host: &Host,
@@ -81,6 +81,12 @@ async fn call(
             let wanted = text(&mut params, "text")?.ok_or_else(|| missing("text"))?;
             let matches = host.search(&wanted).await.map_err(failure)?;
             return Ok(json!({ "matches": matches }));
+        }
+        "sessions/usage_totals" => {
+            let query: UsageQuery = serde_json::from_value(params)
+                .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+            let totals = host.usage(&query).await.map_err(failure)?;
+            return Ok(json!({ "totals": totals }));
         }
         "sessions/start" => {
             if outstanding >= MAX_WAITING {

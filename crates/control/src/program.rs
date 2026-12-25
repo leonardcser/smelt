@@ -1,7 +1,14 @@
-//! Programs on the terminal of a UI, wherever they run.
+//! Programs to run for a UI, wherever they run.
 use crate::SessionError;
+use tokio::process::Command;
 
-/// A program that uses a terminal, such as an editor or a shell.
+/// The `ssh` options for a program that uses a terminal.
+pub(crate) const TERMINAL: [&str; 3] = ["-t", "-o", "LogLevel=ERROR"];
+/// Those for one that uses pipes. A connection that went silent ends, so it can
+/// open again.
+pub(crate) const PIPES: [&str; 3] = ["-T", "-o", "ServerAliveInterval=10"];
+
+/// A program such as an editor or a shell.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Program {
     /// Its name and arguments.
@@ -14,7 +21,11 @@ pub struct Program {
 
 impl Program {
     /// The `ssh` that runs it on the machine `destination`.
-    pub(crate) fn over_ssh(self, destination: &str) -> Result<Self, SessionError> {
+    pub(crate) fn over_ssh(
+        self,
+        options: &[&str],
+        destination: &str,
+    ) -> Result<Self, SessionError> {
         if self.argv.is_empty() {
             return Err("no program to run".into());
         }
@@ -31,13 +42,27 @@ impl Program {
             line.push(' ');
             line.push_str(&quote(&word));
         }
-        let ssh = ["ssh", "-t", "-o", "LogLevel=ERROR", "--", destination];
-        let mut argv: Vec<_> = ssh.map(str::to_owned).into();
-        argv.push(login_shell(&line));
-        Ok(Self {
-            argv,
-            ..Self::default()
-        })
+        Ok(ssh(options, destination, login_shell(&line)))
+    }
+
+    /// The command that runs it on this machine.
+    pub(crate) fn command(self) -> Result<Command, SessionError> {
+        let (name, arguments) = self.argv.split_first().ok_or("no program to run")?;
+        let mut command = Command::new(name);
+        command.args(arguments).envs(self.env);
+        if let Some(cwd) = self.cwd {
+            command.current_dir(cwd);
+        }
+        Ok(command)
+    }
+}
+
+/// The `ssh` that runs `line` on the machine `destination`.
+pub(crate) fn ssh(options: &[&str], destination: &str, line: String) -> Program {
+    let words = [&["ssh"], options, &["--", destination, &line]].concat();
+    Program {
+        argv: words.into_iter().map(str::to_owned).collect(),
+        ..Program::default()
     }
 }
 

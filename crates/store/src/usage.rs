@@ -1,6 +1,7 @@
 use crate::db::signed;
 use crate::error::Result;
 use crate::Store;
+use protocol::UsageTotal;
 
 pub(crate) const DAY_MS: u64 = 86_400_000;
 /// Calls before yesterday that trigger folding them into daily rows.
@@ -21,7 +22,84 @@ const PUBLIC_COLUMNS: &[&str] = &[
     "background",
 ];
 
+/// Which calls to add up, and what to tell apart.
+#[derive(Clone, Debug, Default)]
+pub struct UsageQuery {
+    pub since_ms: Option<u64>,
+    /// Only the calls before this.
+    pub until_ms: Option<u64>,
+    /// Tell apart stretches of this length, counted from the Unix epoch.
+    pub every_ms: Option<u64>,
+    pub provider: bool,
+    pub model: bool,
+    /// The directory the session works in.
+    pub cwd: bool,
+    pub session: bool,
+}
+
+/// The calls that share everything a [`UsageQuery`] tells apart. What it does
+/// not is `None`, like what is unknown.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsageGroup {
+    pub start_ms: Option<u64>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub cwd: Option<String>,
+    pub session: Option<String>,
+    pub total: UsageTotal,
+}
+
 impl Store {
+    /// The usage of every session, oldest first. Calls before yesterday may
+    /// count as made at the start of their UTC day.
+    pub fn usage(&self, query: &UsageQuery) -> Result<Vec<UsageGroup>> {
+        let told_apart = |wanted, column: &'static str| if wanted { column } else { "NULL" };
+        // Dividing by NULL is NULL too.
+        let sql = format!(
+            "SELECT timestamp_ms / ?1 * ?1, {}, {}, {}, {}, SUM(calls), SUM(prompt_tokens),
+                 SUM(completion_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens),
+                 SUM(reasoning_tokens), SUM(usage.cost_usd)
+             FROM usage LEFT JOIN sessions ON sessions.id = session_id
+             WHERE timestamp_ms >= ?2 AND timestamp_ms < ?3
+             GROUP BY 1, 2, 3, 4, 5 ORDER BY 1",
+            told_apart(query.provider, "provider"),
+            told_apart(query.model, "usage.model"),
+            told_apart(query.cwd, "cwd"),
+            told_apart(query.session, "session_id"),
+        );
+        let conn = self.connect()?;
+        let mut rows = conn.prepare(&sql)?;
+        let range = rusqlite::params![
+            query.every_ms.map(signed),
+            signed(query.since_ms.unwrap_or(0)),
+            signed(query.until_ms.unwrap_or(u64::MAX)),
+        ];
+        let rows = rows.query_map(range, |row| {
+            let count = |column| {
+                let count: rusqlite::Result<Option<i64>> = row.get(column);
+                count.map(|count| count.unwrap_or(0).max(0) as u64)
+            };
+            let start: Option<i64> = row.get(0)?;
+            Ok(UsageGroup {
+                start_ms: start.map(|start| start.max(0) as u64),
+                provider: row.get(1)?,
+                model: row.get(2)?,
+                cwd: row.get(3)?,
+                session: row.get(4)?,
+                total: UsageTotal {
+                    calls: count(5)?,
+                    prompt_tokens: count(6)?,
+                    completion_tokens: count(7)?,
+                    cache_read_tokens: count(8)?,
+                    cache_write_tokens: count(9)?,
+                    reasoning_tokens: count(10)?,
+                    cost_usd: row.get(11)?,
+                },
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// A read-only SQL connection exposing only the public usage projection.
     pub fn public_reader(&self) -> Result<rusqlite::Connection> {
         use rusqlite::hooks::{AuthAction::*, AuthContext, Authorization};

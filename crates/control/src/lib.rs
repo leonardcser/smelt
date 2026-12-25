@@ -80,9 +80,9 @@ pub use protocol::session::{
     SubmissionId, SubmissionInfo, SubmissionState, TurnAnswer, TurnPage, TurnPause, TurnRecord,
     TurnSummary, View,
 };
-pub use protocol::{Access, AgentMode, ReasoningEffort};
+pub use protocol::{Access, AgentMode, ReasoningEffort, UsageTotal};
 pub use start::{detach, Launcher, Start, Started};
-pub use store::{Match, SavedProject, SavedSession, Store};
+pub use store::{Match, SavedProject, SavedSession, Store, UsageBy, UsageGroup, UsageQuery};
 pub use viewer::Viewer;
 pub use watch::Watch;
 use wire::Operation;

@@ -73,4 +73,6 @@ pub use note::{
     DELIVERY_NOTE_PREFIXES, MODE_NOTE_PREFIX, PROCESS_NOTE_PREFIX,
 };
 pub use style::{SpanStyle, StyledLines, StyledSpan};
-pub use usage::{ModelConfigOverrides, RequestUsage, ThinkingBudgets, TokenUsage, TurnMeta};
+pub use usage::{
+    ModelConfigOverrides, RequestUsage, ThinkingBudgets, TokenUsage, TurnMeta, UsageTotal,
+};

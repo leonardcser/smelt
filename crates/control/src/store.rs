@@ -1,6 +1,7 @@
 //! What sessions saved, read without anyone running them.
 use crate::wire::{Operation, Reply};
 use crate::SessionError;
+use protocol::UsageTotal;
 use serde::{Deserialize, Serialize};
 
 /// The saved sessions of this machine. Its methods may block.
@@ -18,6 +19,50 @@ pub trait Store: Send + Sync {
 
     /// The sessions whose conversation contains `text`.
     fn search(&self, text: &str) -> Result<Vec<Match>, SessionError>;
+
+    /// The usage of every session, deleted ones included, oldest first.
+    fn usage(&self, query: &UsageQuery) -> Result<Vec<UsageGroup>, SessionError>;
+}
+
+/// Which calls to models to add up, and what to tell apart. By default, all of
+/// them make one total.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UsageQuery {
+    /// In milliseconds since the Unix epoch.
+    pub since_ms: Option<u64>,
+    /// Only the calls before this.
+    pub until_ms: Option<u64>,
+    pub by: Vec<UsageBy>,
+}
+
+/// What a [`UsageQuery`] tells apart. Longer times are sums of days.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageBy {
+    /// Calls before yesterday may count as made in the first hour of their day.
+    Hour,
+    /// In UTC.
+    Day,
+    Provider,
+    Model,
+    Project,
+    Session,
+}
+
+/// The calls that share everything a [`UsageQuery`] tells apart. The rest is
+/// `None`, like what is unknown.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UsageGroup {
+    /// When the hour or the day starts.
+    pub start_ms: Option<u64>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    /// Unknown once the session is deleted.
+    pub project: Option<SavedProject>,
+    pub session: Option<String>,
+    #[serde(flatten)]
+    pub total: UsageTotal,
 }
 
 /// A saved session, whether or not it runs.

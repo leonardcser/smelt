@@ -383,6 +383,14 @@ impl SessionStorage {
             .context("search sessions")
     }
 
+    /// The usage of every session, oldest first.
+    pub fn usage(
+        &self,
+        query: &smelt_store::UsageQuery,
+    ) -> SessionStoreResult<Vec<smelt_store::UsageGroup>> {
+        self.store().usage(query).context("read usage")
+    }
+
     pub fn export_history_jsonl(
         &self,
         id_or_prefix: &str,

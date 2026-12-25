@@ -50,6 +50,26 @@ asks. It is only a label.
 | `sessions/saved`  | Optional `started_by` | `{sessions}`: saved ones, newest first, or only those that this session started                        |
 | `sessions/search` | `text`                | `{matches}`: `{session, history_index, user_match}` for each saved session whose conversation has it   |
 
+## Usage
+
+`sessions/usage_totals` adds up what every session of the machine used, deleted
+ones included, and answers `{totals}`, oldest first. All parameters are
+optional:
+
+| Parameter  | Meaning                                                                             |
+| ---------- | ----------------------------------------------------------------------------------- |
+| `since_ms` | Leave out calls before this time                                                    |
+| `until_ms` | Leave out calls from this time on                                                   |
+| `by`       | What to tell apart: any of `hour`, `day`, `provider`, `model`, `project`, `session` |
+
+Without `by`, the answer is one total. Each total has `calls`,
+`prompt_tokens`, `completion_tokens`, `cache_read_tokens`,
+`cache_write_tokens`, `reasoning_tokens` and `cost_usd`, which is `null` when
+no call has a price. It also has what `by` asked for: `provider`, `model`,
+`project`, `session` and `start_ms`, when its hour or day starts. Others are
+`null`. Days are in UTC, and calls before yesterday may count as made in the
+first hour of their day. Add up days for weeks and months.
+
 ## Requests
 
 To cancel a request, send the notification `$/cancelRequest` with its `id`.
@@ -109,7 +129,7 @@ Session records include `pid`, `state`, `workspace`, `session` and:
 
 - `activity`: `turn` (active ID or `null`), `queued`, `history_count`, `last_finished_turn` and `last_finished_at_ms`.
 - `control`: `approvals` (whether an approver is configured) and `requests`, the IDs that wait for a decision.
-- `window`: PID of the process whose terminal shows the session, or `null` in the background. It differs from `pid`, the session itself.
+- `windows`: PIDs of the processes on its machine whose terminals show the session, the latest last. Empty in the background. They differ from `pid`, the session itself.
 - `attachable`: Whether `smelt --resume <id>` can show the running session in another terminal. Missing if the session runs a smelt from before that was possible.
 - `ending`: `true` while the process saves what is left and exits. Absent otherwise.
 
@@ -223,11 +243,11 @@ misses nothing.
     {"op":"append","id":812,"path":"/block/Text/content","at":40,"text":"…"}]}}}}
 ```
 
-| Parameter | Meaning                                                                                                                                                                              |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `since`   | The last `cursor` you got. You get only what came after it, also on a new connection.                                                                                                |
-| `before`  | An entry ID. The first update also has the page of entries before it, in `earlier`.                                                                                                  |
-| `viewer`  | `{id, focused, holds?, pid?}` if a person looks at your UI. An attended session stays for as long as one shows it. `holds` says what ending the session would lose, such as a draft. |
+| Parameter | Meaning                                                                                                                                                                                                                                                                    |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `since`   | The last `cursor` you got. You get only what came after it, also on a new connection.                                                                                                                                                                                      |
+| `before`  | An entry ID. The first update also has the page of entries before it, in `earlier`.                                                                                                                                                                                        |
+| `viewer`  | `{id, focused, holds?, pid?, preview?}` if a person looks at your UI. An attended session stays for as long as one shows it. With `preview`, it counts only while focused or while it `holds` something. `holds` says what ending the session would lose, such as a draft. |
 
 An update has these fields. All but `cursor` can be absent:
 

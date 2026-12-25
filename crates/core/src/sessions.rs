@@ -4,10 +4,11 @@ use serde_json::json;
 use smelt_control::wire::{Operation, Reply};
 use smelt_control::{
     ControlError, Here, Host, Launcher, Match, SavedProject, SavedSession, SessionError, Store,
+    UsageBy, UsageGroup, UsageQuery, UsageTotal,
 };
 use smelt_session::conversation::Query;
 use smelt_session::{SessionListMeta, SessionStorage, SessionStoreError};
-use smelt_worktree::Placer;
+use smelt_worktree::{Place, Placer};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -47,10 +48,7 @@ pub(crate) fn list(
 fn describe(meta: SessionListMeta, places: &mut Placer) -> (SavedSession, bool) {
     let place = meta.cwd.as_deref().map(|cwd| places.lookup(cwd.as_ref()));
     let session = SavedSession {
-        project: place.map(|(place, _)| SavedProject {
-            name: place.project_name.clone(),
-            root: place.project.display().to_string(),
-        }),
+        project: place.map(|(place, _)| project(place)),
         worktree: place.and_then(|(place, _)| place.worktree.clone()),
         gone: place.is_some_and(|(place, _)| !place.exists),
         id: meta.id,
@@ -66,6 +64,13 @@ fn describe(meta: SessionListMeta, places: &mut Placer) -> (SavedSession, bool) 
         size_bytes: meta.text_bytes,
     };
     (session, place.is_some_and(|(_, current)| current))
+}
+
+fn project(place: &Place) -> SavedProject {
+    SavedProject {
+        name: place.project_name.clone(),
+        root: place.project.display().to_string(),
+    }
 }
 
 struct Saved(SessionStorage);
@@ -112,11 +117,135 @@ impl Store for Saved {
         });
         Ok(matches.collect())
     }
+
+    fn usage(&self, query: &UsageQuery) -> Result<Vec<UsageGroup>, SessionError> {
+        const HOUR_MS: u64 = 3_600_000;
+        let by = |key| query.by.contains(&key);
+        let every_ms = match (by(UsageBy::Hour), by(UsageBy::Day)) {
+            (true, _) => Some(HOUR_MS),
+            (false, true) => Some(24 * HOUR_MS),
+            (false, false) => None,
+        };
+        let groups = smelt_store::UsageQuery {
+            since_ms: query.since_ms,
+            until_ms: query.until_ms,
+            every_ms,
+            provider: by(UsageBy::Provider),
+            model: by(UsageBy::Model),
+            cwd: by(UsageBy::Project),
+            session: by(UsageBy::Session),
+        };
+        let mut places = Placer::new(&smelt_paths::process_cwd(), None);
+        let mut totals: Vec<UsageGroup> = Vec::new();
+        for group in self.0.usage(&groups).map_err(unreadable)? {
+            let cwd = group.cwd.as_deref();
+            let usage = UsageGroup {
+                start_ms: group.start_ms,
+                provider: group.provider,
+                model: group.model,
+                project: cwd.map(|cwd| project(places.lookup(cwd.as_ref()).0)),
+                session: group.session,
+                total: UsageTotal::default(),
+            };
+            // Several directories may belong to one project.
+            let same_time = totals
+                .iter_mut()
+                .rev()
+                .take_while(|it| it.start_ms == usage.start_ms);
+            let key = |it: &UsageGroup| UsageGroup {
+                total: UsageTotal::default(),
+                ..it.clone()
+            };
+            match same_time.into_iter().find(|it| key(it) == usage) {
+                Some(same) => same.total += group.total,
+                None => totals.push(UsageGroup {
+                    total: group.total,
+                    ..usage
+                }),
+            }
+        }
+        Ok(totals)
+    }
 }
 
 fn unreadable(error: SessionStoreError) -> SessionError {
     match error {
         SessionStoreError::SessionNotFound { .. } => ControlError::UnknownSession.into(),
         error => SessionError::Message(error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocol::{RequestUsage, TokenUsage};
+
+    #[tokio::test]
+    async fn usage_is_added_up_by_what_was_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = SessionStorage::new(dir.path().join("state"));
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir(repo.join("src")).unwrap();
+        let sessions = [repo.clone(), repo.join("src")].map(|cwd| {
+            let session = smelt_session::Session::new(1, cwd);
+            storage.save(&session).unwrap();
+            session.id
+        });
+        const DAY: u64 = 86_400_000;
+        let record = |session: &str, day: u64, cost_usd| {
+            let call = RequestUsage {
+                model: "m".into(),
+                provider: "p".into(),
+                background: false,
+                tokens_per_sec: None,
+                cost_usd,
+                usage: TokenUsage {
+                    prompt_tokens: Some(10),
+                    ..Default::default()
+                },
+            };
+            let store = storage.store();
+            store.record_usage(session, &call, day * DAY).unwrap();
+        };
+        record(&sessions[0], 4, None);
+        record(&sessions[0], 5, None);
+        record(&sessions[1], 5, Some(0.5));
+        record("deleted", 5, None);
+
+        let query = UsageQuery {
+            since_ms: Some(5 * DAY),
+            by: vec![UsageBy::Day, UsageBy::Project],
+            ..UsageQuery::default()
+        };
+        let host = host(storage.clone(), None);
+        let days = host.usage(&query).await.unwrap();
+        let mut rows: Vec<_> = days
+            .iter()
+            .map(|it| {
+                let project = it.project.as_ref().map(|project| project.name.as_str());
+                (it.start_ms, project, it.total)
+            })
+            .collect();
+        rows.sort_by_key(|row| row.1);
+        let total = |calls, cost_usd| UsageTotal {
+            calls,
+            prompt_tokens: 10 * calls,
+            cost_usd,
+            ..UsageTotal::default()
+        };
+        let day = Some(5 * DAY);
+        assert_eq!(
+            rows,
+            [
+                (day, None, total(1, None)),
+                (day, Some("repo"), total(2, Some(0.5)))
+            ]
+        );
+
+        let everything = host.usage(&UsageQuery::default()).await.unwrap();
+        assert_eq!(everything.len(), 1);
+        assert_eq!(everything[0].total, total(4, Some(0.5)));
+        assert_eq!(everything[0].start_ms, None);
     }
 }

@@ -3,11 +3,11 @@
 //!
 //! The command starts with the first request and again with the first one after
 //! it ended, so a link outlives every connection to the machine.
-use crate::program::{login_shell, Program};
+use crate::program::{login_shell, ssh, Program, PIPES, TERMINAL};
 use crate::public_status::Inventory;
 use crate::stream::Stream;
 use crate::wire::{self, Envelope, Operation, Reply, Say};
-use crate::{ControlError, Match, SavedSession, SessionError, Start};
+use crate::{ControlError, Match, SavedSession, SessionError, Start, UsageGroup, UsageQuery};
 use rpc::ndjson::{Frame, FrameReader, FrameWriter};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -57,12 +57,9 @@ impl Remote {
         let name = destination.to_owned();
         let destination = name.clone();
         Self::new(name, true, move || {
-            let mut ssh = Command::new("ssh");
-            // A connection that went silent ends, so it can open again.
-            ssh.args(["-T", "-o", "ServerAliveInterval=10", "--"])
-                .arg(&destination)
-                .arg(login_shell("exec smelt control --stdio"));
-            ssh
+            let bridge = login_shell("exec smelt control --stdio");
+            let ssh = ssh(&PIPES, &destination, bridge);
+            ssh.command().expect("it has a name")
         })
     }
 
@@ -112,15 +109,24 @@ impl Remote {
     }
 
     /// The program to run here for `program` to run there.
-    pub(crate) fn program(&self, mut program: Program) -> Result<Program, SessionError> {
+    pub(crate) fn program(&self, program: Program) -> Result<Program, SessionError> {
+        self.over_ssh(&TERMINAL, program)
+    }
+
+    /// The command that runs `program` there with pipes.
+    pub(crate) fn command(&self, program: Program) -> Result<Command, SessionError> {
+        self.over_ssh(&PIPES, program)?.command()
+    }
+
+    fn over_ssh(&self, options: &[&str], mut program: Program) -> Result<Program, SessionError> {
         if !self.link.ssh {
             let name = &self.link.name;
-            return Err(format!("only ssh runs programs on a terminal, not {name}").into());
+            return Err(format!("only ssh runs programs elsewhere, not {name}").into());
         }
         for name in self.beyond.iter().flat_map(|beyond| beyond.rsplit('/')) {
-            program = program.over_ssh(name)?;
+            program = program.over_ssh(options, name)?;
         }
-        program.over_ssh(&self.link.name)
+        program.over_ssh(options, &self.link.name)
     }
 
     pub(crate) async fn find(&self, selector: &str) -> Result<String, SessionError> {
@@ -146,6 +152,11 @@ impl Remote {
 
     pub(crate) async fn search(&self, text: &str) -> Result<Vec<Match>, SessionError> {
         self.ask("sessions/search", json!({"text": text}), "matches")
+            .await
+    }
+
+    pub(crate) async fn usage(&self, query: &UsageQuery) -> Result<Vec<UsageGroup>, SessionError> {
+        self.ask("sessions/usage_totals", json!(query), "totals")
             .await
     }
 
