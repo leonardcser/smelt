@@ -1,13 +1,17 @@
 //! Real programs in a [`Terminal`].
 #![cfg(unix)]
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
-use smelt_pty::{Command, Event, Exit, Terminal};
+use smelt_pty::{Command, Event, Exit, Terminal, Unit};
 use smelt_style::style::{Color, Style};
 use smelt_term::grid::Grid;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+use tokio::task::JoinHandle;
+
+type Reporter = Box<dyn Fn(Event) + Send + Sync>;
 
 struct Session {
     terminal: Terminal,
@@ -18,14 +22,28 @@ struct Session {
 
 impl Session {
     fn spawn(command: Command) -> Self {
+        Self::new((80, 5), |events| Terminal::spawn(command, events))
+    }
+
+    /// Show the terminal of `other`, which serves it over the task returned.
+    fn attach(other: &Arc<Session>) -> (Self, JoinHandle<std::io::Result<()>>) {
+        let (here, there) = tokio::io::duplex(4096);
+        let served = Arc::clone(other);
+        let serve = tokio::spawn(async move { served.terminal.serve(there).await });
+        let attached = Self::new(other.size, |events| Terminal::attach(here, events));
+        attached.paint();
+        (attached, serve)
+    }
+
+    fn new(size: (u16, u16), start: impl FnOnce(Reporter) -> Terminal) -> Self {
         let (sender, events) = unbounded_channel();
-        let terminal = Terminal::spawn(command, move |event| {
+        let terminal = start(Box::new(move |event| {
             let _ = sender.send(event);
-        });
+        }));
         Self {
             terminal,
             events,
-            size: (80, 5),
+            size,
         }
     }
 
@@ -261,4 +279,103 @@ async fn stopping_ends_a_program_that_ignores_the_hang_up() {
     session.shows("ready").await;
     session.terminal.stop();
     assert_eq!(session.exit().await, Exit::Signal(9));
+}
+
+#[tokio::test]
+async fn scrolled_rows_stay_until_a_key_is_typed() {
+    let mut session =
+        Session::sh("for i in 1 2 3 4 5 6 7 8; do echo line $i; done; read a; echo $a; read a");
+    session.shows("line 8").await;
+    session.terminal.scroll(3);
+    let top = |session: &Session| session.paint().row(0)[5].symbol;
+    assert_eq!(top(&session), "2");
+    session.terminal.write("more\r");
+    session.shows("more\nmore").await;
+    assert_eq!(top(&session), "2");
+    session.terminal.key(KeyCode::Char('x').into());
+    assert_eq!(session.terminal.scrolled(), 0);
+}
+
+#[tokio::test]
+async fn selection_is_drawn_and_follows_the_scrollback() {
+    let mut session = Session::sh("printf 'one two\\nthree four'; read a");
+    session.shows("four").await;
+    session.terminal.select_from(4, 0, Unit::Cell);
+    session.terminal.select_to(4, 1);
+    assert_eq!(session.terminal.selected().as_deref(), Some("two\nthree"));
+    assert!(session.paint().cell(4, 0).style().reverse);
+    assert!(!session.paint().cell(3, 0).style().reverse);
+    session.terminal.select_from(7, 1, Unit::Word);
+    assert_eq!(session.terminal.selected().as_deref(), Some("four"));
+    session.terminal.unselect();
+    assert_eq!(session.terminal.selected(), None);
+}
+
+#[tokio::test]
+async fn attached_terminal_is_used_like_the_one_that_is_served() {
+    let mut session =
+        Session::sh("printf '\\033]2;name\\007'; echo early; read a; echo got $a; read a; exit 3");
+    session.shows("early").await;
+    let session = Arc::new(session);
+    let (mut attached, serve) = Session::attach(&session);
+    attached.shows("early").await;
+    assert_eq!(attached.terminal.title(), "name");
+
+    attached.terminal.write("hi\r");
+    attached.shows("got hi").await;
+    drop(attached);
+    serve.await.unwrap().unwrap();
+    assert!(session.terminal.is_running());
+
+    let (mut attached, _serve) = Session::attach(&session);
+    attached.shows("got hi").await;
+    attached.terminal.write("\r");
+    assert_eq!(attached.exit().await, Exit::Code(3));
+    let (mut late, _serve) = Session::attach(&session);
+    assert_eq!(late.exit().await, Exit::Code(3));
+    assert_eq!(late.text(), attached.text());
+}
+
+#[tokio::test]
+async fn terminal_has_the_size_of_the_client_used_last() {
+    let mut session = Session::sh("echo ready; while read a; do stty size; done");
+    session.shows("ready").await;
+    let session = Arc::new(session);
+    let (mut small, _small) = Session::attach(&session);
+    let (mut large, _large) = Session::attach(&session);
+    small.shows("ready").await;
+    large.shows("ready").await;
+    large.size = (40, 9);
+    large.paint();
+    large.terminal.write("\r");
+    large.shows("9 40").await;
+    small.shows("9 40").await;
+    small.terminal.write("\r");
+    small.shows("5 20").await;
+    large.shows("5 20").await;
+}
+
+#[tokio::test]
+async fn slow_client_gets_the_last_screen() {
+    let session = Session::sh("read a; seq 200000; echo done; read a");
+    session.paint();
+    let session = Arc::new(session);
+    let (here, there) = tokio::io::duplex(64);
+    let served = Arc::clone(&session);
+    tokio::spawn(async move { served.terminal.serve(there).await });
+    session.terminal.write("\r");
+    let (mut fast, _fast) = Session::attach(&session);
+    fast.shows("done").await;
+    let mut slow = Session::new((20, 5), |events| Terminal::attach(here, events));
+    slow.paint();
+    slow.shows("done").await;
+    assert_eq!(slow.text(), session.text());
+}
+
+#[tokio::test]
+async fn terminal_whose_connection_ends_is_lost() {
+    let (here, there) = tokio::io::duplex(64);
+    drop(there);
+    let mut session = Session::new((20, 5), |events| Terminal::attach(here, events));
+    assert_eq!(session.exit().await, Exit::Lost);
 }

@@ -5,18 +5,20 @@ use std::sync::mpsc;
 use std::time::Instant;
 
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line as GridLine, Point};
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Direction, Line as GridLine, Point};
+use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color as TermColor, CursorShape, NamedColor, Processor, Rgb};
 use smelt_style::cell_width::graphemes;
-use smelt_style::palette::{self, Layer};
+use smelt_style::palette::{self, Layer, Palette};
 use smelt_style::style::{Color, Style};
 use smelt_term::grid::{display_width, GridSlice};
 
-use crate::{Event, Size};
+use crate::restore::{restore, Unfinished};
+use crate::{Event, Size, Unit};
 
 const HISTORY_ROWS: usize = 10_000;
 
@@ -76,6 +78,7 @@ pub(crate) struct Screen {
     parser: Processor,
     events: mpsc::Receiver<TermEvent>,
     title: String,
+    unfinished: Unfinished,
 }
 
 impl Screen {
@@ -91,6 +94,7 @@ impl Screen {
             parser: Processor::new(),
             events,
             title: String::new(),
+            unfinished: Unfinished::default(),
         }
     }
 
@@ -108,6 +112,73 @@ impl Screen {
 
     pub(crate) fn receive(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.term, bytes);
+        self.unfinished.receive(bytes);
+    }
+
+    /// The output that brings a new screen of the same size to this state. What
+    /// the program writes from now on goes on from there.
+    pub(crate) fn restore(&mut self) -> Vec<u8> {
+        self.flush();
+        let mut output = format!("\x1b]2;{}\x1b\\", self.title).into_bytes();
+        output.extend(restore(&mut self.term).into_bytes());
+        output.extend(self.unfinished.bytes());
+        output
+    }
+
+    pub(crate) fn size(&self) -> Size {
+        Size {
+            columns: self.term.columns() as u16,
+            rows: self.term.screen_lines() as u16,
+        }
+    }
+
+    /// Show rows that are `rows` further up, or down if negative.
+    pub(crate) fn scroll(&mut self, rows: i32) {
+        self.term.scroll_display(Scroll::Delta(rows));
+    }
+
+    pub(crate) fn scroll_to_end(&mut self) {
+        self.term.scroll_display(Scroll::Bottom);
+    }
+
+    /// How many rows of the scrollback are below the ones shown.
+    pub(crate) fn scrolled(&self) -> usize {
+        self.term.grid().display_offset()
+    }
+
+    fn point(&self, column: u16, row: u16) -> Point {
+        let grid = self.term.grid();
+        let column = usize::from(column).min(grid.columns() - 1);
+        let row = usize::from(row).min(grid.screen_lines() - 1);
+        Point::new(
+            GridLine(row as i32 - grid.display_offset() as i32),
+            Column(column),
+        )
+    }
+
+    pub(crate) fn select_from(&mut self, column: u16, row: u16, unit: Unit) {
+        let unit = match unit {
+            Unit::Cell => SelectionType::Simple,
+            Unit::Word => SelectionType::Semantic,
+            Unit::Line => SelectionType::Lines,
+        };
+        let point = self.point(column, row);
+        self.term.selection = Some(Selection::new(unit, point, Direction::Left));
+    }
+
+    pub(crate) fn select_to(&mut self, column: u16, row: u16) {
+        let point = self.point(column, row);
+        if let Some(selection) = &mut self.term.selection {
+            selection.update(point, Direction::Right);
+        }
+    }
+
+    pub(crate) fn unselect(&mut self) {
+        self.term.selection = None;
+    }
+
+    pub(crate) fn selected(&self) -> Option<String> {
+        self.term.selection_to_string()
     }
 
     /// When to call [`Self::flush`], while a synchronized update holds back
@@ -123,15 +194,15 @@ impl Screen {
     }
 
     /// Add what the program did since the last call to `news`. Returns the
-    /// replies to send it.
-    pub(crate) fn take_events(&mut self, news: &mut News) -> Vec<u8> {
+    /// replies to send it, on a terminal whose colors are `palette`.
+    pub(crate) fn take_events(&mut self, news: &mut News, palette: Option<Palette>) -> Vec<u8> {
         let mut replies = Vec::new();
         while let Ok(event) = self.events.try_recv() {
             match event {
                 TermEvent::PtyWrite(text) => replies.extend(text.into_bytes()),
                 TermEvent::ColorRequest(index, reply) => {
                     let color = self.term.colors()[index];
-                    let color = color.unwrap_or_else(|| terminal_color(index));
+                    let color = color.unwrap_or_else(|| terminal_color(index, palette));
                     replies.extend(reply(color).into_bytes());
                 }
                 TermEvent::TextAreaSizeRequest(reply) => {
@@ -172,16 +243,24 @@ impl Screen {
         let grid = self.term.grid();
         let rows = grid.screen_lines().min(slice.height().into());
         let columns = grid.columns().min(slice.width().into());
+        let scrolled = grid.display_offset();
+        let selection = self.term.selection.as_ref();
+        let selection = selection.and_then(|selection| selection.to_range(&self.term));
         for row in 0..rows {
-            let cells = &grid[GridLine(row as i32)];
+            let line = GridLine(row as i32 - scrolled as i32);
+            let cells = &grid[line];
             let cells = (0..columns).map(|column| &cells[Column(column)]);
             for_each_glyph(cells, |column, glyph, cell| {
-                let style = cell_style(cell, self.term.colors(), base);
+                let mut style = cell_style(cell, self.term.colors(), base);
+                let point = Point::new(line, Column(column));
+                if selection.is_some_and(|selection| selection.contains(point)) {
+                    style.reverse = !style.reverse;
+                }
                 slice.set_symbol(column as u16, row as u16, glyph, style);
             });
         }
         if let (Some(style), Some(Point { line, column })) = (cursor, self.cursor()) {
-            let (x, y) = (column.0, line.0 as usize);
+            let (x, y) = (column.0, line.0 as usize + scrolled);
             if x < columns && y < rows {
                 slice.restyle(x as u16, y as u16, style);
                 slice.set_terminal_cursor_position(x as u16, y as u16);
@@ -391,14 +470,15 @@ fn color(color: TermColor, colors: &Colors, default: Option<Color>) -> Option<Co
     }
 }
 
-/// The color the terminal smelt runs in shows for `index`.
-fn terminal_color(index: usize) -> Rgb {
+/// The color that a terminal with `palette` shows for `index`, or the one smelt
+/// runs in.
+fn terminal_color(index: usize, palette: Option<Palette>) -> Rgb {
     let color = u8::try_from(index).ok().map(palette::ansi_color);
     let layer = if index == NamedColor::Background as usize {
         Layer::Bg
     } else {
         Layer::Fg
     };
-    let (r, g, b) = palette::terminal().rgb(color, layer);
+    let (r, g, b) = palette.unwrap_or_else(palette::terminal).rgb(color, layer);
     Rgb { r, g, b }
 }

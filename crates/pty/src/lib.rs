@@ -5,30 +5,47 @@
 //! with [`Terminal::paint`] and passes user input on with [`Terminal::key`],
 //! [`Terminal::mouse`] and [`Terminal::paste`]. What the program does is
 //! reported as an [`Event`].
+//!
+//! A terminal can outlive whoever shows it. One process runs the program and
+//! [serves](Terminal::serve) the terminal over any stream, such as a socket or
+//! the pipes of `ssh`. Any number of others [attach](Terminal::attach) to it
+//! and use it like their own.
 
 mod keys;
+mod link;
 mod mouse;
 #[cfg_attr(not(unix), path = "process_unsupported.rs")]
 mod process;
-// Only the Unix driver feeds the screen output.
-#[cfg_attr(not(unix), expect(dead_code))]
+mod restore;
 mod screen;
 
 pub use screen::{Line, Snapshot};
 
+use link::Told;
+use screen::News;
+
+use std::future::pending;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use alacritty_terminal::term::TermMode;
 use crossterm::event::{KeyEvent, MouseEvent, MouseEventKind};
+use smelt_style::palette::Palette;
 use smelt_style::style::Style;
 use smelt_term::grid::GridSlice;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
+use tokio::time::{sleep_until, Instant};
 
 /// How many arrow keys one wheel step sends to a full-screen program that
 /// does not read the mouse.
 const WHEEL_ROWS: usize = 3;
+
+/// How long to wait before the next report of what a program did, so one that
+/// rings the bell for every line does not keep the host busy.
+const REPORT_GAP: Duration = Duration::from_millis(50);
 
 /// The program to run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -63,6 +80,17 @@ pub enum Exit {
     Signal(i32),
     /// The program did not run at all, and why.
     Failed(String),
+    /// The connection to the process that serves the terminal ended. The
+    /// program may still run.
+    Lost,
+}
+
+/// What a selection grows by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unit {
+    Cell,
+    Word,
+    Line,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +112,13 @@ struct Shared {
     exit: Mutex<Option<Exit>>,
     size: Mutex<Option<Size>>,
     focused: AtomicBool,
+    /// The colors of the terminal around this one, if not those that smelt
+    /// knows.
+    palette: Mutex<Option<Palette>>,
+    /// Another process runs the program, and says when the screen gets another
+    /// size: output that is still on its way is for the old one.
+    attached: bool,
+    clients: Mutex<Vec<mpsc::Sender<Told>>>,
     events: Box<dyn Fn(Event) + Send + Sync>,
 }
 
@@ -98,8 +133,62 @@ impl Shared {
         }
     }
 
+    /// Show output of the program. Returns the replies to it.
+    fn receive(&self, bytes: &[u8], news: &mut News) -> Vec<u8> {
+        let mut screen = self.screen();
+        screen.receive(bytes);
+        self.tell(&screen, || Told::Output(bytes.into()));
+        self.settle(screen, news)
+    }
+
+    /// Show output held back by a synchronized update.
+    fn flush(&self, news: &mut News) -> Vec<u8> {
+        let mut screen = self.screen();
+        screen.flush();
+        self.settle(screen, news)
+    }
+
+    /// Start over with the output that restores a screen of `size`.
+    fn replace(&self, size: Size, restored: &[u8], news: &mut News) {
+        let mut screen = self.screen();
+        *screen = screen::Screen::new();
+        screen.resize(size);
+        screen.receive(restored);
+        // The program got the answers to its queries when it asked.
+        self.settle(screen, news);
+    }
+
+    fn settle(&self, mut screen: MutexGuard<'_, screen::Screen>, news: &mut News) -> Vec<u8> {
+        let changed = screen.flush_at().is_none();
+        let replies = screen.take_events(news, *lock(&self.palette));
+        drop(screen);
+        if changed {
+            self.mark_changed();
+        }
+        replies
+    }
+
+    fn report(&self, news: &mut News) {
+        news.take().for_each(|event| (self.events)(event));
+    }
+
+    fn resize(&self, size: Size, input: &mpsc::UnboundedSender<Input>) {
+        if lock(&self.size).replace(size) == Some(size) || lock(&self.exit).is_some() {
+            return;
+        }
+        if !self.attached {
+            let mut screen = self.screen();
+            screen.resize(size);
+            self.tell(&screen, || Told::Size(size));
+        }
+        let _ = input.send(Input::Resize(size));
+    }
+
     fn finish(&self, exit: Exit) {
-        *lock(&self.exit) = Some(exit);
+        let screen = self.screen();
+        *lock(&self.exit) = Some(exit.clone());
+        self.tell(&screen, || Told::Exited(exit));
+        drop(screen);
         self.mark_changed();
         (self.events)(Event::Exited);
     }
@@ -109,8 +198,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A program and the terminal it runs in. Dropping it hangs up the terminal,
-/// and kills the program if it does not end by itself.
+/// A program and the terminal it runs in. Dropping the one it was spawned with
+/// hangs up the terminal, and kills the program if it does not end by itself.
+/// Dropping one that is attached leaves the program alone.
 pub struct Terminal {
     shared: Arc<Shared>,
     input: mpsc::UnboundedSender<Input>,
@@ -121,6 +211,38 @@ impl Terminal {
     /// [`Self::paint`] or [`Self::resize`]. Input sent before that waits.
     /// Must be called inside a tokio runtime.
     pub fn spawn(command: Command, events: impl Fn(Event) + Send + Sync + 'static) -> Self {
+        let (terminal, inputs) = Self::new(events, false);
+        tokio::spawn(run(command, Arc::clone(&terminal.shared), inputs));
+        terminal
+    }
+
+    /// Show the terminal that another process [serves](Self::serve) at the end
+    /// of `stream`. The program ends for this one with [`Exit::Lost`] when the
+    /// stream does. Must be called inside a tokio runtime.
+    pub fn attach(
+        stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        events: impl Fn(Event) + Send + Sync + 'static,
+    ) -> Self {
+        let (terminal, inputs) = Self::new(events, true);
+        let shared = Arc::clone(&terminal.shared);
+        tokio::spawn(async move {
+            let exit = link::attach(stream, &shared, inputs).await;
+            shared.finish(exit);
+        });
+        terminal
+    }
+
+    /// Let whoever is at the end of `stream` [attach](Self::attach) to this
+    /// terminal. Returns once they leave. The terminal has the size of the one
+    /// used last.
+    pub async fn serve(&self, stream: impl AsyncRead + AsyncWrite + Unpin) -> std::io::Result<()> {
+        link::serve(&self.shared, &self.input, stream).await
+    }
+
+    fn new(
+        events: impl Fn(Event) + Send + Sync + 'static,
+        attached: bool,
+    ) -> (Self, mpsc::UnboundedReceiver<Input>) {
         let (input, inputs) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared {
             screen: Mutex::new(screen::Screen::new()),
@@ -128,10 +250,12 @@ impl Terminal {
             exit: Mutex::new(None),
             size: Mutex::new(None),
             focused: AtomicBool::new(false),
+            palette: Mutex::new(None),
+            attached,
+            clients: Mutex::new(Vec::new()),
             events: Box::new(events),
         });
-        tokio::spawn(run(command, Arc::clone(&shared), inputs));
-        Self { shared, input }
+        (Self { shared, input }, inputs)
     }
 
     /// How the program ended, or `None` while it runs.
@@ -148,7 +272,8 @@ impl Terminal {
         self.shared.screen().title().to_owned()
     }
 
-    /// Hang up the terminal, and kill the program if it keeps running.
+    /// Hang up the terminal, and kill the program if it keeps running. Also
+    /// ends one that another process serves.
     pub fn stop(&self) {
         self.send(Input::Stop);
     }
@@ -161,11 +286,14 @@ impl Terminal {
         }
     }
 
+    /// Type a key, and show what it does.
     pub fn key(&self, key: KeyEvent) {
+        self.scroll_to_end();
         self.write(keys::encode(key, self.mode()));
     }
 
     pub fn paste(&self, text: &str) {
+        self.scroll_to_end();
         self.write(keys::paste(text, self.mode()));
     }
 
@@ -208,11 +336,50 @@ impl Terminal {
         if columns == 0 || rows == 0 {
             return;
         }
-        let size = Size { columns, rows };
-        if lock(&self.shared.size).replace(size) != Some(size) && self.is_running() {
-            self.shared.screen().resize(size);
-            self.send(Input::Resize(size));
+        self.shared.resize(Size { columns, rows }, &self.input);
+    }
+
+    /// Show the rows that are `rows` further up in the scrollback, or down if
+    /// negative. [`Self::paint`] shows them until [`Self::scroll_to_end`].
+    pub fn scroll(&self, rows: i32) {
+        self.shared.screen().scroll(rows);
+        self.shared.mark_changed();
+    }
+
+    pub fn scroll_to_end(&self) {
+        let mut screen = self.shared.screen();
+        if screen.scrolled() > 0 {
+            screen.scroll_to_end();
+            drop(screen);
+            self.shared.mark_changed();
         }
+    }
+
+    /// How many rows of the scrollback are below the ones shown.
+    pub fn scrolled(&self) -> usize {
+        self.shared.screen().scrolled()
+    }
+
+    /// Start a selection at a cell of the rows shown.
+    pub fn select_from(&self, column: u16, row: u16, unit: Unit) {
+        self.shared.screen().select_from(column, row, unit);
+        self.shared.mark_changed();
+    }
+
+    /// Move the end of the selection.
+    pub fn select_to(&self, column: u16, row: u16) {
+        self.shared.screen().select_to(column, row);
+        self.shared.mark_changed();
+    }
+
+    pub fn unselect(&self) {
+        self.shared.screen().unselect();
+        self.shared.mark_changed();
+    }
+
+    /// The selected text, if any.
+    pub fn selected(&self) -> Option<String> {
+        self.shared.screen().selected()
     }
 
     /// Paint the screen over all of `slice`, which becomes the size of the
@@ -244,9 +411,11 @@ impl Terminal {
     }
 }
 
-impl Drop for Terminal {
-    fn drop(&mut self) {
-        self.stop();
+/// Wait until `deadline`, or for ever.
+async fn at(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => sleep_until(deadline).await,
+        None => pending().await,
     }
 }
 

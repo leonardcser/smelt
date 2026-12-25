@@ -100,6 +100,7 @@ impl IntoLua for LuaStatus {
             smelt_pty::Exit::Code(code) => out.set("code", code)?,
             smelt_pty::Exit::Signal(signal) => out.set("signal", signal)?,
             smelt_pty::Exit::Failed(error) => out.set("error", error)?,
+            smelt_pty::Exit::Lost => out.set("error", "the connection to it ended")?,
         }
         Ok(mlua::Value::Table(out))
     }

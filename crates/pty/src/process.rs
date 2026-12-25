@@ -1,18 +1,16 @@
 //! The program and its pseudo terminal.
 
-use std::future::pending;
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
-use std::sync::MutexGuard;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Child;
 use tokio::sync::mpsc;
-use tokio::time::{sleep_until, timeout, Instant};
+use tokio::time::{timeout, Instant};
 
-use crate::screen::{News, Screen};
-use crate::{Command, Exit, Input, Shared, Size};
+use crate::screen::News;
+use crate::{at, Command, Exit, Input, Shared, Size, REPORT_GAP};
 
 const READ_BYTES: usize = 64 * 1024;
 /// How long to wait for more output once the program ended. Something it left
@@ -20,10 +18,6 @@ const READ_BYTES: usize = 64 * 1024;
 const DRAIN: Duration = Duration::from_millis(250);
 /// How long a program may take to end after its terminal hung up.
 const HANG_UP: Duration = Duration::from_secs(2);
-
-/// How long to wait before the next report of what a program did, so one that
-/// rings the bell for every line does not keep the host busy.
-const REPORT_GAP: Duration = Duration::from_millis(50);
 
 /// Variables that tell a program which terminal it runs in, or let it talk to
 /// one: they describe the terminal smelt runs in, not this one.
@@ -137,13 +131,6 @@ pub(crate) async fn run(
     Ok(exit(status))
 }
 
-async fn at(deadline: Option<Instant>) {
-    match deadline {
-        Some(deadline) => sleep_until(deadline).await,
-        None => pending().await,
-    }
-}
-
 fn spawn(command: &Command, size: Size) -> Result<(pty_process::Pty, Child), String> {
     if let Some(cwd) = command.cwd.as_ref().filter(|cwd| !cwd.is_dir()) {
         return Err(format!("no such directory: {}", cwd.display()));
@@ -190,35 +177,5 @@ fn exit(status: ExitStatus) -> Exit {
         (Some(code), _) => Exit::Code(code),
         (None, Some(signal)) => Exit::Signal(signal),
         (None, None) => Exit::Failed(status.to_string()),
-    }
-}
-
-impl Shared {
-    /// Show output of the program. Returns the replies to it.
-    fn receive(&self, bytes: &[u8], news: &mut News) -> Vec<u8> {
-        let mut screen = self.screen();
-        screen.receive(bytes);
-        self.settle(screen, news)
-    }
-
-    /// Show output held back by a synchronized update.
-    fn flush(&self, news: &mut News) -> Vec<u8> {
-        let mut screen = self.screen();
-        screen.flush();
-        self.settle(screen, news)
-    }
-
-    fn settle(&self, mut screen: MutexGuard<'_, Screen>, news: &mut News) -> Vec<u8> {
-        let changed = screen.flush_at().is_none();
-        let replies = screen.take_events(news);
-        drop(screen);
-        if changed {
-            self.mark_changed();
-        }
-        replies
-    }
-
-    fn report(&self, news: &mut News) {
-        news.take().for_each(|event| (self.events)(event));
     }
 }
