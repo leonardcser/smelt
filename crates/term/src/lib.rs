@@ -6,6 +6,7 @@ pub mod color_depth;
 pub mod colors;
 pub mod compositor;
 pub mod flush;
+mod frame_size;
 pub mod geometry;
 pub mod grid;
 pub mod hit;

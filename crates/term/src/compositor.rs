@@ -1,5 +1,6 @@
 use super::color_depth::color_depth;
 use super::flush::flush_diff_at;
+use super::frame_size;
 use super::grid::{Cell, Grid, RowSet};
 use super::kitty;
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
@@ -502,7 +503,7 @@ fn flush_full<W: Write>(grid: &Grid, w: &mut W) -> std::io::Result<()> {
         }
     }
     w.queue(SetAttribute(Attribute::Reset))?;
-    Ok(())
+    frame_size::write(w, grid.width(), grid.height())
 }
 
 #[cfg(test)]
@@ -577,6 +578,32 @@ mod tests {
 
     fn contains(output: &[u8], needle: &[u8]) -> bool {
         output.windows(needle.len()).any(|window| window == needle)
+    }
+
+    #[test]
+    fn full_repaints_end_with_the_size_they_were_drawn_for() {
+        let mut compositor = Compositor::new(8, 3);
+        let mut draw = |size: Option<(u16, u16)>, mark: char| {
+            if let Some((width, height)) = size {
+                compositor.resize(width, height);
+            }
+            let mut out = Vec::new();
+            compositor
+                .render_with(&mut out, |grid| {
+                    grid.as_mut_slice().set(0, 0, mark, Style::default());
+                })
+                .unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let end = |columns, rows| format!("\x1b]7635;frame;{columns};{rows}\x07\x1b[?2026l");
+        assert!(draw(None, 'a').ends_with(&end(8, 3)));
+        let changed = draw(None, 'b');
+        assert!(changed.contains('b') && !changed.contains("7635"));
+        draw(Some((20, 5)), 'b');
+        assert!(draw(Some((12, 4)), 'b').ends_with(&end(12, 4)));
+        // The terminal asked for a size, even if it is the one from before.
+        assert!(draw(Some((12, 4)), 'b').ends_with(&end(12, 4)));
+        assert_eq!(draw(None, 'b'), "");
     }
 
     fn paint_image(grid: &mut Grid, x: u16, y: u16, image: &Arc<crate::RasterImage>) {
