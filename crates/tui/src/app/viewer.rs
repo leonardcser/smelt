@@ -875,18 +875,21 @@ impl TuiApp {
     }
 
     /// Asks for the entries before the first known one once the user comes
-    /// near them.
+    /// near them, or while they hold the message that the shown text answers.
     pub(super) fn fetch_earlier_entries(&mut self) {
-        let top = self.transcript_scroll_top();
-        let screen = u64::from(self.layout.viewport_rows());
-        let super::Role::Viewer(viewer) = &mut self.role else {
+        let Some(viewer) = self.viewer().filter(|viewer| viewer.fetching.is_none()) else {
             return;
         };
-        if top > screen * FETCH_AHEAD || viewer.fetching.is_some() {
+        let transcript = self.conversation.transcript();
+        let Some(first) = viewer.replica.earliest(transcript.history()) else {
+            return;
+        };
+        let screen = u64::from(self.layout.viewport_rows());
+        let near = self.transcript_scroll_top() <= screen * FETCH_AHEAD;
+        if !near && transcript.previous_navigation_block(&["user"]).is_some() {
             return;
         }
-        let history = self.conversation.transcript().history();
-        if let Some(first) = viewer.replica.earliest(history) {
+        if let Some(viewer) = self.viewer_mut() {
             viewer.fetching = Some(first);
             viewer.session.fetch_earlier(first);
         }

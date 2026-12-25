@@ -2686,7 +2686,7 @@ impl TranscriptDocument {
             })
     }
 
-    #[cfg(test)]
+    /// The block that [`Self::navigation_block`] finds above the viewport.
     pub(crate) fn previous_navigation_block(
         &self,
         roles: &[&str],

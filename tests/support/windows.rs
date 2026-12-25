@@ -198,6 +198,62 @@ fn a_turn_goes_on_without_a_window_and_shows_in_the_next_one() {
 }
 
 #[test]
+fn a_window_names_and_reaches_the_message_of_a_turn_longer_than_it_loads_at_once() {
+    let dir = Home::new();
+    let home = dir.path();
+    let mut session = smelt_session::Session::new(1, home.to_owned());
+    let mut transcript = smelt_transcript::content::transcript::Transcript::new();
+    let question = "what does the harbor need";
+    session
+        .history
+        .push(protocol::HistoryItem::user(protocol::Content::text(
+            question,
+        )));
+    transcript.push_with_origin(
+        smelt_core::Block::User {
+            text: question.into(),
+            image_labels: Vec::new(),
+            command: false,
+            sent_at_ms: None,
+        },
+        smelt_core::BlockOrigin::History(0),
+    );
+    // 1 MiB, of which a window first gets the last quarter.
+    for part in 0..64 {
+        let text = format!("part {part} starts\n\n{}", "more of it\n\n".repeat(1400));
+        session.history.push(protocol::HistoryItem::assistant(
+            protocol::AssistantStep::terminal(
+                Some(protocol::Content::text(&text)),
+                None,
+                Vec::new(),
+            ),
+        ));
+        transcript.push_with_origin(
+            smelt_core::Block::Text {
+                content: text.into(),
+            },
+            smelt_core::BlockOrigin::History(part + 1),
+        );
+    }
+    let records = transcript.history.block_records();
+    let records = records.iter().enumerate().map(|(index, record)| {
+        smelt_transcript::transcript_model::transcript_block_row_with_block_idx(
+            index,
+            index as u64,
+            record,
+        )
+        .unwrap()
+    });
+    commit_session_fixture(&home.join("state/smelt"), &session, records.collect());
+
+    let mut screen = Screen::attach(home, &session.id);
+    screen.wait_for("more of it");
+    screen.wait_for(&format!("↑ {question}"));
+    screen.type_text("\x1b[<0;5;1M\x1b[<0;5;1m");
+    screen.wait_for("part 0 starts");
+}
+
+#[test]
 fn a_session_that_crashed_runs_again_in_its_window() {
     let dir = Home::new();
     let home = dir.path();
