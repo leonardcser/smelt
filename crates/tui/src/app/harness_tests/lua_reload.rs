@@ -1059,8 +1059,8 @@ fn failed_early_lua_candidate_preserves_committed_generation_and_recovers() {
     .unwrap();
     app.reload_lua();
     let committed_generation = app.lua_probe().id;
-    assert!(app.lua_probe().manifest.files.contains(&early));
-    assert!(app.lua_probe().manifest.files.contains(&init));
+    assert!(app.lua_probe().manifest.files.contains_key(&early));
+    assert!(app.lua_probe().manifest.files.contains_key(&init));
     assert!(app
         .core_probe()
         .config
@@ -1201,7 +1201,11 @@ fn failed_candidate_at_each_filesystem_load_phase_recovers() {
     std::fs::write(&autoload_override, "return true\n").unwrap();
     app.reload_lua();
     committed_generation = app.lua_probe().id;
-    assert!(app.lua_probe().manifest.files.contains(&autoload_override));
+    assert!(app
+        .lua_probe()
+        .manifest
+        .files
+        .contains_key(&autoload_override));
     std::fs::remove_file(&autoload_override).unwrap();
 
     let bootstrap_override = runtime_smelt.join("bootstrap/task.lua");

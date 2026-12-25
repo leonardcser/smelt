@@ -1602,8 +1602,11 @@ impl TuiApp {
             lua.manifest.roots.clone(),
             lua.manifest.target_cwd.as_deref(),
         );
-        let auto_reload =
-            crate::auto_reload::AutoReloadController::new(auto_reload_enabled, watch_paths);
+        let auto_reload = crate::auto_reload::AutoReloadController::new(
+            auto_reload_enabled,
+            watch_paths,
+            lua.manifest.files.clone(),
+        );
         let mut conversation = crate::app::conversation::ConversationRuntime::new(
             open_session,
             resume_preview_cache,

@@ -1,6 +1,6 @@
 //! Headless-safe Lua runtime. The TUI extends this with UI-specific queues and statusline rendering.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -518,7 +518,7 @@ pub struct LuaRuntime {
     load_paths: Arc<LuaLoadPaths>,
     module_roots: Arc<[PathBuf]>,
     load_warnings: Vec<String>,
-    loaded_files: Arc<Mutex<Vec<PathBuf>>>,
+    loaded_files: Arc<Mutex<LoadedFiles>>,
 }
 
 /// Already separated words scheduled from Lua. Authority is captured at enqueue.
@@ -654,7 +654,7 @@ impl LuaRuntime {
             module_roots: load_paths.module_search_roots().into(),
             load_paths: Arc::new(load_paths),
             load_warnings: Vec::new(),
-            loaded_files: Arc::new(Mutex::new(Vec::new())),
+            loaded_files: Arc::default(),
         };
 
         if runtime.load_error.is_none() {
@@ -788,22 +788,19 @@ impl LuaRuntime {
         crate::trust::TrustStore::new(self.load_paths.state_root.clone()).mark_trusted(cwd)
     }
 
-    pub fn loaded_config_files(&self) -> Vec<PathBuf> {
-        let mut files = self
-            .loaded_files
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone();
-        files.sort();
-        files.dedup();
-        files
-    }
-
-    fn record_loaded_file(&self, path: PathBuf) {
+    pub fn loaded_config_files(&self) -> LoadedFiles {
         self.loaded_files
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .push(path);
+            .clone()
+    }
+
+    /// Read a config file that is about to run.
+    fn read_config_file(&self, path: &std::path::Path) -> LuaResult<String> {
+        let source = std::fs::read_to_string(path)
+            .map_err(|e| LuaError::RuntimeError(format!("cannot read: {e}")))?;
+        record_loaded_file(&self.loaded_files, path, source.as_bytes());
+        Ok(source)
     }
 
     pub fn load_manifest_roots(&self, target_cwd: Option<&std::path::Path>) -> Vec<PathBuf> {
@@ -1041,8 +1038,7 @@ impl LuaRuntime {
     }
 
     fn run_early_phase(&mut self, path: &std::path::Path) -> LuaResult<()> {
-        self.record_loaded_file(path.to_path_buf());
-        let src = read_config_file(path)?;
+        let src = self.read_config_file(path)?;
         let name = super::load_error::chunk_name(path);
         self.with_early_smelt(|this| this.lua.load(&src).set_name(name).exec())
     }
@@ -1386,8 +1382,7 @@ impl LuaRuntime {
     }
 
     pub fn load_init(&mut self, path: &std::path::Path) -> LuaResult<()> {
-        self.record_loaded_file(path.to_path_buf());
-        let src = read_config_file(path)?;
+        let src = self.read_config_file(path)?;
         self.lua
             .load(&src)
             .set_name(super::load_error::chunk_name(path))
@@ -4049,16 +4044,13 @@ fn load_bootstrap_group_with_roots(
     mode: BootstrapMode,
     roots: &[PathBuf],
     trusted_root: Option<&std::path::Path>,
-    loaded_files: Option<&Arc<Mutex<Vec<PathBuf>>>>,
+    loaded_files: Option<&Mutex<LoadedFiles>>,
 ) -> mlua::Result<()> {
     for chunk in BOOTSTRAP_CHUNKS.iter().filter(|chunk| mode.includes(chunk)) {
         let rel = chunk.path;
         let source = read_bootstrap_chunk_from_roots(rel, roots, trusted_root)?;
         if let (Some(files), Some(path)) = (loaded_files, source.path) {
-            files
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .push(path);
+            record_loaded_file(files, &path, &source.chunk);
         }
         let module: mlua::Value = lua
             .load(&*source.chunk)
@@ -4121,6 +4113,27 @@ struct BootstrapChunkSource {
     name: String,
     path: Option<PathBuf>,
     trusted: bool,
+}
+
+/// The files on disk that ran, with the [`content_hash`] of what ran.
+pub type LoadedFiles = BTreeMap<PathBuf, u64>;
+
+/// Tells versions of a Lua file apart within this process.
+pub fn content_hash(source: &[u8]) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    source.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Keeps the first version of a file that runs more than once, so that a later
+/// change still shows.
+fn record_loaded_file(files: &Mutex<LoadedFiles>, path: &std::path::Path, source: &[u8]) {
+    files
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .entry(path.to_path_buf())
+        .or_insert_with(|| content_hash(source));
 }
 
 /// Resolve a bootstrap-file relative path to its source, walking the
@@ -4256,7 +4269,7 @@ fn register_module_searcher_with_roots(
     lua: &Lua,
     roots: Vec<PathBuf>,
     trusted_root: Option<PathBuf>,
-    loaded_files: Option<Arc<Mutex<Vec<PathBuf>>>>,
+    loaded_files: Option<Arc<Mutex<LoadedFiles>>>,
 ) -> LuaResult<()> {
     let searcher = lua.create_function(move |lua, module: String| {
         let rels = module_relpaths(&module);
@@ -4265,10 +4278,7 @@ fn register_module_searcher_with_roots(
                 let path = root.join(rel);
                 if let Ok(source) = std::fs::read_to_string(&path) {
                     if let Some(files) = &loaded_files {
-                        files
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner())
-                            .push(path.clone());
+                        record_loaded_file(files, &path, source.as_bytes());
                     }
                     let bundled = trusted_root
                         .as_ref()
@@ -4325,10 +4335,6 @@ fn absolute_search_templates(templates: &str) -> String {
         .filter(|template| std::path::Path::new(template).is_absolute())
         .collect::<Vec<_>>()
         .join(";")
-}
-
-fn read_config_file(path: &std::path::Path) -> LuaResult<String> {
-    std::fs::read_to_string(path).map_err(|e| LuaError::RuntimeError(format!("cannot read: {e}")))
 }
 
 /// Where module `a.b` may live under a root, in search order: `a/b.lua`,

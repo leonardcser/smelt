@@ -10,9 +10,8 @@ use notify::EventKind;
 use smelt_core::fs_watch::{
     subscribe, wait_for_change, Signal as AutoReloadMsg, Subscription, Target,
 };
-use std::collections::{hash_map::DefaultHasher, BTreeMap};
+use smelt_core::lua::runtime::{content_hash, LoadedFiles};
 use std::fs;
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver as StdReceiver, Sender as StdSender};
 use std::sync::Arc;
@@ -47,10 +46,12 @@ pub(crate) struct AutoReloadController {
     pub(crate) start_pending: bool,
     desired: Option<WatchPaths>,
     desired_revision: u64,
+    /// What the committed Lua generation ran.
+    loaded: LoadedFiles,
 }
 
 impl AutoReloadController {
-    pub(crate) fn new(enabled: bool, paths: WatchPaths) -> Self {
+    pub(crate) fn new(enabled: bool, paths: WatchPaths, loaded: LoadedFiles) -> Self {
         Self {
             handle: None,
             events: None,
@@ -58,10 +59,17 @@ impl AutoReloadController {
             start_pending: enabled,
             desired: enabled.then_some(paths),
             desired_revision: u64::from(enabled),
+            loaded,
         }
     }
 
-    pub(crate) fn set_desired(&mut self, enabled: bool, paths: WatchPaths) -> bool {
+    pub(crate) fn set_desired(
+        &mut self,
+        enabled: bool,
+        paths: WatchPaths,
+        loaded: LoadedFiles,
+    ) -> bool {
+        self.loaded = loaded;
         let desired = enabled.then_some(paths);
         if self.desired == desired {
             return false;
@@ -84,9 +92,10 @@ impl AutoReloadController {
             return;
         };
         let revision = self.desired_revision;
+        let loaded = self.loaded.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         tokio::task::spawn_blocking(move || {
-            let _ = tx.send((revision, spawn(paths)));
+            let _ = tx.send((revision, spawn(paths, &loaded)));
         });
         self.setup = Some(rx);
     }
@@ -191,18 +200,12 @@ impl ConfigWatchSet {
 /// this snapshot is the source of truth for whether reloadable config changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ConfigSnapshot {
-    files: BTreeMap<PathBuf, FileSnapshot>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct FileSnapshot {
-    len: u64,
-    hash: u64,
+    files: LoadedFiles,
 }
 
 impl ConfigSnapshot {
     fn capture(watch_set: &ConfigWatchSet) -> Self {
-        let mut files = BTreeMap::new();
+        let mut files = LoadedFiles::new();
         for root in &watch_set.roots {
             collect_lua_files(root, &mut files);
         }
@@ -270,14 +273,14 @@ fn is_lua_path(path: &Path) -> bool {
     path.extension().and_then(|s| s.to_str()) == Some("lua")
 }
 
-fn collect_lua_files(path: &Path, files: &mut BTreeMap<PathBuf, FileSnapshot>) {
+fn collect_lua_files(path: &Path, files: &mut LoadedFiles) {
     let Ok(file_type) = fs::symlink_metadata(path).map(|m| m.file_type()) else {
         return;
     };
     if file_type.is_file() {
         if is_lua_path(path) {
-            if let Some(snapshot) = snapshot_file(path) {
-                files.insert(path.to_path_buf(), snapshot);
+            if let Some(hash) = file_hash(path) {
+                files.insert(path.to_path_buf(), hash);
             }
         }
         return;
@@ -293,14 +296,8 @@ fn collect_lua_files(path: &Path, files: &mut BTreeMap<PathBuf, FileSnapshot>) {
     }
 }
 
-fn snapshot_file(path: &Path) -> Option<FileSnapshot> {
-    let bytes = fs::read(path).ok()?;
-    let mut hasher = DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    Some(FileSnapshot {
-        len: bytes.len() as u64,
-        hash: hasher.finish(),
-    })
+fn file_hash(path: &Path) -> Option<u64> {
+    fs::read(path).ok().map(|source| content_hash(&source))
 }
 
 /// The watches that report possible config changes to `tx`.
@@ -347,8 +344,11 @@ impl ConfigWatches {
 
 /// Start the watches and the debouncer. Returns the drop guard plus a
 /// receiver that yields `()` each time a debounced filesystem change
-/// warrants a reload.
-pub fn spawn(paths: WatchPaths) -> Option<(AutoReloadHandle, UnboundedReceiver<()>)> {
+/// warrants a reload, at once if a file changed since it was `loaded`.
+pub fn spawn(
+    paths: WatchPaths,
+    loaded: &LoadedFiles,
+) -> Option<(AutoReloadHandle, UnboundedReceiver<()>)> {
     let (raw_tx, raw_rx) = std::sync::mpsc::channel::<AutoReloadMsg>();
     let (signal_tx, signal_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
 
@@ -376,6 +376,13 @@ pub fn spawn(paths: WatchPaths) -> Option<(AutoReloadHandle, UnboundedReceiver<(
     }
 
     let filter = AutoReloadFilter::new(watch_set, project_config_watched);
+    // The watches see every later change, but not one from before they started.
+    if loaded
+        .iter()
+        .any(|(path, hash)| file_hash(path) != Some(*hash))
+    {
+        let _ = signal_tx.send(());
+    }
     let worker = std::thread::Builder::new()
         .name("smelt-auto-reload".to_string())
         .spawn(move || {
@@ -635,24 +642,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn watcher_does_not_replay_changes_from_before_spawn() {
+    async fn watcher_reports_changes_since_the_config_loaded() {
         let dir = tempfile::tempdir().unwrap();
         let init = dir.path().join("init.lua");
-        std::fs::write(&init, "before = true\n").unwrap();
-
-        let (_handle, mut rx) = spawn(WatchPaths {
+        let paths = WatchPaths {
             roots: vec![dir.path().to_path_buf()],
             project_config: None,
-        })
-        .expect("watcher starts");
+        };
+        let loaded = LoadedFiles::from([(init.clone(), content_hash(b"before = true\n"))]);
 
-        assert!(tokio::time::timeout(DEBOUNCE * 2, rx.recv()).await.is_err());
-
+        std::fs::write(&init, "before = true\n").unwrap();
+        let (_handle, mut rx) = spawn(paths.clone(), &loaded).expect("watcher starts");
+        assert!(rx.try_recv().is_err(), "the loaded config is up to date");
         std::fs::write(&init, "after = true\n").unwrap();
-        assert!(tokio::time::timeout(DEBOUNCE * 8, rx.recv())
-            .await
-            .unwrap()
-            .is_some());
+        let change = smelt_test_support::wait::finish("a change while watching", rx.recv());
+        assert!(change.await.is_some());
+
+        let (_handle, mut rx) = spawn(paths, &loaded).expect("watcher starts");
+        assert!(rx.try_recv().is_ok(), "the config changed before the watch");
     }
 
     #[tokio::test]
@@ -671,19 +678,16 @@ mod tests {
         });
 
         std::fs::write(&init, "after\n").unwrap();
+        let changed = std::time::Instant::now();
         raw_tx.send(AutoReloadMsg::Changed).unwrap();
         raw_tx.send(AutoReloadMsg::Changed).unwrap();
-        assert!(tokio::time::timeout(DEBOUNCE / 2, signal_rx.recv())
-            .await
-            .is_err());
-        assert!(tokio::time::timeout(DEBOUNCE * 2, signal_rx.recv())
-            .await
-            .unwrap()
-            .is_some());
-        assert!(signal_rx.try_recv().is_err());
+        let signal = smelt_test_support::wait::finish("the reload signal", signal_rx.recv()).await;
+        assert!(signal.is_some());
+        assert!(changed.elapsed() >= DEBOUNCE);
 
         raw_tx.send(AutoReloadMsg::Shutdown).unwrap();
         task.join().unwrap();
+        assert!(signal_rx.try_recv().is_err());
     }
 
     #[test]
@@ -698,11 +702,11 @@ mod tests {
             roots: vec![new_dir.path().to_path_buf()],
             project_config: None,
         };
-        let mut controller = AutoReloadController::new(true, old_paths.clone());
+        let mut controller = AutoReloadController::new(true, old_paths.clone(), LoadedFiles::new());
         let old_revision = controller.desired_revision;
-        let old_setup = spawn(old_paths);
+        let old_setup = spawn(old_paths, &LoadedFiles::new());
 
-        assert!(controller.set_desired(true, new_paths));
+        assert!(controller.set_desired(true, new_paths, LoadedFiles::new()));
         assert!(!controller.apply_setup(old_revision, old_setup));
         assert!(controller.handle.is_none());
     }
@@ -714,10 +718,10 @@ mod tests {
             roots: vec![dir.path().to_path_buf()],
             project_config: None,
         };
-        let mut controller = AutoReloadController::new(true, paths.clone());
+        let mut controller = AutoReloadController::new(true, paths.clone(), LoadedFiles::new());
         let revision = controller.desired_revision;
 
-        assert!(!controller.set_desired(true, paths));
+        assert!(!controller.set_desired(true, paths, LoadedFiles::new()));
         assert_eq!(controller.desired_revision, revision);
     }
 

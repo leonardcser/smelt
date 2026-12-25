@@ -544,7 +544,7 @@ impl LuaShared {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LuaLoadManifest {
     pub roots: Vec<std::path::PathBuf>,
-    pub files: Vec<std::path::PathBuf>,
+    pub files: smelt_core::lua::runtime::LoadedFiles,
     pub target_cwd: Option<std::path::PathBuf>,
 }
 

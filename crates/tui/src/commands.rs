@@ -497,8 +497,11 @@ impl TuiApp {
     /// watches the config for edits.
     fn set_auto_reload_enabled(&mut self, enabled: bool) {
         let paths = self.committed_watch_paths();
-        self.auto_reload
-            .set_desired(enabled && self.shows_session(), paths);
+        self.auto_reload.set_desired(
+            enabled && self.shows_session(),
+            paths,
+            self.lua.manifest.files.clone(),
+        );
     }
 
     pub(crate) fn reconcile_auto_reload(&mut self) {
