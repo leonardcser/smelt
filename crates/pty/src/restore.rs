@@ -172,8 +172,8 @@ fn modes(mode: TermMode, out: &mut String) {
     }
 }
 
-/// The start of a sequence whose rest did not arrive yet. A screen says
-/// nothing of it.
+/// Splits output into sequences. A screen says nothing of one whose rest did not
+/// arrive yet.
 #[derive(Default)]
 pub(crate) struct Unfinished {
     state: State,
@@ -198,7 +198,9 @@ impl Unfinished {
         &self.bytes
     }
 
-    pub(crate) fn receive(&mut self, bytes: &[u8]) {
+    /// Calls `text` with each string sequence that ends in `bytes`, from its
+    /// escape to its end.
+    pub(crate) fn receive(&mut self, bytes: &[u8], mut text: impl FnMut(&[u8])) {
         let mut start = 0;
         for (at, &byte) in bytes.iter().enumerate() {
             let before = self.state;
@@ -207,6 +209,10 @@ impl Unfinished {
                 start = at;
             }
             if self.state == State::Ground {
+                if matches!(before, State::Text | State::TextEscape) {
+                    self.bytes.extend(&bytes[start..=at]);
+                    text(&self.bytes);
+                }
                 self.bytes.clear();
                 start = at + 1;
             }

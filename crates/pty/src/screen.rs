@@ -73,12 +73,37 @@ impl News {
     }
 }
 
+/// What a full-screen program says about the frame it drew last. smelt ends
+/// each full one with `OSC 7635 ; frame ; <columns> ; <rows> BEL`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Frame {
+    /// It says nothing, as most programs.
+    Untold,
+    /// The screen has another size since.
+    Outdated,
+    For(Size),
+}
+
+impl Frame {
+    /// The size in a sequence that tells one.
+    fn read(sequence: &[u8]) -> Option<Self> {
+        let sizes = sequence.strip_prefix(b"\x1b]7635;frame;")?;
+        let sizes = std::str::from_utf8(sizes.strip_suffix(b"\x07")?).ok()?;
+        let (columns, rows) = sizes.split_once(';')?;
+        Some(Self::For(Size {
+            columns: columns.parse().ok()?,
+            rows: rows.parse().ok()?,
+        }))
+    }
+}
+
 pub(crate) struct Screen {
     term: Term<Listener>,
     parser: Processor,
     events: mpsc::Receiver<TermEvent>,
     title: String,
     unfinished: Unfinished,
+    frame: Frame,
 }
 
 impl Screen {
@@ -95,6 +120,7 @@ impl Screen {
             events,
             title: String::new(),
             unfinished: Unfinished::default(),
+            frame: Frame::Untold,
         }
     }
 
@@ -108,11 +134,31 @@ impl Screen {
 
     pub(crate) fn resize(&mut self, size: Size) {
         self.term.resize(size);
+        if self.frame != Frame::Untold {
+            self.frame = Frame::Outdated;
+        }
+    }
+
+    /// Whether what shows may be for the size of the screen. False only if the
+    /// program says that it is not.
+    pub(crate) fn fits(&self) -> bool {
+        match self.frame {
+            Frame::Untold => true,
+            Frame::Outdated => false,
+            Frame::For(size) => size == self.size(),
+        }
     }
 
     pub(crate) fn receive(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.term, bytes);
-        self.unfinished.receive(bytes);
+        let frame = &mut self.frame;
+        self.unfinished.receive(bytes, |sequence| {
+            *frame = Frame::read(sequence).unwrap_or(*frame);
+        });
+        // The program that follows may say nothing.
+        if self.flush_at().is_none() && !self.mode().contains(TermMode::ALT_SCREEN) {
+            self.frame = Frame::Untold;
+        }
     }
 
     /// The output that brings a new screen of the same size to this state. What
@@ -121,6 +167,9 @@ impl Screen {
         self.flush();
         let mut output = format!("\x1b]2;{}\x1b\\", self.title).into_bytes();
         output.extend(restore(&mut self.term).into_bytes());
+        if let Frame::For(Size { columns, rows }) = self.frame {
+            output.extend(format!("\x1b]7635;frame;{columns};{rows}\x07").into_bytes());
+        }
         output.extend(self.unfinished.bytes());
         output
     }

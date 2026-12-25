@@ -390,6 +390,46 @@ async fn new_size_awaits_what_the_program_draws_for_it() {
 }
 
 #[tokio::test]
+async fn a_program_that_tells_its_frame_size_is_awaited_until_it_draws_for_the_new_one() {
+    let frame = |mark: &str| format!("printf '\\033[?2026h\\033[H{mark}\\033[?2026l'; read a; ");
+    let told = |text: &str, size: &str| frame(&format!("{text}\\033]7635;frame;{size}\\007"));
+    let script = [
+        "trap '' WINCH; printf '\\033[?1049h'; ",
+        &told("first", "20;5"),
+        // An animation, and a frame for a size in between.
+        &frame("moves"),
+        &told("wider", "30;5"),
+        &told("fits!", "40;9"),
+        "printf '\\033[?1049lshell'; read a; echo more; read a",
+    ];
+    let mut session = Session::sh(&script.concat());
+    session.shows("first").await;
+    let session = Arc::new(session);
+    let (mut attached, _serve) = Session::attach(&session);
+    attached.shows("first").await;
+    attached.size = (40, 9);
+    attached.paint();
+    let awaits = |attached: &Session| {
+        let both = [&attached.terminal, &session.terminal];
+        both.map(Terminal::awaits_redraw)
+    };
+    for (text, awaited) in [("moves", true), ("wider", true), ("fits!", false)] {
+        attached.terminal.write("\r");
+        attached.shows(text).await;
+        assert_eq!(awaits(&attached), [awaited; 2], "{text}");
+    }
+
+    // The shell after it says nothing about its frames.
+    attached.terminal.write("\r");
+    attached.shows("shell").await;
+    attached.size = (30, 9);
+    attached.paint();
+    attached.terminal.write("\r");
+    attached.shows("more").await;
+    assert_eq!(awaits(&attached), [false; 2]);
+}
+
+#[tokio::test]
 async fn slow_client_gets_the_last_screen() {
     let session = Session::sh("read a; seq 200000; echo done; read a");
     session.paint();

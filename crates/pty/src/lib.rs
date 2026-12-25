@@ -188,7 +188,7 @@ impl Shared {
         self.tell_focus(&screen);
         if changed {
             let mut redraw = lock(&self.redraw);
-            if *redraw == Redraw::Awaited {
+            if *redraw == Redraw::Awaited && screen.fits() {
                 *redraw = Redraw::Done;
             }
         }
@@ -390,7 +390,9 @@ impl Terminal {
     }
 
     /// Whether what is on the screen is still for the size before the last
-    /// [`Self::resize`]. Stays so for a program that draws nothing then.
+    /// [`Self::resize`]. Stays so for a program that draws nothing then. What a
+    /// program draws first counts, unless it says for which size it draws, as
+    /// smelt does.
     pub fn awaits_redraw(&self) -> bool {
         self.is_running() && *lock(&self.shared.redraw) != Redraw::Done
     }
