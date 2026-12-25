@@ -618,6 +618,31 @@ fn a_window_shows_the_mode_and_effort_that_its_session_has_after_every_key() {
     check(&mut screen, "read", "high");
 }
 
+#[test]
+fn a_window_goes_on_after_a_command_of_the_session_that_changes_nothing() {
+    let dir = Home::new();
+    let home = dir.path();
+    let (cmd, _request) = model(
+        home,
+        "smelt.cmd.register('nothing', function() end, { home = 'session' })
+         smelt.statusline:add('turn', { signals = { 'cursor_pos' }, render = function()
+             return { text = smelt.engine.state().turn_active and 'a turn' or 'no turn' }
+         end })",
+        0,
+    );
+    let mut screen = Screen::open(cmd);
+    screen.wait_for("no turn");
+    screen.type_text("/nothing\r");
+    screen.wait_for("a turn");
+    // Moves the cursor, which draws the statusline again.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !screen.contents().contains("no turn") {
+        assert!(Instant::now() < deadline, "{}", screen.contents());
+        screen.type_text("a\x7f");
+        screen.read();
+    }
+}
+
 /// Send the session answers that fill more than a terminal nobody reads
 /// takes, as when its connection drops.
 fn flood(rpc: &mut RpcPeer, session: &str, request: &impl Fn() -> (TcpStream, Value)) {

@@ -40,13 +40,11 @@ impl Viewer {
             request: request.clone(),
             answer,
         };
-        let (acted, reports) = (self.session.act(action), self.reports.clone());
+        let (key, acted) = self.session.act_named(action);
+        let reports = self.reports.clone();
         tokio::spawn(async move {
             let news = match acted.await {
-                Ok(acted) => News::Acted {
-                    acted,
-                    submits: false,
-                },
+                Ok(acted) => News::Acted { key, acted },
                 Err(error) => News::Unanswered { request, error },
             };
             let _ = reports.send(news).await;

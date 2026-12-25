@@ -10,7 +10,7 @@ use smelt_control::Queued;
 use smelt_session::document::EarlierRead;
 use smelt_session::RecordLog;
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::{oneshot, watch};
 
 /// How much of the transcript a client that starts over gets at once. It
@@ -51,19 +51,13 @@ struct Part {
     value: Value,
 }
 
-/// The key of the last change to the session that a connection asked for and
-/// the session made.
+/// The key of the last action that the session did for a connection.
 #[derive(Clone, Default)]
-pub(crate) struct LastChange(Arc<Mutex<Option<String>>>);
+pub(crate) struct LastAction(Arc<Mutex<Option<String>>>);
 
-impl LastChange {
-    pub(crate) fn set(&self, key: Option<String>) {
-        *self.0.lock().unwrap_or_else(|error| error.into_inner()) = key;
-    }
-
-    fn get(&self) -> Option<String> {
-        let key = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        key.clone()
+impl LastAction {
+    fn key(&self) -> MutexGuard<'_, Option<String>> {
+        self.0.lock().unwrap_or_else(|error| error.into_inner())
     }
 }
 
@@ -74,7 +68,7 @@ pub(crate) struct Follower {
     /// It is a UI, which goes where its user goes.
     pub shows: bool,
     /// Of its connection.
-    pub last_change: LastChange,
+    pub last_action: LastAction,
 }
 
 /// An update that may still need entries from storage.
@@ -173,6 +167,13 @@ impl Feed {
         Ok(update)
     }
 
+    /// The session did the action `key` of the connection that `last` belongs to.
+    /// Its followers hear of it even if nothing else changed.
+    pub(crate) fn acted(&mut self, last: &LastAction, key: String) {
+        *last.key() = Some(key);
+        self.revision += 1;
+    }
+
     fn cursor(&self, at: Position) -> Cursor {
         let Position {
             parts,
@@ -253,7 +254,7 @@ impl Feed {
         let update = Update {
             cursor: self.cursor(now),
             reset,
-            changed: follower.last_change.get(),
+            changed: follower.last_action.key().clone(),
             moved: None,
             ended: None,
             parts: parts
@@ -352,5 +353,43 @@ pub fn publish(owner: &mut impl SessionFrontend) {
             }
             None => feed.followers.push((follower, reply)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smelt_session::document::NoRecords;
+
+    fn follower(since: Option<&Update>, last_action: LastAction) -> Follower {
+        Follower {
+            session: String::new(),
+            since: since.map(|update| update.cursor.clone()),
+            before: None,
+            shows: true,
+            last_action,
+        }
+    }
+
+    #[test]
+    fn an_action_that_changes_nothing_brings_an_update_to_its_connection_or_the_next() {
+        let mut feed = Feed::default();
+        let next = |feed: &Feed, since, last: &LastAction| {
+            let next = feed.next(&follower(since, last.clone()), &NoRecords::default());
+            next.map(|next| next.update)
+        };
+        let connection = LastAction::default();
+        let first = next(&feed, None, &connection).unwrap();
+        assert!(next(&feed, Some(&first), &connection).is_none());
+
+        feed.acted(&connection, "key".into());
+        let second = next(&feed, Some(&first), &connection).unwrap();
+        assert!(!second.reset);
+        assert_eq!(second.changed.as_deref(), Some("key"));
+        assert!(next(&feed, Some(&second), &connection).is_none());
+
+        let after_loss = next(&feed, Some(&first), &LastAction::default()).unwrap();
+        assert!(!after_loss.reset);
+        assert_eq!(after_loss.changed, None);
     }
 }

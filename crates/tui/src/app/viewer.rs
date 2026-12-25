@@ -5,8 +5,8 @@
 //! session runs.
 
 mod asks;
-mod changes;
 mod session;
+mod status;
 
 pub(crate) use session::ViewerAccess;
 
@@ -16,6 +16,7 @@ use crate::input::{PromptCut, PromptSubmission};
 use crate::smelt_edit::RowIndex;
 use protocol::ask::Ask;
 use protocol::feed::{Ended, Event, Moved, Update};
+use smelt_control::wire::Operation;
 use smelt_control::{
     Acted, Action, Afterwards, Client, Follow, FollowHandle, Followed, ModelInfo, Prompt, Queued,
     SessionChange, SessionError, Snapshot, Work,
@@ -69,19 +70,15 @@ pub(crate) enum News {
     Ended(Option<SessionError>),
     /// The session did what the user asked for.
     Acted {
+        key: String,
         acted: Acted,
-        submits: bool,
     },
     /// It did not. `prompt` goes back to the user.
     Failed {
+        key: String,
         action: &'static str,
         error: SessionError,
         prompt: Option<Prompt>,
-    },
-    /// Whether the session made the change `key`.
-    Changed {
-        key: String,
-        result: Result<(), SessionError>,
     },
     /// The projects of the session, whose roots are `roots`.
     Projects {
@@ -124,12 +121,7 @@ pub(crate) struct Viewer {
     /// The session ended, or went on without this UI.
     left: bool,
     replica: Replica,
-    /// What the session last said about itself.
-    confirmed: Option<Snapshot>,
-    /// What the user changed since.
-    changes: changes::Changes,
-    /// Both together, which is what this UI shows.
-    status: Option<Snapshot>,
+    status: status::Status,
     info: Option<SessionInfo>,
     turn: EngineState,
     work: Work,
@@ -150,10 +142,6 @@ pub(crate) struct Viewer {
     /// What waits in the session, which starts it itself.
     queued: Vec<Queued>,
     queue_revision: u64,
-    /// Messages that no update shows yet, and those of them that the session
-    /// took.
-    submitted: u32,
-    taken: u32,
     news: mpsc::Receiver<News>,
     /// For the tasks that send requests.
     reports: mpsc::Sender<News>,
@@ -191,9 +179,7 @@ impl Viewer {
             restarts: false,
             left: false,
             replica: Replica::default(),
-            confirmed: None,
-            changes: changes::Changes::default(),
-            status: None,
+            status: status::Status::default(),
             info: None,
             turn: EngineState::default(),
             work: Work::default(),
@@ -206,8 +192,6 @@ impl Viewer {
             asked: HashMap::new(),
             queued: Vec::new(),
             queue_revision: 0,
-            submitted: 0,
-            taken: 0,
             news,
             reports,
         };
@@ -275,7 +259,7 @@ impl Viewer {
     }
 
     pub(super) fn status(&self) -> Option<&Snapshot> {
-        self.status.as_ref()
+        self.status.get()
     }
 
     pub(super) fn has_queued(&self) -> bool {
@@ -324,7 +308,7 @@ impl Viewer {
 
     pub(super) fn engine_state(&self) -> EngineState {
         EngineState {
-            turn_active: self.turn.turn_active || self.submitted > 0,
+            turn_active: self.turn.turn_active || self.status.has_message(),
             ..self.turn.clone()
         }
     }
@@ -332,13 +316,17 @@ impl Viewer {
     /// Asks the session to do `action`, which reads as `name` in an error.
     /// `prompt` returns to the user if it does not.
     fn act(&mut self, name: &'static str, action: Action, prompt: Option<Prompt>) {
-        let submits = matches!(action, Action::Submit { .. });
-        self.submitted += u32::from(submits);
-        let (acted, reports) = (self.session.act(action), self.reports.clone());
+        let what = status::What::of(&action);
+        let (key, acted) = self.session.act_named(action);
+        if let Some(what) = what {
+            self.status.sent(key.clone(), what);
+        }
+        let reports = self.reports.clone();
         tokio::spawn(async move {
             let news = match acted.await {
-                Ok(acted) => News::Acted { acted, submits },
+                Ok(acted) => News::Acted { key, acted },
                 Err(error) => News::Failed {
+                    key,
                     action: name,
                     error,
                     prompt,
@@ -346,22 +334,6 @@ impl Viewer {
             };
             let _ = reports.send(news).await;
         });
-    }
-
-    fn change(&mut self, change: SessionChange) {
-        let (key, made) = self.session.change(change.clone());
-        self.changes.sent(key.clone(), change);
-        self.combine_status();
-        let reports = self.reports.clone();
-        tokio::spawn(async move {
-            let result = made.await;
-            let _ = reports.send(News::Changed { key, result }).await;
-        });
-    }
-
-    fn combine_status(&mut self) {
-        let confirmed = self.confirmed.as_ref();
-        self.status = confirmed.map(|confirmed| self.changes.over(confirmed));
     }
 }
 
@@ -536,38 +508,29 @@ impl TuiApp {
                 "connection to the session lost; reconnecting".into(),
             ),
             News::Ended(error) => self.session_lost(error),
-            News::Acted { acted, submits } => {
-                if let Some(viewer) = self.viewer_mut().filter(|_| submits) {
-                    viewer.taken += 1;
+            News::Acted { key, acted } => {
+                if let Some(viewer) = self.viewer_mut() {
+                    match acted.prompt {
+                        Some(_) => viewer.status.undone(&key),
+                        None => viewer.status.done(&key),
+                    }
                 }
                 if let Some(prompt) = acted.prompt {
                     self.take_back(prompt);
                 }
             }
-            News::Changed { key, result } => {
-                let Some(viewer) = self.viewer_mut() else {
-                    return;
-                };
-                match result {
-                    Ok(()) => viewer.changes.made(&key),
-                    Err(error) => {
-                        viewer.changes.refused(&key);
-                        viewer.combine_status();
-                        self.notify_error(format!("cannot change the session: {error}"));
-                        self.show_status();
-                    }
-                }
-            }
             News::Failed {
+                key,
                 action,
                 error,
                 prompt,
             } => {
                 self.notify_error(format!("cannot {action}: {error}"));
+                if let Some(viewer) = self.viewer_mut() {
+                    viewer.status.undone(&key);
+                }
+                self.show_status();
                 if let Some(prompt) = prompt {
-                    if let Some(viewer) = self.viewer_mut() {
-                        viewer.submitted -= 1;
-                    }
                     self.take_back(prompt);
                 }
             }
@@ -710,7 +673,6 @@ impl TuiApp {
             viewer.session.start_over();
             return;
         }
-        viewer.submitted -= std::mem::take(&mut viewer.taken);
         if let Some(work) = part(update, "work") {
             viewer.work = work;
             viewer.work_at = now;
@@ -725,11 +687,8 @@ impl TuiApp {
             viewer.queued = queued;
             viewer.queue_revision += 1;
         }
-        let confirms = viewer.changes.shown(update.changed.as_deref());
-        let status = part::<Snapshot>(update, "status");
-        if confirms || status.is_some() {
-            viewer.confirmed = status.or(viewer.confirmed.take());
-            viewer.combine_status();
+        let said = part(update, "status");
+        if viewer.status.update(update.changed.as_deref(), said) {
             self.show_status();
         }
         if let Some(commands) = update.parts.get("commands") {
@@ -781,7 +740,7 @@ impl TuiApp {
         let Some(snapshot) = viewer.status() else {
             // The session said nothing yet, so the config tells how it starts.
             let config = &mut self.core.config;
-            for change in viewer.changes.iter() {
+            for change in viewer.status.changes() {
                 match change {
                     SessionChange::SetMode { mode } => config.mode = mode.clone(),
                     SessionChange::SetReasoning { effort } => {
@@ -852,7 +811,7 @@ impl TuiApp {
         let Some(viewer) = self.viewer_mut() else {
             return;
         };
-        let Some(status) = viewer.status.as_ref() else {
+        let Some(status) = viewer.status.get() else {
             return;
         };
         let cwd = &status.report.workspace.cwd;
@@ -869,7 +828,7 @@ impl TuiApp {
         let Some(viewer) = self.viewer_mut().filter(|viewer| viewer.is_here()) else {
             return;
         };
-        let Some(status) = &viewer.status else {
+        let Some(status) = viewer.status.get() else {
             return;
         };
         if status.projects == viewer.projects {
@@ -1031,7 +990,8 @@ impl TuiApp {
     /// Changes the session, and shows it before the session says so.
     pub(crate) fn change_session(&mut self, change: SessionChange) {
         if let Some(viewer) = self.viewer_mut() {
-            viewer.change(change);
+            let operation = Box::new(Operation::Change(change));
+            viewer.act("change the session", Action::Operation { operation }, None);
             self.show_status();
         }
     }

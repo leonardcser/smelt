@@ -4,7 +4,7 @@ use crate::local::HANDOVER;
 use crate::remote::RETRY_HOST;
 use crate::stream::{Next, Stream};
 use crate::wire::{Operation, Reply, Say};
-use crate::{Acted, Action, Client, ControlError, SessionChange, SessionError, Viewer};
+use crate::{Acted, Action, Client, ControlError, SessionError, Viewer};
 use protocol::feed::{Cursor, Ended, Moved, Update};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -177,27 +177,25 @@ impl FollowHandle {
         &self,
         action: Action,
     ) -> impl Future<Output = Result<Acted, SessionError>> + Send + 'static {
-        let doing = self.ask(action, Some(request_key()));
-        async {
-            serde_json::from_value(doing.done().await?)
-                .map_err(|error| format!("invalid session response: {error}").into())
-        }
+        self.act_named(action).1
     }
 
-    /// Change the session. Returns the key by which
-    /// [`Update::changed`](protocol::feed::Update::changed) names the change,
-    /// and what tells whether the session made it.
-    pub fn change(
+    /// The same as [`act`](Self::act), with the key by which
+    /// [`Update::changed`](protocol::feed::Update::changed) names the action.
+    pub fn act_named(
         &self,
-        change: SessionChange,
+        action: Action,
     ) -> (
         String,
-        impl Future<Output = Result<(), SessionError>> + Send + 'static,
+        impl Future<Output = Result<Acted, SessionError>> + Send + 'static,
     ) {
         let key = request_key();
-        let operation = Box::new(Operation::Change(change));
-        let doing = self.ask(Action::Operation { operation }, Some(key.clone()));
-        (key, async { doing.done().await.map(drop) })
+        let doing = self.ask(action, Some(key.clone()));
+        let acted = async {
+            serde_json::from_value(doing.done().await?)
+                .map_err(|error| format!("invalid session response: {error}").into())
+        };
+        (key, acted)
     }
 
     /// Run one operation with the authority of the user.

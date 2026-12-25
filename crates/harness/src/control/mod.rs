@@ -4,7 +4,7 @@
 
 use crate::session_host::{
     act::{self, Done},
-    feed::{Follower, LastChange, Next},
+    feed::{Follower, LastAction, Next},
     inspect::{self, Providers},
     observe::Observer,
     viewers::Presence,
@@ -53,7 +53,7 @@ pub struct Call {
     /// It comes on the connection of a viewer that is present.
     shows: bool,
     /// Of the connection it comes on.
-    last_change: LastChange,
+    last_action: LastAction,
     /// Takes what a function it calls gives before the answer.
     parts: Option<ApiCaller>,
 }
@@ -288,7 +288,7 @@ impl Call {
             reply,
             flushed,
             shows,
-            last_change,
+            last_action,
             parts,
         } = self;
         if reply.is_closed() {
@@ -299,7 +299,7 @@ impl Call {
             from,
             slot,
             shows,
-            last_change,
+            last_action,
             parts,
             remote: true,
         };
@@ -322,7 +322,7 @@ struct Caller {
     slot: Option<WaitSlot>,
     /// It is the connection of a viewer that is present.
     shows: bool,
-    last_change: LastChange,
+    last_action: LastAction,
     parts: Option<ApiCaller>,
     /// It reached the session through its endpoint. Otherwise it is Lua of the
     /// session itself, which runs with the authority of its task.
@@ -383,7 +383,7 @@ pub(crate) fn call(owner: &mut impl SessionFrontend, operation: Operation) -> Pe
         from: Some(owner.session_id()),
         slot: None,
         shows: false,
-        last_change: LastChange::default(),
+        last_action: LastAction::default(),
         parts: None,
         remote: false,
     };
@@ -430,7 +430,7 @@ fn dispatch(
         from,
         slot,
         shows,
-        last_change,
+        last_action,
         parts,
         remote,
     } = caller;
@@ -472,7 +472,7 @@ fn dispatch(
                 since,
                 before,
                 shows: shows || presence.is_some(),
-                last_change,
+                last_action,
             };
             let connection = Connection {
                 _presence: presence,
@@ -546,37 +546,38 @@ fn dispatch(
             owner.cancel_turn();
             Ok(accepted())
         }
-        Operation::Act {
-            action: Action::Operation { operation },
-            key,
-        } => {
-            if operation.streams() || matches!(*operation, Operation::Act { .. }) {
-                return Err("this operation is a request of its own".into());
-            }
-            let changes = matches!(*operation, Operation::Change(_));
-            let caller = Caller {
-                shows: false,
-                last_change: last_change.clone(),
-                session,
-                from,
-                slot,
-                parts: None,
-                remote: false,
+        Operation::Act { action, key } => {
+            // Any other operation answers with something, so it runs again.
+            let once = match &action {
+                Action::Operation { operation } => matches!(**operation, Operation::Change(_)),
+                _ => true,
             };
-            let response = dispatch(*operation, owner, caller)?;
-            if changes {
-                last_change.set(key);
+            let response = if once && owner.runtime_mut().keys.repeats(key.clone()) {
+                Response::Ready(json!(Acted::default()))
+            } else if let Action::Operation { operation } = action {
+                if operation.streams() || matches!(*operation, Operation::Act { .. }) {
+                    return Err("this operation is a request of its own".into());
+                }
+                let caller = Caller {
+                    shows: false,
+                    last_action: last_action.clone(),
+                    session,
+                    from,
+                    slot,
+                    parts: None,
+                    remote: false,
+                };
+                dispatch(*operation, owner, caller)?
+            } else {
+                match act::act(owner, action, parts)? {
+                    Done::Now(acted) => Response::Ready(json!(acted)),
+                    Done::Later(acted) => Response::Acting(acted),
+                }
+            };
+            if let Some(key) = key {
+                owner.runtime_mut().feed.acted(&last_action, key);
             }
             Ok(response)
-        }
-        Operation::Act { action, key } => {
-            if owner.runtime_mut().keys.repeats(key) {
-                return ready(json!(Acted::default()));
-            }
-            Ok(match act::act(owner, action, parts)? {
-                Done::Now(acted) => Response::Ready(json!(acted)),
-                Done::Later(acted) => Response::Acting(acted),
-            })
         }
         _ if runtime.open.is_read_only() => Err("session is read-only".into()),
         Operation::Change(change) if !remote => {
