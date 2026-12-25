@@ -3774,7 +3774,12 @@ impl BlockHistory {
         pending: bool,
     ) -> Placement {
         let at = match at {
-            Insertion::Before(before) => self.insertion_before(before, persisted),
+            Insertion::Before(before) => {
+                if !persisted {
+                    self.show_pinned(before);
+                }
+                self.insertion_before(before, persisted)
+            }
             Insertion::Record(record) if record >= self.record_count => Insertion::End,
             Insertion::Record(record)
                 if (self.window_start..self.window_end()).contains(&record) =>
@@ -3823,6 +3828,18 @@ impl BlockHistory {
                 }
             }
             Insertion::Before(_) => unreachable!("resolved above"),
+        }
+    }
+
+    /// Grows the window to block `id` if that is pinned and memory has every
+    /// record in between. A block that is never saved can go next to it then.
+    fn show_pinned(&mut self, id: BlockId) {
+        let Some(Residence::Pinned(record)) = self.residence(id) else {
+            return;
+        };
+        let range = self.window_start.min(record)..self.window_end().max(record + 1);
+        if self.records_resident(range.clone()) {
+            self.install_window(range, Vec::new(), None);
         }
     }
 
@@ -6364,6 +6381,20 @@ mod tests {
         history.set_pending([]);
         assert!(history.pending_ids().is_empty());
         assert_eq!(history.last_transcript_block_id(), Some(tail_push));
+    }
+
+    #[test]
+    fn an_unsaved_block_goes_before_a_block_that_the_window_left() {
+        let mut history = BlockHistory::from_record_window(6, 0, text_records(0..6), None);
+        history.install_window(3..5, Vec::new(), None);
+        let (first, second) = (BlockId::new(0), BlockId::new(1));
+        let id = BlockId::new(9);
+        let accepted = Some(BlockOrigin::Accepted);
+        history.insert_copy(id, Some(first), text("accepted"), accepted);
+
+        let order: Vec<_> = history.resident_blocks().map(|(_, id, _)| id).collect();
+        assert_eq!(order[..3], [first, id, second]);
+        assert!(history.residence_is_consistent());
     }
 
     #[test]
