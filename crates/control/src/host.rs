@@ -58,8 +58,8 @@ impl Host {
     }
 
     /// The machine `destination` names for `ssh`, with whatever its config
-    /// says about it. One that [`share`](crate::share)s its sessions with this
-    /// machine under that name is asked over its own connection instead.
+    /// says about it. The name of one that [`share`](crate::share)s its sessions
+    /// with this machine means that one, connected or not.
     pub fn ssh(destination: &str) -> Self {
         Self(Place::Remote(Remote::named(destination)))
     }

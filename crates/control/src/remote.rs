@@ -61,7 +61,8 @@ struct Link {
 
 /// How to connect to a machine.
 enum Way {
-    /// Over the connection that the machine opened to this one, or with `ssh`.
+    /// Over the connection that the machine opened to this one, or with `ssh` if
+    /// it never did.
     Name,
     Command(Box<dyn Fn() -> Command + Send + Sync>),
     /// It connected by itself, and only it can do so again.
@@ -299,14 +300,11 @@ impl Link {
                     connection.check(OPEN).await?;
                     return Ok(connection);
                 }
-                run(over_ssh(&self.name)).await.map_err(|error| {
-                    if !reception::was_here(&self.name) {
-                        return error;
-                    }
+                if reception::was_here(&self.name) {
                     let name = &self.name;
-                    format!("{name} is not connected to this machine now, and ssh says: {error}")
-                        .into()
-                })
+                    return Err(format!("{name} is not connected to this machine now").into());
+                }
+                run(over_ssh(&self.name)).await
             }
         }
     }

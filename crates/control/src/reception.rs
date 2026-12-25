@@ -23,7 +23,7 @@ pub(crate) async fn connect(name: &str) -> Option<(OwnedReadHalf, OwnedWriteHalf
     Some(UnixStream::connect(socket).await.ok()?.into_split())
 }
 
-/// Whether a machine was here as `name`.
+/// Whether a machine was here as `name` since this one started.
 pub(crate) fn was_here(name: &str) -> bool {
     let name = name.parse::<GuestName>();
     name.is_ok_and(|name| path(&name, "lock").is_ok_and(|lock| lock.exists()))

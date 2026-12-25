@@ -268,7 +268,7 @@ The [peers plugin](../extend/bundled-plugins.md#peers) uses it with
 - **What the other machine can do:** List the running sessions, with their titles and directories, and send [messages between agents](../reference/control-protocol.md#messages-between-agents). It can't read conversations, speak as you, start or stop sessions, or go on to other machines. The laptop enforces this.
 - **Who can do it there:** Every process under your account, except sandboxed commands.
 - **When the connection ends:** Messages fail until the laptop is back, and it connects again by itself. If it sleeps, the other machine notices within 20 seconds.
-- **Names:** While the laptop is connected, its name comes before an SSH host of the same name.
+- **Names:** Once the laptop has connected, its name no longer means an SSH host of the same name, until the other machine restarts.
 
 ### Which machines agents reach
 

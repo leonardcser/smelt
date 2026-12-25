@@ -611,5 +611,5 @@ fn a_machine_shares_its_sessions_for_messages_only() {
     drop(second);
     std::thread::sleep(Duration::from_millis(500));
     let gone = refusal("sessions/list", json!({"host":"laptop"}));
-    assert!(gone.contains("laptop is not connected"), "{gone}");
+    assert_eq!(gone, "laptop is not connected to this machine now");
 }
