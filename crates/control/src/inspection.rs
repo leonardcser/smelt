@@ -45,7 +45,7 @@ pub struct Queued {
 }
 
 /// What a session does now, as its status line tells it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Work {
     /// `idle`, `working`, `retrying`, `paused`, `busy`, `done` or
     /// `interrupted`.
@@ -76,6 +76,22 @@ pub struct Foreground {
     pub count: u32,
     /// How long the oldest has waited.
     pub waited_ms: u64,
+}
+
+impl Default for Work {
+    /// Nothing runs, and nothing ran yet.
+    fn default() -> Self {
+        Self {
+            state: "idle".into(),
+            label: String::new(),
+            outcome: None,
+            elapsed_ms: 0,
+            running: false,
+            retry: None,
+            foreground: None,
+            tokens_per_second: None,
+        }
+    }
 }
 
 impl Work {

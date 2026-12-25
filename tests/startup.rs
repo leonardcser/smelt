@@ -2293,6 +2293,46 @@ end)
     }
 }
 
+#[test]
+fn the_first_frame_of_a_new_session_shows_no_work() {
+    let root = tempfile::tempdir().expect("temporary runtime root");
+    let config_dir = root.path().join("config/smelt");
+    std::fs::create_dir_all(&config_dir).expect("create config directory");
+    std::fs::write(
+        config_dir.join("init.lua"),
+        r#"
+smelt.settings.autoupgrade = "off"
+smelt.provider.register("local", {
+  type = "openai-compatible",
+  api_base = "http://127.0.0.1:9/v1",
+  models = { "test-model" },
+})
+"#,
+    )
+    .expect("write init.lua");
+
+    let mut command = isolated_smelt_command(root.path());
+    command.env("TERM", "xterm-256color");
+    let (mut master, _process) = spawn_in_pty(command);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut captured = Vec::new();
+    // The bar above the prompt draws its work indicator left of the model.
+    while !contains(&captured, b"local/test-model") {
+        assert!(
+            Instant::now() < deadline,
+            "no frame shows the model:\n{}",
+            String::from_utf8_lossy(&captured)
+        );
+        std::thread::sleep(Duration::from_millis(10));
+        drain_pty(&mut master, &mut captured);
+    }
+    assert!(
+        !contains(&captured, "●".as_bytes()),
+        "an idle session shows a work indicator:\n{}",
+        String::from_utf8_lossy(&captured)
+    );
+}
+
 /// Runs `command` in a terminal until it exits successfully.
 fn run_in_pty_until_exit(command: Command) {
     let (mut master, mut process) = spawn_in_pty(command);
