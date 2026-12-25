@@ -348,10 +348,10 @@ local function file(doc, opts)
   }, File)
 end
 
--- Edit the file at `path` in the smelt of the session's machine.
+-- Open the file at `path` in the smelt of the session's machine.
 local function open_there(path, opts)
   if opts.line then path = path .. ":" .. opts.line .. (opts.column and ":" .. opts.column or "") end
-  return smelt.program.open({ "smelt", "edit", path }, {
+  return smelt.program.open({ "smelt", opts.mode == "edit" and "edit" or "open", path }, {
     title = path, keep = "failed", on_close = opts.owner and opts.owner.closed,
   })
 end
@@ -384,7 +384,7 @@ function M.open(path, opts)
     doc, err = documents.file(path, opts)
   else
     doc, err = documents.view(path, opts)
-    if err == "binary" and opts.focus ~= false then return launch(path) end
+    if err == "binary" and opts.focus ~= false and not opts.standalone then return launch(path) end
   end
   if in_external then
     if owner.close and not owner.standalone then owner.close() end
@@ -393,7 +393,11 @@ function M.open(path, opts)
     return ok
   end
   if err then
-    if opts.standalone then smelt.quit({ code = 1, message = err }); return false end
+    if opts.standalone then
+      if err == "binary" then err = "cannot show a binary file" end
+      smelt.quit({ code = 1, message = err })
+      return false
+    end
     return fail(err)
   end
   local side = opts.placement == "right"

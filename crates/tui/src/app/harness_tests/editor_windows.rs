@@ -539,6 +539,26 @@ fn standalone_edit_stays_open_until_saved() {
     );
 }
 
+#[test]
+fn standalone_open_views_a_file_past_the_editing_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("big.log"),
+        "a line of the log\n".repeat(200_000),
+    )
+    .unwrap();
+    let mut app = TestApp::builder()
+        .with_cwd(dir.path())
+        .with_cli_command("open", &["big.log:150000"])
+        .build();
+    app.render_silent();
+    app.dispatch_ui_window_events(false);
+    wait_for_frame(&mut app, "150000");
+    app.type_char('q');
+    app.settle_frame();
+    assert!(app.state().pending_quit);
+}
+
 fn source(app: &mut TestApp) -> String {
     app.eval_lua::<String>("return editor_buf:source()")
         .expect("editor text readable")

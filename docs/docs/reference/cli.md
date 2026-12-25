@@ -87,6 +87,7 @@ These also work with a command, such as `smelt config check --clean`.
 | `smelt config check`                               | Load your config and report errors             |
 | [`smelt diff`](#smelt-diff-files-and-search)       | Review changes                                 |
 | [`smelt edit`](#smelt-diff-files-and-search)       | Edit a file                                    |
+| [`smelt open`](#smelt-diff-files-and-search)       | View a file                                    |
 | [`smelt files`](#smelt-diff-files-and-search)      | Find files by name                             |
 | [`smelt search`](#smelt-diff-files-and-search)     | Search in files                                |
 | [`smelt export`](#smelt-export)                    | Export a session as JSONL                      |
@@ -99,12 +100,13 @@ These also work with a command, such as `smelt config check --clean`.
 
 ```bash
 smelt diff main..feature -- crates/tui
+smelt open server.log:42
 smelt edit src/main.rs:42
 smelt files config
 smelt search --git "fn main"
 ```
 
-These do the same as `/diff`, `/edit`, `/files` and `/search`, without an agent, and take the
+These do the same as `/diff`, `/open`, `/edit`, `/files` and `/search`, without an agent, and take the
 same options. See [Review changes](../guide/review.md) and [Files](../guide/files.md). Put a
 query that starts with `-` after `--`.
 

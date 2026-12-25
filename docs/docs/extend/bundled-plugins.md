@@ -27,7 +27,7 @@ To turn one off, add `smelt.builtins.disable({ plugins = { "<name>" } })` to `ea
 | `smelt.plugins.block_nav` | Transcript block navigation. |
 | `smelt.plugins.compact` | Compacts older history while preserving a live recent suffix. |
 | `smelt.plugins.diff` | /diff and `smelt diff`: a Git status, branch review and history viewer. |
-| `smelt.plugins.editor` | /open and /edit show and change files without leaving smelt. |
+| `smelt.plugins.editor` | /open and /edit, `smelt open` and `smelt edit`: show and change files without leaving smelt. |
 | `smelt.plugins.esc_chord` | Esc returns to the prompt, or unqueues messages at the latest output; Esc Esc jumps to the latest output, then cancels or rewinds. |
 | `smelt.plugins.file_finder` | /files and /search: find workspace or Git-tracked files by name, or search their contents, with a source preview beside the results. |
 | `smelt.plugins.herdr` | Reports smelt's status and resume command to herdr in a herdr pane. |
