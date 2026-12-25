@@ -511,9 +511,18 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
     let sessions = smelt_session::SessionStorage::new(env.state_dir().clone());
     let here = smelt_core::sessions::host(sessions, launcher);
     let resume = resume_flag.as_deref().filter(|id| !id.is_empty());
+    if args.preview && resume.is_none() {
+        eprintln!("error: --preview needs the session to show; add --resume <ID>");
+        std::process::exit(2);
+    }
     // The ID of the session to show, which may not have started yet.
-    let shown = match resume.filter(|_| apart) {
-        Some(id) => match here.find(id).await {
+    let find = resume.filter(|_| apart || args.preview);
+    let find = find.map(|id| match args.host.as_ref().filter(|_| args.preview) {
+        Some(host) => format!("{host}/{id}"),
+        None => id.to_owned(),
+    });
+    let shown = match find {
+        Some(address) => match here.find(&address).await {
             Ok(session) => Some(session),
             Err(error) => {
                 eprintln!("error: {error}");
@@ -586,7 +595,8 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
         std::process::exit(1);
     }
 
-    let (initial_message, shows) = match (args.host.take(), shown) {
+    let start_on = args.host.take().filter(|_| !args.preview);
+    let (initial_message, shows) = match (start_on, shown) {
         (Some(host), _) => {
             let start = smelt_control::Start {
                 task: initial_message,
@@ -609,6 +619,7 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
             let shows = tui::app::Shows {
                 client,
                 flags: session_flags(&args.explicit_flags),
+                preview: args.preview,
             };
             (initial_message, Some(shows))
         }
@@ -934,6 +945,7 @@ async fn open_on_host(
     Ok(tui::app::Shows {
         client: here.start(start).await?.session,
         flags: Vec::new(),
+        preview: false,
     })
 }
 

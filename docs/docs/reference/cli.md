@@ -62,20 +62,21 @@ These also work with a command, such as `smelt config check --clean`.
 
 ### Without a terminal and output
 
-| Flag                    | Description                                                                                                    |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `--headless`            | Answer one message [without the UI](../guide/headless.md), then exit. Needs a message or `--prompt-file`.      |
-| `--control`             | Let [other programs](../guide/control.md) drive the session. Not with `--headless` or `--acp`.                 |
-| `--host <DESTINATION>`  | Run the session [on another machine](../guide/sessions.md#use-a-session-on-another-machine) and show it here   |
-| `--detached`            | Run the session [without a terminal](../guide/control.md#in-the-background) until one shows it with `--resume` |
-| `--idle-exit <SECONDS>` | End a detached session after this long without work and without a terminal                                     |
-| `--format <FORMAT>`     | Headless output: `text` (default) or `json`                                                                    |
-| `--verbose`             | Show the output of tools in headless mode                                                                      |
-| `--color <WHEN>`        | `auto` (default), `always` or `never`                                                                          |
-| `--acp`                 | Run as an [ACP agent](../guide/editors.md) for an editor                                                       |
-| `--log-level <LEVEL>`   | `debug`, `info` (default), `warn` or `error`                                                                   |
-| `--bench`               | Print timings on exit                                                                                          |
-| `-v, --version`         | Print the version                                                                                              |
+| Flag                    | Description                                                                                                                  |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `--headless`            | Answer one message [without the UI](../guide/headless.md), then exit. Needs a message or `--prompt-file`.                    |
+| `--control`             | Let [other programs](../guide/control.md) drive the session. Not with `--headless` or `--acp`.                               |
+| `--host <DESTINATION>`  | Run the session [on another machine](../guide/sessions.md#use-a-session-on-another-machine) and show it here                 |
+| `--detached`            | Run the session [without a terminal](../guide/control.md#in-the-background) until one shows it with `--resume`               |
+| `--preview`             | With `--resume`, show a running session [inside another program](../guide/sessions.md#show-a-session-inside-another-program) |
+| `--idle-exit <SECONDS>` | End a detached session after this long without work and without a terminal                                                   |
+| `--format <FORMAT>`     | Headless output: `text` (default) or `json`                                                                                  |
+| `--verbose`             | Show the output of tools in headless mode                                                                                    |
+| `--color <WHEN>`        | `auto` (default), `always` or `never`                                                                                        |
+| `--acp`                 | Run as an [ACP agent](../guide/editors.md) for an editor                                                                     |
+| `--log-level <LEVEL>`   | `debug`, `info` (default), `warn` or `error`                                                                                 |
+| `--bench`               | Print timings on exit                                                                                                        |
+| `-v, --version`         | Print the version                                                                                                            |
 
 ## Commands
 
@@ -204,7 +205,7 @@ can't read.
 | `state`                                  | `idle`, `busy`, `waiting`, `completed` or `needs_attention`                                  |
 | `reason`                                 | `permission`, `question`, `turn_complete`, `error`, `auth`, `setup` or `interrupted`, if any |
 | `state_since_ms`, `updated_at_ms`        | When the state began, and the last change                                                    |
-| `window`                                 | Process whose terminal shows the session, or `null` in the background                        |
+| `windows`                                | Processes here whose terminals show the session, the latest last. None in the background     |
 | `attachable`                             | Whether `smelt --resume` can show it in another terminal                                     |
 | `focused`                                | Whether its terminal has focus                                                               |
 | `running_procs`, `running_agents`        | Number of background commands and subagents                                                  |

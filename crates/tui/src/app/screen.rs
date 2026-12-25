@@ -106,10 +106,11 @@ impl TuiApp {
         self.use_terminal_colors(&colors);
         self.screen.shown = Some(Shown {
             attachment: Some(attachment),
-            focused: true,
+            focused: false,
         });
         self.follow_terminal_size();
-        self.set_terminal_focus(true);
+        // A preview hears from its terminal when the user comes to it.
+        self.set_terminal_focus(!self.previews());
         self.request_urgent_render();
         Ok(())
     }

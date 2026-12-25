@@ -34,6 +34,12 @@ impl Screen {
         Self::open(cmd)
     }
 
+    fn preview(home: &Path, session: &str) -> Self {
+        let mut cmd = command(home);
+        cmd.args(["--preview", "--resume", session]);
+        Self::open(cmd)
+    }
+
     pub(super) fn wait_for(&mut self, text: &str) {
         wait_screen(&mut self.master, &mut self.parser, text);
     }
@@ -87,7 +93,9 @@ impl Screen {
     }
 }
 
-fn wait_window(rpc: &mut RpcPeer, session: &str, window: Option<u32>) -> Value {
+/// Waits until `window` is the latest UI that shows the session.
+fn wait_window(rpc: &mut RpcPeer, session: &str, window: Option<&Screen>) -> Value {
+    let window = window.map(|it| it.process.child.id());
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let status = rpc.call("sessions/get", json!({"session":session})).0;
@@ -141,7 +149,7 @@ fn a_turn_goes_on_without_a_window_and_shows_in_the_next_one() {
     first.wait_for("test-model");
     let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
     let session = discover(&mut rpc);
-    let status = wait_window(&mut rpc, &session, Some(first.process.child.id()));
+    let status = wait_window(&mut rpc, &session, Some(&first));
 
     first.type_text("hello\r");
     answer(request().0, "hi there");
@@ -158,7 +166,7 @@ fn a_turn_goes_on_without_a_window_and_shows_in_the_next_one() {
     first.wait_restarted(&session, "hi there");
     let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
     assert_eq!(discover(&mut rpc), session);
-    wait_window(&mut rpc, &session, Some(first.process.child.id()));
+    wait_window(&mut rpc, &session, Some(&first));
     first.type_text("go on\r");
     let (stream, _) = request();
     first.type_text("/detach\r");
@@ -173,9 +181,10 @@ fn a_turn_goes_on_without_a_window_and_shows_in_the_next_one() {
 
     let mut second = Screen::attach(home, &session);
     second.wait_for("finished unseen");
-    wait_window(&mut rpc, &session, Some(second.process.child.id()));
+    wait_window(&mut rpc, &session, Some(&second));
     let mut third = Screen::attach(home, &session);
     third.wait_for("finished unseen");
+    wait_window(&mut rpc, &session, Some(&third));
 
     // Both show the session, which ends with the last of them.
     third.type_text("still here\r");
@@ -191,7 +200,7 @@ fn a_turn_goes_on_without_a_window_and_shows_in_the_next_one() {
     assert!(third.closed().success());
     // It does not wait for the session, which stays for the other window.
     assert!(exits.elapsed() < Duration::from_secs(4));
-    wait_window(&mut rpc, &session, Some(second.process.child.id()));
+    wait_window(&mut rpc, &session, Some(&second));
     second.type_text("/exit\r");
     assert!(second.closed().success());
     wait_ended(&mut rpc, &session);
@@ -713,6 +722,61 @@ fn wait_ended(rpc: &mut RpcPeer, session: &str) {
         assert!(Instant::now() < deadline, "the session did not end");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn a_preview_is_a_terminal_of_the_session_only_while_it_has_the_focus() {
+    let dir = Home::new();
+    let home = dir.path();
+    let (mut cmd, request) = model(home, "", 2);
+    cmd.arg("--control");
+    let mut window = Screen::open(cmd);
+    window.wait_for("test-model");
+    let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
+    let session = discover(&mut rpc);
+    window.type_text("hello\r");
+    answer(request().0, "hi there");
+    window.wait_for("hi there");
+
+    let mut preview = Screen::preview(home, &session);
+    preview.wait_for("hi there");
+    let status = wait_window(&mut rpc, &session, Some(&window));
+    assert_eq!(status["focused"], true);
+
+    // It can be used, also while no other terminal shows the session.
+    window.type_text("/detach\r");
+    assert!(window.closed().success());
+    let status = wait_window(&mut rpc, &session, None);
+    assert_eq!(status["focused"], false);
+    preview.type_text("\x1b[I");
+    let status = wait_window(&mut rpc, &session, Some(&preview));
+    assert_eq!(status["focused"], true);
+    preview.type_text("go on\r");
+    answer(request().0, "from the preview");
+    preview.wait_for("from the preview");
+    preview.type_text("\x1b[O");
+    wait_window(&mut rpc, &session, None);
+
+    // Closing it leaves the session alone, which does not wait for it either.
+    close_terminal(&mut preview);
+    let mut preview = Screen::preview(home, &session);
+    preview.wait_for("from the preview");
+    let mut window = Screen::attach(home, &session);
+    window.wait_for("from the preview");
+    window.wait_for("● done");
+    window.type_text("/exit\r");
+    assert!(window.closed().success());
+    preview.closed();
+    wait_ended(&mut rpc, &session);
+
+    // It starts nothing.
+    let mut preview = Screen::preview(home, &session);
+    assert!(!preview.closed().success());
+    assert!(
+        preview.contents().contains("does not run"),
+        "{}",
+        preview.contents()
+    );
 }
 
 #[test]

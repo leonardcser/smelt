@@ -100,6 +100,21 @@ programs and Lua [use the same addresses](control.md#from-another-machine).
 - **When you leave,** the session ends after a while without work. After `/detach`, it goes on until
   you `/exit` it.
 
+### Show a session inside another program
+
+A program that lists sessions can show one with `--preview`, such as a terminal
+multiplexer beside its list:
+
+```bash
+smelt --preview --resume <SESSION_ID>
+```
+
+- It shows a session that runs, here or on another machine. It never starts one.
+- While its terminal has no focus, the session does not count it as open. It keeps no
+  session running, and a turn that ends still needs your attention.
+- Once it has the focus, you can type, scroll and answer as in any other terminal.
+- Closing it leaves the session as it was.
+
 ### More for sessions
 
 - `/fork` copies the conversation into a new session, so you can try another

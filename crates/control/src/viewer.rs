@@ -15,6 +15,10 @@ pub struct Viewer {
     /// The user looks at it.
     #[serde(default)]
     pub focused: bool,
+    /// It shows the session beside others. The session counts on it only while
+    /// the user looks at it or left something in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preview: bool,
     /// Why ending the session would lose something in it, such as an unsent
     /// prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -28,6 +32,7 @@ impl Viewer {
             id: request_key(),
             pid: client.host().is_here().then(std::process::id),
             focused: true,
+            preview: false,
             holds: None,
         }
     }

@@ -78,6 +78,8 @@ pub struct Args {
     pub control: bool,
     /// Another machine, as `ssh` knows it, that runs the session.
     pub host: Option<String>,
+    /// Show the session beside others, as a part of another program.
+    pub preview: bool,
     /// Seconds a detached session may stay without work.
     pub idle_exit: Option<u64>,
     /// What `smelt session start` decides about the session it starts.
@@ -131,6 +133,7 @@ impl Args {
             log_level: text("log-level").unwrap_or_default(),
             control: matches.flag("control"),
             host,
+            preview: matches.flag("preview"),
             idle_exit: matches.get("idle-exit"),
             origin: smelt_session::SessionOrigin {
                 id: text("session-id"),
@@ -399,6 +402,9 @@ pub fn command() -> Command {
                 .value("DESTINATION")
                 .help("Run the session on another machine, reached with ssh, and show it here"),
         )
+        .flag(Flag::new("preview").help(
+            "With --resume, show a running session without counting as its terminal until you focus it",
+        ))
         .flag(
             Flag::new("idle-exit")
                 .value("SECONDS")
@@ -456,6 +462,14 @@ pub fn command() -> Command {
         .conflict("host", "control")
         .conflict("host", "ephemeral")
         .conflict("host", "worktree")
+        .conflict("preview", "detached")
+        .conflict("preview", "headless")
+        .conflict("preview", "acp")
+        .conflict("preview", "control")
+        .conflict("preview", "ephemeral")
+        .conflict("preview", "worktree")
+        .conflict("preview", "message")
+        .conflict("preview", "prompt-file")
         .requires("idle-exit", "detached")
         .requires("started-by", "detached")
         .conflict("idle-exit", "ephemeral")

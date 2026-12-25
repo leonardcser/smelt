@@ -51,6 +51,8 @@ pub struct Shows {
     pub client: Client,
     /// The launch flags it gets if it does not run yet.
     pub flags: Vec<OsString>,
+    /// Shows it beside others. It must run, and does not wait for this UI.
+    pub preview: bool,
 }
 
 /// Which session the task that follows one shows from now on.
@@ -149,14 +151,23 @@ pub(crate) struct Viewer {
 
 impl Viewer {
     /// Follows the session until the viewer is dropped.
-    pub(crate) fn new(Shows { client, flags }: Shows, now: Instant) -> Self {
+    pub(crate) fn new(shown: Shows, now: Instant) -> Self {
+        let Shows {
+            client,
+            flags,
+            preview,
+        } = shown;
         let client = client.as_user();
         // The session merges what a slow viewer has not taken yet.
         let (reports, news) = mpsc::channel(1);
-        let ui = smelt_control::Viewer::of(&client);
+        let ui = smelt_control::Viewer {
+            focused: !preview,
+            preview,
+            ..smelt_control::Viewer::of(&client)
+        };
         let first = (client.session().to_owned(), flags);
-        // On another machine it runs already.
-        let opens = client.host().is_here().then(|| first.1.clone());
+        // A preview and a session on another machine run already.
+        let opens = (client.host().is_here() && !preview).then(|| first.1.clone());
         let (shows, wanted) = mpsc::unbounded_channel();
         let (running, runs) = watch::channel(false);
         let followed = client.show(ui.clone());
@@ -237,13 +248,18 @@ impl Viewer {
         let here = self.is_here();
         let before = self.crashed.replace(now);
         let loops = before.is_some_and(|at| now.saturating_duration_since(at) < CRASH_LOOP);
-        if !here || loops {
+        if !here || loops || self.previews() {
             return false;
         }
         self.fetching = None;
         self.restarts = false;
         self.open(false);
         true
+    }
+
+    /// Whether this UI shows the session beside others.
+    pub(super) fn previews(&self) -> bool {
+        self.ui.preview
     }
 
     pub(super) fn client(&self) -> &Client {
@@ -483,6 +499,11 @@ fn part<T: serde::de::DeserializeOwned>(update: &Update, name: &str) -> Option<T
 }
 
 impl TuiApp {
+    /// Whether this UI shows the session beside others.
+    pub(super) fn previews(&self) -> bool {
+        self.viewer().is_some_and(Viewer::previews)
+    }
+
     /// Tells the session what the user does in this UI.
     pub(super) fn present_to_session(&mut self) {
         let holds = self.holds().map(str::to_owned);
@@ -601,8 +622,11 @@ impl TuiApp {
             return;
         }
         viewer.left = true;
-        let error = error.map(|error| error.to_string());
-        let error = error.unwrap_or_else(|| "the session stopped unexpectedly".into());
+        let error = match error {
+            Some(error) => error.to_string(),
+            None if viewer.status().is_none() => "the session does not run".into(),
+            None => "the session stopped unexpectedly".into(),
+        };
         self.request_quit(Some(super::QuitExit {
             code: 1,
             message: Some(format!("error: {error}")),
@@ -617,6 +641,8 @@ impl TuiApp {
             ExitKind::Restart if self.moves_on() => Afterwards::Keep,
             // The next process of this UI shows it again.
             ExitKind::Restart => return,
+            // Whoever shows it beside others closed it, not the user.
+            ExitKind::Terminated | ExitKind::Closed if self.previews() => return,
             ExitKind::Quit | ExitKind::Terminated => Afterwards::End,
             ExitKind::Closed => Afterwards::Finish,
             ExitKind::Detach => Afterwards::Keep,

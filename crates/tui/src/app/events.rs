@@ -74,6 +74,9 @@ impl TuiApp {
             self.timers.last_input = self.core.clock.instant_now();
         }
         if matches!(ev, Event::Key(_) | Event::Paste(_)) {
+            if self.previews() {
+                self.set_terminal_focus(true);
+            }
             self.ui.finish_pointer_interaction_for_keyboard();
             if self.dialog_keys_guarded() {
                 return false;

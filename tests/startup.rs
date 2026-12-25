@@ -44,9 +44,9 @@ impl ChildProcessGroup {
         });
         records
             .filter(|record| {
-                let window = &record["report"]["window"];
-                let window = window.as_i64().or(record["window"].as_i64());
-                window.is_none_or(|pid| pid == i64::from(self.id))
+                let windows = record["report"]["windows"].as_array();
+                windows
+                    .is_none_or(|windows| windows.is_empty() || windows.contains(&self.id.into()))
             })
             .filter_map(|record| record["pid"].as_i64()?.try_into().ok())
             .filter(|pid| *pid != self.id)

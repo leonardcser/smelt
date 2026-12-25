@@ -19,7 +19,7 @@ pub struct Restart {
 
 /// Flags that choose what this process does, not how its session works. The
 /// config flags are kept apart.
-const PROCESS_FLAGS: [&str; 11] = [
+const PROCESS_FLAGS: [&str; 12] = [
     crate::cli::RESUME_FLAG,
     "session-id",
     "started-by",
@@ -29,6 +29,7 @@ const PROCESS_FLAGS: [&str; 11] = [
     "detached",
     "attended",
     "host",
+    "preview",
     "acp",
     "bench",
 ];

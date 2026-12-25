@@ -287,6 +287,58 @@ fn json_line(value: &impl serde::Serialize) -> Result<(), SessionError> {
 fn launch() -> Launch {
     prepare_launch(std::env::args_os(), smelt_paths::process_cwd())
 }
+/// Prints the sessions of `host` each time one changes, or the events of one.
+async fn watch(host: Host, args: &Matches) -> Result<(), SessionError> {
+    let client = match args.value("session") {
+        Some(session) => Some(host.find(session).await?),
+        None => None,
+    };
+    if args.flag("events") {
+        let mut events = client
+            .ok_or("--events requires a session")?
+            .events()
+            .await?;
+        while let Some(event) = events.next().await? {
+            json_line(&event)?;
+        }
+        return Ok(());
+    }
+    let host = client.as_ref().map_or(&host, Client::host).clone();
+    let mut inventory = client.as_ref().map_or_else(|| host.watch(), Client::watch);
+    loop {
+        let mut current = inventory.changed().await?.clone();
+        for status in &mut current.sessions {
+            status.report.session.id = host.address(&status.report.session.id);
+        }
+        json_line(&current)?;
+        if client.is_some() && current.sessions.is_empty() {
+            return Ok(());
+        }
+    }
+}
+
+/// Returns once the program that reads standard output is gone. A command
+/// that rarely prints would otherwise outlive it.
+#[cfg(unix)]
+async fn reader_gone() {
+    loop {
+        let mut output = libc::pollfd {
+            fd: libc::STDOUT_FILENO,
+            events: 0,
+            revents: 0,
+        };
+        // SAFETY: `output` is one valid `pollfd`, and the call never waits.
+        if unsafe { libc::poll(&mut output, 1, 0) } > 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+}
+
+#[cfg(not(unix))]
+async fn reader_gone() {
+    std::future::pending().await
+}
 
 async fn run(name: &str, args: &Matches, exe: Option<&Path>) -> Result<(), SessionError> {
     let json = args.flag("json");
@@ -385,33 +437,10 @@ async fn run(name: &str, args: &Matches, exe: Option<&Path>) -> Result<(), Sessi
             return Ok(());
         }
         "watch" => {
-            let host = machine(here(), args);
-            let client = match args.value("session") {
-                Some(session) => Some(host.find(session).await?),
-                None => None,
+            return tokio::select! {
+                watched = watch(machine(here(), args), args) => watched,
+                () = reader_gone() => Ok(()),
             };
-            if args.flag("events") {
-                let mut events = client
-                    .ok_or("--events requires a session")?
-                    .events()
-                    .await?;
-                while let Some(event) = events.next().await? {
-                    json_line(&event)?;
-                }
-                return Ok(());
-            }
-            let host = client.as_ref().map_or(&host, Client::host).clone();
-            let mut inventory = client.as_ref().map_or_else(|| host.watch(), Client::watch);
-            loop {
-                let mut current = inventory.changed().await?.clone();
-                for status in &mut current.sessions {
-                    status.report.session.id = host.address(&status.report.session.id);
-                }
-                json_line(&current)?;
-                if client.is_some() && current.sessions.is_empty() {
-                    return Ok(());
-                }
-            }
         }
         _ => {}
     }

@@ -213,6 +213,29 @@ fn discover_child_by_pid_and_reconcile_missed_turns() {
 }
 
 #[test]
+fn watching_ends_once_nothing_reads_it() {
+    let home = Home::new();
+    let mut watch = command(home.path())
+        .args(["session", "watch"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(watch.stdout.take().unwrap());
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    assert_eq!(line, "{\"sessions\":[],\"incompatible\":[]}\n");
+    drop(output);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while watch.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            let _ = watch.kill();
+            panic!("the watch outlived its reader");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
 fn commands_respect_target_frontend_and_change_the_next_request() {
     for terminal in [false, true] {
         let dir = Home::new();
@@ -1512,7 +1535,12 @@ async fn a_host_follows_a_session_through_lost_connections_and_restarts() {
     let pid = std::fs::read_to_string(&bridge).unwrap();
     // SAFETY: the bridge is a child of this process that nobody reaped.
     unsafe { libc::kill(pid.trim().parse().unwrap(), libc::SIGKILL) };
-    let lost = follow.next().await.unwrap().unwrap();
+    let lost = loop {
+        match follow.next().await.unwrap().unwrap() {
+            Followed::Update(update) => mirror.apply(update).unwrap(),
+            followed => break followed,
+        }
+    };
     assert!(matches!(lost, Followed::Lost), "{lost:?}");
     client.submit("second question").await.unwrap();
     answer(request().0, "second answer");

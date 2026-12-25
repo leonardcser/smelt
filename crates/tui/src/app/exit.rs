@@ -204,13 +204,17 @@ impl TuiApp {
     }
 
     fn restart_argv(&self) -> Option<Vec<String>> {
-        match self.viewer() {
-            Some(_) => match self.exit.as_ref().and_then(|exit| exit.next.clone()) {
-                Some(address) => Some(self.conversation.show_argv(address)),
-                None => self.conversation.reopen_argv(),
-            },
-            None => self.conversation.restart_argv(),
+        let Some(viewer) = self.viewer() else {
+            return self.conversation.restart_argv();
+        };
+        let mut argv = match self.exit.as_ref().and_then(|exit| exit.next.clone()) {
+            Some(address) => self.conversation.show_argv(address),
+            None => self.conversation.reopen_argv()?,
+        };
+        if viewer.previews() {
+            argv.push("--preview".into());
         }
+        Some(argv)
     }
 
     /// Collect what the new process needs if a restart ends the app.

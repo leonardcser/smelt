@@ -74,38 +74,48 @@ impl Viewers {
         }
     }
 
+    /// The viewers in front of a user. A preview is one only while it is used.
+    fn used(&self) -> impl DoubleEndedIterator<Item = &Viewer> {
+        let viewers = self.present.iter().map(|present| &present.viewer);
+        viewers.filter(|viewer| !viewer.preview || viewer.focused || viewer.holds.is_some())
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.present.is_empty()
+        self.used().next().is_none()
     }
 
     /// The process on this machine that shows the session, the latest one if
     /// there are more.
     pub fn window(&self) -> Option<u32> {
-        let mut latest = self.present.iter().rev();
-        latest.find_map(|present| present.viewer.pid)
+        self.used().rev().find_map(|viewer| viewer.pid)
     }
 
     /// Why ending the session would lose something in a viewer.
     pub fn holds(&self) -> Option<&str> {
-        let mut present = self.present.iter();
-        present.find_map(|present| present.viewer.holds.as_deref())
+        self.used().find_map(|viewer| viewer.holds.as_deref())
     }
 
     /// Whether the user looks at a viewer, if there is one.
     pub fn focused(&self) -> Option<bool> {
-        let focused = self.present.iter().any(|present| present.viewer.focused);
+        let focused = self.used().any(|viewer| viewer.focused);
         (!self.is_empty()).then_some(focused)
+    }
+}
+
+#[cfg(test)]
+fn viewer(pid: u32, focused: bool, preview: bool) -> Viewer {
+    Viewer {
+        id: pid.to_string(),
+        pid: Some(pid),
+        focused,
+        preview,
+        holds: None,
     }
 }
 
 #[tokio::test]
 async fn a_viewer_that_connects_again_stays_present() {
-    let viewer = |focused| Viewer {
-        id: "one".into(),
-        pid: Some(7),
-        focused,
-        holds: None,
-    };
+    let viewer = |focused| viewer(7, focused, false);
     let mut viewers = Viewers::default();
     let first = viewers.join(viewer(true));
     let second = viewers.join(viewer(false));
@@ -119,4 +129,19 @@ async fn a_viewer_that_connects_again_stays_present() {
     drop(second);
     viewers.lost().await;
     assert_eq!((viewers.window(), viewers.focused()), (None, None));
+}
+
+#[test]
+fn a_preview_counts_as_a_viewer_only_while_it_is_used() {
+    let mut viewers = Viewers::default();
+    let _preview = viewers.join(viewer(7, false, true));
+    assert!(viewers.is_empty());
+    viewers.update(viewer(7, true, true));
+    assert_eq!((viewers.window(), viewers.focused()), (Some(7), Some(true)));
+    viewers.update(Viewer {
+        holds: Some("a draft".into()),
+        ..viewer(7, false, true)
+    });
+    assert_eq!(viewers.window(), Some(7));
+    assert_eq!(viewers.holds(), Some("a draft"));
 }
