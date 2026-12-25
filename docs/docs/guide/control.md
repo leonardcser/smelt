@@ -240,11 +240,13 @@ smelt --resume "$agent"
 
 The name is anything `ssh` understands. That machine needs smelt installed, and
 nothing else: SSH provides login and encryption, and no port or service has to
-run. smelt opens at most two connections to a machine and shares them among
-everything it does there. Log in with keys, since smelt has no place to ask for a password. Files, models, keys and
-permissions are those of that machine, which sees you as its own user.
+run. Everything smelt does there shares two connections, or the one of your SSH
+config if that sets a `ControlPath`. Log in with keys, since smelt has no place to
+ask for a password. Files, models, keys and permissions are those of that
+machine, which sees you as its own user.
 
 - **When the connection drops,** the session works on. A `wait` goes on once the machine is back. The outcome of a `send` can be unknown, so [use a key](#results) to repeat it.
+- **When a lot is open:** An SSH server usually lets 10 programs share a connection. More than that work too, but each logs in by itself, so it opens slower. `MaxSessions 100` in the `sshd_config` of that machine raises the limit.
 - **Further away:** `gateway/dev-vm/<id>` is the session that `gateway` calls `dev-vm/<id>`.
 - **Not over SSH:** Run `smelt control --stdio` there any other way, such as with `docker exec -i`, and speak the [protocol](../reference/control-protocol.md). It serves everything on its standard input and output.
 
