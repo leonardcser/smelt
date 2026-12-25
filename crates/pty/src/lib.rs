@@ -105,13 +105,23 @@ enum Input {
     Stop,
 }
 
+#[derive(Default)]
+struct Focus {
+    /// The terminal has it.
+    has: bool,
+    /// The program knows that.
+    told: bool,
+}
+
 struct Shared {
+    /// Gone once nobody holds the [`Terminal`].
+    input: mpsc::WeakUnboundedSender<Input>,
     screen: Mutex<screen::Screen>,
     /// The host knows the screen changed and has not painted it yet.
     changed: AtomicBool,
     exit: Mutex<Option<Exit>>,
     size: Mutex<Option<Size>>,
-    focused: AtomicBool,
+    focus: Mutex<Focus>,
     /// The colors of the terminal around this one, if not those that smelt
     /// knows.
     palette: Mutex<Option<Palette>>,
@@ -161,11 +171,26 @@ impl Shared {
     fn settle(&self, mut screen: MutexGuard<'_, screen::Screen>, news: &mut News) -> Vec<u8> {
         let changed = screen.flush_at().is_none();
         let replies = screen.take_events(news, *lock(&self.palette));
+        self.tell_focus(&screen);
         drop(screen);
         if changed {
             self.mark_changed();
         }
         replies
+    }
+
+    /// Tell the program about the focus, once it wants to know.
+    fn tell_focus(&self, screen: &MutexGuard<'_, screen::Screen>) {
+        let mut focus = lock(&self.focus);
+        if !screen.mode().contains(TermMode::FOCUS_IN_OUT) {
+            focus.told = false;
+        } else if focus.told != focus.has {
+            focus.told = focus.has;
+            let report = if focus.has { b"\x1b[I" } else { b"\x1b[O" };
+            if let Some(input) = self.input.upgrade() {
+                let _ = input.send(Input::Write(report.to_vec()));
+            }
+        }
     }
 
     fn report(&self, news: &mut News) {
@@ -245,11 +270,12 @@ impl Terminal {
     ) -> (Self, mpsc::UnboundedReceiver<Input>) {
         let (input, inputs) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared {
+            input: input.downgrade(),
             screen: Mutex::new(screen::Screen::new()),
             changed: AtomicBool::new(false),
             exit: Mutex::new(None),
             size: Mutex::new(None),
-            focused: AtomicBool::new(false),
+            focus: Mutex::default(),
             palette: Mutex::new(None),
             attached,
             clients: Mutex::new(Vec::new()),
@@ -323,13 +349,12 @@ impl Terminal {
         self.mode().contains(TermMode::MOUSE_MOTION)
     }
 
-    /// Tell the program whether its terminal has the focus.
+    /// Whether the terminal has the focus. A program that asks to be told
+    /// hears it, also when it asks later.
     pub fn focus(&self, focused: bool) {
-        if self.shared.focused.swap(focused, Ordering::AcqRel) != focused
-            && self.mode().contains(TermMode::FOCUS_IN_OUT)
-        {
-            self.write(if focused { *b"\x1b[I" } else { *b"\x1b[O" });
-        }
+        let screen = self.shared.screen();
+        lock(&self.shared.focus).has = focused;
+        self.shared.tell_focus(&screen);
     }
 
     pub fn resize(&self, columns: u16, rows: u16) {

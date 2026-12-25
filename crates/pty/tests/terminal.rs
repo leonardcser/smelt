@@ -209,6 +209,20 @@ async fn program_gets_answers_to_its_queries() {
 }
 
 #[tokio::test]
+async fn program_hears_of_the_focus_each_time_it_asks() {
+    let mut session = Session::sh(
+        "stty raw -echo; for n in 1 2; do printf \"$n?\"; head -c 1 >/dev/null; \
+         printf '\\033[?1004h'; head -c 3 | tail -c 1; printf '\\033[?1004l'; done; printf .",
+    );
+    session.terminal.focus(true);
+    session.shows("1?").await;
+    session.terminal.write("x");
+    session.shows("1?I2?").await;
+    session.terminal.write("x");
+    session.shows("1?I2?I.").await;
+}
+
+#[tokio::test]
 async fn title_clipboard_and_bell_are_reported() {
     let mut session = Session::sh("printf '\\033]0;name\\007\\033]52;c;Y29weQ==\\007\\007'");
     let mut events = Vec::new();
