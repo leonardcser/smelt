@@ -104,14 +104,17 @@ impl Store {
     pub fn public_reader(&self) -> Result<rusqlite::Connection> {
         use rusqlite::hooks::{AuthAction::*, AuthContext, Authorization};
         // The first operation on a fresh or older store may itself be a read.
-        let path = self.database_path();
         let flags =
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        let mut db = match rusqlite::Connection::open_with_flags(&path, flags) {
+        let open = || -> Result<_> {
+            let path = self.resolved_database_path()?;
+            Ok(rusqlite::Connection::open_with_flags(path, flags)?)
+        };
+        let mut db = match open() {
             Ok(db) if crate::db::is_current(&db)? => db,
             _ => {
                 drop(self.connect()?);
-                rusqlite::Connection::open_with_flags(&path, flags)?
+                open()?
             }
         };
         db.execute_batch(&format!(

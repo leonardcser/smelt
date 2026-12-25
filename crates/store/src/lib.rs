@@ -81,6 +81,12 @@ impl Store {
         self.root.join("smelt.db")
     }
 
+    /// SQLite refuses a symlink anywhere in a path it may not follow, but only
+    /// the database itself must not be one.
+    pub(crate) fn resolved_database_path(&self) -> std::io::Result<PathBuf> {
+        Ok(self.root.canonicalize()?.join("smelt.db"))
+    }
+
     pub fn locks_dir(&self) -> PathBuf {
         self.root.join("locks")
     }

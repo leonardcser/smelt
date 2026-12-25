@@ -33,7 +33,7 @@ pub(crate) fn open(store: &Store) -> Result<Connection> {
         | OpenFlags::SQLITE_OPEN_CREATE
         | OpenFlags::SQLITE_OPEN_NO_MUTEX
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    let conn = Connection::open_with_flags(path, flags)?;
+    let conn = Connection::open_with_flags(store.resolved_database_path()?, flags)?;
     restrict_permissions(path)?;
     conn.busy_timeout(store.busy_timeout)?;
     conn.set_prepared_statement_cache_capacity(64);
@@ -264,6 +264,23 @@ mod tests {
             .query_row("PRAGMA auto_vacuum", [], |row| row.get(0))
             .unwrap();
         assert_eq!(mode, 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn state_directory_may_be_reached_through_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let (real, link) = (dir.path().join("real"), dir.path().join("link"));
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let store = Store::new(link.join("smelt"));
+        store.public_reader().unwrap();
+        assert!(real.join("smelt/smelt.db").exists());
+
+        let elsewhere = dir.path().join("elsewhere.db");
+        std::fs::rename(real.join("smelt/smelt.db"), &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, real.join("smelt/smelt.db")).unwrap();
+        assert!(open(&store).is_err());
     }
 
     #[test]
