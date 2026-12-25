@@ -163,7 +163,7 @@ impl TuiApp {
         let _perf = smelt_perf::perf::begin("transcript:materialize_rows_loaded:explicit");
         self.sync_transcript_renderer_generation();
         let width = self.transcript_width() as u16;
-        let anchors = self.capture_transcript_view_anchors(width);
+        let anchors = self.capture_transcript_view_anchors(width, true);
         let theme = self.ui.theme().clone();
         let rows = self
             .conversation
@@ -173,43 +173,42 @@ impl TuiApp {
         rows
     }
 
-    pub(super) fn capture_transcript_view_anchors(&mut self, width: u16) -> TranscriptViewAnchors {
-        let scroll = self.window_scroll_snapshot(crate::app::TRANSCRIPT_WIN);
-        let (following_tail, pinned_to_tail, scroll_top, marks) = {
-            let win = self.transcript_win();
-            let following_tail = scroll.as_ref().is_some_and(|scroll| scroll.follow);
-            (
-                following_tail,
-                scroll
-                    .as_ref()
-                    .is_some_and(|scroll| scroll.is_pinned_to_tail(win)),
-                win.scroll_top(),
-                win.document_view_state().marks(),
-            )
-        };
+    /// Marks the content of the view, to find it again once rows change. A
+    /// view at the tail holds the tail with `keep_tail`, else its cursor.
+    pub(super) fn capture_transcript_view_anchors(
+        &mut self,
+        width: u16,
+        keep_tail: bool,
+    ) -> TranscriptViewAnchors {
+        let win = self.transcript_win();
+        let scroll_top = win.scroll_top();
+        let marks = win.document_view_state().marks();
+        let at_tail = self
+            .window_scroll_snapshot(crate::app::TRANSCRIPT_WIN)
+            .is_some_and(|scroll| scroll.follow || scroll.is_pinned_to_tail(win));
         let search_current = self
             .overlays
             .search_session()
             .filter(|session| session.target == crate::app::TRANSCRIPT_WIN)
             .and_then(|session| session.transcript_anchor());
+        let transcript = self.conversation.transcript_mut();
+        let hold = if keep_tail && at_tail {
+            TranscriptViewHold::Tail
+        } else if let Some(screen_row) = marks.cursor.row.checked_sub(scroll_top) {
+            TranscriptViewHold::Cursor { screen_row }
+        } else {
+            TranscriptViewHold::Top(transcript.mark_position(
+                &self.lua,
+                width,
+                crate::smelt_edit::DocPosition {
+                    row: scroll_top,
+                    byte_col: 0,
+                },
+            ))
+        };
         TranscriptViewAnchors {
-            following_tail,
-            pinned_to_tail,
-            scroll_top: (!following_tail && !pinned_to_tail).then(|| {
-                self.conversation.transcript_mut().mark_position(
-                    &self.lua,
-                    width,
-                    crate::smelt_edit::DocPosition {
-                        row: scroll_top,
-                        byte_col: 0,
-                    },
-                )
-            }),
-            cursor_screen_row: marks.cursor.row.checked_sub(scroll_top),
-            marks: self
-                .conversation
-                .transcript_mut()
-                .mark_view(&self.lua, width, marks),
+            hold,
+            marks: transcript.mark_view(&self.lua, width, marks),
             search_current,
         }
     }
@@ -220,40 +219,28 @@ impl TuiApp {
         anchors: TranscriptViewAnchors,
     ) {
         let theme = self.ui.theme().clone();
-        let marks = self.conversation.transcript_mut().position_of_view_marks(
-            &self.lua,
-            width,
-            anchors.marks,
-        );
-        let scroll_top = anchors
-            .cursor_screen_row
-            .map(|screen_row| marks.cursor.row.saturating_sub(screen_row))
-            .or_else(|| {
-                anchors.scroll_top.map(|anchor| {
-                    self.conversation
-                        .transcript_mut()
-                        .position_of_mark(&self.lua, width, anchor)
-                        .row
-                })
-            });
+        let transcript = self.conversation.transcript_mut();
+        let marks = transcript.position_of_view_marks(&self.lua, width, anchors.marks);
+        let scroll_top = match anchors.hold {
+            TranscriptViewHold::Tail => None,
+            TranscriptViewHold::Cursor { screen_row } => {
+                Some(marks.cursor.row.saturating_sub(screen_row))
+            }
+            TranscriptViewHold::Top(mark) => {
+                Some(transcript.position_of_mark(&self.lua, width, mark).row)
+            }
+        };
         let search_current = anchors.search_current.map(|anchor| {
-            self.conversation
-                .transcript_mut()
-                .resolve_search_range_anchor(&self.lua, width, &theme, &anchor)
+            transcript.resolve_search_range_anchor(&self.lua, width, &theme, &anchor)
         });
 
         if let Some(win) = self.ui.win_mut(crate::app::TRANSCRIPT_WIN) {
-            let restored_scroll_top = marks
-                .selection_anchor
-                .map(|position| position.row)
-                .or(scroll_top);
             let mut state = win.document_view_state();
             state.set_marks(marks);
             win.set_document_view_state(state);
-            if anchors.following_tail || anchors.pinned_to_tail {
-                win.follow_tail();
-            } else if let Some(row) = restored_scroll_top {
-                win.pin_scroll(row);
+            match scroll_top {
+                Some(row) => win.pin_scroll(row),
+                None => win.follow_tail(),
             }
         }
 
@@ -261,5 +248,32 @@ impl TuiApp {
             self.overlays
                 .replace_current_transcript_search_match(matched);
         }
+    }
+
+    /// Has the next projection show the cursor's content at `screen_row`. The
+    /// view follows the tail when it ends there.
+    pub(super) fn project_held_transcript_cursor(
+        &mut self,
+        width: u16,
+        screen_row: crate::smelt_edit::RowIndex,
+        scroll_before: crate::smelt_edit::RowIndex,
+    ) {
+        let cursor = self.transcript_win().document_view_state().cursor;
+        let anchor = self
+            .conversation
+            .transcript_mut()
+            .viewport_anchor_at_row(&self.lua, width, cursor.row);
+        self.record_transcript_scroll_intent_for_projection(
+            "fold",
+            TranscriptScrollIntent::RevealPosition {
+                anchor,
+                target_screen_row: screen_row,
+                cursor_byte_col: Some(cursor.byte_col),
+                follow_at_tail: true,
+            },
+            scroll_before,
+            TranscriptProjectionRestore::default(),
+            Some(cursor.row.saturating_sub(screen_row)),
+        );
     }
 }

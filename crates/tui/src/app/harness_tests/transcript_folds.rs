@@ -167,7 +167,7 @@ async fn collapsing_group_while_compacting_keeps_cursor_on_group() {
 }
 
 #[test]
-fn expanding_bottom_pinned_preview_while_streaming_restores_tail_follow() {
+fn expanding_streaming_preview_at_tail_holds_view_until_collapsed() {
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
     let mut app = TestApp::builder().with_vim(true).build();
@@ -233,23 +233,32 @@ fn expanding_bottom_pinned_preview_while_streaming_restores_tail_follow() {
         "click should pin the viewport before the fold"
     );
 
+    let (screen_row, id, _) = cursor_on_screen(&mut app);
+    assert_eq!(id, preview.id);
+
     app.press(KeyCode::Char(' '));
     app.render_silent();
-
-    let expanded = app
-        .tui
-        .transcript_node_at_row(transcript_row_cursor_row(&app))
-        .expect("expanded compaction preview at cursor");
-    assert_eq!(expanded.id, preview.id);
-    assert_eq!(expanded.view_state, ViewState::Expanded);
-    assert!(app.transcript_window().following_tail);
-    let total_after = transcript_total_rows(&app);
-    let window = app.transcript_window();
     assert_eq!(
-        window.scroll_top,
-        total_after.saturating_sub(viewport.rect.height.into()),
-        "expanded streaming preview should remain pinned to the transcript tail"
+        cursor_on_screen(&mut app),
+        (screen_row, id, ViewState::Expanded)
     );
+    assert!(!app.transcript_window().following_tail);
+
+    app.dispatch_engine_event(protocol::EngineEvent::EngineAskDelta {
+        id: ask_id,
+        delta: "\nsix\nseven".into(),
+    });
+    app.clock.advance(crate::app::stream_reveal::MAX_SPREAD);
+    app.render_silent();
+    assert_eq!(
+        cursor_on_screen(&mut app),
+        (screen_row, id, ViewState::Expanded)
+    );
+
+    app.press(KeyCode::Char(' '));
+    app.render_silent();
+    assert_eq!(cursor_on_screen(&mut app).1, id);
+    assert!(app.transcript_window().following_tail);
 }
 
 #[test]
@@ -553,4 +562,155 @@ fn folds_survive_the_window_moving_away_and_back() {
         .find(|node| node.id == before.id)
         .expect("folded node back near the tail");
     assert_eq!(back.view_state, folded.view_state);
+}
+
+/// The cursor's screen row, and the node under it with its view state.
+fn cursor_on_screen(
+    app: &mut TestApp,
+) -> (u64, smelt_view::transcript_scene::RenderNodeId, ViewState) {
+    let row = transcript_row_cursor_row(app);
+    let node = app.tui.transcript_node_at_row(row).expect("node at cursor");
+    (
+        row - app.transcript_window().scroll_top,
+        node.id,
+        node.view_state,
+    )
+}
+
+#[test]
+fn toggling_a_block_keeps_the_cursor_on_it_at_the_same_screen_row() {
+    for (blocks_after, rows_up, follows_when_closed) in
+        [(0, 0, true), (0, 1, true), (2, 5, true), (30, 61, false)]
+    {
+        let mut app = TestApp::builder().with_vim(true).build();
+        app.set_terminal_size(80, 30);
+        let text = |content: String| smelt_transcript::transcript_model::Block::Text {
+            content: content.into(),
+        };
+        for i in 0..20 {
+            app.push_transcript_block(text(format!("before {i}")));
+        }
+        app.start_turn(1);
+        let command = (0..8)
+            .map(|i| format!("echo step-{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let invocation = app.tool_started(
+            "call-1",
+            "bash",
+            std::collections::HashMap::from([("command".into(), serde_json::json!(command))]),
+        );
+        app.tool_finished(
+            invocation,
+            "call-1",
+            protocol::ToolOutcome::new("ok".into(), false, None),
+            Some(1),
+        );
+        assert!(app.finish_turn());
+        for i in 0..blocks_after {
+            app.push_transcript_block(text(format!("after {i}")));
+        }
+        app.render_silent();
+        app.focus_transcript();
+        app.configure_transcript_vim(true, VimMode::Normal);
+        app.type_char('G');
+        app.render_silent();
+        for _ in 0..rows_up {
+            app.type_char('k');
+            app.render_silent();
+        }
+
+        let case = format!("{blocks_after} blocks after, {rows_up} rows up");
+        let (screen_row, id, closed) = cursor_on_screen(&mut app);
+        assert_eq!(closed, ViewState::Peek, "{case}");
+        for _ in 0..3 {
+            app.press(KeyCode::Enter);
+            app.render_silent();
+            assert_eq!(
+                cursor_on_screen(&mut app),
+                (screen_row, id, ViewState::Expanded),
+                "{case}"
+            );
+            assert!(!app.transcript_window().following_tail, "{case}");
+
+            app.press(KeyCode::Enter);
+            app.render_silent();
+            assert_eq!(
+                cursor_on_screen(&mut app),
+                (screen_row, id, closed),
+                "{case}"
+            );
+            assert_eq!(
+                app.transcript_window().following_tail,
+                follows_when_closed,
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn folding_all_blocks_at_the_tail_keeps_the_cursor_on_its_block() {
+    let mut app = TestApp::builder().with_vim(true).build();
+    app.set_terminal_size(80, 24);
+    app.start_turn(1);
+    for call in ["call-1", "call-2", "call-3"] {
+        let output = (0..12)
+            .map(|line| format!("{call} line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        finish_tool(&mut app, call, "bash", &output);
+        app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+            content: format!("after {call}").into(),
+        });
+    }
+    assert!(app.finish_turn());
+    app.focus_transcript();
+    app.configure_transcript_vim(true, VimMode::Normal);
+    for key in ['z', 'R', 'G', 'k', 'k', 'k'] {
+        app.type_char(key);
+        app.render_silent();
+    }
+    let (_, id, view_state) = cursor_on_screen(&mut app);
+    assert_eq!(view_state, ViewState::Expanded);
+
+    for (key, expected) in [
+        ('M', ViewState::Collapsed),
+        ('R', ViewState::Expanded),
+        ('M', ViewState::Collapsed),
+    ] {
+        app.type_char('z');
+        app.type_char(key);
+        app.render_silent();
+        let (_, now, view_state) = cursor_on_screen(&mut app);
+        assert_eq!((now, view_state), (id, expected), "z{key}");
+    }
+}
+
+#[test]
+fn folding_a_partly_loaded_transcript_holds_the_cursor_line() {
+    let (mut app, _dir) = resumed_sparse_selection_app();
+    app.configure_transcript_vim(true, VimMode::Normal);
+    app.type_char('G');
+    app.render_silent();
+    for step in 0..40 {
+        for _ in 0..7 {
+            app.type_char('k');
+        }
+        app.render_silent();
+        let (screen_row, id, _) = cursor_on_screen(&mut app);
+        let folds = if step % 2 == 0 {
+            ["zR", "zM"]
+        } else {
+            ["za", "za"]
+        };
+        for fold in folds {
+            for key in fold.chars() {
+                app.type_char(key);
+            }
+            app.render_silent();
+            let (now, node, _) = cursor_on_screen(&mut app);
+            assert_eq!((now, node), (screen_row, id), "step {step}, {fold}");
+        }
+    }
 }

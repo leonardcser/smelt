@@ -1453,9 +1453,10 @@ impl TranscriptDocument {
     pub(crate) fn pending_cursor_row(&self) -> Option<RowIndex> {
         match &self.viewport.state.pending_projection.as_ref()?.intent {
             TranscriptScrollIntent::RevealPosition {
-                cursor_position: Some(position),
+                anchor,
+                cursor_byte_col: Some(_),
                 ..
-            } => Some(position.row),
+            } => anchor.row(),
             _ => None,
         }
     }
@@ -4311,7 +4312,8 @@ impl TranscriptDocument {
             TranscriptScrollIntent::RevealPosition {
                 anchor,
                 target_screen_row,
-                cursor_position,
+                cursor_byte_col,
+                ..
             } => {
                 let Some(row) = self.row_for_intent_anchor(lua, width, viewport_rows, *anchor)
                 else {
@@ -4327,11 +4329,7 @@ impl TranscriptDocument {
                 }
                 let target_screen_row =
                     (*target_screen_row).min(RowIndex::from(viewport_rows.saturating_sub(1)));
-                let requested_row = match anchor {
-                    TranscriptViewportAnchor::Content { virtual_row, .. } => *virtual_row,
-                    TranscriptViewportAnchor::EstimatedRow(row) => *row,
-                    TranscriptViewportAnchor::Tail => row,
-                };
+                let requested_row = anchor.row().unwrap_or(row);
                 let scroll_target = match anchor {
                     TranscriptViewportAnchor::Content {
                         node_id,
@@ -4351,9 +4349,26 @@ impl TranscriptDocument {
                 };
                 (
                     scroll_target,
-                    cursor_position.map(|position| TranscriptCursorTarget::ResolvedPosition {
-                        row: position.row,
-                        byte_col: position.byte_col,
+                    cursor_byte_col.map(|byte_col| match anchor {
+                        TranscriptViewportAnchor::Content {
+                            node_id,
+                            row_offset,
+                            ..
+                        } => TranscriptCursorTarget::BlockPosition {
+                            row_anchor: TranscriptRowAnchor {
+                                id: *node_id,
+                                row_offset: *row_offset,
+                            },
+                            planned_row: requested_row,
+                            byte_col,
+                        },
+                        TranscriptViewportAnchor::EstimatedRow(_)
+                        | TranscriptViewportAnchor::Tail => {
+                            TranscriptCursorTarget::ResolvedPosition {
+                                row: requested_row,
+                                byte_col,
+                            }
+                        }
                     }),
                 )
             }
@@ -5303,6 +5318,7 @@ impl TranscriptDocument {
         width: u16,
         marks: ViewMarks,
     ) -> crate::smelt_edit::DocMarks {
+        self.measure_marks(lua, width, marks);
         marks
             .map(|mark| self.position_of_mark(lua, width, mark))
             .into_doc(crate::smelt_edit::DocPosition::default())
@@ -8957,11 +8973,21 @@ pub(super) struct TranscriptSearchRangeAnchor {
     pub(super) query: String,
 }
 
+/// What stays where it is on screen when transcript rows change.
+#[derive(Clone, Copy)]
+enum TranscriptViewHold {
+    /// The end of the transcript.
+    Tail,
+    /// The content under the cursor.
+    Cursor {
+        screen_row: crate::smelt_edit::RowIndex,
+    },
+    /// The content at the top of the viewport.
+    Top(PositionMark),
+}
+
 struct TranscriptViewAnchors {
-    following_tail: bool,
-    pinned_to_tail: bool,
-    scroll_top: Option<PositionMark>,
-    cursor_screen_row: Option<crate::smelt_edit::RowIndex>,
+    hold: TranscriptViewHold,
     marks: ViewMarks,
     search_current: Option<TranscriptSearchRangeAnchor>,
 }
@@ -9124,36 +9150,16 @@ impl TuiApp {
         action: smelt_view::transcript_buf::FoldAction,
         activation: smelt_view::transcript_buf::FoldActivation,
     ) -> bool {
-        self.apply_pending_transcript_work();
-        self.sync_transcript_renderer_generation();
-        let width = self.transcript_width() as u16;
-        let anchors = self.capture_transcript_view_anchors(width);
-        let changed = self
-            .conversation
-            .transcript_mut()
-            .fold_node_at_row(&self.lua, width, row, action, activation);
-        if changed {
-            self.restore_transcript_view_anchors(width, anchors);
-        }
-        changed
+        self.fold_transcript_with(|transcript, lua, width| {
+            transcript.fold_node_at_row(lua, width, row, action, activation)
+        })
     }
 
     pub(crate) fn fold_all_transcript_nodes(
         &mut self,
         action: smelt_view::transcript_buf::FoldAction,
     ) -> bool {
-        self.apply_pending_transcript_work();
-        self.sync_transcript_renderer_generation();
-        let width = self.transcript_width() as u16;
-        let anchors = self.capture_transcript_view_anchors(width);
-        let changed = self
-            .conversation
-            .transcript_mut()
-            .fold_all(&self.lua, width, action);
-        if changed {
-            self.restore_transcript_view_anchors(width, anchors);
-        }
-        changed
+        self.fold_transcript_with(|transcript, lua, width| transcript.fold_all(lua, width, action))
     }
 
     pub(crate) fn fold_transcript_block_kind(
@@ -9161,16 +9167,31 @@ impl TuiApp {
         kind: &str,
         action: smelt_view::transcript_buf::FoldAction,
     ) -> bool {
+        self.fold_transcript_with(|transcript, lua, width| {
+            transcript.fold_block_kind(lua, width, kind, action)
+        })
+    }
+
+    /// Applies `fold` and keeps the view steady. While the transcript is
+    /// focused, the content under the cursor holds its screen row, also at
+    /// the tail; otherwise a view at the tail stays there.
+    fn fold_transcript_with(
+        &mut self,
+        fold: impl FnOnce(&mut TranscriptDocument, &LuaRuntime, u16) -> bool,
+    ) -> bool {
         self.apply_pending_transcript_work();
         self.sync_transcript_renderer_generation();
         let width = self.transcript_width() as u16;
-        let anchors = self.capture_transcript_view_anchors(width);
-        let changed = self
-            .conversation
-            .transcript_mut()
-            .fold_block_kind(&self.lua, width, kind, action);
+        let keep_tail = self.focused_pane() != Some(crate::app::AppFocus::Content);
+        let anchors = self.capture_transcript_view_anchors(width, keep_tail);
+        let hold = anchors.hold;
+        let changed = fold(self.conversation.transcript_mut(), &self.lua, width);
         if changed {
+            let scroll_before = self.transcript_scroll_top();
             self.restore_transcript_view_anchors(width, anchors);
+            if let TranscriptViewHold::Cursor { screen_row } = hold {
+                self.project_held_transcript_cursor(width, screen_row, scroll_before);
+            }
         }
         changed
     }
@@ -9219,7 +9240,7 @@ impl TuiApp {
     pub(crate) fn loaded_transcript_block_snapshots(&mut self) -> Vec<TranscriptBlockSnapshot> {
         self.sync_transcript_renderer_generation();
         let width = self.transcript_width() as u16;
-        let anchors = self.capture_transcript_view_anchors(width);
+        let anchors = self.capture_transcript_view_anchors(width, true);
         let snapshots = self
             .conversation
             .transcript_mut()

@@ -30,7 +30,7 @@
 
 use crate::app::transcript::{TranscriptProjectionRestore, TranscriptSearchAnchor};
 use crate::app::TuiApp;
-use crate::smelt_edit::{DocPosition, RowIndex, WinId};
+use crate::smelt_edit::{RowIndex, WinId};
 use smelt_transcript::transcript_model::BlockId;
 use smelt_view::transcript_scene::RenderNodeId;
 
@@ -78,7 +78,10 @@ pub(crate) enum TranscriptScrollIntent {
     RevealPosition {
         anchor: TranscriptViewportAnchor,
         target_screen_row: RowIndex,
-        cursor_position: Option<DocPosition>,
+        /// Puts the cursor on the anchor, at this byte column.
+        cursor_byte_col: Option<usize>,
+        /// Follow the tail when the revealed viewport ends on it.
+        follow_at_tail: bool,
     },
 }
 
@@ -105,6 +108,7 @@ impl TranscriptScrollIntent {
     pub(crate) fn may_repin_when_semantic_tail_reached(&self) -> bool {
         match self {
             Self::UserDelta { rows } => *rows > 0,
+            Self::RevealPosition { follow_at_tail, .. } => *follow_at_tail,
             _ => self.is_explicit_tail_intent(),
         }
     }
@@ -129,6 +133,17 @@ pub(crate) enum TranscriptViewportAnchor {
         row_offset: RowIndex,
     },
     EstimatedRow(RowIndex),
+}
+
+impl TranscriptViewportAnchor {
+    /// The row this anchor had when it was taken; the tail has none.
+    pub(crate) fn row(&self) -> Option<RowIndex> {
+        match self {
+            Self::Tail => None,
+            Self::Content { virtual_row, .. } => Some(*virtual_row),
+            Self::EstimatedRow(row) => Some(*row),
+        }
+    }
 }
 
 pub(crate) enum WindowScrollCommand {

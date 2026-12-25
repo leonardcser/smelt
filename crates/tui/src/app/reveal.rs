@@ -162,7 +162,8 @@ impl TuiApp {
                 TranscriptScrollIntent::RevealPosition {
                     anchor,
                     target_screen_row,
-                    cursor_position: opts.cursor.then_some(position),
+                    cursor_byte_col: opts.cursor.then_some(position.byte_col),
+                    follow_at_tail: false,
                 },
                 window_scroll_before,
                 crate::app::transcript::TranscriptProjectionRestore::default(),
