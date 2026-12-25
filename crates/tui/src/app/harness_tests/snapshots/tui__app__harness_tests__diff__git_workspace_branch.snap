@@ -2,7 +2,7 @@
 source: crates/tui/src/app/harness_tests/diff.rs
 expression: "frame.replace(&id[..8], \"abcdef01\").replace(&id[..7], \"abcdef0\")"
 ---
-─  status  branch  history  ────────────────────────────────────────────────────────────────────────────────────────────── main...abcdef01 ─
+─ status  branch  history ──────────────────────────────────────────────────────────────────────────────────────────────── main...abcdef01 ─
  commits 1 +2 -1                          │             M  file.rs +2 -1
    abcdef0 feature revision +2 -1         │             @@ -1 +1,2 @@
                                           │    1        - base

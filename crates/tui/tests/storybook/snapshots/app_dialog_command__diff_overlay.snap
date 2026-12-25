@@ -2,7 +2,7 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
-─  status  branch  history  ───────────────────────────────────────────────────────────────── feature/parser ─
+─ status  branch  history ─────────────────────────────────────────────────────────────────── feature/parser ─
  unstaged 2 +4 -1                         │             M  src/parser.rs +1 -1
  ▼ src/                                   │             @@ -1,22 +1,22 @@
    M parser.rs +1 -1                      │    1     1    unchanged context

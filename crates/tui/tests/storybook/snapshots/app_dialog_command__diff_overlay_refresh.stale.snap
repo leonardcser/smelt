@@ -2,7 +2,7 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
-─  status  branch  history  ───────── stale · × refresh failed: repository temporarily unavailable ─
+─ status  branch  history ─────────── stale · × refresh failed: repository temporarily unavailable ─
  unstaged 1 +1 -1                         │             M  parser.rs +1 -1
  M parser.rs +1 -1                        │             @@ -1 +1 @@
                                           │    1        - let strict = false;

@@ -161,6 +161,21 @@ async fn git_tabs_switch_by_title_click_and_tab_and_branch_is_up_to_date_on_main
     let frame = app.render_to_frame().text();
     assert!(frame.contains("up to date with main"), "{frame}");
     assert!(!frame.contains("initial version"), "{frame}");
+    // Each tab takes clicks on its padding, up to the cell of the next one.
+    let (x, y) = title_position(&mut app, "history");
+    let (first, last) = (x - 2, x + 6);
+    for (cell, shown) in [
+        (last, "initial version"),
+        (first - 1, "up to date with main"),
+        (first, "initial version"),
+        (first - 1, "up to date with main"),
+        (last + 1, "up to date with main"),
+    ] {
+        click_at(&mut app, (cell, y));
+        paint_diff(&mut app);
+        let frame = app.render_to_frame().text();
+        assert!(frame.contains(shown), "cell {cell}:\n{frame}");
+    }
 }
 
 /// With the prompt in Vim Insert mode, Esc still closes the viewer through
@@ -356,6 +371,10 @@ fn title_position(app: &mut TestApp, label: &str) -> (u16, u16) {
 
 fn click_title(app: &mut TestApp, label: &str) {
     let at = title_position(app, label);
+    click_at(app, at);
+}
+
+fn click_at(app: &mut TestApp, at: (u16, u16)) {
     use crossterm::event::{MouseButton, MouseEventKind};
     app.mouse(MouseEventKind::Down(MouseButton::Left), at);
     app.mouse(MouseEventKind::Up(MouseButton::Left), at);
@@ -4628,7 +4647,7 @@ fn diff_header_spans_configured_width_and_standalone_fills_screen() {
     open_fixture(&mut app, 10);
     let frame = app.render_to_frame().text();
     let line = frame.lines().next().unwrap();
-    assert!(line.starts_with("          ─  status"), "{frame}");
+    assert!(line.starts_with("          ─ status"), "{frame}");
     assert_eq!(line.trim().chars().count(), 80, "{frame}");
 
     app.type_char('q');
@@ -4637,13 +4656,13 @@ fn diff_header_spans_configured_width_and_standalone_fills_screen() {
     let snapshot = app.render_to_frame();
     let frame = snapshot.text();
     assert!(
-        snapshot.rows[0].starts_with("─  status  branch  history"),
+        snapshot.rows[0].starts_with("─ status  branch  history ─"),
         "{frame}"
     );
     assert!(snapshot.rows[0].ends_with('─'), "{frame}");
     let current_tab_bg = app.ui_probe().theme().get("SmeltRaisedBg").bg;
     assert!(current_tab_bg.is_some());
-    assert_eq!(snapshot.styles[0][3].bg, current_tab_bg, "{frame}");
+    assert_eq!(snapshot.styles[0][1].bg, current_tab_bg, "{frame}");
 }
 
 #[test]

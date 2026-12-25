@@ -91,22 +91,28 @@ local function row(slice, y, w, left, right, fill, fill_style)
   spans.put(slice, w - rw, y, right)
 end
 
-local function title_spans(spec)
-  return spans.of(spec.title, TITLE), spans.of(spec.context, MUTED)
+-- The left side of a header, `left` then the title with one space on each
+-- side, and the context. A title may bring its own spaces, as tabs do so the
+-- current one's background meets the rule. `shown.x` becomes the title's
+-- first cell.
+local function header_spans(spec, shown, left, edge)
+  local title = spans.of(spec.title, TITLE)
+  if #title > 0 then
+    if title[1].text:sub(1, 1) ~= " " then left[#left + 1] = { text = " ", style = edge } end
+    shown.x = spans.width(left)
+    for _, s in ipairs(title) do left[#left + 1] = s end
+    if title[#title].text:sub(-1) ~= " " then left[#left + 1] = { text = " ", style = edge } end
+  end
+  return left, spans.of(spec.context, MUTED)
 end
 
 -- ─ title ──────────────── context ─
-local function rule_header(spec)
+local function rule_header(spec, shown)
   return M.paint(function(slice, ctx)
     local w = slice:width()
     local edge = edge_style(ctx, spec.blocks_agent and { fg = "SmeltAccent" } or EDGE, "top")
-    local title, context = title_spans(spec)
-    local left, right = {}, {}
-    if #title > 0 then
-      left[1] = { text = string.rep(glyphs.h, LEAD) .. " ", style = edge }
-      for _, s in ipairs(title) do left[#left + 1] = s end
-      left[#left + 1] = { text = " ", style = edge }
-    end
+    local left, context = header_spans(spec, shown, { { text = string.rep(glyphs.h, LEAD), style = edge } }, edge)
+    local right = {}
     if #context > 0 then
       right[1] = { text = " " }
       for _, s in ipairs(context) do right[#right + 1] = s end
@@ -117,14 +123,12 @@ local function rule_header(spec)
 end
 
 -- ┌─ title ───────── context ─┐
-local function box_top(spec)
+local function box_top(spec, shown)
   return M.paint(function(slice, ctx)
     local w = slice:width()
     local edge = edge_style(ctx, EDGE, "top")
-    local title, context = title_spans(spec)
-    local left = { { text = "┌", style = edge_style(ctx, EDGE, "top", "left") }, { text = glyphs.h .. " ", style = edge } }
-    for _, s in ipairs(title) do left[#left + 1] = s end
-    left[#left + 1] = { text = " ", style = edge }
+    local corner = { text = "┌", style = edge_style(ctx, EDGE, "top", "left") }
+    local left, context = header_spans(spec, shown, { corner, { text = glyphs.h, style = edge } }, edge)
     local right = {}
     if #context > 0 then
       right[1] = { text = " " }
@@ -156,11 +160,9 @@ local function box_side(side, tees)
 end
 
 -- A title row without rules, for a band docked at the top of the screen.
-local function band_header(spec)
+local function band_header(spec, shown)
   return M.paint(function(slice)
-    local title, context = title_spans(spec)
-    local left = { { text = " " } }
-    for _, s in ipairs(title) do left[#left + 1] = s end
+    local left, context = header_spans(spec, shown, {})
     local right = {}
     for _, s in ipairs(context) do right[#right + 1] = s end
     if #right > 0 then right[#right + 1] = { text = " " } end
@@ -191,26 +193,24 @@ function M.wrap(body, spec, place)
   place = place or placement.get(spec.kind, spec)
   local parts = { body = body }
   local middle = body
-  local title_x = LEAD + 1
+  local shown = {}
   if place.box then
     local left, right = {}, {}
     for _, y in ipairs(spec.rules or {}) do left[y], right[y] = "├", "┤" end
     middle = ui.hbox({
       { box_side("left", left), width = 1 }, { body, width = "fill" }, { box_side("right", right), width = 1 },
     })
-    parts.header, parts.footer = box_top(spec), box_bottom()
-    title_x = 3
+    parts.header, parts.footer = box_top(spec, shown), box_bottom()
   elseif spec.kind == "hud" and place.mode == "slot" then
-    parts.header, parts.footer = band_header(spec), rule(glyphs.h)
-    title_x = 1
+    parts.header, parts.footer = band_header(spec, shown), rule(glyphs.h)
   else
-    parts.header = rule_header(spec)
+    parts.header = rule_header(spec, shown)
   end
   if spec.on_title_press then
     local header = ui.leaves(parts.header)[1]
     header:on("release", function(event)
-      if event.button == "left" and event.y == 0 and event.x >= title_x then
-        spec.on_title_press(event.x - title_x)
+      if event.button == "left" and event.y == 0 and shown.x and event.x >= shown.x then
+        spec.on_title_press(event.x - shown.x)
       end
     end)
   end

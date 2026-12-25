@@ -212,7 +212,7 @@ local function shell(spec)
     if not several then return spec.title end
     local project = scope > 0 and { label = projects[scope].label, index = scope, count = #projects }
       or { label = "all projects" }
-    return { { text = spec.title }, table.unpack(panes.project(project)) }
+    return { { text = spec.title .. "  " }, table.unpack(panes.project(project)) }
   end
 
   surface = Surface.new((spec.name:gsub("^smelt%.", "")), spec.standalone, {

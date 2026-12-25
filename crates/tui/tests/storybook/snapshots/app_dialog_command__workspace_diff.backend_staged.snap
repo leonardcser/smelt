@@ -2,7 +2,7 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
-─  status  branch  history   ·  backend 2/2 ───────────────────────────────────────────────────────────────────── main ─
+─ status  branch  history  ·  backend 2/2 ─────────────────────────────────────────────────────────────────────── main ─
  unstaged none                            │ everything is staged
                                           │
  staged 1 +3                              │

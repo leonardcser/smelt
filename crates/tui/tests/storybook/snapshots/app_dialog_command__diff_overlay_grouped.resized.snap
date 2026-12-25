@@ -2,7 +2,7 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
-─  status  branch  history  ─────────────────────────────────────────────────────────────────────────── main ─
+─ status  branch  history ───────────────────────────────────────────────────────────────────────────── main ─
  unstaged 2 +2 -1                                     │             M  parser.rs  unstaged +1 -1
  M parser.rs +1 -1                                    │             @@ -1 +1 @@
  ? test.rs +1                                         │    1        - let strict = true;

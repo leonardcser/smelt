@@ -71,6 +71,8 @@ function Header:title()
   local o = self.o
   local project = o.project()
   local tail = project and panes.project(project) or {}
+  -- The last tab ends in the other cell of the gap.
+  if project then table.insert(tail, 1, { text = " " }) end
   local tail_width = spans.width(tail)
   -- The tabs shrink before the context drops.
   local right = self:context() or {}

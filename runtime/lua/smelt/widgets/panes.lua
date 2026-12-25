@@ -41,10 +41,11 @@ function M.filter(input, count, label)
 end
 
 -- The title spans naming what a tool shows of several projects: `label`, and
--- its place `index` of `count` when it is one of them.
+-- its place `index` of `count` when it is one of them. The caller leaves two
+-- cells before it.
 function M.project(project)
   local out = {
-    { text = "  " .. glyphs.sep .. "  ", style = MUTED },
+    { text = glyphs.sep .. "  ", style = MUTED },
     { text = (project.label:gsub("%c", " ")), style = { fg = false } },
   }
   if project.index then out[3] = { text = " " .. project.index .. "/" .. project.count, style = MUTED } end
