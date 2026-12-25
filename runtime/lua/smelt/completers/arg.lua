@@ -55,6 +55,7 @@ local function find_cmd(text, cpos)
   return nil
 end
 
+-- Yields when the session has to answer.
 local function command_args(cmd)
   if not cmd.args_fn then return cmd.args end
   local ok, args = pcall(cmd.args_fn)
@@ -87,18 +88,15 @@ local function build_placeholder(args, max_width)
   return nil
 end
 
-local function update()
+-- Counts the updates, so one that waited for its arguments knows it is late.
+local latest = 0
+
+local function show(cmd, text)
+  local current = latest
+  local args = command_args(cmd)
+  if latest ~= current or not args or #args == 0 then return end
   local buf = prompt_buf()
   if not buf then return end
-  buf:clear_ns(ns)
-
-  local text = __smelt_internal.prompt.__command_text()
-  if not text then return end
-  local cpos = smelt.prompt.cursor()
-  local cmd = find_cmd(text, cpos)
-  if not cmd then return end
-  local args = command_args(cmd)
-  if not args or #args == 0 then return end
 
   local win = smelt.prompt.win
   local content_width = win and win:content_width()
@@ -115,11 +113,22 @@ local function update()
   })
 end
 
+local function update()
+  latest = latest + 1
+  local buf = prompt_buf()
+  if not buf then return end
+  buf:clear_ns(ns)
+  local text = __smelt_internal.prompt.__command_text()
+  local cmd = text and find_cmd(text, smelt.prompt.cursor())
+  if cmd then smelt.spawn(function() show(cmd, text) end) end
+end
+
 local win = smelt.prompt.win
 win:on("text_changed", update)
 win:on("resized", update)
 smelt.signal.on("model", update)
 smelt.events.on("cmd_pre", function()
+  latest = latest + 1
   local buf = prompt_buf()
   if buf then buf:clear_ns(ns) end
 end)

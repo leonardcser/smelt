@@ -643,6 +643,17 @@ fn a_window_goes_on_after_a_command_of_the_session_that_changes_nothing() {
     }
 }
 
+#[test]
+fn the_first_hint_for_the_models_waits_for_the_session() {
+    let dir = Home::new();
+    let (cmd, _request) = model(dir.path(), "", 0);
+    let mut screen = Screen::open(cmd);
+    screen.wait_for("test-model");
+    screen.type_text("/model ");
+    screen.wait_for("[");
+    screen.wait_for("test/second-model");
+}
+
 /// Send the session answers that fill more than a terminal nobody reads
 /// takes, as when its connection drops.
 fn flood(rpc: &mut RpcPeer, session: &str, request: &impl Fn() -> (TcpStream, Value)) {
