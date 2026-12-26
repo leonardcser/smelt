@@ -1,6 +1,5 @@
 use super::*;
 use smelt_harness::session::commands::ExecEvent;
-use smelt_harness::session::Session;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shell_escape_uses_cwd_captured_at_submission() {
@@ -83,6 +82,7 @@ async fn finished_shell_escape_replaces_its_live_preview_with_the_final_output()
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_a_shell_escape_kills_and_reaps_its_process_group() {
+    use smelt_harness::session::Session;
     let mut app = TestApp::builder().build();
     app.session.start_shell_escape("echo $$; sleep 30 & wait");
     async fn next(app: &mut Session) -> ExecEvent {

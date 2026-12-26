@@ -5,7 +5,6 @@ use std::io;
 use std::path::PathBuf;
 
 use smelt_harness::lifecycle::exit::ExitKind;
-use smelt_harness::lifecycle::Configured;
 
 use super::viewer::Viewer;
 use super::TuiApp;
@@ -220,6 +219,7 @@ impl TuiApp {
     #[cfg(unix)]
     fn handle_terminal_reply(&mut self, reply: crate::term_input::TerminalReply) {
         use crate::term_input::TerminalReply;
+        use smelt_harness::lifecycle::Configured;
         let Some(attachment) = self.screen.current() else {
             return;
         };
