@@ -286,6 +286,13 @@ fn a_window_names_and_reaches_the_message_of_a_turn_longer_than_it_loads_at_once
     screen.wait_for("part 0 starts");
     screen.type_text("\x1b[1;5F");
     screen.wait_for("part 383 ends");
+
+    // The top of the scrollbar is the start of the whole transcript.
+    let column = screen.parser.screen().size().1;
+    screen.type_text(&format!("\x1b[<0;{column};1M\x1b[<0;{column};1m"));
+    screen.wait_for("part 0 starts");
+    screen.type_text("\x1b[1;5F");
+    screen.wait_for("part 383 ends");
 }
 
 #[test]

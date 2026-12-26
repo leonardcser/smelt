@@ -127,6 +127,11 @@ impl DocumentCommand {
         )
     }
 
+    /// A motion to a row by its number, such as `40G`.
+    pub fn goes_to_row(self) -> bool {
+        matches!(self, Self::Move { motion, count } if motion.counts_from_start(count))
+    }
+
     /// A motion that takes the cursor somewhere far, which the jump list
     /// remembers the start of.
     pub fn is_jump(self) -> bool {
@@ -329,6 +334,28 @@ impl Window {
 
     pub fn clear_materialized_rows(&mut self) {
         *self.document_view_state_mut() = DocumentViewState::default();
+    }
+
+    /// Goes to the top of a document that has other rows now, `total_rows` of
+    /// them. Only the screen row of the cursor stays.
+    pub fn restart_document_view(&mut self, total_rows: RowIndex) {
+        let rows = self.viewport.map_or(0, |viewport| viewport.rect.height);
+        let row = self.cursor_screen_row(rows).map_or(0, RowIndex::from);
+        self.pin_scroll(0);
+        let state = self.document_view_state_mut();
+        *state = DocumentViewState {
+            active: state.active,
+            backing_lines_tick: state.backing_lines_tick,
+            materialized: MaterializedRows {
+                total_rows,
+                ..MaterializedRows::default()
+            },
+            cursor: DocPosition {
+                row: row.min(total_rows.saturating_sub(1)),
+                byte_col: 0,
+            },
+            ..DocumentViewState::default()
+        };
     }
 
     pub(crate) fn clear_stale_materialized_rows(&mut self, buf: &Buffer) {

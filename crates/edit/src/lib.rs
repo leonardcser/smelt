@@ -22,7 +22,7 @@ pub(crate) mod text_objects;
 pub mod vim;
 pub(crate) mod window;
 
-pub use jumplist::{JumpList, JumpMove};
+pub use jumplist::{JumpList, JumpMove, JumpPosition};
 pub use named::NamedSlots;
 
 pub use smelt_buffer::attached::AttachedText;

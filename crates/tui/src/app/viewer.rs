@@ -18,12 +18,13 @@ pub(crate) use session::ViewerAccess;
 
 use super::session_preview::SessionPreview;
 use super::transcript::TranscriptNavigationDirection;
+use super::transcript_seek::{Needs, Side};
 use super::{NotificationOperation, QueueStage, Role, TuiApp};
 use crate::commands::CommandSource;
 use crate::input::PromptCut;
 use line::Line;
 use protocol::ask::Ask;
-use protocol::feed::{self, AgentUpdate, Desync, Earlier, Ended, Event, Moved, Update};
+use protocol::feed::{self, AgentUpdate, Desync, Earlier, Ended, Event, Moved, Place, Update};
 use protocol::{AgentMode, ReasoningEffort};
 use smelt_control::wire::Operation;
 use smelt_control::{
@@ -46,8 +47,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
-/// How many screens of the transcript are left above the viewport when the
-/// viewer asks for the entries before them.
+/// How many screens of the transcript are left above or below the viewport when
+/// the viewer asks for the entries that come next.
 pub(super) const FETCH_AHEAD: u64 = 10;
 
 /// How often the session hears that the user is still active here.
@@ -111,9 +112,11 @@ struct Carried {
     status: SessionStatus,
 }
 
-/// Whether `wanted` are the entries before entry `first`.
-fn is_for(wanted: Option<feed::Wanted>, first: u64) -> bool {
-    wanted.is_some_and(|wanted| feed::Wanted::before(first).answers(&wanted))
+/// Whether `page` tells that there is no such place.
+fn is_gone(page: &feed::Page) -> bool {
+    matches!(page.wanted, feed::Wanted::At { .. })
+        && page.first.is_none()
+        && page.entries.is_empty()
 }
 
 /// The session that this UI shows.
@@ -151,10 +154,14 @@ struct Known {
     work: Work,
     /// When `work` arrived.
     work_at: Option<Instant>,
-    /// The entries that were asked for last.
+    /// The entries that were asked for last, until they arrive.
     wanted: Option<feed::Wanted>,
-    /// The ones that the session can't read now.
-    unread: Option<feed::Wanted>,
+    /// The ones that the session can't read now, or no longer has. The next page
+    /// tells that this may have changed.
+    unread: Vec<feed::Wanted>,
+    /// Whether the session is known to have pages of any place.
+    // COMPAT(feed-page): a session of 0.12 only has the ones before an entry.
+    goes_to_places: bool,
     /// The directory that this UI took from the session.
     cwd: Option<String>,
     /// The commands that the session runs for its UIs.
@@ -169,7 +176,59 @@ impl Viewer {
     /// The first entry in `history`, while entries from before it can be read.
     pub(super) fn earliest(&self, history: &BlockHistory) -> Option<u64> {
         let first = self.known.replica.earliest(history)?;
-        (!is_for(self.known.unread, first)).then_some(first)
+        self.can_read(feed::Wanted::before(first)).then_some(first)
+    }
+
+    /// The last entry in `history`, while entries from after it can be read.
+    pub(super) fn latest(&self, history: &BlockHistory) -> Option<u64> {
+        let after = self.known.replica.latest(history)?;
+        self.can_read(feed::Wanted::After { after })
+            .then_some(after)
+    }
+
+    /// Whether the session can be asked for the entries at any place.
+    pub(super) fn goes_to_places(&self) -> bool {
+        self.known.goes_to_places
+    }
+
+    /// Whether the entries at `place` can be read.
+    pub(super) fn reads(&self, place: Place) -> bool {
+        self.can_read(feed::Wanted::At { at: place })
+    }
+
+    /// Whether the entries at `place` are on their way.
+    pub(super) fn awaits(&self, place: Place) -> bool {
+        self.known.wanted == Some(feed::Wanted::At { at: place })
+    }
+
+    fn can_read(&self, wanted: feed::Wanted) -> bool {
+        let mut unread = self.known.unread.iter();
+        !unread.any(|unread| unread.answers(&wanted))
+    }
+
+    /// Saved entries of the whole transcript.
+    pub(super) fn records(&self) -> u64 {
+        self.known.replica.records()
+    }
+
+    /// Takes from `update` which of the wanted entries it answers.
+    fn hear_of_pages(&mut self, update: &Update) {
+        let known = &mut self.known;
+        if update.reset {
+            known.wanted = None;
+            known.unread.clear();
+        }
+        if let Some(page) = &update.page {
+            known.goes_to_places |= page.first.is_some();
+            known.wanted.take_if(|wanted| page.wanted.answers(wanted));
+            known.unread.clear();
+            if is_gone(page) {
+                known.unread.push(page.wanted);
+            }
+        }
+        if update.unread {
+            known.unread.extend(known.wanted.take());
+        }
     }
 
     /// The last message of the user before the known entries, if it is known.
@@ -547,7 +606,7 @@ impl TuiApp {
         match news {
             News::Followed(Followed::Update(mut update)) => {
                 let agent = update.agent.take();
-                self.show_update(&update);
+                self.show_update(*update);
                 if let Some(agent) = agent {
                     self.show_agent_update(agent);
                 }
@@ -815,7 +874,27 @@ impl TuiApp {
         self.reveal.finish_all();
     }
 
-    fn show_update(&mut self, update: &Update) {
+    /// Whether `page` is of a place that nothing seeks any more. Its entries would
+    /// take the place of the ones that the user looks at.
+    fn is_late(&self, page: &feed::Page) -> bool {
+        let feed::Wanted::At { at } = page.wanted else {
+            return false;
+        };
+        let needs = self.transcript.seek.needs_in(super::TRANSCRIPT_WIN);
+        needs != Some(Needs::At(at)) || self.transcript_is_selected()
+    }
+
+    /// Takes the view to the top of the entries that took the place of the ones
+    /// before.
+    fn restart_transcript_view(&mut self) {
+        self.reveal.finish_all();
+        self.transcript.forget_view();
+        let width = self.transcript_width() as u16;
+        let rows = self.transcript.total_rows(&self.lua, width);
+        self.transcript_win_mut().restart_document_view(rows);
+    }
+
+    fn show_update(&mut self, mut update: Update) {
         self.dismiss_operation_notification(NotificationOperation::SessionConnection);
         let now = self.core.clock.instant_now();
         if update.reset {
@@ -824,20 +903,35 @@ impl TuiApp {
         let Role::Viewer(viewer) = &mut self.role else {
             return;
         };
-        if update.reset {
-            (viewer.known.wanted, viewer.known.unread) = (None, None);
+        viewer.hear_of_pages(&update);
+        let answered = update.page.is_some() || update.unread;
+        if update.page.as_ref().is_some_and(|page| self.is_late(page)) {
+            update.page = None;
         }
-        if update.unread {
-            viewer.known.unread = viewer.known.wanted;
-        }
-        if viewer
-            .known
-            .replica
-            .apply(self.transcript.history_mut(), update, now)
-            .is_err()
-        {
+        let update = &update;
+        // What waits for earlier entries goes on from the same content, which
+        // moves down.
+        let width = self.transcript_width() as u16;
+        let sought = self.transcript.seek.side_in(super::TRANSCRIPT_WIN);
+        let moves_down = update.page.is_some() && sought == Some(Side::Before);
+        let anchors = moves_down.then(|| self.capture_transcript_view_anchors(width, false));
+        let Role::Viewer(viewer) = &mut self.role else {
+            return;
+        };
+        let history = self.transcript.history_mut();
+        if viewer.known.replica.apply(history, update, now).is_err() {
             viewer.line.session.start_over();
             return;
+        }
+        let lacks_end = viewer.known.replica.latest(history).is_some();
+        self.transcript.set_lacks_end(lacks_end);
+        if let Some(anchors) = anchors {
+            self.restore_transcript_view_anchors(width, anchors);
+        }
+        let page = update.page.as_ref();
+        if page.is_some_and(|page| matches!(page.wanted, feed::Wanted::At { .. }) && !is_gone(page))
+        {
+            self.restart_transcript_view();
         }
         if let Some(growth) = update.transcript.as_ref().filter(|_| !update.reset) {
             self.show_growth(growth);
@@ -884,7 +978,7 @@ impl TuiApp {
         for event in &update.events {
             self.relay_event(event);
         }
-        if update.page.is_some() || update.unread {
+        if answered {
             self.resume_transcript_seek();
         }
         if update.reset {
@@ -1035,20 +1129,39 @@ impl TuiApp {
             .relay_event(&event.name, event.payload.clone());
     }
 
-    /// Rows of the entries that come before the known ones, which take
-    /// `known_rows`, if both are as tall.
-    pub(super) fn rows_above_transcript(&self, known_rows: RowIndex) -> RowIndex {
+    /// Rows of the entries that come before and after the known ones, which take
+    /// `known_rows`, if all are as tall.
+    pub(super) fn rows_outside_transcript(&self, known_rows: RowIndex) -> (RowIndex, RowIndex) {
         let history = self.transcript.history();
-        let Some(viewer) = self
-            .viewer()
-            .filter(|viewer| viewer.earliest(history).is_some())
-        else {
-            return 0;
+        let Some(viewer) = self.viewer() else {
+            return (0, 0);
         };
-        let earlier = u128::from(viewer.known.replica.earlier());
-        (earlier * u128::from(known_rows))
-            .checked_div(history.record_count() as u128)
-            .map_or(0, |rows| rows as RowIndex)
+        let known = history.record_count() as u64;
+        let earlier = viewer.known.replica.earlier();
+        let later = viewer.records().saturating_sub(earlier + known);
+        let rows = |records: u64| {
+            (u128::from(records) * u128::from(known_rows))
+                .checked_div(known.into())
+                .map_or(0, |rows| rows as RowIndex)
+        };
+        let above = viewer.earliest(history).map_or(0, |_| rows(earlier));
+        let below = viewer.latest(history).map_or(0, |_| rows(later));
+        (above, below)
+    }
+
+    /// The known entry that is closest to being behind `record` saved ones.
+    pub(super) fn closest_known_entry(&self, record: u64) -> Option<BlockId> {
+        let history = self.transcript.history();
+        let last = history.record_count().checked_sub(1)?;
+        let earlier = self.viewer()?.known.replica.earlier();
+        let record = usize::try_from(record.saturating_sub(earlier)).unwrap_or(last);
+        history.block_at_record(record.min(last))
+    }
+
+    /// Whether the transcript has entries before the ones that this UI has.
+    pub(super) fn lacks_transcript_start(&self) -> bool {
+        let viewer = self.viewer();
+        viewer.is_some_and(|viewer| viewer.known.replica.earlier() > 0)
     }
 
     /// The last message of the user before the entries that this UI has, if that
@@ -1062,31 +1175,42 @@ impl TuiApp {
         self.viewer().filter(|_| found)?.prompt()
     }
 
-    /// Asks for the entries before the first known one once the user comes
-    /// near them or seeks something there, or to learn which message is above.
-    pub(super) fn fetch_earlier_entries(&mut self) {
+    /// Asks for the entries that something seeks, or for the ones next to the known
+    /// ones once the user comes near them, or to learn which message is above.
+    pub(super) fn fetch_entries(&mut self) {
         let Some(viewer) = self.viewer() else {
             return;
         };
-        let transcript = &self.transcript;
-        let first = viewer.earliest(transcript.history());
-        let Some(first) = first.filter(|first| !is_for(viewer.known.wanted, *first)) else {
-            return;
+        let history = self.transcript.history();
+        let before = |through| {
+            let before = viewer.earliest(history)?;
+            Some(feed::Wanted::Before(Earlier { before, through }))
         };
-        let screen = u64::from(self.layout.viewport_rows());
-        let near = self.transcript_scroll_top() <= screen * FETCH_AHEAD;
-        if !near
-            && transcript.seek.side_in(super::TRANSCRIPT_WIN).is_none()
-            && viewer.known.replica.prompt_known()
-        {
-            return;
-        }
-        let through = transcript.seek.message_above();
-        if let Some(viewer) = self.viewer_mut() {
-            viewer.ask_for(feed::Wanted::Before(Earlier {
-                before: first,
-                through: through.map(BlockId::get),
-            }));
+        let after = || {
+            Some(feed::Wanted::After {
+                after: viewer.latest(history)?,
+            })
+        };
+        let wanted = match self.transcript.seek.needs_in(super::TRANSCRIPT_WIN) {
+            Some(Needs::Before { through }) => before(through),
+            Some(Needs::After) => after(),
+            Some(Needs::At(at)) => Some(feed::Wanted::At { at }),
+            None if viewer.known.wanted.is_some() => None,
+            None => {
+                let screen = u64::from(self.layout.viewport_rows());
+                let ahead = screen * FETCH_AHEAD;
+                let top = self.transcript_scroll_top();
+                let rows = self.transcript_win().viewport.map_or(0, |it| it.total_rows);
+                let near_start = top <= ahead || !viewer.known.replica.prompt_known();
+                let near_end = top + screen + ahead >= rows;
+                let start = near_start.then(|| before(None)).flatten();
+                start.or_else(|| near_end.then(after).flatten())
+            }
+        };
+        let asked = viewer.known.wanted;
+        let wanted = wanted.filter(|wanted| !asked.is_some_and(|asked| wanted.answers(&asked)));
+        if let Some((viewer, wanted)) = self.viewer_mut().zip(wanted) {
+            viewer.ask_for(wanted);
         }
     }
 

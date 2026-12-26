@@ -3,11 +3,11 @@
 use crate::app::transcript_scroll::{
     signed_row_delta, TranscriptRevealCursor, TranscriptScrollIntent, TranscriptViewportAnchor,
 };
-use crate::app::transcript_seek::{Side, TranscriptSeek};
-use crate::app::{TuiApp, Viewer, TRANSCRIPT_WIN};
+use crate::app::transcript_seek::{Goal, Side, TranscriptSeek};
+use crate::app::TuiApp;
 use smelt_edit::{
     add_signed_row, Buffer, DisplayDocument, DisplayRows, DisplaySnapshot, DocPosition, DocRange,
-    DocumentCommand, MaterializedRows, RowIndex, Theme, VerticalScroll, Window,
+    DocumentCommand, JumpPosition, MaterializedRows, RowIndex, Theme, VerticalScroll, Window,
 };
 use smelt_transcript::content::file_icons::FileIconOptions;
 use smelt_transcript::content::highlight::InlineOptions;
@@ -51,6 +51,12 @@ pub(crate) struct NodeRowAnchor {
     block_id: BlockId,
     node_index: usize,
     row_anchor: TranscriptRowAnchor,
+}
+
+impl NodeRowAnchor {
+    pub(crate) fn block_id(&self) -> BlockId {
+        self.block_id
+    }
 }
 
 /// Where a block motion starts.
@@ -114,21 +120,26 @@ pub(crate) struct TranscriptSearchMatch {
     ordinal: usize,
 }
 
-/// Where a search looks for the next match from: at `byte_col` of a row when it
-/// goes forward, before it when it goes backward.
+/// A position in the transcript by the content there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct TranscriptSearchStart {
+pub(crate) struct TranscriptPosition {
     pub(crate) at: NodeRowAnchor,
     pub(crate) byte_col: usize,
+}
+
+impl JumpPosition for TranscriptPosition {
+    fn shares_row(&self, other: &Self) -> bool {
+        self.at.row_anchor == other.at.row_anchor
+    }
 }
 
 /// What a search came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TranscriptSearchStep {
     Found(TranscriptSearchMatch),
-    /// The entries before the first known one come next. The search goes on
-    /// from here once they are known.
-    Earlier(TranscriptSearchStart),
+    /// The entries before the first known one, or after the last one, come next.
+    /// The search goes on from here once they are known.
+    Unknown(Side, TranscriptPosition),
     Missing,
 }
 
@@ -278,7 +289,7 @@ enum TranscriptViewHold {
     Top(PositionMark),
 }
 
-struct TranscriptViewAnchors {
+pub(in crate::app) struct TranscriptViewAnchors {
     hold: TranscriptViewHold,
     marks: ViewMarks,
     search_current: Option<TranscriptSearchCurrent>,
@@ -575,27 +586,38 @@ impl TuiApp {
         block.is_some_and(|block| self.reveal_transcript_block(block.block_id, top_inset, true))
     }
 
-    /// Puts block `block_id` at the top of the view, below `top_padding` rows. A
-    /// message that this UI does not have yet goes there once it arrives.
-    /// Returns false when the transcript has no such block, or it can't be read.
+    /// Puts block `block_id` at the top of the view, below `top_padding` rows. One
+    /// that this UI does not have goes there once it arrives. Returns false when
+    /// the transcript has no such block, as far as is known, or it can't be read.
     pub(crate) fn reveal_transcript_block(
         &mut self,
         block_id: BlockId,
         top_padding: smelt_edit::RowIndex,
         move_cursor: bool,
     ) -> bool {
+        self.show_transcript_block(block_id, top_padding, move_cursor, !move_cursor)
+    }
+
+    /// The same. With `keep_cursor` the cursor stays at its position, else at its
+    /// place on the screen unless it moves to the block.
+    pub(super) fn show_transcript_block(
+        &mut self,
+        block_id: BlockId,
+        top_padding: smelt_edit::RowIndex,
+        move_cursor: bool,
+        keep_cursor: bool,
+    ) -> bool {
         if !self.transcript.history().contains(block_id) {
-            let above = self.viewer().and_then(Viewer::prompt);
-            let comes = above.is_some_and(|prompt| prompt.id == block_id.get())
-                && self.more_entries_come(TRANSCRIPT_WIN, Side::Before);
-            if comes {
-                self.seek_in_transcript(TranscriptSeek::Message {
+            let way = self.way_to_entry(block_id);
+            if let Some(needs) = way {
+                let goal = Goal::Block {
                     block_id,
                     top_padding,
                     move_cursor,
-                });
+                };
+                self.seek_in_transcript(TranscriptSeek::new(needs, goal));
             }
-            return comes;
+            return way.is_some();
         }
         let window_scroll_before = self.transcript_scroll_top();
         let intent = TranscriptScrollIntent::RevealBlock {
@@ -604,7 +626,7 @@ impl TuiApp {
             cursor: move_cursor.then_some(TranscriptRevealCursor::TextStart),
         };
         let mut restore = TranscriptProjectionRestore::default();
-        if !move_cursor {
+        if keep_cursor {
             restore.cursor_document_position =
                 Some(self.transcript_win().document_view_state().cursor);
         }

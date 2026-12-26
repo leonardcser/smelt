@@ -87,6 +87,9 @@ pub(crate) struct TranscriptDocument {
     /// The view's marks, by content.
     pub(super) marks: ViewMarks,
     pub(super) view: ViewportState,
+    /// The transcript goes on after the last entry here, so the end of these is
+    /// not its tail.
+    pub(super) lacks_end: bool,
     /// Width and rows of the viewport the last projection planned for.
     pub(super) size: Option<(u16, u16)>,
     #[cfg(any(test, feature = "harness"))]
@@ -126,6 +129,20 @@ impl TranscriptDocument {
             empty.trace = self.trace.take();
         }
         *self = empty;
+    }
+
+    /// Drops where the view was, for entries that take the place of all others.
+    pub(crate) fn forget_view(&mut self) {
+        self.marks = ViewMarks::default();
+        self.view = ViewportState::default();
+    }
+
+    pub(crate) fn set_lacks_end(&mut self, lacks_end: bool) {
+        self.lacks_end = lacks_end;
+    }
+
+    pub(crate) fn lacks_end(&self) -> bool {
+        self.lacks_end
     }
 
     pub(crate) fn first_block(&self) -> Option<BlockId> {
@@ -526,14 +543,14 @@ impl TranscriptDocument {
 
     // Search.
 
-    /// Where a search that starts at `position` looks for the next match.
-    pub(crate) fn search_start(
+    /// `position` by the content there.
+    pub(crate) fn content_at(
         &mut self,
         lua: &LuaRuntime,
         width: u16,
         position: DocPosition,
-    ) -> Option<TranscriptSearchStart> {
-        Some(TranscriptSearchStart {
+    ) -> Option<TranscriptPosition> {
+        Some(TranscriptPosition {
             at: self.node_row_at_row(lua, width, position.row)?,
             byte_col: position.byte_col,
         })
@@ -580,7 +597,7 @@ impl TranscriptDocument {
     }
 
     /// The next match for `query` from `start` on, around the ends of the
-    /// transcript. `complete` tells whether every entry is known.
+    /// transcript. `more` tells whether entries on a side are not known.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn search_step(
         &mut self,
@@ -589,11 +606,11 @@ impl TranscriptDocument {
         theme: &Theme,
         query: &str,
         texts: &mut TranscriptSearchTexts,
-        start: TranscriptSearchStart,
+        start: TranscriptPosition,
         forward: bool,
-        complete: bool,
+        more: impl Fn(Side) -> bool,
     ) -> TranscriptSearchStep {
-        use TranscriptSearchStep::{Earlier, Found, Missing};
+        use TranscriptSearchStep::{Found, Missing, Unknown};
 
         let _perf = smelt_perf::perf::begin("search:transcript:step");
         let needle = smelt_edit::SearchPattern::parse(query).needle;
@@ -635,8 +652,19 @@ impl TranscriptDocument {
             } else {
                 index == 0
             };
-            if known_end && !complete {
-                return self.search_edge(index, forward).map_or(Missing, Earlier);
+            // Past an end the search goes on at the other one.
+            let sides = match forward {
+                true => [Side::After, Side::Before],
+                false => [Side::Before, Side::After],
+            };
+            let unknown = sides.into_iter().find(|side| known_end && more(*side));
+            if let Some(side) = unknown {
+                // More entries can join the last node, so it is searched again.
+                let from = match step {
+                    0 => Some(start),
+                    _ => self.search_edge(index, !forward),
+                };
+                return from.map_or(Missing, |from| Unknown(side, from));
             }
             index = match (forward, known_end) {
                 (true, true) => 0,
@@ -648,11 +676,10 @@ impl TranscriptDocument {
         Missing
     }
 
-    /// The end of the last node, or the start of the first one, once a search
-    /// went through all that is known that way.
-    fn search_edge(&self, index: usize, forward: bool) -> Option<TranscriptSearchStart> {
-        let edge = if forward { RowIndex::MAX } else { 0 };
-        Some(TranscriptSearchStart {
+    /// The end of node `index`, or its start.
+    fn search_edge(&self, index: usize, end: bool) -> Option<TranscriptPosition> {
+        let edge = if end { RowIndex::MAX } else { 0 };
+        Some(TranscriptPosition {
             at: NodeRowAnchor {
                 block_id: self
                     .projection
@@ -955,20 +982,21 @@ impl TranscriptDocument {
             return position;
         }
         DocPosition {
-            row: self.content_row(lua, width, at).unwrap_or(mark.shown.row),
+            row: self
+                .measured_row(lua, width, at.at)
+                .unwrap_or(mark.shown.row),
             byte_col: at.byte_col,
         }
     }
 
-    /// The row of `position` now. A block is measured first: a height estimate
+    /// The row of `at` now. A block is measured first: a height estimate
     /// would clamp rows inside it.
-    fn content_row(
+    pub(crate) fn measured_row(
         &mut self,
         lua: &LuaRuntime,
         width: u16,
-        position: ContentPosition,
+        at: NodeRowAnchor,
     ) -> Option<RowIndex> {
-        let at = position.at;
         match at.row_anchor.id.as_block_id() {
             Some(block_id) => self
                 .projection

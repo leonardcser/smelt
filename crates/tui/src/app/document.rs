@@ -426,6 +426,20 @@ impl TuiApp {
                         },
                         None => TranscriptScrollIntent::Tail,
                     }
+                } else if command.goes_to_row() {
+                    // Rows above the target get measured, which moves it. The view
+                    // goes along.
+                    let row = state.cursor.row;
+                    TranscriptScrollIntent::RevealPosition {
+                        anchor: self.transcript.viewport_anchor_at_row(
+                            &self.lua,
+                            viewport_cols.max(1),
+                            row,
+                        ),
+                        target_screen_row: row.saturating_sub(scroll_top),
+                        cursor_byte_col: Some(state.cursor.byte_col),
+                        follow_at_tail: false,
+                    }
                 } else {
                     self.transcript_anchor_or_approximate_row_seek(viewport_cols, scroll_top)
                 };

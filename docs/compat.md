@@ -56,8 +56,10 @@ and smelt asks to restart it. Make the field a plain `bool` and remove the
 ## `feed-page`
 
 An update brings the entries that a UI asked for in `page`, which tells how many come before
-them. A session of `0.12` calls it `earlier` and does not tell. Remove the alias and make the
-page say why it has no entries one minor release after `0.13` ships.
+them. A session of `0.12` calls it `earlier` and does not tell. It also only has pages of what
+comes before an entry, so a UI goes to another place in its transcript page by page. Remove the
+alias and `goes_to_places`, and make the page say why it has no entries, one minor release after
+`0.13` ships.
 
 ## `act-session`
 

@@ -387,11 +387,18 @@ fn ctrl_i(app: &mut TestApp) -> String {
     press_and_render(app, KeyCode::Tab, KeyModifiers::NONE)
 }
 
-/// A vim transcript parked on its first row, and the cursor row it started
-/// from, the first jump-list entry.
-fn jump_app() -> (TestApp, RowIndex) {
+/// The text of the cursor row and the ones around it.
+fn text_at_cursor(app: &mut TestApp) -> Vec<String> {
+    let row = transcript_row_cursor_row(app);
+    let rows = app.transcript_rows_and_breaks_range(row.saturating_sub(2), 5);
+    rows.rows.into_iter().map(|row| row.text).collect()
+}
+
+/// A vim transcript parked on its first row, and the text at the cursor where it
+/// started, the first jump-list entry.
+fn jump_app() -> (TestApp, Vec<String>) {
     let mut app = block_nav_app(true);
-    let start = transcript_row_cursor_row(&app);
+    let start = text_at_cursor(&mut app);
     block_nav(&mut app, "gg");
     (app, start)
 }
@@ -415,9 +422,9 @@ fn jump_list_walks_block_motions_one_by_one() {
     assert_eq!(ctrl_o(&mut app), "second answer 29");
     assert_eq!(ctrl_o(&mut app), "first question");
     ctrl_o(&mut app);
-    assert_eq!(transcript_row_cursor_row(&app), start);
+    assert_eq!(text_at_cursor(&mut app), start);
     ctrl_o(&mut app);
-    assert_eq!(transcript_row_cursor_row(&app), start);
+    assert_eq!(text_at_cursor(&mut app), start);
     assert_eq!(ctrl_i(&mut app), "first question");
 }
 
@@ -426,7 +433,7 @@ fn jump_list_ignores_plain_motions() {
     let (mut app, start) = jump_app();
     block_nav(&mut app, "jjjjjjj");
     ctrl_o(&mut app);
-    assert_eq!(transcript_row_cursor_row(&app), start);
+    assert_eq!(text_at_cursor(&mut app), start);
 }
 
 #[test]
@@ -620,16 +627,16 @@ fn jump_keys_work_without_vim() {
     app.configure_transcript_vim(false, VimMode::Normal);
     app.press_mod(KeyCode::Char('>'), KeyModifiers::ALT);
     app.render_silent();
-    let start = transcript_row_cursor_row(&app);
+    let start = text_at_cursor(&mut app);
     app.press_mod(KeyCode::Up, KeyModifiers::ALT | KeyModifiers::SHIFT);
     app.render_silent();
-    let moved = transcript_row_cursor_row(&app);
+    let moved = text_at_cursor(&mut app);
     assert_ne!(moved, start);
 
     ctrl_o(&mut app);
-    assert_eq!(transcript_row_cursor_row(&app), start);
+    assert_eq!(text_at_cursor(&mut app), start);
     ctrl_i(&mut app);
-    assert_eq!(transcript_row_cursor_row(&app), moved);
+    assert_eq!(text_at_cursor(&mut app), moved);
 }
 
 #[test]
@@ -1040,6 +1047,219 @@ fn long_upward_motions_never_move_the_cursor_back_down() {
             turn = next;
         }
     }
+}
+
+/// A saved chat of `turns` turns whose first ones show, reached with `gg`,
+/// while the UI has none of the latest.
+fn chat_at_its_start(turns: usize) -> TestApp {
+    let mut app = saved_tall_chat_app(turns);
+    block_nav(&mut app, "gg");
+    assert_eq!(cursor_turn(&app), 0);
+    assert!(app.tui.transcript.lacks_end());
+    app
+}
+
+fn turns_on_screen(app: &TestApp) -> Vec<usize> {
+    let mut turns = transcript_viewport_lines(app)
+        .iter()
+        .flat_map(|line| line.split_whitespace())
+        .filter_map(|word| word.strip_prefix(['u', 'a']))
+        .filter(|digits| digits.len() == 3)
+        .filter_map(|digits| digits.parse().ok())
+        .collect::<Vec<_>>();
+    turns.dedup();
+    turns
+}
+
+#[test]
+fn ends_of_a_long_transcript_show_without_the_entries_between() {
+    const TURNS: usize = 300;
+    let mut app = chat_at_its_start(TURNS);
+    let known = app.tui.transcript.history().record_count();
+    assert!(known < TURNS, "`gg` got {known} records");
+    let view = app.tui.transcript.committed_view().expect("a view");
+    assert!(view.state.at_top && !view.state.at_bottom && !view.state.following_tail);
+
+    block_nav(&mut app, "G");
+    assert_eq!(cursor_turn(&app), TURNS - 1);
+    assert!(!app.tui.transcript.lacks_end());
+    assert!(app.transcript_window().is_following_tail());
+    assert!(app.tui.transcript.history().record_count() < TURNS);
+}
+
+#[test]
+fn scrolling_down_from_the_start_reaches_every_turn_and_then_the_tail() {
+    const TURNS: usize = 90;
+    let mut app = chat_at_its_start(TURNS);
+    let mut seen = 0;
+    for _ in 0..2_000 {
+        if app.transcript_window().is_following_tail() {
+            break;
+        }
+        press_and_render(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL);
+        for turn in turns_on_screen(&app) {
+            assert!(
+                turn == seen || turn == seen + 1,
+                "turn {turn} came after turn {seen}"
+            );
+            seen = turn;
+        }
+    }
+    assert_eq!(seen, TURNS - 1);
+    assert!(app.transcript_window().is_following_tail());
+}
+
+#[test]
+fn bottom_of_the_known_entries_is_not_the_tail() {
+    let mut app = chat_at_its_start(300);
+    app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+        content: "the newest answer".into(),
+    });
+    app.render_silent();
+    assert_eq!(turns_on_screen(&app), [0]);
+
+    app.tui.scroll_window(
+        crate::app::TRANSCRIPT_WIN,
+        crate::app::transcript_scroll::WindowScrollCommand::Tail,
+    );
+    assert!(!app.transcript_window().is_following_tail());
+    app.sync();
+    app.render_silent();
+    assert!(app.transcript_window().is_following_tail());
+    let screen = transcript_viewport_lines(&app);
+    assert!(
+        screen.iter().any(|line| line.contains("the newest answer")),
+        "{screen:#?}"
+    );
+}
+
+#[test]
+fn entries_of_a_jump_that_was_given_up_do_not_move_the_view() {
+    const TURNS: usize = 300;
+    let mut app = saved_tall_chat_app(TURNS);
+    let start = smelt_edit::DocumentCommand::moving(smelt_edit::Motion::BufferStart);
+    let window = crate::app::TRANSCRIPT_WIN;
+    assert!(app.tui.command_waits(window, start, None));
+    app.tui.transcript.seek.give_up_in(window);
+    app.sync();
+    app.render_silent();
+    assert_eq!(turns_on_screen(&app), [TURNS - 1]);
+    assert!(app.transcript_window().is_following_tail());
+}
+
+#[test]
+fn jump_list_and_marks_return_to_entries_that_left() {
+    const TURNS: usize = 300;
+    let mut app = saved_tall_chat_app(TURNS);
+    block_nav(&mut app, "G");
+    block_nav(&mut app, "2[uma");
+    let marked = transcript_cursor_line(&app);
+    assert!(marked.starts_with("u298 "), "{marked}");
+    for back in ["''", "'a"] {
+        block_nav(&mut app, "gg");
+        assert_eq!(cursor_turn(&app), 0);
+        assert_eq!(block_nav(&mut app, back), marked, "{back}");
+    }
+    ctrl_o(&mut app);
+    assert_eq!(cursor_turn(&app), 0);
+    assert_eq!(ctrl_i(&mut app), marked);
+}
+
+#[test]
+fn counted_rows_and_parts_count_from_the_start_of_the_transcript() {
+    const TURNS: usize = 300;
+    let mut app = saved_tall_chat_app(TURNS);
+    block_nav(&mut app, "gg");
+    app.type_text("39j");
+    app.render_silent();
+    let row_40 = text_at_cursor(&mut app);
+    for keys in ["40G", "40gg"] {
+        block_nav(&mut app, "G");
+        block_nav(&mut app, keys);
+        assert_eq!(text_at_cursor(&mut app), row_40, "{keys}");
+    }
+
+    let mut whole = saved_tall_chat_app(TURNS);
+    whole.fetch_whole_transcript();
+    for app in [&mut whole, &mut app] {
+        app.type_text("G5000G");
+        app.render_silent();
+    }
+    // Rows that were never laid out are estimates.
+    assert!(cursor_turn(&app).abs_diff(cursor_turn(&whole)) <= TURNS / 10);
+
+    block_nav(&mut app, "G");
+    block_nav(&mut app, "50%");
+    assert_eq!(cursor_turn(&app), TURNS / 2);
+    assert!(app.tui.transcript.history().record_count() < TURNS);
+}
+
+#[test]
+fn search_finds_matches_on_both_sides_of_the_known_entries() {
+    const TURNS: usize = 120;
+    let mut app = chat_at_its_start(TURNS);
+    let find = |app: &mut TestApp, keys: &str| {
+        app.type_text(keys);
+        app.press(KeyCode::Enter);
+        app.render_silent();
+        cursor_turn(app)
+    };
+    assert_eq!(find(&mut app, "/u090"), 90);
+    assert!(app.tui.transcript.lacks_end());
+    assert_eq!(find(&mut app, "/u005"), 5, "around the end");
+
+    let mut app = chat_at_its_start(TURNS);
+    assert_eq!(find(&mut app, "?u100"), 100, "around the start");
+
+    let mut app = saved_tall_chat_app(TURNS);
+    app.type_text("50%");
+    app.render_silent();
+    assert!(app.tui.lacks_transcript_start());
+    assert_eq!(find(&mut app, "?u003"), 3);
+}
+
+#[test]
+fn selections_and_yanks_keep_every_entry_that_they_span() {
+    const TURNS: usize = 120;
+    let every_turn = |app: &TestApp, keys: &str| {
+        let text = app.tui.clipboard.kill_ring.current().text().to_owned();
+        for turn in 0..TURNS {
+            let question = format!("u{turn:03} question");
+            assert!(text.contains(&question), "{keys} lacks {question}");
+        }
+    };
+    for keys in ["Gygg", "GVggy"] {
+        let mut app = saved_tall_chat_app(TURNS);
+        block_nav(&mut app, keys);
+        every_turn(&app, keys);
+    }
+    for keys in ["yG", "VGy"] {
+        let mut app = chat_at_its_start(TURNS);
+        block_nav(&mut app, keys);
+        every_turn(&app, keys);
+    }
+}
+
+#[test]
+fn scrollbar_goes_to_any_part_of_a_long_transcript() {
+    const TURNS: usize = 300;
+    let mut app = saved_tall_chat_app(TURNS);
+    let viewport = app.transcript_window().viewport.expect("a viewport");
+    let last = viewport.rect.height - 1;
+    for (row, expected) in [(0, 0), (last / 2, TURNS / 2), (last, TURNS - 1), (0, 0)] {
+        app.transcript_scroll_probe_scrollbar_click(row);
+        app.sync();
+        app.render_silent();
+        let turns = turns_on_screen(&app);
+        assert!(
+            turns
+                .iter()
+                .any(|turn| turn.abs_diff(expected) <= TURNS / 10),
+            "row {row} shows {turns:?}, not {expected}"
+        );
+        assert!(app.tui.transcript.history().record_count() < TURNS);
+    }
+    assert_eq!(turns_on_screen(&app), [0]);
 }
 
 /// From each row of `rows`, every block motion either lands on the text start

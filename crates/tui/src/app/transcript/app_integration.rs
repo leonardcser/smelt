@@ -21,7 +21,7 @@ impl TuiApp {
 
     /// Marks the content of the view, to find it again once rows change. A
     /// view at the tail holds the tail with `keep_tail`, else its cursor.
-    pub(super) fn capture_transcript_view_anchors(
+    pub(in crate::app) fn capture_transcript_view_anchors(
         &mut self,
         width: u16,
         keep_tail: bool,
@@ -59,7 +59,7 @@ impl TuiApp {
         }
     }
 
-    pub(super) fn restore_transcript_view_anchors(
+    pub(in crate::app) fn restore_transcript_view_anchors(
         &mut self,
         width: u16,
         anchors: TranscriptViewAnchors,

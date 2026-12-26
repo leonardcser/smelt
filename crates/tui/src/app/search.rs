@@ -1,8 +1,8 @@
 use crate::app::transcript::{
-    TranscriptSearchCurrent, TranscriptSearchMatch, TranscriptSearchStart, TranscriptSearchStep,
+    TranscriptPosition, TranscriptSearchCurrent, TranscriptSearchMatch, TranscriptSearchStep,
     TranscriptSearchTexts,
 };
-use crate::app::transcript_seek::{Side, TranscriptSeek};
+use crate::app::transcript_seek::{Goal, Needs, Side, TranscriptSeek};
 use crate::app::TuiApp;
 use smelt_edit::{BufId, Buffer, DisplayRow, DocPosition, DocRange, RowIndex, WinId, Window};
 
@@ -25,10 +25,11 @@ impl SearchDirection {
     }
 }
 
-/// A search in the transcript that goes on once this UI knows more entries.
+/// A search in the transcript that goes on once this UI knows more entries. It
+/// looks from `start` on when it goes forward, before it when it goes backward.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TranscriptSearch {
-    pub(crate) start: TranscriptSearchStart,
+    pub(crate) start: TranscriptPosition,
     pub(crate) direction: SearchDirection,
 }
 
@@ -134,7 +135,7 @@ struct SearchOrigin {
     cursor: DocPosition,
     scroll_top: RowIndex,
     /// The cursor by its content, in the transcript.
-    transcript: Option<TranscriptSearchStart>,
+    transcript: Option<TranscriptPosition>,
 }
 
 /// A search that shows its first match while the user types it.
@@ -176,7 +177,7 @@ impl TuiApp {
         let cursor = self.search_cursor(target)?;
         let transcript = self
             .transcript_document_is_attached_to(target)
-            .then(|| self.transcript_search_start(cursor))
+            .then(|| self.transcript_position_at(cursor))
             .flatten();
         Some(SearchOrigin {
             target,
@@ -187,10 +188,10 @@ impl TuiApp {
         })
     }
 
-    fn transcript_search_start(&mut self, at: DocPosition) -> Option<TranscriptSearchStart> {
+    pub(super) fn transcript_position_at(&mut self, at: DocPosition) -> Option<TranscriptPosition> {
         self.sync_transcript_renderer_generation();
         let width = self.transcript_width() as u16;
-        self.transcript.search_start(&self.lua, width, at)
+        self.transcript.content_at(&self.lua, width, at)
     }
 
     /// Where the cursor was when a live search started, in the current rows.
@@ -329,7 +330,9 @@ impl TuiApp {
         let Some(live) = live else { return false };
         // The cursor already moved to the match, so the jump list takes the
         // position the search began at.
-        if let Some(win) = self.ui.win_mut(live.origin.target) {
+        if let Some(origin) = live.origin.transcript {
+            self.transcript.jumps.record(origin);
+        } else if let Some(win) = self.ui.win_mut(live.origin.target) {
             win.record_jump(live.origin.cursor);
         }
         if live.query != query {
@@ -392,7 +395,7 @@ impl TuiApp {
         else {
             return false;
         };
-        self.record_search_jump(target);
+        self.record_viewer_jump(target);
         let from = match direction {
             SearchDirection::Forward => DocPosition {
                 row: cursor.row,
@@ -473,7 +476,7 @@ impl TuiApp {
         };
         let in_transcript = matches!(session.backend, SearchBackend::Transcript { .. });
         if !in_transcript || session.current_range().is_some() {
-            self.record_search_jump(target);
+            self.record_viewer_jump(target);
         }
         if in_transcript {
             return self.repeat_transcript_search(target, direction);
@@ -566,14 +569,6 @@ impl TuiApp {
         .unwrap_or(false)
     }
 
-    /// Leaves the position a search starts from in the window's jump list.
-    fn record_search_jump(&mut self, target: WinId) {
-        let origin = self.search_cursor(target);
-        if let (Some(origin), Some(win)) = (origin, self.ui.win_mut(target)) {
-            win.record_jump(origin);
-        }
-    }
-
     fn search_target(&self) -> Option<WinId> {
         self.ui
             .focus()
@@ -630,11 +625,11 @@ impl TuiApp {
                 .current_search_match(&self.lua, width, &theme, &current)
         });
         let start = match (current, direction) {
-            (Some(matched), SearchDirection::Forward) => TranscriptSearchStart {
+            (Some(matched), SearchDirection::Forward) => TranscriptPosition {
                 at: matched.anchor,
                 byte_col: matched.range.end.byte_col,
             },
-            (Some(matched), SearchDirection::Backward) => TranscriptSearchStart {
+            (Some(matched), SearchDirection::Backward) => TranscriptPosition {
                 at: matched.anchor,
                 byte_col: matched.range.start.byte_col,
             },
@@ -647,7 +642,7 @@ impl TuiApp {
     }
 
     fn search_transcript_from(&mut self, at: DocPosition, direction: SearchDirection) -> bool {
-        match self.transcript_search_start(at) {
+        match self.transcript_position_at(at) {
             Some(start) => self.search_transcript(TranscriptSearch { start, direction }),
             None => false,
         }
@@ -659,7 +654,8 @@ impl TuiApp {
         let Some(query) = self.overlays.search_session().map(|it| it.query.clone()) else {
             return false;
         };
-        let complete = !self.more_entries_come(crate::app::TRANSCRIPT_WIN, Side::Before);
+        let [before, after] = [Side::Before, Side::After]
+            .map(|side| self.more_entries_come(crate::app::TRANSCRIPT_WIN, side));
         let theme = self.ui.theme().clone();
         let width = self.transcript_width() as u16;
         self.sync_transcript_renderer_generation();
@@ -671,7 +667,10 @@ impl TuiApp {
             &mut self.overlays.search_state_mut().texts,
             search.start,
             search.direction == SearchDirection::Forward,
-            complete,
+            |side| match side {
+                Side::Before => before,
+                Side::After => after,
+            },
         );
         let origin = self
             .overlays
@@ -686,14 +685,12 @@ impl TuiApp {
                 self.jump_to_transcript_search_match(matched, view_top);
                 true
             }
-            TranscriptSearchStep::Earlier(start) => {
+            TranscriptSearchStep::Unknown(side, start) => {
                 if let Some(origin) = origin {
                     self.return_to(origin);
                 }
-                self.seek_in_transcript(TranscriptSeek::Search(TranscriptSearch {
-                    start,
-                    ..search
-                }));
+                let goal = Goal::Search(TranscriptSearch { start, ..search });
+                self.seek_in_transcript(TranscriptSeek::new(Needs::next_to(side), goal));
                 true
             }
             TranscriptSearchStep::Missing => {

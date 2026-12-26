@@ -407,9 +407,9 @@ impl TuiApp {
         }
         let viewport = self.transcript_win().viewport;
         let rows = viewport.map_or(0, |viewport| viewport.total_rows);
-        let rows_above = self.rows_above_transcript(rows);
+        let (above, below) = self.rows_outside_transcript(rows);
         self.transcript_win_mut()
-            .set_scrollbar_rows_above(rows_above);
+            .set_scrollbar_rows_outside(above, below);
         let transcript_visible = prepared_transcript.is_some();
         if let Some(matched) = transcript_search_match_after_projection {
             self.overlays.set_transcript_search_match(matched);
@@ -421,7 +421,7 @@ impl TuiApp {
                 transcript_visible,
             );
         }
-        self.fetch_earlier_entries();
+        self.fetch_entries();
         prepared_transcript
     }
 
@@ -450,8 +450,8 @@ impl TuiApp {
                 content_width,
                 viewport.is_some() && total > height as u64,
                 win.is_following_tail(),
-                viewport.is_some() && top == 0,
-                viewport.is_some() && top >= max,
+                viewport.is_some() && top == 0 && !self.lacks_transcript_start(),
+                viewport.is_some() && top >= max && !self.transcript.lacks_end(),
                 cursor,
             )
         };

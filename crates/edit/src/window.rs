@@ -374,6 +374,8 @@ pub struct ScrollbarState {
     max_scroll_top: RowIndex,
     /// Rows of the document above the first one the window holds.
     rows_above: RowIndex,
+    /// Rows of the document below the last one the window holds.
+    rows_below: RowIndex,
     drag_fraction: Option<(u64, u64)>,
 }
 
@@ -385,6 +387,7 @@ impl ScrollbarState {
             viewport_rows,
             max_scroll_top: tail_scroll_top(total_rows, viewport_rows),
             rows_above: 0,
+            rows_below: 0,
             drag_fraction: None,
         })
     }
@@ -397,11 +400,12 @@ impl ScrollbarState {
     }
 
     pub fn metrics(&self, scroll_top: RowIndex) -> ViewportMetrics {
+        let outside = self.rows_above.saturating_add(self.rows_below);
         ViewportMetrics::with_max_scroll(
             scroll_top.saturating_add(self.rows_above),
-            self.total_rows.saturating_add(self.rows_above),
+            self.total_rows.saturating_add(outside),
             self.viewport_rows,
-            self.max_scroll_top.saturating_add(self.rows_above),
+            self.max_scroll_top.saturating_add(outside),
         )
     }
 
@@ -419,8 +423,13 @@ impl ScrollbarState {
         self.drag_fraction = fraction;
     }
 
-    pub fn set_rows_above(&mut self, rows: RowIndex) {
-        self.rows_above = rows;
+    pub fn rows_above(&self) -> RowIndex {
+        self.rows_above
+    }
+
+    pub fn set_rows_outside(&mut self, above: RowIndex, below: RowIndex) {
+        self.rows_above = above;
+        self.rows_below = below;
     }
 
     pub(crate) fn contains(&self, rect: Rect, x: u16, y: u16) -> bool {
@@ -1658,15 +1667,15 @@ impl Window {
         self.prepared_viewport_height
     }
 
-    /// Counts `rows` of the document above the ones this window holds in its
-    /// scrollbar.
-    pub fn set_scrollbar_rows_above(&mut self, rows: RowIndex) {
+    /// Counts the rows of the document `above` and `below` the ones this window
+    /// holds in its scrollbar.
+    pub fn set_scrollbar_rows_outside(&mut self, above: RowIndex, below: RowIndex) {
         if let Some(scrollbar) = self
             .viewport
             .as_mut()
             .and_then(|viewport| viewport.scrollbar.as_mut())
         {
-            scrollbar.set_rows_above(rows);
+            scrollbar.set_rows_outside(above, below);
         }
     }
 
@@ -4850,13 +4859,13 @@ mod tests {
     }
 
     #[test]
-    fn scrollbar_counts_the_rows_above_those_the_window_holds() {
+    fn scrollbar_counts_the_rows_outside_those_the_window_holds() {
         let mut bar = ScrollbarState::new(0, 100, 10).expect("overflowing scrollbar");
         let all = ScrollbarState::new(0, 1_000, 10).expect("overflowing scrollbar");
-        bar.set_rows_above(900);
+        bar.set_rows_outside(600, 300);
 
         for row in [0, 50, 90] {
-            let (held, whole) = (bar.metrics(row), all.metrics(900 + row));
+            let (held, whole) = (bar.metrics(row), all.metrics(600 + row));
             assert_eq!(held.thumb_top, whole.thumb_top);
             assert_eq!(held.thumb_size, whole.thumb_size);
             assert_eq!(held.scroll_pct, whole.scroll_pct);

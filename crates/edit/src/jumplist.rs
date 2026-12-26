@@ -19,22 +19,44 @@ pub enum JumpMove {
     Mark(char),
 }
 
+/// A position that a jump list holds.
+pub trait JumpPosition: Copy {
+    /// Whether both are on the same row.
+    fn shares_row(&self, other: &Self) -> bool;
+}
+
+impl JumpPosition for DocPosition {
+    fn shares_row(&self, other: &Self) -> bool {
+        self.row == other.row
+    }
+}
+
 /// Rows are the identity of an entry: a later jump from the same row replaces
 /// the earlier one.
-#[derive(Clone, Debug, Default)]
-pub struct JumpList {
-    entries: Vec<DocPosition>,
+#[derive(Clone, Debug)]
+pub struct JumpList<P = DocPosition> {
+    entries: Vec<P>,
     /// The entry the cursor stands on after moving through the list, or
     /// `entries.len()` while it is at the newest end.
     index: usize,
     /// Marks `a`-`z`.
-    marks: [Option<DocPosition>; 26],
+    marks: [Option<P>; 26],
 }
 
-impl JumpList {
+impl<P> Default for JumpList<P> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            index: 0,
+            marks: std::array::from_fn(|_| None),
+        }
+    }
+}
+
+impl<P: JumpPosition> JumpList<P> {
     /// Remember `from` as the origin of a jump about to be made.
-    pub fn record(&mut self, from: DocPosition) {
-        self.entries.retain(|entry| entry.row != from.row);
+    pub fn record(&mut self, from: P) {
+        self.entries.retain(|entry| !entry.shares_row(&from));
         if self.entries.len() == CAPACITY {
             self.entries.remove(0);
         }
@@ -43,7 +65,7 @@ impl JumpList {
     }
 
     /// `m{name}`: remember `at` as mark `name`, one of `a`-`z`.
-    pub fn set_mark(&mut self, name: char, at: DocPosition) {
+    pub fn set_mark(&mut self, name: char, at: P) {
         if let Some(mark) = mark_index(name).and_then(|index| self.marks.get_mut(index)) {
             *mark = Some(at);
         }
@@ -51,12 +73,13 @@ impl JumpList {
 
     /// Where `jump` takes a cursor standing on `from`, or `None` when the list
     /// has nothing that far back or forward, or the mark is not set.
-    pub fn resolve(&mut self, from: DocPosition, jump: JumpMove) -> Option<DocPosition> {
+    pub fn resolve(&mut self, from: P, jump: JumpMove) -> Option<P> {
         match jump {
             JumpMove::Older(count) => self.step(from, -(count.max(1) as isize)),
             JumpMove::Newer(count) => self.step(from, count.max(1) as isize),
             JumpMove::Previous => {
-                let target = *self.entries.last().filter(|entry| entry.row != from.row)?;
+                let last = self.entries.last();
+                let target = *last.filter(|entry| !entry.shares_row(&from))?;
                 self.record(from);
                 Some(target)
             }
@@ -68,7 +91,7 @@ impl JumpList {
         }
     }
 
-    fn step(&mut self, from: DocPosition, delta: isize) -> Option<DocPosition> {
+    fn step(&mut self, from: P, delta: isize) -> Option<P> {
         let mut index = self.index;
         if index == self.entries.len() {
             if delta > 0 {

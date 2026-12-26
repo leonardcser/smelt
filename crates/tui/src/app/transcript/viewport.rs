@@ -353,7 +353,7 @@ impl TranscriptDocument {
     }
 
     pub(crate) fn needs_tail_repin(&self) -> bool {
-        self.view.needs_tail_repin
+        self.view.needs_tail_repin || self.lacks_end
     }
 
     pub(crate) fn clear_pending_local_scroll_top(&mut self) {
@@ -1206,8 +1206,9 @@ impl TranscriptDocument {
         let (first_row, anchors) = self.projection.materialized_row_anchors();
         self.view.presented_rows = TranscriptPresentedRows { first_row, anchors };
         self.view.pending_projection = None;
-        let at_tail =
-            self.view.at_tail || (repin_at_tail && viewport_end >= self.total_rows(lua, width));
+        let at_tail = !self.lacks_end
+            && (self.view.at_tail
+                || (repin_at_tail && viewport_end >= self.total_rows(lua, width)));
         if at_tail {
             self.view.needs_tail_repin = false;
         }

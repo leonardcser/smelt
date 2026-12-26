@@ -1,5 +1,4 @@
 use crate::app::lua_bridge::KeymapReach;
-use crate::app::transcript_seek::TranscriptSeek;
 use crate::app::{EventOutcome, PendingChordPolicy, QueueStage, TuiApp};
 use crate::input::Action as InputAction;
 use crate::lua::keymaps::{KeymapResult, ScopeActionImpl};
@@ -1037,6 +1036,9 @@ impl TuiApp {
         let Some((buf_id, ..)) = self.viewer_cursor_context(win_id) else {
             return false;
         };
+        if win_id == crate::app::TRANSCRIPT_WIN {
+            return self.jump_in_transcript(jump);
+        }
         let (win, buf) = self.ui.win_and_buf_mut(win_id, buf_id);
         let (Some(win), Some(buf)) = (win, buf) else {
             return false;
@@ -1051,6 +1053,10 @@ impl TuiApp {
     /// Leave the cursor of the viewer window `win_id` in its jump list, before
     /// a host-driven move such as a reveal.
     pub(crate) fn record_viewer_jump(&mut self, win_id: smelt_edit::WinId) {
+        if win_id == crate::app::TRANSCRIPT_WIN {
+            self.record_transcript_jump();
+            return;
+        }
         let Some(win) = self.ui.win(win_id) else {
             return;
         };
@@ -1112,18 +1118,31 @@ impl TuiApp {
                 return Status::Ignored;
             };
             let register = win.take_viewer_register();
-            match win.resolve_viewer_jump(buf, command) {
+            // The transcript keeps a jump list of its own.
+            let resolved = match win_id {
+                crate::app::TRANSCRIPT_WIN => Some(command),
+                _ => win.resolve_viewer_jump(buf, command),
+            };
+            match resolved {
                 Some(command) => (command, register),
                 None => return Status::Consumed,
             }
         };
-        if let Some(side) = self.needed_entries(win_id, command) {
-            self.seek_in_transcript(TranscriptSeek::Command {
-                window: win_id,
-                side,
-                command,
-                register,
-            });
+        match command {
+            DocumentCommand::Jump(jump) => {
+                self.jump_in_transcript(jump);
+                return Status::Consumed;
+            }
+            DocumentCommand::SetMark(name) => {
+                self.set_transcript_mark(name);
+                return Status::Consumed;
+            }
+            _ if win_id == crate::app::TRANSCRIPT_WIN && command.is_jump() => {
+                self.record_transcript_jump();
+            }
+            _ => {}
+        }
+        if self.command_waits(win_id, command, register) {
             return Status::Consumed;
         }
         self.run_viewer_command(win_id, command, register);

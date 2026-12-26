@@ -4,13 +4,15 @@
 use std::ops::{Deref, DerefMut};
 
 use smelt_core::BlockOrigin;
+use smelt_edit::JumpList;
 use smelt_transcript::content::highlight::InlineOptions;
 use smelt_transcript::transcript_model::{Block, BlockId};
 use smelt_view::picture::Image;
 
 use super::session_preview::SessionPreviews;
 use super::transcript::{
-    TranscriptDisplayDocument, TranscriptDocument, TranscriptImage, TranscriptRowsCache,
+    TranscriptDisplayDocument, TranscriptDocument, TranscriptImage, TranscriptPosition,
+    TranscriptRowsCache,
 };
 use super::transcript_seek::SeekState;
 use super::{CommittedTranscriptView, TranscriptViewState};
@@ -21,6 +23,9 @@ pub(crate) struct TranscriptPane {
     pub(super) rows: TranscriptRowsCache,
     pub(super) previews: SessionPreviews,
     pub(super) seek: SeekState,
+    /// The jump list and marks of the main window. Rows change while entries come
+    /// and go, so they are kept by content.
+    pub(super) jumps: JumpList<TranscriptPosition>,
     committed: Option<CommittedTranscriptView>,
 }
 
@@ -42,6 +47,7 @@ impl TranscriptPane {
     /// Forgets the transcript, and with it what sought something in it.
     pub(crate) fn clear(&mut self) {
         self.document.clear();
+        self.jumps = JumpList::default();
         self.seek.give_up_in(super::TRANSCRIPT_WIN);
     }
 

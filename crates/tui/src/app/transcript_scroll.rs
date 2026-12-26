@@ -299,6 +299,9 @@ impl TuiApp {
         mut restore: TranscriptProjectionRestore,
         local_scroll_top: Option<RowIndex>,
     ) {
+        if matches!(intent, TranscriptScrollIntent::Tail) && self.seek_transcript_tail() {
+            return;
+        }
         // The user moved the view meanwhile.
         self.transcript.seek.give_up_in(crate::app::TRANSCRIPT_WIN);
         if matches!(&intent, TranscriptScrollIntent::UserDelta { .. })

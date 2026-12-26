@@ -162,8 +162,10 @@ impl TuiApp {
         } else {
             ((line_idx * 100) / (total.saturating_sub(1) as u64)).min(100) as u8
         };
+        let scrollbar = w.viewport.and_then(|viewport| viewport.scrollbar);
+        let above = scrollbar.map_or(0, |scrollbar| scrollbar.rows_above());
         smelt_core::signals::CursorPos {
-            line: (line_idx as u32) + 1,
+            line: (above.saturating_add(line_idx) as u32) + 1,
             col: (w.cursor_col() as u32) + 1,
             scroll_pct,
         }
