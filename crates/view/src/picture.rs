@@ -259,7 +259,7 @@ fn viewport(
     if cols == 0 || rows == 0 {
         return None;
     }
-    let (cw, ch) = crate::display_layout::kitty_cell_pixels().unwrap_or(NOMINAL_CELL);
+    let (cw, ch) = smelt_term::kitty::cell_pixels().unwrap_or(NOMINAL_CELL);
     let (w, h) = pixels.dimensions();
     let fit = fit_scale((w, h), (u32::from(cols) * cw, u32::from(rows) * ch));
     let scale = fit * f64::from(zoom.clamp(100, 1600)) / 100.0;
@@ -320,7 +320,7 @@ fn cached(
         cols,
         rows,
         align,
-        graphics_cell: crate::display_layout::kitty_cell_pixels(),
+        graphics_cell: smelt_term::kitty::cell_pixels(),
     };
     // Built outside the cache lock, so other images stay available meanwhile.
     let slot = CACHE
@@ -508,7 +508,7 @@ mod tests {
 
     #[test]
     fn oversized_pictures_keep_placement_and_detail_inline_and_in_the_viewer() {
-        use crate::display_layout::{set_kitty_cell_pixels, set_kitty_detected};
+        use smelt_term::kitty::{set_cell_pixels, set_detected};
 
         // Incompressible RGBA just over the upload limit.
         let mut seed = 12345u32;
@@ -518,12 +518,12 @@ mod tests {
             seed ^= seed << 5;
             image::Rgba(seed.to_le_bytes())
         });
-        set_kitty_detected(true);
-        set_kitty_cell_pixels(Some((16, 34)));
+        set_detected(true);
+        set_cell_pixels(Some((16, 34)));
         let (viewer, _, _) = viewport(42, &noise, 85, 40, 100, 0.0, 0.0).unwrap();
         let inline = fitted(42, 183, 24, Align::Top, || Some(noise)).unwrap();
-        set_kitty_cell_pixels(None);
-        set_kitty_detected(false);
+        set_cell_pixels(None);
+        set_detected(false);
 
         for (picture, grid) in [(inline, (48, 24)), (viewer, (85, 40))] {
             let image = &picture.object.as_ref().unwrap().image;
@@ -540,10 +540,10 @@ mod tests {
 
     #[test]
     fn viewport_uploads_at_most_the_pixels_on_screen() {
-        use crate::display_layout::{set_kitty_cell_pixels, set_kitty_detected};
+        use smelt_term::kitty::{set_cell_pixels, set_detected};
         let pixels = solid(3200, 1600, [9, 9, 9, 255]);
-        set_kitty_detected(true);
-        set_kitty_cell_pixels(Some((10, 20)));
+        set_detected(true);
+        set_cell_pixels(Some((10, 20)));
         let raster = |zoom| {
             let (picture, _, _) = viewport(43, &pixels, 80, 20, zoom, 50.0, 50.0).unwrap();
             let image = &picture.object.as_ref().unwrap().image;
@@ -552,8 +552,8 @@ mod tests {
                 .dimensions()
         };
         let sizes = [100, 200, 800].map(raster);
-        set_kitty_cell_pixels(None);
-        set_kitty_detected(false);
+        set_cell_pixels(None);
+        set_detected(false);
         assert_eq!(sizes, [(800, 400), (800, 400), (400, 200)]);
     }
 

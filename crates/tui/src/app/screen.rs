@@ -235,7 +235,7 @@ impl TuiApp {
                 }
             }
             TerminalReply::CellPixels(pixels) => {
-                smelt_view::display_layout::set_kitty_cell_pixels(Some(pixels));
+                smelt_term::kitty::set_cell_pixels(Some(pixels));
             }
             TerminalReply::Colors(colors) => {
                 if attachment.reported(*colors) {

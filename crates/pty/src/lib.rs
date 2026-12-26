@@ -11,6 +11,7 @@
 //! the pipes of `ssh`. Any number of others [attach](Terminal::attach) to it
 //! and use it like their own.
 
+mod images;
 mod keys;
 mod link;
 mod mouse;
@@ -32,9 +33,10 @@ use std::time::Duration;
 
 use alacritty_terminal::term::TermMode;
 use crossterm::event::{KeyEvent, MouseEvent, MouseEventKind};
-use smelt_style::palette::Palette;
+use smelt_style::palette::{self, Palette};
 use smelt_style::style::Style;
 use smelt_term::grid::GridSlice;
+use smelt_term::kitty;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio::time::{sleep_until, Instant};
@@ -99,6 +101,24 @@ struct Size {
     rows: u16,
 }
 
+/// What a program can learn about the terminal around its own.
+#[derive(Clone, Copy)]
+struct Outer {
+    palette: Palette,
+    /// The size of a cell in pixels, if it shows images.
+    cell: Option<(u32, u32)>,
+}
+
+impl Outer {
+    /// The terminal that this process runs in.
+    fn here() -> Self {
+        Self {
+            palette: palette::terminal(),
+            cell: kitty::cell_pixels(),
+        }
+    }
+}
+
 /// Whether the screen shows what the program drew for its size.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Redraw {
@@ -133,9 +153,8 @@ struct Shared {
     size: Mutex<Option<Size>>,
     redraw: Mutex<Redraw>,
     focus: Mutex<Focus>,
-    /// The colors of the terminal around this one, if not those that smelt
-    /// knows.
-    palette: Mutex<Option<Palette>>,
+    /// The terminal around this one, if this process does not run in it.
+    outer: Mutex<Option<Outer>>,
     /// Another process runs the program, and says when the screen gets another
     /// size: output that is still on its way is for the old one.
     attached: bool,
@@ -184,7 +203,7 @@ impl Shared {
 
     fn settle(&self, mut screen: MutexGuard<'_, screen::Screen>, news: &mut News) -> Vec<u8> {
         let changed = screen.flush_at().is_none();
-        let replies = screen.take_events(news, *lock(&self.palette));
+        let replies = screen.take_events(news, *lock(&self.outer));
         self.tell_focus(&screen);
         if changed {
             let mut redraw = lock(&self.redraw);
@@ -301,7 +320,7 @@ impl Terminal {
             size: Mutex::new(None),
             redraw: Mutex::new(Redraw::Done),
             focus: Mutex::default(),
-            palette: Mutex::new(None),
+            outer: Mutex::new(None),
             attached,
             clients: Mutex::new(Vec::new()),
             events: Box::new(events),

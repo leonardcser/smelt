@@ -4,8 +4,100 @@
 use smelt_style::image::RasterImage;
 use std::collections::HashMap;
 use std::io::Write;
-use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+
+/// Asks whether the terminal shows images at [`PLACEHOLDER`]s. It answers
+/// `ESC _ G i=16777214 ; OK ESC \\` if it does. `U` says that placeholders are
+/// all it takes, which terminals that show images in other ways too ignore.
+pub const PROBE: &[u8] = b"\x1b_Gi=16777214,a=q,t=d,f=24,s=1,v=1,U=1;AAAA\x1b\\";
+
+/// The character of a cell that shows a part of an image. Its foreground color
+/// is the ID of the image, and marks on it name the part.
+pub const PLACEHOLDER: char = '\u{10eeee}';
+
+// Zero means the cell size in pixels is unknown.
+static CELL_PIXELS: AtomicU64 = AtomicU64::new(0);
+static DETECTED: AtomicBool = AtomicBool::new(false);
+static SUPPORT: AtomicU8 = AtomicU8::new(Support::Auto as u8);
+
+/// Whether the terminal shows images: as detected, or as its user says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Support {
+    Auto,
+    On,
+    Off,
+}
+
+impl Support {
+    /// Reads `on` or `off`. Anything else trusts detection.
+    pub fn from_setting(value: &str) -> Self {
+        match value {
+            "on" => Self::On,
+            "off" => Self::Off,
+            _ => Self::Auto,
+        }
+    }
+}
+
+pub fn set_support(support: Support) {
+    SUPPORT.store(support as u8, Ordering::Relaxed);
+}
+
+/// Records the answer to [`PROBE`].
+pub fn set_detected(shows_images: bool) {
+    DETECTED.store(shows_images, Ordering::Relaxed);
+}
+
+/// Records the width and height of a cell in pixels.
+pub fn set_cell_pixels(size: Option<(u32, u32)>) {
+    let packed = size.map_or(0, |(w, h)| (u64::from(w) << 32) | u64::from(h));
+    CELL_PIXELS.store(packed, Ordering::Relaxed);
+}
+
+/// Records the size of a cell, where the terminal tells its own in pixels.
+pub fn measure_cells() {
+    // tmux may report zero or synthesized pixel dimensions via ioctl. There
+    // only its answer to the cell-size query is authoritative.
+    if std::env::var_os("TMUX").is_some() {
+        return;
+    }
+    if let Some(cell) = crate::window_size()
+        .ok()
+        .and_then(|size| cell_size(size.columns, size.rows, size.width, size.height))
+    {
+        set_cell_pixels(Some(cell));
+    }
+}
+
+fn cell_size(columns: u16, rows: u16, width: u16, height: u16) -> Option<(u32, u32)> {
+    if columns == 0 || rows == 0 || width == 0 || height == 0 {
+        return None;
+    }
+    let w = u32::from(width) / u32::from(columns);
+    let h = u32::from(height) / u32::from(rows);
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// Whether the terminal was detected to show images, and the size of a cell in
+/// pixels if it is known.
+pub fn detection() -> (bool, Option<(u32, u32)>) {
+    let packed = CELL_PIXELS.load(Ordering::Relaxed);
+    let cell = (packed != 0).then_some(((packed >> 32) as u32, packed as u32));
+    (DETECTED.load(Ordering::Relaxed), cell)
+}
+
+/// The size of a cell in pixels, if the terminal shows images and it is known.
+pub fn cell_pixels() -> Option<(u32, u32)> {
+    let (detected, cell) = detection();
+    let shows_images = match SUPPORT.load(Ordering::Relaxed) {
+        support if support == Support::On as u8 => true,
+        support if support == Support::Off as u8 => false,
+        _ => detected,
+    };
+    cell.filter(|_| shows_images)
+}
 
 /// Maximum base64 payload per registered PNG, in bytes.
 pub const MAX_PNG_BASE64: usize = 2 * 1024 * 1024;
@@ -440,7 +532,7 @@ pub fn placeholder_row(row: usize, cols: u16) -> String {
     };
     let mut text = String::with_capacity(cols as usize * 12);
     for col in 0..usize::from(cols) {
-        text.push('\u{10eeee}');
+        text.push(PLACEHOLDER);
         if let Some(&col_mark) = DIACRITICS.get(col) {
             text.push(row_mark);
             text.push(col_mark);
@@ -496,32 +588,34 @@ pub(crate) fn transmit_image<W: Write>(
     id: u32,
     image: &RasterImage,
 ) -> std::io::Result<()> {
-    let mut chunks = image.png_base64.as_bytes().chunks(4096).peekable();
-    if let Some(first) = chunks.next() {
-        let mut command = Vec::with_capacity(first.len() + 90);
-        write!(
-            command,
-            "\x1b_Ga=T,f=100,q=2,U=1,i={id},c={},r={},m={};",
-            image.cols,
-            image.rows,
-            u8::from(chunks.peek().is_some())
-        )?;
-        command.extend_from_slice(first);
-        command.extend_from_slice(b"\x1b\\");
-        w.write_all(&control_sequence(&command))?;
-    }
-    while let Some(chunk) = chunks.next() {
-        let mut command = Vec::with_capacity(chunk.len() + 32);
-        write!(
-            command,
-            "\x1b_Gm={},q=2;",
-            u8::from(chunks.peek().is_some())
-        )?;
-        command.extend_from_slice(chunk);
-        command.extend_from_slice(b"\x1b\\");
+    for command in transmission(id, (image.cols, image.rows), &image.png_base64, true) {
         w.write_all(&control_sequence(&command))?;
     }
     Ok(())
+}
+
+/// The commands that send an image of so many columns and rows. Without the
+/// end, more of `png_base64` can follow in the commands after them.
+pub fn transmission(
+    id: u32,
+    (cols, rows): (u16, u16),
+    png_base64: &str,
+    ends: bool,
+) -> impl Iterator<Item = Vec<u8>> + '_ {
+    let chunks = png_base64.len().div_ceil(4096).max(1);
+    (0..chunks).map(move |at| {
+        let chunk = &png_base64.as_bytes()[at * 4096..];
+        let chunk = &chunk[..chunk.len().min(4096)];
+        let more = u8::from(at + 1 < chunks || !ends);
+        let mut command = match at {
+            0 => format!("\x1b_Ga=T,f=100,q=2,U=1,i={id},c={cols},r={rows},m={more};"),
+            _ => format!("\x1b_Gm={more},q=2;"),
+        }
+        .into_bytes();
+        command.extend_from_slice(chunk);
+        command.extend_from_slice(b"\x1b\\");
+        command
+    })
 }
 
 /// Release an uploaded image's terminal-side data.
@@ -649,6 +743,15 @@ impl ResidentImages {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cell_geometry_rejects_missing_pixels_and_tracks_font_size() {
+        assert_eq!(cell_size(0, 24, 800, 480), None);
+        assert_eq!(cell_size(80, 24, 0, 480), None);
+        assert_eq!(cell_size(80, 24, 800, 0), None);
+        assert_eq!(cell_size(80, 24, 800, 480), Some((10, 20)));
+        assert_eq!(cell_size(80, 24, 960, 576), Some((12, 24)));
+    }
 
     #[test]
     fn image_budget_reclaims_dropped_document_and_frame_handles() {

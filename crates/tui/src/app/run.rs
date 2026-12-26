@@ -8,6 +8,7 @@ use smelt_core::part::Part;
 use smelt_core::trust::TrustState;
 use smelt_harness::lifecycle::exit::{ExitKind, ExitStatus};
 use smelt_harness::lifecycle::Configured;
+use smelt_term::kitty;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -55,11 +56,9 @@ impl TuiApp {
     }
 
     async fn launch(&mut self, options: RunOptions) -> std::io::Result<()> {
-        smelt_view::display_layout::set_kitty_graphics_setting(
-            smelt_view::display_layout::KittyGraphics::from_setting(
-                &self.core.config.settings.kitty_graphics,
-            ),
-        );
+        kitty::set_support(kitty::Support::from_setting(
+            &self.core.config.settings.kitty_graphics,
+        ));
         // Claims the terminal before Lua loads: a configured colorscheme goes
         // over the terminal's own colors, and title effects need a terminal.
         self.screen.logs = options.logs;

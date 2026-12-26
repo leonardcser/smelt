@@ -12,7 +12,7 @@ use smelt_harness::lifecycle::{
     ReloadScope,
 };
 use smelt_harness::managed_models::ManagedModels;
-use smelt_view::display_layout::{set_kitty_graphics_setting, KittyGraphics};
+use smelt_term::kitty;
 use smelt_worktree::ProjectContext;
 use std::path::PathBuf;
 
@@ -153,7 +153,7 @@ impl Configured for TuiApp {
         }
         let graphics = settings.kitty_graphics != old.kitty_graphics;
         if graphics {
-            set_kitty_graphics_setting(KittyGraphics::from_setting(&settings.kitty_graphics));
+            kitty::set_support(kitty::Support::from_setting(&settings.kitty_graphics));
         }
         if graphics
             || settings.math_rendering != old.math_rendering

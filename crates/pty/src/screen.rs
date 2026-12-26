@@ -13,14 +13,19 @@ use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color as TermColor, CursorShape, NamedColor, Processor, Rgb};
 use smelt_style::cell_width::graphemes;
-use smelt_style::palette::{self, Layer, Palette};
+use smelt_style::palette::{self, Layer};
 use smelt_style::style::{Color, Style};
 use smelt_term::grid::{display_width, GridSlice};
+use smelt_term::kitty;
 
+use crate::images::Images;
 use crate::restore::{restore, Unfinished};
-use crate::{Event, Size, Unit};
+use crate::{Event, Outer, Size, Unit};
 
 const HISTORY_ROWS: usize = 10_000;
+
+/// Asks for the size of a cell in pixels.
+const CELL_QUERY: &[u8] = b"\x1b[16t";
 
 /// The size of a screen before it is first painted.
 const UNSIZED: Size = Size {
@@ -104,8 +109,17 @@ pub(crate) struct Screen {
     title: String,
     /// The session that the program said it shows.
     session: Option<String>,
+    images: Images,
+    asked: Vec<Asked>,
     unfinished: Unfinished,
     frame: Frame,
+}
+
+/// What a program asked the terminal that the emulator does not answer.
+enum Asked {
+    /// Whether it shows images. The answer is for one that does.
+    Images(String),
+    CellSize,
 }
 
 /// The address in `OSC 7635 ; session ; <address> BEL`.
@@ -129,6 +143,8 @@ impl Screen {
             events,
             title: String::new(),
             session: None,
+            images: Images::default(),
+            asked: Vec::new(),
             unfinished: Unfinished::default(),
             frame: Frame::Untold,
         }
@@ -170,11 +186,16 @@ impl Screen {
                 self.frame = frame;
             } else if let Some(address) = read_session(sequence) {
                 self.session = Some(address);
+            } else if let Some(answer) = self.images.receive(sequence) {
+                self.asked.push(Asked::Images(answer));
+            } else if sequence == CELL_QUERY {
+                self.asked.push(Asked::CellSize);
             }
         });
-        // The program that follows may say nothing.
+        // The program that follows may say nothing, and has its own images.
         if self.flush_at().is_none() && !self.mode().contains(TermMode::ALT_SCREEN) {
             self.frame = Frame::Untold;
+            self.images.clear();
         }
     }
 
@@ -184,6 +205,7 @@ impl Screen {
         self.flush();
         let mut output = format!("\x1b]2;{}\x1b\\", self.title).into_bytes();
         output.extend(restore(&mut self.term).into_bytes());
+        self.images.restore(&mut output);
         if let Frame::For(Size { columns, rows }) = self.frame {
             output.extend(format!("\x1b]7635;frame;{columns};{rows}\x07").into_bytes());
         }
@@ -263,23 +285,35 @@ impl Screen {
     }
 
     /// Add what the program did since the last call to `news`. Returns the
-    /// replies to send it, on a terminal whose colors are `palette`.
-    pub(crate) fn take_events(&mut self, news: &mut News, palette: Option<Palette>) -> Vec<u8> {
+    /// replies to send it, on a terminal inside of `outer`.
+    pub(crate) fn take_events(&mut self, news: &mut News, outer: Option<Outer>) -> Vec<u8> {
+        let outer = || outer.unwrap_or_else(Outer::here);
         let mut replies = Vec::new();
+        // Programs end such a question with one that every terminal answers.
+        for asked in self.asked.drain(..) {
+            let Some((width, height)) = outer().cell else {
+                continue;
+            };
+            replies.extend(match asked {
+                Asked::Images(answer) => answer.into_bytes(),
+                Asked::CellSize => format!("\x1b[6;{height};{width}t").into_bytes(),
+            });
+        }
         while let Ok(event) = self.events.try_recv() {
             match event {
                 TermEvent::PtyWrite(text) => replies.extend(text.into_bytes()),
                 TermEvent::ColorRequest(index, reply) => {
                     let color = self.term.colors()[index];
-                    let color = color.unwrap_or_else(|| terminal_color(index, palette));
+                    let color = color.unwrap_or_else(|| terminal_color(index, outer()));
                     replies.extend(reply(color).into_bytes());
                 }
                 TermEvent::TextAreaSizeRequest(reply) => {
+                    let (width, height) = outer().cell.unwrap_or_default();
                     let size = WindowSize {
                         num_lines: self.term.screen_lines() as u16,
                         num_cols: self.term.columns() as u16,
-                        cell_width: 0,
-                        cell_height: 0,
+                        cell_width: width as u16,
+                        cell_height: height as u16,
                     };
                     replies.extend(reply(size).into_bytes());
                 }
@@ -313,6 +347,7 @@ impl Screen {
         let rows = grid.screen_lines().min(slice.height().into());
         let columns = grid.columns().min(slice.width().into());
         let scrolled = grid.display_offset();
+        let shows_images = kitty::cell_pixels().is_some();
         let selection = self.term.selection.as_ref();
         let selection = selection.and_then(|selection| selection.to_range(&self.term));
         for row in 0..rows {
@@ -325,7 +360,14 @@ impl Screen {
                 if selection.is_some_and(|selection| selection.contains(point)) {
                     style.reverse = !style.reverse;
                 }
-                slice.set_symbol(column as u16, row as u16, glyph, style);
+                let (x, y) = (column as u16, row as u16);
+                match image_id(cell).map(|id| self.images.get(id)) {
+                    Some(Some(image)) if shows_images => {
+                        slice.set_image_symbol(x, y, glyph, style, image);
+                    }
+                    Some(_) => slice.set_symbol(x, y, " ", style),
+                    None => slice.set_symbol(x, y, glyph, style),
+                }
             });
         }
         if let (Some(style), Some(Point { line, column })) = (cursor, self.cursor()) {
@@ -422,6 +464,7 @@ fn styled_line<'a>(cells: impl Iterator<Item = &'a Cell>, wraps: bool, colors: &
     for_each_glyph(cells, |column, glyph, cell| {
         let (start, end) = (column as u16, column as u16 + display_width(glyph));
         let style = cell_style(cell, colors, Style::default());
+        let glyph = image_id(cell).map_or(glyph, |_| " ");
         line.text.push_str(glyph);
         if style != Style::default() {
             match line.spans.last_mut() {
@@ -469,6 +512,10 @@ fn for_each_glyph<'a>(
         }
         glyph.clear();
         push_cell(cell, &mut glyph);
+        if cell.c == kitty::PLACEHOLDER {
+            each(start, &glyph, cell);
+            continue;
+        }
         let mut end = start + cell_width(cell);
         while let Some((column, next)) = cells.peek().filter(|(_, next)| !next.c.is_ascii()) {
             let own = glyph.len();
@@ -498,6 +545,16 @@ fn for_each_glyph<'a>(
 fn push_cell(cell: &Cell, out: &mut String) {
     out.push(cell.c);
     out.extend(cell.zerowidth().into_iter().flatten());
+}
+
+/// The ID of the image that the cell shows a part of.
+fn image_id(cell: &Cell) -> Option<u32> {
+    match cell.fg {
+        TermColor::Spec(Rgb { r, g, b }) if cell.c == kitty::PLACEHOLDER => {
+            Some(u32::from_be_bytes([0, r, g, b]))
+        }
+        _ => None,
+    }
 }
 
 fn cell_width(cell: &Cell) -> usize {
@@ -539,15 +596,14 @@ fn color(color: TermColor, colors: &Colors, default: Option<Color>) -> Option<Co
     }
 }
 
-/// The color that a terminal with `palette` shows for `index`, or the one smelt
-/// runs in.
-fn terminal_color(index: usize, palette: Option<Palette>) -> Rgb {
+/// The color that `outer` shows for `index`.
+fn terminal_color(index: usize, outer: Outer) -> Rgb {
     let color = u8::try_from(index).ok().map(palette::ansi_color);
     let layer = if index == NamedColor::Background as usize {
         Layer::Bg
     } else {
         Layer::Fg
     };
-    let (r, g, b) = palette.unwrap_or_else(palette::terminal).rgb(color, layer);
+    let (r, g, b) = outer.palette.rgb(color, layer);
     Rgb { r, g, b }
 }

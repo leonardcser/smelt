@@ -1,5 +1,6 @@
 //! Ask the terminal for its colors: the default foreground (OSC 10), the
-//! default background (OSC 11) and the 16 ANSI colors (OSC 4).
+//! default background (OSC 11) and the 16 ANSI colors (OSC 4). [`query`] also
+//! asks whether it shows images.
 //!
 //! Run [`query`] before [`crate::TerminalSession`] takes the terminal. Keys
 //! typed while it waits come back in [`ColorQuery::input`]. Programs that
@@ -25,6 +26,9 @@ pub struct TerminalColors {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ColorQuery {
     pub colors: TerminalColors,
+    /// Whether it shows images as [`crate::kitty`] sends them. Not known
+    /// inside tmux, which keeps the answer to itself.
+    pub graphics: bool,
     /// Bytes typed while the query waited, without the terminal's replies.
     pub input: Vec<u8>,
 }
@@ -87,7 +91,7 @@ impl TerminalColors {
     }
 }
 
-/// Send the color queries, fenced by a status report so terminals that ignore
+/// Send the queries, fenced by a status report so terminals that ignore
 /// some of them still end the wait, and read the replies from the
 /// controlling terminal. Waits at most 100 ms for each read and 200 ms in
 /// total. Turns raw mode on for the wait when it is off. Returns no colors on
@@ -97,6 +101,7 @@ pub fn query() -> ColorQuery {
     let scan = Scan::new(&response);
     ColorQuery {
         colors: TerminalColors::from_replies(scan.replies),
+        graphics: scan.graphics,
         input: scan.input,
     }
 }
@@ -114,9 +119,13 @@ fn exchange() -> Vec<u8> {
     /// Longest total wait, so continuous typing cannot extend it.
     const TOTAL_TIMEOUT: Duration = Duration::from_millis(200);
 
-    let Some(request) = request() else {
+    let Some(colors) = request() else {
         return Vec::new();
     };
+    // tmux would take the probe for a title.
+    let in_tmux = std::env::var_os("TMUX").is_some();
+    let probe = if in_tmux { &[] } else { crate::kitty::PROBE };
+    let request = [probe, &colors].concat();
     let Ok(mut tty) = OpenOptions::new().read(true).write(true).open("/dev/tty") else {
         return Vec::new();
     };
@@ -173,11 +182,12 @@ pub fn request() -> Option<Vec<u8>> {
     Some(request)
 }
 
-/// Terminal output split into OSC reply payloads, the status report fence,
-/// and everything else, which is typed input.
+/// Terminal output split into OSC reply payloads, the answer about images, the
+/// status report fence, and everything else, which is typed input.
 #[derive(Debug, Default, PartialEq)]
 struct Scan<'a> {
     replies: Vec<&'a [u8]>,
+    graphics: bool,
     fenced: bool,
     input: Vec<u8>,
 }
@@ -189,10 +199,16 @@ impl<'a> Scan<'a> {
         while let Some(&byte) = rest.first() {
             if let Some(body) = rest.strip_prefix(b"\x1b]") {
                 // An unterminated reply was cut off by the timeout: drop it.
-                let Some((payload, len)) = osc_payload(body) else {
+                let Some((payload, len)) = string_payload(body) else {
                     break;
                 };
                 scan.replies.push(payload);
+                rest = &body[len..];
+            } else if let Some(body) = rest.strip_prefix(b"\x1b_G") {
+                let Some((payload, len)) = string_payload(body) else {
+                    break;
+                };
+                scan.graphics |= payload.ends_with(b";OK");
                 rest = &body[len..];
             } else if let Some(len) = status_report_len(rest) {
                 scan.fenced = true;
@@ -206,9 +222,9 @@ impl<'a> Scan<'a> {
     }
 }
 
-/// The payload of an OSC body terminated by BEL or ST, and the body length
-/// including the terminator.
-fn osc_payload(body: &[u8]) -> Option<(&[u8], usize)> {
+/// The payload of a string sequence whose body ends with BEL or ST, and the
+/// body length including the terminator.
+fn string_payload(body: &[u8]) -> Option<(&[u8], usize)> {
     body.iter().enumerate().find_map(|(end, &byte)| match byte {
         b'\x07' => Some((&body[..end], end + 1)),
         b'\x1b' if body.get(end + 1) == Some(&b'\\') => Some((&body[..end], end + 2)),

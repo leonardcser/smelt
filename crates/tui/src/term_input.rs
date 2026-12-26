@@ -21,8 +21,6 @@ use smelt_term::TerminalColors;
 #[cfg(unix)]
 const ESC_TIMEOUT: Duration = Duration::from_millis(40);
 #[cfg(unix)]
-const KITTY_PROBE: &[u8] = b"\x1b_Gi=16777214,a=q,t=d,f=24,s=1,v=1;AAAA\x1b\\";
-#[cfg(unix)]
 /// The cell size in pixels, then a status report. Only the second is answered
 /// everywhere, which ends the wait.
 const CELL_PIXEL_QUERY: &[u8] = b"\x1b[16t\x1b[5n";
@@ -332,7 +330,7 @@ impl KittyProbe {
 /// terminal but drops its answer, so use [`tmux_client_supports_kitty`] there.
 #[cfg(unix)]
 fn kitty_probe_query() -> Vec<u8> {
-    let mut query = KITTY_PROBE.to_vec();
+    let mut query = smelt_term::kitty::PROBE.to_vec();
     query.extend_from_slice(DEVICE_ATTRIBUTES_QUERY);
     query
 }

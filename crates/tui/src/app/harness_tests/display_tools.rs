@@ -102,12 +102,12 @@ fn show_image_tool_draws_half_blocks_without_graphics_support() {
 
 #[test]
 fn image_viewer_uses_kitty_for_large_viewports() {
-    use smelt_view::display_layout::{set_kitty_cell_pixels, set_kitty_detected};
+    use smelt_term::kitty::{set_cell_pixels, set_detected};
     let dir = tempfile::tempdir().unwrap();
     let path = save_swatch(dir.path());
     let (mut app, _) = run_show_image(&path);
-    set_kitty_detected(true);
-    set_kitty_cell_pixels(Some((16, 32)));
+    set_detected(true);
+    set_cell_pixels(Some((16, 32)));
     app.set_terminal_size(180, 80);
     app.render_silent();
     app.focus_transcript();
@@ -121,8 +121,8 @@ fn image_viewer_uses_kitty_for_large_viewports() {
     let expanded = app.render_to_frame().text();
     app.press(KeyCode::Char('+'));
     let zoomed = app.render_to_frame().text();
-    set_kitty_cell_pixels(None);
-    set_kitty_detected(false);
+    set_cell_pixels(None);
+    set_detected(false);
     for frame in [expanded, zoomed] {
         assert!(frame.contains(".png · "), "{frame}");
         assert!(frame.contains('\u{10eeee}'));

@@ -644,7 +644,7 @@ impl TuiApp {
     }
 
     pub(crate) fn handle_resize(&mut self, w: u16, h: u16) {
-        smelt_view::display_layout::update_kitty_geometry();
+        smelt_term::kitty::measure_cells();
         let width_changed = w != self.last_width;
         self.last_width = w;
         self.last_height = h;

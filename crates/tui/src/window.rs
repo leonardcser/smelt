@@ -44,7 +44,7 @@ impl Attachment {
         resume_token: Option<String>,
     ) -> io::Result<Self> {
         smelt_view::display_layout::restore_kitty_detection(state_root);
-        smelt_view::display_layout::update_kitty_geometry();
+        smelt_term::kitty::measure_cells();
         smelt_term::output::open();
         let mut terminal = TuiTerminal::claim()?;
         let stderr = StderrLog::start(logs);
@@ -100,7 +100,7 @@ impl Attachment {
     pub(crate) fn graphics_answered(&mut self, layers: Option<u8>, viewer_joined: bool) -> bool {
         let supported = layers.is_some();
         let resend = layers.is_some_and(smelt_term::kitty::set_tmux_layers) || viewer_joined;
-        smelt_view::display_layout::set_kitty_detected(supported);
+        smelt_term::kitty::set_detected(supported);
         let terminal = &mut self.terminal;
         self.kitty.answered(supported, |bytes| {
             terminal.write_control_sequence(bytes).is_ok()
@@ -127,7 +127,7 @@ impl Attachment {
     /// A font change resizes cells without changing the grid.
     #[cfg(unix)]
     pub(crate) fn resized(&mut self) {
-        smelt_view::display_layout::update_kitty_geometry();
+        smelt_term::kitty::measure_cells();
         let terminal = &mut self.terminal;
         self.kitty.resized(&self.replies, |bytes| {
             terminal.write_control_sequence(bytes).is_ok()

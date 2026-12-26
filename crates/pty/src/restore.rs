@@ -173,7 +173,7 @@ fn modes(mode: TermMode, out: &mut String) {
 }
 
 /// Splits output into sequences. A screen says nothing of one whose rest did not
-/// arrive yet.
+/// arrive yet, and the emulator nothing of those it does not know.
 #[derive(Default)]
 pub(crate) struct Unfinished {
     state: State,
@@ -198,9 +198,9 @@ impl Unfinished {
         &self.bytes
     }
 
-    /// Calls `text` with each string sequence that ends in `bytes`, from its
-    /// escape to its end.
-    pub(crate) fn receive(&mut self, bytes: &[u8], mut text: impl FnMut(&[u8])) {
+    /// Calls `each` with each string sequence and each query of the window that
+    /// ends in `bytes`, from its escape to its end.
+    pub(crate) fn receive(&mut self, bytes: &[u8], mut each: impl FnMut(&[u8])) {
         let mut start = 0;
         for (at, &byte) in bytes.iter().enumerate() {
             let before = self.state;
@@ -209,9 +209,10 @@ impl Unfinished {
                 start = at;
             }
             if self.state == State::Ground {
-                if matches!(before, State::Text | State::TextEscape) {
+                let is_text = matches!(before, State::Text | State::TextEscape);
+                if is_text || before == State::Control && byte == b't' {
                     self.bytes.extend(&bytes[start..=at]);
-                    text(&self.bytes);
+                    each(&self.bytes);
                 }
                 self.bytes.clear();
                 start = at + 1;
@@ -295,6 +296,50 @@ mod tests {
             "\x1b]11;#102030\x07\x1b[?1;1002;1006;2004h\x1b[?25l\x1b[>1u",
             "x",
         );
+    }
+
+    #[test]
+    fn a_restored_screen_shows_the_images_of_a_full_screen_program() {
+        use smelt_term::{kitty, Grid};
+        let row = kitty::placeholder_row(0, 2);
+        let sent = "\x1b[?1049h\x1b_Ga=T,f=100,q=2,U=1,i=66051,c=2,r=1,m=1;QUJD\x1b\\";
+        let rest = format!("\x1b_Gm=0,q=2;RUZH\x1b\\\x1b[38;2;1;2;3m{row}\x1b[0mx");
+        kitty::set_detected(true);
+        kitty::set_cell_pixels(Some((8, 16)));
+        let mut original = screen(sent);
+        let mut copy = screen("");
+        copy.receive(&original.restore());
+        copy.receive(rest.as_bytes());
+        original.receive(rest.as_bytes());
+        let mut late = screen("");
+        late.receive(&original.restore());
+        for screen in [&original, &copy, &late] {
+            let mut grid = Grid::new(12, 4);
+            screen.paint(&mut grid.as_mut_slice(), Default::default(), None);
+            let shown = |x| grid.image_of(grid.cell(x, 0));
+            let image = shown(0).expect("an image");
+            assert_eq!((&*image.png_base64, image.cols), ("QUJDRUZH", 2));
+            assert_eq!(shown(1), Some(image));
+            assert_eq!((shown(2), grid.cell(2, 0).symbol.as_str()), (None, "x"));
+            assert_eq!(screen.snapshot().text().trim_end(), "  x");
+        }
+        original.receive(b"\x1b[?1049l");
+        assert!(!String::from_utf8_lossy(&original.restore()).contains("\x1b_G"));
+    }
+
+    #[test]
+    fn a_program_learns_whether_its_images_show() {
+        let mut screen = screen("");
+        let mut ask = |cell| {
+            screen.receive(&[smelt_term::kitty::PROBE, b"\x1b[c\x1b[16t\x1b[5n"].concat());
+            let palette = smelt_style::palette::terminal();
+            let outer = Some(crate::Outer { palette, cell });
+            let replies = screen.take_events(&mut News::default(), outer);
+            String::from_utf8(replies).unwrap()
+        };
+        let shows = ask(Some((8, 16)));
+        assert!(shows.starts_with("\x1b_Gi=16777214;OK\x1b\\\x1b[6;16;8t\x1b[?"));
+        assert!(ask(None).starts_with("\x1b[?"));
     }
 
     #[test]

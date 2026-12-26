@@ -305,7 +305,7 @@ fn wrap_markdown_spans(
     if !options.math_graphics {
         return wrap_inline_spans(spans, max_cols);
     }
-    let Some(geometry) = crate::display_layout::kitty_cell_pixels() else {
+    let Some(geometry) = smelt_term::kitty::cell_pixels() else {
         return wrap_inline_spans(spans, max_cols);
     };
     let mut prepared = spans.to_vec();
@@ -336,7 +336,7 @@ fn prepare_inline_math(
 fn table_math_preparer(options: &InlineOptions) -> impl FnMut(&mut [InlineSpan], usize) + '_ {
     let geometry = options
         .math_graphics
-        .then(crate::display_layout::kitty_cell_pixels)
+        .then(smelt_term::kitty::cell_pixels)
         .flatten();
     move |spans, cols| {
         if let Some(geometry) = geometry {
@@ -463,7 +463,7 @@ fn markdown_math_rows(
     options: &InlineOptions,
 ) -> (Vec<String>, Option<Arc<RasterImage>>) {
     if options.math_graphics {
-        if let Some(geometry) = crate::display_layout::kitty_cell_pixels() {
+        if let Some(geometry) = smelt_term::kitty::cell_pixels() {
             if let Some((rows, id)) =
                 graphic_math_rows(source, width, options.file_icons.light, geometry)
             {
@@ -1070,7 +1070,7 @@ fn ensure_markdown_layout(
         .expect("Markdown layout clock overflow");
     let cell_pixels = inline_options
         .math_graphics
-        .then(crate::display_layout::kitty_cell_pixels)
+        .then(smelt_term::kitty::cell_pixels)
         .flatten();
     let image_generation = cell_pixels.map_or(0, |_| kitty::image_generation());
     let mut layout = parsed

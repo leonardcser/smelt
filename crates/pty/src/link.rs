@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::screen::{News, Screen};
-use crate::{at, lock, Exit, Input, Redraw, Shared, Size, REPORT_GAP};
+use crate::{at, lock, Exit, Input, Outer, Redraw, Shared, Size, REPORT_GAP};
 
 /// Both sides send it first. They must agree.
 const VERSION: u8 = 1;
@@ -37,10 +37,13 @@ const OUTPUT: u8 = 1;
 const SIZE: u8 = 2;
 const EXITED: u8 = 3;
 
+/// The foreground, the background and 16 more colors.
+const PALETTE_BYTES: usize = 18 * 3;
+
 const INPUT: u8 = 0;
 const RESIZE: u8 = 1;
 const STOP: u8 = 2;
-const PALETTE: u8 = 3;
+const OUTER: u8 = 3;
 
 impl Shared {
     /// Tells every client. The caller holds the screen, so nobody attaches
@@ -115,7 +118,7 @@ pub(crate) async fn serve(
                 STOP => {
                     let _ = input.send(Input::Stop);
                 }
-                PALETTE => *lock(&shared.palette) = Some(read_palette(&bytes)?),
+                OUTER => *lock(&shared.outer) = Some(read_outer(&bytes)?),
                 _ => return Err(garbled()),
             }
         }
@@ -205,8 +208,8 @@ async fn follow(
     };
     let typed = async {
         writer.write_all(&[VERSION]).await?;
-        let palette = lock(&shared.palette).unwrap_or_else(palette::terminal);
-        send(&mut writer, PALETTE, &palette_bytes(&palette)).await?;
+        let outer = lock(&shared.outer).unwrap_or_else(Outer::here);
+        send(&mut writer, OUTER, &outer_bytes(&outer)).await?;
         while let Some(input) = inputs.recv().await {
             match input {
                 Input::Write(bytes) => send(&mut writer, INPUT, &bytes).await?,
@@ -278,13 +281,29 @@ fn read_size(bytes: &[u8]) -> io::Result<Size> {
     shows.then_some(size).ok_or_else(garbled)
 }
 
-fn palette_bytes(palette: &Palette) -> Vec<u8> {
+/// The colors, then the size of a cell for a terminal that shows images. One
+/// that ends before that size shows none.
+fn outer_bytes(Outer { palette, cell }: &Outer) -> Vec<u8> {
     let colors = [palette.fg, palette.bg].into_iter().chain(palette.ansi);
-    colors.flat_map(|(r, g, b)| [r, g, b]).collect()
+    let mut bytes: Vec<u8> = colors.flat_map(|(r, g, b)| [r, g, b]).collect();
+    if let Some((width, height)) = cell {
+        bytes.extend(width.to_le_bytes());
+        bytes.extend(height.to_le_bytes());
+    }
+    bytes
 }
 
-fn read_palette(bytes: &[u8]) -> io::Result<Palette> {
-    let mut colors = bytes.chunks_exact(3).map(|rgb| (rgb[0], rgb[1], rgb[2]));
+fn read_outer(bytes: &[u8]) -> io::Result<Outer> {
+    let (colors, cell) = bytes.split_at_checked(PALETTE_BYTES).ok_or_else(garbled)?;
+    let cell = match cell {
+        [] => None,
+        &[a, b, c, d, e, f, g, h] => Some((
+            u32::from_le_bytes([a, b, c, d]),
+            u32::from_le_bytes([e, f, g, h]),
+        )),
+        _ => return Err(garbled()),
+    };
+    let mut colors = colors.chunks_exact(3).map(|rgb| (rgb[0], rgb[1], rgb[2]));
     let mut color = || colors.next().ok_or_else(garbled);
     let mut palette = Palette {
         fg: color()?,
@@ -294,7 +313,7 @@ fn read_palette(bytes: &[u8]) -> io::Result<Palette> {
     for slot in &mut palette.ansi {
         *slot = color()?;
     }
-    Ok(palette)
+    Ok(Outer { palette, cell })
 }
 
 fn exit_bytes(exit: &Exit) -> Vec<u8> {

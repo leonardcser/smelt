@@ -4,6 +4,7 @@ use crate::transcript_scene::{
 };
 use smelt_core::lua::runtime::{LuaRuntime, TranscriptRenderNode};
 use smelt_edit::{BufCreateOpts, BufId, Buffer, Theme};
+use smelt_term::kitty;
 use smelt_transcript::content::block_layout::{
     BlockLayout, ContentRenderSpec, GroupChildPart, GutterSpec, HboxItem, IrLeaf, LayoutIr,
     LineSpec, LuaLeaf, RetainedContentSpec, RetainedInlineSyntax, TextSpec,
@@ -19,92 +20,7 @@ use smelt_transcript::transcript_model::{Block, BlockHistory, Status, ViewState}
 use std::cell::RefCell;
 use std::collections::{hash_map::DefaultHasher, BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::sync::{
-    atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
-    Arc,
-};
-
-// Zero means the cell size in pixels is unknown.
-static KITTY_CELL_PIXELS: AtomicU64 = AtomicU64::new(0);
-static KITTY_DETECTED: AtomicBool = AtomicBool::new(false);
-static KITTY_SETTING: AtomicU8 = AtomicU8::new(KittyGraphics::Auto as u8);
-
-/// The `kitty_graphics` setting: trust detection, or force support on or off.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum KittyGraphics {
-    Auto,
-    On,
-    Off,
-}
-
-impl KittyGraphics {
-    pub fn from_setting(value: &str) -> Self {
-        match value {
-            "on" => Self::On,
-            "off" => Self::Off,
-            _ => Self::Auto,
-        }
-    }
-}
-
-pub fn set_kitty_graphics_setting(setting: KittyGraphics) {
-    KITTY_SETTING.store(setting as u8, Ordering::Relaxed);
-}
-
-pub fn set_kitty_detected(supported: bool) {
-    KITTY_DETECTED.store(supported, Ordering::Relaxed);
-}
-
-fn kitty_graphics_enabled() -> bool {
-    match KITTY_SETTING.load(Ordering::Relaxed) {
-        s if s == KittyGraphics::On as u8 => true,
-        s if s == KittyGraphics::Off as u8 => false,
-        _ => KITTY_DETECTED.load(Ordering::Relaxed),
-    }
-}
-
-pub fn set_kitty_cell_pixels(geometry: Option<(u32, u32)>) {
-    let packed = geometry.map_or(0, |(w, h)| (u64::from(w) << 32) | u64::from(h));
-    KITTY_CELL_PIXELS.store(packed, Ordering::Relaxed);
-}
-
-pub fn update_kitty_geometry() {
-    // tmux may report zero or synthesized pixel dimensions via ioctl. There
-    // only its answer to the cell-size query is authoritative.
-    if std::env::var_os("TMUX").is_some() {
-        return;
-    }
-    if let Some(geometry) = smelt_term::window_size()
-        .ok()
-        .and_then(|size| cell_pixels(size.columns, size.rows, size.width, size.height))
-    {
-        set_kitty_cell_pixels(Some(geometry));
-    }
-}
-
-fn cell_pixels(columns: u16, rows: u16, width: u16, height: u16) -> Option<(u32, u32)> {
-    if columns == 0 || rows == 0 || width == 0 || height == 0 {
-        return None;
-    }
-    let w = u32::from(width) / u32::from(columns);
-    let h = u32::from(height) / u32::from(rows);
-    (w > 0 && h > 0).then_some((w, h))
-}
-
-/// The cell size in pixels when Kitty graphics are enabled and the size is known.
-pub fn kitty_cell_pixels() -> Option<(u32, u32)> {
-    let packed = kitty_cell_pixels_packed();
-    (packed != 0).then_some(((packed >> 32) as u32, packed as u32))
-}
-
-fn kitty_cell_pixels_packed() -> u64 {
-    if kitty_graphics_enabled() {
-        KITTY_CELL_PIXELS.load(Ordering::Relaxed)
-    } else {
-        0
-    }
-}
+use std::sync::Arc;
 
 /// The last detection answer, kept across launches so the first frame already
 /// draws what the probe will confirm a moment later.
@@ -120,18 +36,15 @@ static KITTY_MEMORY: std::sync::Mutex<Option<KittyMemory>> = std::sync::Mutex::n
 /// Starts from the answer remembered for this terminal, or no support.
 pub fn restore_kitty_detection(state_root: &std::path::Path) {
     let memory: Option<KittyMemory> = terminal_memory::recall(state_root, KITTY_TOPIC);
-    set_kitty_detected(memory.is_some_and(|memory| memory.supported));
-    set_kitty_cell_pixels(memory.and_then(|memory| memory.cell));
+    kitty::set_detected(memory.is_some_and(|memory| memory.supported));
+    kitty::set_cell_pixels(memory.and_then(|memory| memory.cell));
     *KITTY_MEMORY.lock().unwrap_or_else(|e| e.into_inner()) = memory;
 }
 
 /// Saves the current detection answer when it differs from the remembered one.
 pub fn remember_kitty_detection(state_root: &std::path::Path) {
-    let packed = KITTY_CELL_PIXELS.load(Ordering::Relaxed);
-    let current = KittyMemory {
-        supported: KITTY_DETECTED.load(Ordering::Relaxed),
-        cell: (packed != 0).then_some(((packed >> 32) as u32, packed as u32)),
-    };
+    let (supported, cell) = kitty::detection();
+    let current = KittyMemory { supported, cell };
     let mut remembered = KITTY_MEMORY.lock().unwrap_or_else(|e| e.into_inner());
     if *remembered != Some(current)
         && terminal_memory::remember(state_root, KITTY_TOPIC, current).is_ok()
@@ -149,9 +62,9 @@ pub fn transcript_render_env_key(lua: &LuaRuntime, inline_options: &InlineOption
         .then(|| inline_options.file_icons.cache_hash());
     // Images and math draw as Kitty graphics sized to the cell when it is known.
     // Math also retries graphics admission once the live image budget frees up.
-    let geometry = kitty_cell_pixels_packed();
+    let geometry = kitty::cell_pixels();
     let math_generation =
-        (geometry != 0 && inline_options.math_graphics).then(smelt_term::kitty::image_generation);
+        (geometry.is_some() && inline_options.math_graphics).then(kitty::image_generation);
     smelt_transcript::hash::hash_serializable(&(
         icons,
         lua.transcript_settings_cache_key(),
@@ -2027,29 +1940,19 @@ mod tests {
     }
 
     #[test]
-    fn cell_geometry_rejects_missing_pixels_and_tracks_font_size() {
-        assert_eq!(cell_pixels(0, 24, 800, 480), None);
-        assert_eq!(cell_pixels(80, 24, 0, 480), None);
-        assert_eq!(cell_pixels(80, 24, 800, 0), None);
-        assert_eq!(cell_pixels(80, 24, 800, 480), Some((10, 20)));
-        assert_eq!(cell_pixels(80, 24, 960, 576), Some((12, 24)));
-    }
-
-    #[test]
     fn kitty_detection_is_restored_from_the_last_launch() {
         let state = tempfile::tempdir().unwrap();
-        set_kitty_graphics_setting(KittyGraphics::Auto);
-        set_kitty_detected(true);
-        set_kitty_cell_pixels(Some((9, 19)));
+        kitty::set_detected(true);
+        kitty::set_cell_pixels(Some((9, 19)));
         remember_kitty_detection(state.path());
 
-        set_kitty_detected(false);
-        set_kitty_cell_pixels(None);
+        kitty::set_detected(false);
+        kitty::set_cell_pixels(None);
         restore_kitty_detection(state.path());
-        assert_eq!(kitty_cell_pixels(), Some((9, 19)));
+        assert_eq!(kitty::cell_pixels(), Some((9, 19)));
 
         restore_kitty_detection(tempfile::tempdir().unwrap().path());
-        assert_eq!(kitty_cell_pixels(), None);
+        assert_eq!(kitty::cell_pixels(), None);
     }
 
     #[test]
