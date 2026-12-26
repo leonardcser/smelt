@@ -1,6 +1,5 @@
 use super::agent::PendingTool;
 use super::conversation::StreamKind;
-use super::queue::QueuedInput;
 use super::turn::{is_resumable_turn_error, TurnEnd};
 use super::working::{TurnOutcome, TurnPhase};
 use super::Session;
@@ -10,7 +9,6 @@ use smelt_core::busy::BusyToken;
 use smelt_core::confirms::{ConfirmEntry, Origin};
 use smelt_core::part::Part;
 use smelt_core::ConfirmRequest;
-use smelt_kernel::queue::QueueStage;
 use smelt_transcript::content::stream_parser::ToolStart;
 use smelt_transcript::transcript_model::{Block, ToolOutput, ToolStatus};
 use std::time::Duration;
@@ -657,14 +655,7 @@ impl Session {
         self.conversation.flush_streaming_text();
         // A rejected delta leaves the input in the queue.
         if self.append_turn_history(delta) > 0 {
-            for queued in self.queue_mut().steered(ids) {
-                if let QueuedInput::Command {
-                    line, sent_at_ms, ..
-                } = queued
-                {
-                    self.run_command_line(&line, QueueStage::Request, sent_at_ms);
-                }
-            }
+            self.queue_mut().steered(ids);
         }
         self.give_back_returned();
         self.save_session();

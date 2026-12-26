@@ -1794,9 +1794,6 @@ fn withdrawing_queued_goal_creation_does_not_activate_or_replace_a_goal() {
             app.type_text("/goal withdrawn objective");
             app.press_mod(KeyCode::Enter, modifiers);
             app.press(KeyCode::Esc);
-            if modifiers == KeyModifiers::CONTROL {
-                app.answer_withdraw();
-            }
             assert_eq!(app.state().prompt_text, "/goal withdrawn objective");
             app.press_mod(KeyCode::Char('c'), KeyModifiers::CONTROL);
             assert!(app.state().prompt_text.is_empty());

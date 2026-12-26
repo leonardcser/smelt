@@ -367,7 +367,7 @@ fn clear_goal_prevents_pending_auto_continuation() {
 }
 
 #[test]
-fn goal_creation_while_running_waits_until_its_queued_request_is_consumed() {
+fn goal_creation_while_running_waits_until_its_turn_comes() {
     for prefix in ["/goal", "/goal set"] {
         for modifiers in [KeyModifiers::NONE, KeyModifiers::CONTROL] {
             let mut app = goal_builder().build();
@@ -388,27 +388,42 @@ fn goal_creation_while_running_waits_until_its_queued_request_is_consumed() {
             assert_eq!(app.state().queued_inputs, vec![command.clone()]);
 
             if modifiers == KeyModifiers::CONTROL {
-                assert!(app.actions().iter().any(|action| matches!(
-                    action,
-                    Action::EngineSend(cmd) if matches!(
-                        cmd.as_ref(),
-                        protocol::UiCommand::Steer { input, .. }
-                            if input.provider_content().text_content() == command
-                    )
-                )));
+                assert_only_history_updates(&app);
+                let (reply, _response) = tokio::sync::oneshot::channel();
+                app.dispatch_host_call(engine::HostCall::PrepareRequest {
+                    turn_id,
+                    messages: smelt_kernel::PreparedRequestMessages::model_only(Vec::new()),
+                    estimated_tokens: 0,
+                    reply,
+                });
+                let steers: Vec<_> = app
+                    .drain_engine_sends()
+                    .into_iter()
+                    .filter_map(|cmd| match cmd {
+                        protocol::UiCommand::Steer { id, input } => Some((id, input)),
+                        _ => None,
+                    })
+                    .collect();
+                let [(id, input)] = &steers[..] else {
+                    panic!("the goal is sent once: {steers:?}");
+                };
+                let content = input.provider_content();
+                assert!(content.text_content().contains("# Continue goal"));
                 app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
                     protocol::TurnEvent::Steered {
                         turn_id,
-                        ids: vec![app.sent_steer_id(&command)],
+                        ids: vec![*id],
                         delta: protocol::HistoryDelta::new(
                             app.session_message_count(),
-                            vec![protocol::HistoryItem::user(protocol::Content::text(
-                                command.clone(),
-                            ))
+                            vec![protocol::HistoryItem::user_command(
+                                content.clone(),
+                                "/goal finish queued work",
+                            )
                             .with_sent_at_ms(1_742_567_823_000)],
                         ),
                     },
                 )));
+                assert!(app.state().queued_inputs.is_empty());
                 assert_eq!(app.current_turn_id(), Some(turn_id));
             } else {
                 assert_only_history_updates(&app);

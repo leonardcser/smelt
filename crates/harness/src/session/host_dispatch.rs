@@ -168,6 +168,7 @@ impl Session {
                 if self.holds_for_restart() {
                     self.hold_turn(request);
                 } else {
+                    self.run_requested_commands();
                     self.prepare_project_request(request);
                 }
             }

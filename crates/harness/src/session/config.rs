@@ -79,7 +79,7 @@ impl Configured for Session {
         self.core.questions.clear();
         // Lua of the generation before prepared them.
         self.queue_mut()
-            .restart_preparing(QueuedInput::prepare_again);
+            .update_preparing(QueuedInput::prepare_again);
         self.give_up_preparing_command();
     }
 

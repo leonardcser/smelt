@@ -183,11 +183,8 @@ impl QueueInput for QueuedInput {
                 protocol::StartTurnInput::user(req.submission.content.clone())
             }
             Self::Literal(literal) => protocol::StartTurnInput::user(literal.content.clone()),
-            // The model reads the line. The command runs once the turn took it.
-            QueuedInput::Command { display, line, .. } => {
-                protocol::StartTurnInput::user_command(Content::text(line.clone()), display.clone())
-            }
-            Self::PreparingCommand(_) | Self::Delivery(_) => return None,
+            // Only what a command sends is for the model.
+            Self::Command { .. } | Self::PreparingCommand(_) | Self::Delivery(_) => return None,
         };
         if input.provider_content().is_empty() {
             return None;
@@ -216,12 +213,12 @@ impl QueuedInput {
         }
     }
 
-    /// The same command before its preparation.
-    pub(super) fn prepare_again(self) -> Self {
-        match self {
-            Self::PreparingCommand(command) => command.into(),
-            other => other,
+    /// Has a command that is being prepared start over, once its turn comes.
+    pub(super) fn prepare_again(&mut self) -> bool {
+        if let Self::PreparingCommand(command) = self {
+            *self = command.clone().into();
         }
+        true
     }
 
     /// The text its user gets back.
@@ -284,6 +281,20 @@ impl Session {
                 self.core.engine.send(steer);
             }
         }
+    }
+
+    /// Runs the commands that wait for the next request, so what they send joins
+    /// it in their place.
+    pub(super) fn run_requested_commands(&mut self) {
+        for input in self.queue_mut().take_held_requests() {
+            match input {
+                QueuedInput::Command {
+                    line, sent_at_ms, ..
+                } => self.run_command_line(&line, QueueStage::Request, sent_at_ms),
+                input => self.queue_mut().push_request(input),
+            }
+        }
+        self.steer_queued();
     }
 
     /// Whether the config has no usable model for what is queued.

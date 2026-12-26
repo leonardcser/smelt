@@ -1614,7 +1614,7 @@ fn custom_command_holds_its_request_slot_during_shell_expansion() {
 }
 
 #[test]
-fn a_command_that_expands_during_a_reload_waits_for_the_next_turn() {
+fn a_command_that_expands_during_a_reload_keeps_its_place() {
     let mut app = TestApp::builder().with_vim(false).build();
     let _dir = register_gated_command(&mut app);
     app.start_turn(1);
@@ -1633,8 +1633,8 @@ fn a_command_that_expands_during_a_reload_waits_for_the_next_turn() {
     });
     app.wait_for_workspace();
     assert!(!app.lua_transition_pending());
-    assert_eq!(app.state().queued_inputs, ["after", "/probe arg"]);
-    assert_eq!(app.queued_request_count(), 1);
+    assert_eq!(app.state().queued_inputs, ["/probe arg", "after"]);
+    assert_eq!(app.queued_request_count(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

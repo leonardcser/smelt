@@ -32,7 +32,9 @@ Both pass `"Ada Lovelace"` as `ctx.args[1]`.
 The [options](../reference/api/cmd.md) say when it can run:
 
 - `busy` is `"run"` by default. During a turn, `"reject"` blocks the command, and `"queue_request"`
-  and `"queue_command"` queue what you type. Lua and other programs need `"run"`.
+  and `"queue_command"` queue what you type. A `"queue_request"` command runs at once and its prompt
+  waits. A `"queue_command"` command runs itself only when its turn comes. Lua and other programs
+  need `"run"`.
 - `home = "session"` runs it in the [session](index.md#the-session-and-its-uis) instead of the UI
   where it was typed, for a command that uses what the plugin keeps there.
 - `hidden = true` hides it from `/help` and the picker.

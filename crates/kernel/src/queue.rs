@@ -30,6 +30,8 @@ pub trait QueueInput {
     /// It can start a turn, which then waits for it.
     fn is_ready(&self) -> bool;
     fn can_queue_for_request(&self) -> bool;
+    /// What a running turn gets of it. `None` holds it and what is behind it
+    /// until its owner makes something of it.
     fn steer_input(&self) -> Option<StartTurnInput>;
     /// Whether cancelling hands this input back to the person who typed it.
     /// Input from anyone else stays queued.
@@ -151,29 +153,6 @@ impl<T: QueueInput> InputQueue<T> {
             .retain_mut(|input| input.is_ready() || keep(input));
     }
 
-    /// Has every input that is still prepared start over as `again` makes it, in
-    /// the next turn. The running one would get it unprepared.
-    pub fn restart_preparing(&mut self, again: impl Fn(T) -> T) {
-        if self.pending().all(|(_, input)| input.is_ready()) {
-            return;
-        }
-        self.changed();
-        let mut turns = VecDeque::new();
-        for entry in std::mem::take(&mut self.requests) {
-            match entry.input.is_ready() {
-                true => self.requests.push_back(entry),
-                false => turns.push_back(again(entry.input)),
-            }
-        }
-        for input in std::mem::take(&mut self.turns) {
-            turns.push_back(match input.is_ready() {
-                true => input,
-                false => again(input),
-            });
-        }
-        self.turns = turns;
-    }
-
     pub fn request_ids(&self) -> impl ExactSizeIterator<Item = SteerId> + '_ {
         self.requests.iter().map(|entry| entry.id)
     }
@@ -213,14 +192,17 @@ impl<T: QueueInput> InputQueue<T> {
         }
         match stage {
             QueueStage::Turn => self.push_turn(input),
-            QueueStage::Request if input.can_queue_for_request() => {
-                let entry = self.request(input);
-                self.requests.push_back(entry);
-                self.changed();
-            }
+            QueueStage::Request if input.can_queue_for_request() => self.push_request(input),
             QueueStage::Request => return false,
         }
         true
+    }
+
+    /// Put back what [`Self::take_held_requests`] took. No limit may refuse it.
+    pub fn push_request(&mut self, input: T) {
+        let entry = self.request(input);
+        self.requests.push_back(entry);
+        self.changed();
     }
 
     /// Queue work of the owner itself, which no limit may refuse.
@@ -246,9 +228,7 @@ impl<T: QueueInput> InputQueue<T> {
         let Some(input) = self.turns.pop_front() else {
             return false;
         };
-        let entry = self.request(input);
-        self.requests.push_back(entry);
-        self.changed();
+        self.push_request(input);
         true
     }
 
@@ -256,14 +236,29 @@ impl<T: QueueInput> InputQueue<T> {
     pub fn steer_requests(&mut self) -> Vec<(SteerId, StartTurnInput)> {
         self.requests
             .iter_mut()
-            .take_while(|entry| entry.input.is_ready())
             .filter(|entry| !entry.steered)
-            .filter_map(|entry| {
+            .map_while(|entry| {
                 let input = entry.input.steer_input()?;
                 entry.steered = true;
                 Some((entry.id, input))
             })
             .collect()
+    }
+
+    /// Take the first request that is ready but cannot be steered, and all that
+    /// it holds.
+    pub fn take_held_requests(&mut self) -> VecDeque<T> {
+        let next = self.requests.iter().position(|entry| !entry.steered);
+        let held = next.filter(|&next| {
+            let input = &self.requests[next].input;
+            input.is_ready() && input.steer_input().is_none()
+        });
+        let Some(held) = held else {
+            return VecDeque::new();
+        };
+        self.changed();
+        let requests = self.requests.drain(held..);
+        requests.map(|entry| entry.input).collect()
     }
 
     pub fn pop_next_for_turn(&mut self) -> Option<(QueueStage, T)> {
@@ -295,22 +290,14 @@ impl<T: QueueInput> InputQueue<T> {
 
     /// A commit may win the race against a withdrawal. It must never be
     /// returned to the client as unsent input as well.
-    pub fn steered(&mut self, ids: &[SteerId]) -> Vec<T> {
-        let mut committed = Vec::new();
-        take_matching(
-            &mut self.returning,
-            |entry| entry.awaiting.is_some_and(|id| ids.contains(&id)),
-            |entry| committed.push(entry.input),
-        );
-        take_matching(
-            &mut self.requests,
-            |entry| ids.contains(&entry.id),
-            |entry| committed.push(entry.input),
-        );
-        if !committed.is_empty() {
+    pub fn steered(&mut self, ids: &[SteerId]) {
+        let before = self.len();
+        self.returning
+            .retain(|entry| entry.awaiting.is_none_or(|id| !ids.contains(&id)));
+        self.requests.retain(|entry| !ids.contains(&entry.id));
+        if self.len() != before {
             self.changed();
         }
-        committed
     }
 
     pub fn withdrawn(&mut self, ids: &[SteerId]) {
