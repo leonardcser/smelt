@@ -5,7 +5,7 @@ use crate::remote::RETRY_HOST;
 use crate::stream::{Next, Stream};
 use crate::wire::{Following, Operation, Reply, Say};
 use crate::{Acted, Action, Client, ControlError, SessionError, Viewer};
-use protocol::feed::{Earlier, Ended, Moved, Update};
+use protocol::feed::{Ended, Moved, Update, Wanted};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::future::Future;
@@ -365,10 +365,10 @@ impl FollowHandle {
         });
     }
 
-    /// Bring the entries `earlier` with an update, once they can be read. The page
-    /// is empty if the transcript no longer has the one they come before.
-    pub fn fetch_earlier(&self, earlier: Earlier) {
-        self.say(Say::Earlier(earlier));
+    /// Bring the page of entries `wanted` with an update, once they can be read,
+    /// in place of any that did not arrive.
+    pub fn fetch(&self, wanted: Wanted) {
+        self.say(wanted.into());
     }
 
     /// Bring the transcript of the agent whose session is `agent` with the

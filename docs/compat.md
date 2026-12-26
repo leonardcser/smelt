@@ -53,6 +53,12 @@ A session that still runs a smelt from before that was possible does not say,
 and smelt asks to restart it. Make the field a plain `bool` and remove the
 `outdated` error one minor release after `attachable` ships.
 
+## `feed-page`
+
+An update brings the entries that a UI asked for in `page`, which tells how many come before
+them. A session of `0.12` calls it `earlier` and does not tell. Remove the alias and make the
+page say why it has no entries one minor release after `0.13` ships.
+
 ## `act-session`
 
 A UI names the session with each action it sends. A session of `0.12` takes no action

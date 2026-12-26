@@ -40,7 +40,7 @@ pub(crate) fn commit_request_item(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use protocol::feed::{Earlier, Entry, EntryChange};
+    use protocol::feed::{Entry, EntryChange, Page, Place, Wanted};
     use protocol::{Content, ReasoningEffort, StyledLines};
     use smelt_session::document::{MetadataMutation, RuntimeSessionMetadata};
     use smelt_session::{ContextTokenIdentity, RecordLog, Session, SessionDocument};
@@ -414,9 +414,7 @@ mod tests {
         let mut entries = latest;
         loop {
             let before = entries.first()?.id;
-            let page = document
-                .records()
-                .earlier_entries(Earlier::before(before), bytes)()?;
+            let page = document.records().page(Wanted::before(before), bytes)()?;
             if page.entries.is_empty() {
                 return Some(entries);
             }
@@ -424,8 +422,21 @@ mod tests {
         }
     }
 
+    /// Every entry from `at` on, read page by page.
+    fn page_on(document: &Document, at: Place, bytes: usize) -> Option<Page> {
+        let mut read = document.records().page(Wanted::At { at }, bytes)()?;
+        while !read.end {
+            let after = read.entries.last()?.id;
+            let page = document.records().page(Wanted::After { after }, bytes)()?;
+            assert!(page.end || !page.entries.is_empty());
+            read.entries.extend(page.entries);
+            read.end = page.end;
+        }
+        Some(read)
+    }
+
     #[test]
-    fn paging_back_reads_every_entry_however_many_left_memory() {
+    fn paging_reads_every_entry_however_many_left_memory() {
         let store = TestStore::new();
         let mut whole = document(Session::new(1, std::path::PathBuf::from("/tmp")));
         let mut document = document(whole.session().clone());
@@ -444,6 +455,7 @@ mod tests {
         };
         let mut state = 7_u64;
         let (mut paged, mut from_store, mut above_known) = (0, 0, 0);
+        let mut moved = 0;
         for step in 0..600 {
             state = state
                 .wrapping_mul(6_364_136_223_846_793_005)
@@ -478,8 +490,7 @@ mod tests {
             let bytes = 200 + choice as usize % 2_000;
             let expected = latest(&whole, usize::MAX);
             let last = latest(&document, bytes).first().map(|entry| entry.id);
-            if let Some(page) =
-                last.and_then(|id| document.records().earlier_entries(Earlier::before(id), 0)())
+            if let Some(page) = last.and_then(|id| document.records().page(Wanted::before(id), 0)())
             {
                 let known = expected.iter().take_while(|entry| Some(entry.id) != last);
                 let above = known.filter(|entry| entry.kind == "user").last();
@@ -492,9 +503,38 @@ mod tests {
                 paged += 1;
                 from_store += usize::from(latest(&document, usize::MAX).len() < expected.len());
             }
+            let some = choice as usize / 64 % expected.len().max(1);
+            let records = expected.iter().filter(|entry| entry.saved).count() as u64;
+            let record = choice / 64 % (records + 1);
+            let named = expected.get(some).map(|entry| Place::Entry(entry.id));
+            let places = [Place::Start, Place::End, Place::Record(record)];
+            for at in places.into_iter().chain(named) {
+                let Some(page) = page_on(&document, at, bytes) else {
+                    continue;
+                };
+                let context = format!("step {step}, {at:?}");
+                let start = expected.len() - page.entries.len();
+                assert_eq!(page.entries, expected[start..], "{context}");
+                let (before, after) = expected.split_at(start);
+                let saved = before.iter().filter(|entry| entry.saved).count() as u64;
+                assert_eq!(page.first, Some(saved), "{context}");
+                let above = before.iter().rfind(|entry| entry.kind == "user");
+                let prompt = page.prompt.map(|prompt| prompt.id);
+                assert_eq!(prompt, above.map(|entry| entry.id), "{context}");
+                match at {
+                    Place::Start => assert_eq!(start, 0, "{context}"),
+                    Place::End => {}
+                    Place::Entry(id) => {
+                        assert!(after.iter().any(|entry| entry.id == id), "{context}");
+                    }
+                    Place::Record(record) => assert!(saved <= record, "{context}"),
+                }
+                moved += 1;
+            }
         }
         assert!(paged > 300 && from_store > 150, "{paged} {from_store}");
         assert!(above_known > 150, "{above_known}");
+        assert!(moved > 1_200, "{moved}");
     }
 
     #[test]

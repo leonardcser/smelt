@@ -96,7 +96,9 @@ that the store saves. That form already has to stay readable across versions, so
 the feed adds no second one. Text grows with `append`, so a long answer is not
 sent again for each word.
 
-A `reset` carries the latest entries. A client asks for older ones by page. The
+A `reset` carries the latest entries. A client asks for others by page: those before or
+after the ones it has, or those around a place, which it then has instead. So what it has
+always follows each other, and it can hold any part of a long transcript. The
 terminal UI gets the page before the ones it has as the view gets near it. A jump to the
 start or to a search match far back waits for its pages, and so do the keys typed meanwhile.
 

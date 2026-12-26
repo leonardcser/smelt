@@ -1348,7 +1348,7 @@ impl TestApp {
             self.tui
                 .viewer_mut()
                 .unwrap()
-                .ask_before(protocol::feed::Earlier::before(first));
+                .ask_for(protocol::feed::Wanted::before(first));
             self.sync();
         }
     }

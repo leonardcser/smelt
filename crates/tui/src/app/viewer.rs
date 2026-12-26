@@ -23,7 +23,7 @@ use crate::commands::CommandSource;
 use crate::input::PromptCut;
 use line::Line;
 use protocol::ask::Ask;
-use protocol::feed::{AgentUpdate, Desync, Earlier, Ended, Event, Moved, Update};
+use protocol::feed::{self, AgentUpdate, Desync, Earlier, Ended, Event, Moved, Update};
 use protocol::{AgentMode, ReasoningEffort};
 use smelt_control::wire::Operation;
 use smelt_control::{
@@ -111,6 +111,11 @@ struct Carried {
     status: SessionStatus,
 }
 
+/// Whether `wanted` are the entries before entry `first`.
+fn is_for(wanted: Option<feed::Wanted>, first: u64) -> bool {
+    wanted.is_some_and(|wanted| feed::Wanted::before(first).answers(&wanted))
+}
+
 /// The session that this UI shows.
 pub struct Viewer {
     client: Client,
@@ -146,10 +151,10 @@ struct Known {
     work: Work,
     /// When `work` arrived.
     work_at: Option<Instant>,
-    /// The entry that the entries before were asked for last.
-    asked_before: Option<u64>,
-    /// The entry whose entries before it the session can't read now.
-    unread_before: Option<u64>,
+    /// The entries that were asked for last.
+    wanted: Option<feed::Wanted>,
+    /// The ones that the session can't read now.
+    unread: Option<feed::Wanted>,
     /// The directory that this UI took from the session.
     cwd: Option<String>,
     /// The commands that the session runs for its UIs.
@@ -164,7 +169,7 @@ impl Viewer {
     /// The first entry in `history`, while entries from before it can be read.
     pub(super) fn earliest(&self, history: &BlockHistory) -> Option<u64> {
         let first = self.known.replica.earliest(history)?;
-        (self.known.unread_before != Some(first)).then_some(first)
+        (!is_for(self.known.unread, first)).then_some(first)
     }
 
     /// The last message of the user before the known entries, if it is known.
@@ -172,10 +177,10 @@ impl Viewer {
         self.known.replica.prompt()
     }
 
-    /// Asks the session for the entries before `wanted.before`.
-    pub(super) fn ask_before(&mut self, wanted: Earlier) {
-        self.known.asked_before = Some(wanted.before);
-        self.line.session.fetch_earlier(wanted);
+    /// Asks the session for the entries `wanted`.
+    pub(super) fn ask_for(&mut self, wanted: feed::Wanted) {
+        self.known.wanted = Some(wanted);
+        self.line.session.fetch(wanted);
     }
 
     /// Shows the session of `client`, beside others if it is a `preview`. The
@@ -781,10 +786,10 @@ impl TuiApp {
             return;
         };
         if update.reset {
-            (viewer.known.asked_before, viewer.known.unread_before) = (None, None);
+            (viewer.known.wanted, viewer.known.unread) = (None, None);
         }
         if update.unread {
-            viewer.known.unread_before = viewer.known.asked_before;
+            viewer.known.unread = viewer.known.wanted;
         }
         if viewer
             .known
@@ -840,7 +845,7 @@ impl TuiApp {
         for event in &update.events {
             self.relay_event(event);
         }
-        if update.earlier.is_some() || update.unread {
+        if update.page.is_some() || update.unread {
             self.resume_transcript_seek();
         }
         if update.reset {
@@ -1001,7 +1006,7 @@ impl TuiApp {
         else {
             return 0;
         };
-        let earlier = u128::from(viewer.known.replica.earlier(history));
+        let earlier = u128::from(viewer.known.replica.earlier());
         (earlier * u128::from(known_rows))
             .checked_div(history.record_count() as u128)
             .map_or(0, |rows| rows as RowIndex)
@@ -1026,7 +1031,7 @@ impl TuiApp {
         };
         let transcript = &self.transcript;
         let first = viewer.earliest(transcript.history());
-        let Some(first) = first.filter(|first| viewer.known.asked_before != Some(*first)) else {
+        let Some(first) = first.filter(|first| !is_for(viewer.known.wanted, *first)) else {
             return;
         };
         let screen = u64::from(self.layout.viewport_rows());
@@ -1039,10 +1044,10 @@ impl TuiApp {
         }
         let through = transcript.seek.message_above();
         if let Some(viewer) = self.viewer_mut() {
-            viewer.ask_before(Earlier {
+            viewer.ask_for(feed::Wanted::Before(Earlier {
                 before: first,
                 through: through.map(BlockId::get),
-            });
+            }));
         }
     }
 

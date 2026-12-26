@@ -1,12 +1,12 @@
 //! Serves the sessions of a host over JSON-RPC, to a client on any machine.
 use crate::outbox::{Outbox, Queue};
 use crate::remote::{CONFIRM, JOINS, PART, PROTOCOL_VERSION};
-use crate::wire::{Following, Operation, Say, Started, Watched};
+use crate::wire::{wanted, Following, Operation, Say, Started, Watched};
 use crate::{
     follow::Doing, Answered, Client, ControlError, EventStream, Follow, FollowHandle, Followed,
     Host, SessionError, Start, UsageQuery, Viewer, Watch,
 };
-use protocol::feed::{Cursor, Earlier, Update};
+use protocol::feed::{Cursor, Earlier, Place, Update, Wanted};
 use rpc::ndjson::{Frame, FrameReader, FrameWriter};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -174,6 +174,10 @@ struct Subscribe {
     since: Option<Cursor>,
     /// Send the entries before this one first.
     before: Option<u64>,
+    /// Send the entries after this one first.
+    after: Option<u64>,
+    /// Send the entries around this place first.
+    at: Option<Place>,
     /// Send the transcript of this agent too.
     agent: Option<Watched>,
     /// The controller is a UI in front of a user.
@@ -204,7 +208,7 @@ impl Subscription {
         if params.updates {
             let at = Following {
                 since: params.since,
-                earlier: params.before.map(Earlier::before),
+                wanted: wanted(params.before.map(Earlier::before), params.after, params.at),
                 agent: params.agent,
             };
             let follow = Follow::open(client, at, params.viewer);
@@ -302,6 +306,9 @@ struct Running {
     subscription: Option<Arc<OnceLock<FollowHandle>>>,
 }
 
+/// What a controller can say over a subscription.
+const SAID: [&str; 6] = ["act", "earlier", "later", "at", "watch", "start_over"];
+
 /// Does what a controller says over a subscription, or returns `None` for
 /// everything else. It is said when this returns, which keeps the order.
 fn say(
@@ -315,7 +322,7 @@ fn say(
     params["say"] = name.into();
     let say = match Say::deserialize(params) {
         Ok(say) => say,
-        Err(_) if !matches!(name, "act" | "earlier" | "watch" | "start_over") => return None,
+        Err(_) if !SAID.contains(&name) => return None,
         Err(error) => return Some(Err(rpc::RpcError::invalid_params(error.to_string()))),
     };
     let request = running.get(&subscription);
@@ -327,7 +334,9 @@ fn say(
         Say::Act { action, key, .. } => return Some(Ok(Some(handle.ask(action, key)))),
         // It cancels the request instead.
         Say::Forget { .. } => return None,
-        Say::Earlier(earlier) => handle.fetch_earlier(earlier),
+        Say::Earlier(earlier) => handle.fetch(Wanted::Before(earlier)),
+        Say::Later { after } => handle.fetch(Wanted::After { after }),
+        Say::At { at } => handle.fetch(Wanted::At { at }),
         Say::Watch { agent } => handle.watch_agent(agent),
         Say::StartOver => handle.start_over(),
     }

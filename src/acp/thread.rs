@@ -3,7 +3,7 @@
 use super::editor::Editor;
 use super::transcript::{changed, describe, text_content, Told};
 use super::Served;
-use protocol::feed::{Earlier, Event, Mirror, Update};
+use protocol::feed::{Event, Mirror, Update, Wanted};
 use serde_json::{json, Value};
 use smelt_control::{
     Action, Afterwards, Approval, Ask, Client, ConfirmChoice, ControlError, Follow, Followed,
@@ -284,7 +284,7 @@ impl Shown {
                 let more = mirror.earliest().filter(|first| reading != Some(*first));
                 if let Some(first) = more {
                     reading = Some(first);
-                    follow.handle().fetch_earlier(Earlier::before(first));
+                    follow.handle().fetch(Wanted::before(first));
                     continue;
                 }
             }
@@ -507,7 +507,7 @@ impl News {
         let changes = update.transcript.iter().flat_map(|t| &t.changes);
         Self {
             reset: update.reset,
-            earlier: update.earlier.is_some(),
+            earlier: update.page.is_some(),
             requests: update.parts.contains_key("requests"),
             changed: changes.map(changed).collect(),
         }

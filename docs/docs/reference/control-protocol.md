@@ -272,25 +272,27 @@ misses nothing.
 | Parameter | Meaning                                                                                                                                                                                                                                                                    |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `since`   | The last `cursor` you got. You get only what came after it, also on a new connection.                                                                                                                                                                                      |
-| `before`  | An entry ID. The first update also has the page of entries before it, in `earlier`.                                                                                                                                                                                        |
+| `before`  | An entry ID. The first update also has the entries before it, in `page`.                                                                                                                                                                                                   |
+| `after`   | The same for the entries after it                                                                                                                                                                                                                                          |
+| `at`      | The same for the entries around a [place](#read-more-of-the-transcript)                                                                                                                                                                                                    |
 | `agent`   | `{session, since?}` of an agent that works for the session. Updates have its transcript too, in `agent`.                                                                                                                                                                   |
 | `viewer`  | `{id, focused, holds?, pid?, preview?}` if a person looks at your UI. An attended session stays for as long as one shows it. With `preview`, it counts only while focused or while it `holds` something. `holds` says what ending the session would lose, such as a draft. |
 
 An update has these fields. All but `cursor` can be absent:
 
-| Field        | Meaning                                                                                                                                                                                                                                                                                                                                                           |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cursor`     | Names what you have seen. Opaque.                                                                                                                                                                                                                                                                                                                                 |
-| `reset`      | Forget everything before you apply this update                                                                                                                                                                                                                                                                                                                    |
-| `changed`    | The `key` of your last [action](#act-as-the-user) that this update shows. Every action with a `key` that the session did brings an update, also if nothing else changed.                                                                                                                                                                                          |
-| `parts`      | The small documents that changed, each whole                                                                                                                                                                                                                                                                                                                      |
-| `events`     | What happened, as `{name, payload}`, such as `turn_end` or `notice`. Changes nothing by itself. A `reset` only has what happened before anyone followed.                                                                                                                                                                                                          |
-| `transcript` | `records`, the number of saved entries, and `changes`                                                                                                                                                                                                                                                                                                             |
-| `earlier`    | `{before, entries, prompt?}`: the entries before that one, oldest first. `prompt` is `{id, text}`, the user's last message before them. With `reset` there are no entries, and `prompt` is the message above the ones you got. While it can't be read, updates go on without it and it follows later. If it is missing with `reset`, ask with `sessions/earlier`. |
-| `unread`     | `true` if the entries you asked for can't be read now. The session tries again, and they follow in `earlier`.                                                                                                                                                                                                                                                     |
-| `agent`      | `{session, cursor, reset?, transcript}` of the agent that you watch. It has a cursor of its own.                                                                                                                                                                                                                                                                  |
-| `moved`      | `{session}`: the user [went on to another session](#when-the-user-moves-on).                                                                                                                                                                                                                                                                                      |
-| `ended`      | `{restarts?, code, message?}`: the process ends. If it `restarts`, updates go on by themselves.                                                                                                                                                                                                                                                                   |
+| Field        | Meaning                                                                                                                                                                                           |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cursor`     | Names what you have seen. Opaque.                                                                                                                                                                 |
+| `reset`      | Forget everything before you apply this update                                                                                                                                                    |
+| `changed`    | The `key` of your last [action](#act-as-the-user) that this update shows. Every action with a `key` that the session did brings an update, also if nothing else changed.                          |
+| `parts`      | The small documents that changed, each whole                                                                                                                                                      |
+| `events`     | What happened, as `{name, payload}`, such as `turn_end` or `notice`. Changes nothing by itself. A `reset` only has what happened before anyone followed.                                          |
+| `transcript` | `records`, the number of saved entries, and `changes`                                                                                                                                             |
+| `page`       | [Entries that you asked for](#read-more-of-the-transcript). With `reset` it has no entries, only the `prompt` above the ones you got. If it is missing with `reset`, ask with `sessions/earlier`. |
+| `unread`     | `true` if the entries you asked for can't be read now. The session tries again, and they follow in `page`.                                                                                        |
+| `agent`      | `{session, cursor, reset?, transcript}` of the agent that you watch. It has a cursor of its own.                                                                                                  |
+| `moved`      | `{session}`: the user [went on to another session](#when-the-user-moves-on).                                                                                                                      |
+| `ended`      | `{restarts?, code, message?}`: the process ends. If it `restarts`, updates go on by themselves.                                                                                                   |
 
 | Part                                       | Content                                                                                           |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------- |
@@ -318,19 +320,39 @@ call. Kinds are `user`, `assistant`, `thinking`, `code`, `tool`, `exec`, `delive
 | `remove`    | `id`                                                                           |
 
 The first update has the end of a long transcript. Ignore changes to entries
-you don't have. If `append` doesn't fit, subscribe again without `since`.
+you don't have. If `append` doesn't fit, or changes remove all that you have of a longer
+transcript, subscribe again without `since`.
+
+### Read more of the transcript
+
+Ask with `sessions/earlier`, `sessions/later` or `sessions/at`, one at a time: a new request
+replaces one that waits. The answer is the `page` of an update, whose other changes come first:
+
+| Field                   | Meaning                                                                                       |
+| ----------------------- | --------------------------------------------------------------------------------------------- |
+| `before`, `after`, `at` | What you asked for                                                                            |
+| `entries`               | The entries, oldest first, without gaps                                                       |
+| `first`                 | The number of saved entries before them. Missing if the transcript has no entry with that ID. |
+| `end`                   | `true` if the transcript ends with them                                                       |
+| `prompt`                | `{id, text}`, the user's last message before them. Not with `after`.                          |
+
+A place is `"start"`, `"end"`, `{"entry": <id>}`, or `{"record": <n>}`, behind `n` saved entries.
+Its page has some entries on both sides. They don't have to touch the ones you have, so forget
+those. From then on, also ignore new entries behind one you don't have, until a page had `end`.
 
 ### While you show it
 
 These take the `subscription`. They reach the session in the order you send them, on the
 connection that shows it:
 
-| Method                | Parameters                           | Effect                                                                                                   |
-| --------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------- |
-| `sessions/act`        | `subscription`, `action`, `key?`     | [Act as the user](#act-as-the-user)                                                                      |
-| `sessions/earlier`    | `subscription`, `before`, `through?` | An update brings the page of entries before that one, or all back to `through`, as far as one update can |
-| `sessions/watch`      | `subscription`, `agent?`             | Updates have the transcript of the agent with that session, or of none                                   |
-| `sessions/start_over` | `subscription`                       | The next update has everything again, with `reset`                                                       |
+| Method                | Parameters                           | Effect                                                                                           |
+| --------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| `sessions/act`        | `subscription`, `action`, `key?`     | [Act as the user](#act-as-the-user)                                                              |
+| `sessions/earlier`    | `subscription`, `before`, `through?` | An update brings the entries before that one, or all back to `through`, as far as one update can |
+| `sessions/later`      | `subscription`, `after`              | An update brings the entries after that one                                                      |
+| `sessions/at`         | `subscription`, `at`                 | An update brings the entries around a place                                                      |
+| `sessions/watch`      | `subscription`, `agent?`             | Updates have the transcript of the agent with that session, or of none                           |
+| `sessions/start_over` | `subscription`                       | The next update has everything again, with `reset`                                               |
 
 An answer comes after an update that shows what the request did. Answers to several requests can
 come in any order.

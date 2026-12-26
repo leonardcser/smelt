@@ -42,12 +42,13 @@ pub struct Update {
     pub events: Vec<Event>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript: Option<TranscriptUpdate>,
-    /// What comes before the entry that the client asked about, once it can be
-    /// read. An update that starts from nothing has a page without entries, for
-    /// the [`Page::prompt`] above the ones it brings. It may lack that when it
-    /// can't be read, and then the client has to ask.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub earlier: Option<Box<Page>>,
+    /// The entries that the client asked for, once they can be read. An update
+    /// that starts from nothing has a page without entries, for the
+    /// [`Page::prompt`] above the ones it brings. It may lack that when it can't
+    /// be read, and then the client has to ask.
+    // COMPAT(feed-page): a session of 0.12 calls it `earlier`.
+    #[serde(default, alias = "earlier", skip_serializing_if = "Option::is_none")]
+    pub page: Option<Box<Page>>,
     /// The entries that the client asked for can't be read now. The session
     /// tries again, and they come with a later update.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -112,7 +113,54 @@ pub struct Event {
     pub payload: Value,
 }
 
-/// Which entries a client wants that it does not have.
+/// Which entries a client wants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Wanted {
+    Before(Earlier),
+    /// The ones right after this one.
+    After {
+        after: u64,
+    },
+    /// The ones around a place, instead of all that the client has.
+    At {
+        at: Place,
+    },
+}
+
+impl Wanted {
+    pub fn before(before: u64) -> Self {
+        Self::Before(Earlier::before(before))
+    }
+
+    /// Whether a client still wants it after it had to start over, and lost the
+    /// entries it had.
+    pub fn outlasts_reset(&self) -> bool {
+        matches!(self, Self::At { .. })
+    }
+
+    /// Whether a page for `self` is what a client gets that wants `other`.
+    pub fn answers(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Before(page), Self::Before(wanted)) => page.before == wanted.before,
+            _ => self == other,
+        }
+    }
+}
+
+/// Somewhere in the transcript.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Place {
+    Start,
+    End,
+    /// The entry with this ID.
+    Entry(u64),
+    /// Behind this many saved entries.
+    Record(u64),
+}
+
+/// Entries that come before one that the client has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Earlier {
     /// The ones right before this one.
@@ -131,12 +179,23 @@ impl Earlier {
     }
 }
 
+/// Entries that follow each other, oldest first.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Page {
-    pub before: u64,
-    /// The entries right before `before`, oldest first.
+    /// What the client asked for.
+    #[serde(flatten)]
+    pub wanted: Wanted,
     pub entries: Vec<Entry>,
-    /// The last message of the user that comes before all of these.
+    /// Saved entries before these. `None` when the transcript no longer has the
+    /// entry that the client named.
+    // COMPAT(feed-page): a session of 0.12 never tells it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<u64>,
+    /// The transcript ends with these.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub end: bool,
+    /// The last message of the user that comes before all of these. Entries that
+    /// come `after` one do not tell it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<Prompt>,
 }
@@ -238,7 +297,8 @@ impl std::fmt::Display for Desync {
 
 impl std::error::Error for Desync {}
 
-/// What a client knows of a session.
+/// What a client knows of a session. Of the transcript, that is some of its
+/// latest entries.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mirror {
     cursor: Option<Cursor>,
@@ -304,16 +364,15 @@ impl Mirror {
                 self.change(change, complete)?;
             }
             self.records = transcript.records;
+            if self.entries.is_empty() && !complete {
+                return Err(Desync::new("no known entry is left"));
+            }
         }
-        if let Some(page) = update.earlier {
-            let Page {
-                before,
-                entries,
-                prompt,
-            } = *page;
-            if self.entries.first().is_some_and(|first| first.id == before) {
-                self.entries.splice(..0, entries);
-                self.prompt = prompt;
+        if let Some(page) = update.page {
+            let first = self.entries.first().map(|first| Wanted::before(first.id));
+            if first.is_some_and(|first| page.wanted.answers(&first)) {
+                self.entries.splice(..0, page.entries);
+                self.prompt = page.prompt;
             }
         }
         self.cursor = Some(update.cursor);
@@ -340,7 +399,7 @@ impl Mirror {
                 match index {
                     Some(index) => self.entries.insert(index, entry),
                     // What the mirror knows starts after it.
-                    None if !complete => {}
+                    None if !complete && !self.entries.is_empty() => {}
                     None => {
                         let id = entry.id;
                         return Err(Desync::new(format!("entry {id} follows an unknown one")));

@@ -2,7 +2,7 @@
 use super::{
     default_message_limit, Action, Image, SessionChange, SessionError, SubmissionId, View, Viewer,
 };
-use protocol::feed::{Cursor, Earlier, Update};
+use protocol::feed::{Cursor, Earlier, Place, Update, Wanted};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use strum::VariantNames;
@@ -42,6 +42,12 @@ pub enum Operation {
         /// See [`Earlier::through`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         through: Option<u64>,
+        /// Send the entries after this one first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<u64>,
+        /// Send the entries around this place first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Place>,
         /// Send the transcript of this agent too.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<Watched>,
@@ -206,7 +212,7 @@ pub struct Following {
     /// What it has seen.
     pub since: Option<Cursor>,
     /// The entries that it asks for.
-    pub earlier: Option<Earlier>,
+    pub wanted: Option<Wanted>,
     /// The agent that it watches.
     pub agent: Option<Watched>,
 }
@@ -216,7 +222,7 @@ impl Following {
     pub fn say(&mut self, say: &Say) -> bool {
         match say {
             Say::Act { .. } | Say::Forget { .. } => return false,
-            Say::Earlier(earlier) => self.earlier = Some(*earlier),
+            Say::Earlier(_) | Say::Later { .. } | Say::At { .. } => self.wanted = say.wanted(),
             Say::Watch { agent } => {
                 self.agent = agent.clone().map(|session| Watched {
                     session,
@@ -225,7 +231,7 @@ impl Following {
             }
             Say::StartOver => {
                 self.since = None;
-                self.earlier = None;
+                self.wanted = None;
             }
         }
         true
@@ -234,9 +240,11 @@ impl Following {
     /// The follower gets `update`.
     pub fn take(&mut self, update: &Update) {
         self.since = Some(update.cursor.clone());
-        if update.reset || update.earlier.is_some() {
-            self.earlier = None;
-        }
+        let page = update.page.as_ref();
+        self.wanted = self.wanted.filter(|wanted| {
+            let answered = page.is_some_and(|page| page.wanted.answers(wanted));
+            !answered && (!update.reset || wanted.outlasts_reset())
+        });
         if let (Some(watched), Some(update)) = (&mut self.agent, &update.agent) {
             if watched.session == update.session {
                 watched.since = Some(update.cursor.clone());
@@ -246,10 +254,21 @@ impl Following {
 
     /// Asks for what comes next.
     pub fn next(self, viewer: Option<Viewer>) -> Operation {
+        let (mut before, mut through, mut after, mut at) = (None, None, None, None);
+        match self.wanted {
+            Some(Wanted::Before(earlier)) => {
+                (before, through) = (Some(earlier.before), earlier.through);
+            }
+            Some(Wanted::After { after: known }) => after = Some(known),
+            Some(Wanted::At { at: place }) => at = Some(place),
+            None => {}
+        }
         Operation::Follow {
             since: self.since,
-            before: self.earlier.map(|earlier| earlier.before),
-            through: self.earlier.and_then(|earlier| earlier.through),
+            before,
+            through,
+            after,
+            at,
             agent: self.agent,
             viewer,
         }
@@ -277,6 +296,10 @@ pub enum Say {
     Forget { id: u64 },
     /// Send entries that come before the ones it has.
     Earlier(Earlier),
+    /// Send the entries that come after this one.
+    Later { after: u64 },
+    /// Send the entries around this place.
+    At { at: Place },
     /// Send the transcript of the agent whose session is `agent` too, from its
     /// start, in place of the one of any other.
     Watch {
@@ -285,6 +308,35 @@ pub enum Say {
     },
     /// Send everything again.
     StartOver,
+}
+
+impl Say {
+    /// The entries that it asks for.
+    pub fn wanted(&self) -> Option<Wanted> {
+        match self {
+            Self::Earlier(earlier) => Some(Wanted::Before(*earlier)),
+            Self::Later { after } => Some(Wanted::After { after: *after }),
+            Self::At { at } => Some(Wanted::At { at: *at }),
+            _ => None,
+        }
+    }
+}
+
+impl From<Wanted> for Say {
+    fn from(wanted: Wanted) -> Self {
+        match wanted {
+            Wanted::Before(earlier) => Self::Earlier(earlier),
+            Wanted::After { after } => Self::Later { after },
+            Wanted::At { at } => Self::At { at },
+        }
+    }
+}
+
+/// What a request to follow names, of which only one can be.
+pub fn wanted(before: Option<Earlier>, after: Option<u64>, at: Option<Place>) -> Option<Wanted> {
+    let before = before.map(Wanted::Before);
+    let after = after.map(|after| Wanted::After { after });
+    at.map(|at| Wanted::At { at }).or(after).or(before)
 }
 
 /// What the function that the request `part_of` calls gives to one of its

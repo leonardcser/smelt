@@ -221,7 +221,7 @@ impl ReadAgain {
     /// What a follower that is `at` asks for meanwhile.
     fn next(&self, at: &Following) -> Following {
         let mut next = at.clone();
-        next.earlier = next.earlier.filter(|_| self.at.is_none());
+        next.wanted = next.wanted.filter(|_| self.at.is_none());
         next
     }
 }
@@ -291,7 +291,7 @@ impl Follower {
                         }
                         Ok(say) => {
                             at.say(&say);
-                            if matches!(say, Say::Earlier(_)) {
+                            if say.wanted().is_some() {
                                 again = ReadAgain::default();
                             }
                             shown = answers.len();
@@ -322,7 +322,7 @@ impl Follower {
                     }
                     write_answers(writer, answers.drain(..shown)).await?;
                     at.take(&sent);
-                    again.updated(at.earlier.is_some());
+                    again.updated(at.wanted.is_some());
                     // Asking for the next one only once the last is written is
                     // what keeps a slow reader from piling up work.
                     shown = answers.len();
@@ -486,7 +486,7 @@ async fn oversized_wait_returns_a_control_error_instead_of_disconnecting() {
 
 #[tokio::test(start_paused = true)]
 async fn entries_that_cannot_be_read_yet_follow_while_updates_go_on() {
-    use protocol::feed::{Cursor, Earlier, Page};
+    use protocol::feed::{Cursor, Page, Wanted};
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (tx, mut calls) = mpsc::channel::<Call>(1);
     let (_control, given) = watch::channel(true);
@@ -508,14 +508,16 @@ async fn entries_that_cannot_be_read_yet_follow_while_updates_go_on() {
             if let Some(before) = before {
                 reads.push(Instant::now());
                 if reads.len() > unreadable {
-                    update.earlier = Some(Box::new(Page {
-                        before,
+                    update.page = Some(Box::new(Page {
+                        wanted: Wanted::before(before),
                         entries: Vec::new(),
+                        first: None,
+                        end: false,
                         prompt: None,
                     }));
                 }
             }
-            let done = update.earlier.is_some();
+            let done = update.page.is_some();
             let (reply, next) = oneshot::channel();
             assert!(reply.send(Next::from(update)).is_ok());
             let connection = super::Connection {
@@ -538,18 +540,18 @@ async fn entries_that_cannot_be_read_yet_follow_while_updates_go_on() {
     for _ in 0..2 {
         reader.read().await.unwrap();
     }
-    let earlier = Say::Earlier(Earlier::before(asked));
+    let earlier = Say::from(Wanted::before(asked));
     writer.write(&serde_json::json!(earlier)).await.unwrap();
     let page = loop {
         let Some(Frame::Json(update)) = reader.read().await.unwrap() else {
             panic!("missing update")
         };
         let update: Update = serde_json::from_value(update).unwrap();
-        if let Some(page) = update.earlier {
+        if let Some(page) = update.page {
             break page;
         }
     };
-    assert_eq!(page.before, asked);
+    assert_eq!(page.wanted, Wanted::before(asked));
     let (sent, reads) = owner.await.unwrap();
     let pauses: Vec<_> = reads.windows(2).map(|pair| pair[1] - pair[0]).collect();
     assert!(pauses[0] >= READ_AGAIN, "{pauses:?}");

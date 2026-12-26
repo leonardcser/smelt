@@ -13,7 +13,7 @@ use crate::session::{
     viewers::Presence,
     Session,
 };
-use smelt_control::wire::{Envelope, Following, Operation, Reply};
+use smelt_control::wire::{wanted, Envelope, Following, Operation, Reply};
 use smelt_control::{approval, Action, Decision, Request, SubmissionId, Usage};
 #[cfg(feature = "harness")]
 pub mod link;
@@ -432,15 +432,18 @@ fn dispatch(
             since,
             before,
             through,
+            after,
+            at,
             agent,
             viewer,
         } => {
+            let before = before.map(|before| Earlier { before, through });
             let clients = &mut session.clients;
             let presence = viewer.map(|viewer| clients.viewers.join(viewer));
             let follower = Follower {
                 at: Following {
                     since,
-                    earlier: before.map(|before| Earlier { before, through }),
+                    wanted: wanted(before, after, at),
                     agent,
                 },
                 shows: shows || presence.is_some(),

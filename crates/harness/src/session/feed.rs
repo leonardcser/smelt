@@ -4,23 +4,21 @@
 //! slow one gets fewer, larger updates and the session keeps nothing for it.
 use super::agent_transcripts::AgentTranscript;
 use super::Session;
-use protocol::feed::{
-    AgentUpdate, Cursor, Earlier, Ended, EntryChange, Event, Moved, Page, Update,
-};
+use protocol::feed::{AgentUpdate, Cursor, Ended, EntryChange, Event, Moved, Page, Update, Wanted};
 use serde_json::{json, Value};
 use smelt_control::wire::{Following, Watched};
 use smelt_control::Queued;
 use smelt_core::part::Part as _;
-use smelt_session::document::EarlierRead;
+use smelt_session::document::PageRead;
 use smelt_session::RecordLog;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::{oneshot, watch};
 
 /// How much of the transcript a client that starts over gets at once. It
-/// reads earlier entries when it needs them.
+/// asks for others when it needs them.
 const LATEST_BYTES: usize = 256 * 1024;
-/// How much a page of earlier entries holds.
+/// How much a page of entries holds.
 const PAGE_BYTES: usize = 256 * 1024;
 /// How much a page holds that reaches back to an entry the client asked for.
 /// It fits in one frame.
@@ -94,14 +92,17 @@ pub(crate) struct Follower {
 /// An update that may still need entries from storage.
 pub(crate) struct Next {
     update: Update,
-    earlier: Option<EarlierRead>,
+    page: Option<PageRead>,
+    /// The follower asked for the page.
+    asked: bool,
 }
 
 impl From<Update> for Next {
     fn from(update: Update) -> Self {
         Self {
             update,
-            earlier: None,
+            page: None,
+            asked: false,
         }
     }
 }
@@ -110,11 +111,12 @@ impl Next {
     pub(crate) async fn finish(self) -> Update {
         let Self {
             mut update,
-            earlier,
+            page,
+            asked,
         } = self;
-        if let Some(read) = earlier {
+        if let Some(read) = page {
             let page = tokio::task::spawn_blocking(read).await.ok().flatten();
-            show_page(&mut update, page);
+            show_page(&mut update, page, asked);
         }
         update
     }
@@ -123,17 +125,17 @@ impl Next {
     #[cfg(feature = "harness")]
     pub(crate) fn finish_here(self) -> Update {
         let mut update = self.update;
-        if let Some(read) = self.earlier {
-            show_page(&mut update, read());
+        if let Some(read) = self.page {
+            show_page(&mut update, read(), self.asked);
         }
         update
     }
 }
 
-/// Adds the entries that the follower wants, or that they can't be read now.
-fn show_page(update: &mut Update, page: Option<Page>) {
-    update.unread = page.is_none() && !update.reset;
-    update.earlier = page.map(Box::new);
+/// Adds a page, or that the one which the follower asked for can't be read now.
+fn show_page(update: &mut Update, page: Option<Page>, asked: bool) {
+    update.unread = page.is_none() && asked;
+    update.page = page.map(Box::new);
 }
 
 /// What a cursor names.
@@ -337,13 +339,13 @@ impl Feed {
         };
         let Following {
             since,
-            earlier,
+            wanted,
             agent,
         } = &follower.at;
         let since = since.as_ref();
         let since = since.and_then(|cursor| self.position(cursor));
         let agent = agent.as_ref().and_then(|agent| self.next_of_agent(agent));
-        let changed = since != Some(now) || earlier.is_some() || agent.is_some();
+        let changed = since != Some(now) || wanted.is_some() || agent.is_some();
         if !changed && !follower.at_once {
             return None;
         }
@@ -362,16 +364,17 @@ impl Feed {
         // new one knows how everything is now.
         let first = (!self.told).then_some(0);
         let heard = since.map_or(first, |since| Some(since.parts));
-        let (wanted, bytes) = match earlier.filter(|_| !reset) {
-            Some(wanted) if wanted.through.is_some() => (Some(wanted), REACH_BYTES),
-            Some(wanted) => (Some(wanted), PAGE_BYTES),
-            // One that starts over no longer has the entry it asked about. It
-            // only learns which message comes before its first one.
+        let asked = wanted.filter(|wanted| !reset || wanted.outlasts_reset());
+        let (wanted, bytes) = match asked {
+            Some(Wanted::Before(earlier)) if earlier.through.is_some() => (asked, REACH_BYTES),
+            Some(_) => (asked, PAGE_BYTES),
+            // One that starts over learns which message comes before its first
+            // entry.
             None => {
                 let changes = transcript.as_ref().filter(|_| reset);
                 let first = changes.and_then(|transcript| transcript.changes.first());
                 let first = first.and_then(|first| match first {
-                    EntryChange::Insert { entry, .. } => Some(Earlier::before(entry.id)),
+                    EntryChange::Insert { entry, .. } => Some(Wanted::before(entry.id)),
                     _ => None,
                 });
                 (first, 0)
@@ -395,13 +398,14 @@ impl Feed {
                 .map(|(_, event)| event.clone())
                 .collect(),
             transcript,
-            earlier: None,
+            page: None,
             unread: false,
             agent,
         };
         Some(Next {
             update,
-            earlier: wanted.map(|wanted| records.earlier_entries(wanted, bytes)),
+            page: wanted.map(|wanted| records.page(wanted, bytes)),
+            asked: asked.is_some(),
         })
     }
 }

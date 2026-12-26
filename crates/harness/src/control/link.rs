@@ -111,7 +111,7 @@ impl Link {
                         stop.cancel();
                     }
                 }
-                Say::Earlier { .. } => self.unread = false,
+                Say::Earlier(_) | Say::Later { .. } | Say::At { .. } => self.unread = false,
                 Say::Watch { .. } | Say::StartOver => {}
             }
         }
@@ -151,14 +151,14 @@ impl Link {
         let update = update.finish_here();
         self.update = None;
         self.at.take(&update);
-        self.unread = self.at.earlier.is_some();
+        self.unread = self.at.wanted.is_some();
         Some(update.into())
     }
 
     fn follow(&mut self, session: &mut Session) -> Following {
         let viewer = self.connection.is_none().then(|| self.viewer.clone());
         let mut at = self.at.clone();
-        at.earlier = at.earlier.filter(|_| !self.unread);
+        at.wanted = at.wanted.filter(|_| !self.unread);
         let operation = at.next(viewer);
         let (call, mut response) = self.speaker.call(operation, None);
         serve(call, session);

@@ -1,8 +1,8 @@
 //! The transcript as the records saved with the session.
 
-use protocol::feed::{Earlier, TranscriptUpdate};
+use protocol::feed::{TranscriptUpdate, Wanted};
 use protocol::HistoryItem;
-use smelt_session::document::EarlierRead;
+use smelt_session::document::PageRead;
 use smelt_session::history::SessionHistory;
 use smelt_session::{RecordChanges, RecordLog, SessionStoreAddress};
 use smelt_transcript::content::transcript::Transcript;
@@ -101,13 +101,10 @@ impl RecordLog for SessionTranscript {
         self.history().entry_changes(revision)
     }
 
-    fn earlier_entries(&self, wanted: Earlier, bytes: usize) -> EarlierRead {
-        let page = self.history().earlier_entries(wanted, bytes);
-        let store = self.store.clone().filter(|_| !page.in_memory());
-        Box::new(move || {
-            let reader = store.and_then(|store| store.reader().ok());
-            page.read(reader.as_ref())
-        })
+    fn page(&self, wanted: Wanted, bytes: usize) -> PageRead {
+        let page = self.history().page(wanted, bytes);
+        let store = self.store.clone();
+        Box::new(move || page.read(|| store?.reader().ok()))
     }
 }
 
