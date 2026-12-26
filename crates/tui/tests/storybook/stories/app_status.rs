@@ -6,7 +6,7 @@ use protocol::{EngineEvent, ModelErrorKind};
 
 app_story!(quota_pause, |ctx| {
     ctx.set_viewport(80, 12);
-    ctx.run_lua(r#"smelt.settings.auto_continue = "always""#);
+    ctx.run_config_lua(r#"smelt.settings.auto_continue = "always""#);
     ctx.push_user_turn("Finish the current task.");
     ctx.push_queued_message("Then run the tests.");
     ctx.engine(EngineEvent::Turn(TurnEvent::TurnError {
@@ -18,7 +18,7 @@ app_story!(quota_pause, |ctx| {
     ctx.set_viewport(36, 12);
     ctx.assert_snapshot_named("narrow");
     ctx.set_viewport(80, 12);
-    ctx.run_lua(r#"smelt.settings.auto_continue = "off""#);
+    ctx.run_config_lua(r#"smelt.settings.auto_continue = "off""#);
     ctx.assert_snapshot_named("manual");
 });
 

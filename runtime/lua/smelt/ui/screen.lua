@@ -18,7 +18,7 @@ local function center_parts(state)
   if state.dialog then
     -- Leave context above the drawer, but give an approval room on short screens.
     local reserve = 5
-    local decision = state.dialog_blocks_agent and 10 or 1
+    local decision = state.dialog_for_agent and 10 or 1
     local cap = math.max(decision, state.term_h - reserve)
     local height = __smelt_internal.dialog.height(state.term_w, state.term_h, cap)
     if state.dialog_expanded then height = math.max(1, cap) end

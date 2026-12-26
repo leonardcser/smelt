@@ -15,7 +15,7 @@ pub enum ModalOwner {
 #[derive(Clone, Debug)]
 pub(crate) struct Modal {
     pub leaves: Vec<WinId>,
-    pub blocks_agent: bool,
+    pub for_agent: bool,
     pub owner: ModalOwner,
 }
 

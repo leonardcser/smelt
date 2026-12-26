@@ -91,14 +91,14 @@ pub struct SessionMetadata {
 }
 
 /// History items from `start` on replace the stored ones.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct HistorySuffix {
     pub start: u64,
     pub items: Vec<HistoryItem>,
 }
 
 /// Rows keyed at or after `start` replace the stored ones.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SideRows {
     pub start: u64,
     pub rows: Vec<(u64, Value)>,
@@ -122,7 +122,7 @@ impl SideTable {
 }
 
 /// Changes to the stored transcript records, applied in order.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TranscriptRecordChanges {
     pub ops: Vec<TranscriptRecordOp>,
 }
@@ -147,7 +147,7 @@ impl TranscriptRecordChanges {
 }
 
 /// One change to the stored transcript records.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum TranscriptRecordOp {
     /// Removes the records from `len` on.
     Truncate { len: u64 },

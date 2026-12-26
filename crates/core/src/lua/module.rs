@@ -12,7 +12,7 @@
 use mlua::{FromLuaMulti, IntoLua, IntoLuaMulti, Lua, MaybeSend};
 use std::sync::{Mutex, OnceLock};
 
-use super::doc::{record_module, register_fn_inner, ApiVisibility, CallMode, Tier};
+use super::doc::{record_module_doc, register_fn_inner, ApiVisibility, CallMode, Tier};
 use super::lua_type::{LuaType, LuaTypeTuple};
 
 const INTERNAL_API_REGISTRY: &str = "__smelt_internal_api";
@@ -171,7 +171,7 @@ impl<'a> LuaMod<'a> {
     ) -> mlua::Result<Self> {
         let path: &'static str = intern_path(format!("smelt.{name}"));
         let tbl = internal_api_table(lua, path)?;
-        record_module(path, doc, Some(tier), ApiVisibility::Internal);
+        record_module_doc(path, doc, ApiVisibility::Internal);
         Ok(Self {
             tbl,
             lua,
@@ -214,7 +214,7 @@ impl<'a> LuaMod<'a> {
         doc: &'static str,
         tier: Tier,
     ) -> Self {
-        record_module(path, doc, Some(tier), ApiVisibility::Public);
+        record_module_doc(path, doc, ApiVisibility::Public);
         Self::extend(lua, tbl, path, tier)
     }
 
@@ -229,7 +229,7 @@ impl<'a> LuaMod<'a> {
             self.tbl.set(name, tbl.clone())?;
             tbl
         };
-        record_module(path, doc, Some(self.tier), visibility);
+        record_module_doc(path, doc, visibility);
         Ok(LuaMod {
             tbl,
             lua: self.lua,

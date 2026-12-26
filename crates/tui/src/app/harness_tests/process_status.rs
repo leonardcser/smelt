@@ -24,22 +24,22 @@ fn restored_background_calls_keep_known_results_and_stop_unmatched_work() {
         .ended_at(app.unix_now_ms() + 2500);
     app.push_delivery(end, "");
     let records = app
-        .tui
+        .session
         .conversation
-        .transcript()
+        .records()
         .history()
         .block_records_with_ids();
     let restored = Transcript::from_block_records_with_ids(records);
     let mut resumed = TestApp::builder().build();
     resumed
-        .tui
+        .session
         .conversation
         .replace_transcript_from_history(restored);
-    resumed.tui.core.native_session = Some(resumed.session_id());
-    resumed.tui.sync_background_calls();
-    let history = resumed.tui.conversation.transcript().history();
+    resumed.session.core.native_session = Some(resumed.session_id());
+    resumed.session.sync_background_calls();
+    let history = resumed.session.conversation.records().history();
     let mut calls = history
-        .window()
+        .blocks()
         .iter()
         .filter_map(|id| history.tool_state(*id))
         .map(|s| (s.background_outcome, s.elapsed));
@@ -57,7 +57,7 @@ fn restored_background_calls_keep_known_results_and_stop_unmatched_work() {
             .ended_at(app.unix_now_ms() + 3500),
         "",
     );
-    let history = resumed.tui.conversation.transcript().history();
+    let history = resumed.session.conversation.records().history();
     let state = history
         .tool_states()
         .find(|(_, state)| state.background_id() == Some("native:missing"))
@@ -76,11 +76,11 @@ fn restored_background_calls_keep_known_results_and_stop_unmatched_work() {
 pub(super) async fn request_session_completion(app: &TestApp, turn: u64) {
     use protocol::event::CONTROL_SOCKET_ENV;
     use smelt_control::door::complete;
-    let control = &app.tui.core.session_control;
+    let control = &app.session.core.session_control;
     control.initialize().unwrap();
     complete(
         control.shell_env()[CONTROL_SOCKET_ENV].as_ref(),
-        app.tui.conversation.session().id.clone(),
+        app.session.conversation.id().to_owned(),
         Some(turn),
     )
     .await
@@ -92,8 +92,8 @@ async fn public_status_waits_for_notifying_background_jobs() {
     use smelt_control::public_status::PublicState;
     let mut app = TestApp::builder().build();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    app.tui.core.jobs.set_completion_sender(tx);
-    let jobs = app.tui.core.jobs.clone();
+    app.session.core.jobs.set_completion_sender(tx);
+    let jobs = app.session.core.jobs.clone();
     let cwd = app.tui.core.env.cwd();
     let id = jobs
         .spawn_background(
@@ -107,7 +107,7 @@ async fn public_status_waits_for_notifying_background_jobs() {
     assert_eq!(app.public_status_state_reason().0, PublicState::Waiting);
     app.start_turn(1);
     assert_eq!(app.public_status_state_reason().0, PublicState::Busy);
-    app.discard_turn(crate::app::TurnEnd::Complete);
+    app.discard_turn(smelt_harness::session::turn::TurnEnd::Complete);
     assert_eq!(app.public_status_state_reason().0, PublicState::Waiting);
     let completion = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, rx.recv())
         .await
@@ -119,9 +119,9 @@ async fn public_status_waits_for_notifying_background_jobs() {
         PublicState::Waiting,
         "delivery is still pending"
     );
-    app.tui.handle_job_completed(completion);
+    app.session.handle_job_completed(completion);
     assert_eq!(app.public_status_state_reason().0, PublicState::Busy);
-    app.discard_turn(crate::app::TurnEnd::Complete);
+    app.discard_turn(smelt_harness::session::turn::TurnEnd::Complete);
     assert_ne!(app.public_status_state_reason().0, PublicState::Waiting);
     assert_ne!(app.public_status_state_reason().0, PublicState::Completed);
     let detached = jobs
@@ -142,7 +142,6 @@ async fn public_status_waits_for_notifying_background_jobs() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_a_turn_stops_counting_the_command_it_waits_for() {
-    use smelt_harness::session_host::SessionFrontend;
     use smelt_tools::process::JobRunConfig;
     let mut app = TestApp::builder().build();
     app.start_turn(1);
@@ -158,20 +157,24 @@ async fn cancelling_a_turn_stops_counting_the_command_it_waits_for() {
         background_on_timeout: true,
         waiting_call: Some("call".into()),
     };
-    let jobs = app.tui.core.jobs.clone();
+    let jobs = app.session.core.jobs.clone();
     let (output, mut lines) = tokio::sync::mpsc::unbounded_channel();
     let command = tokio::spawn(async move {
         let on_line = |line| drop(output.send(line));
         jobs.run("echo ready; exec sleep 30", config, on_line).await
     });
     assert_eq!(lines.recv().await.as_deref(), Some("ready"));
-    assert_eq!(app.tui.core.running_process_count(), 1);
+    assert_eq!(app.session.core.running_process_count(), 1);
 
     app.cancel();
 
-    assert_eq!(app.tui.core.jobs.running_count(), 1, "it has not ended yet");
-    assert_eq!(app.tui.core.running_process_count(), 0);
-    assert!(app.tui.check_no_work().is_ok());
+    assert_eq!(
+        app.session.core.jobs.running_count(),
+        1,
+        "it has not ended yet"
+    );
+    assert_eq!(app.session.core.running_process_count(), 0);
+    assert!(app.session.check_no_work().is_ok());
     ended.cancel();
     command.await.unwrap();
 }
@@ -184,26 +187,28 @@ async fn public_status_completed_survives_focus_until_next_turn() {
     app.start_turn(1);
     request_session_completion(&app, 1).await;
     assert_eq!(app.public_status_state_reason().0, PublicState::Busy);
-    app.discard_turn(crate::app::TurnEnd::Complete);
+    app.discard_turn(smelt_harness::session::turn::TurnEnd::Complete);
     assert_eq!(app.public_status_state_reason().0, PublicState::Completed);
-    app.set_terminal_focus_for_harness(false);
+    app.set_terminal_focus(false);
     assert_eq!(app.public_status_state_reason().0, PublicState::Completed);
-    app.set_terminal_focus_for_harness(true);
+    app.set_terminal_focus(true);
     assert_eq!(app.public_status_state_reason().0, PublicState::Completed);
     app.start_turn(2);
     assert_eq!(app.public_status_state_reason().0, PublicState::Busy);
-    app.discard_turn(crate::app::TurnEnd::Complete);
+    app.discard_turn(smelt_harness::session::turn::TurnEnd::Complete);
     assert_ne!(app.public_status_state_reason().0, PublicState::Completed);
     app.start_turn(3);
     request_session_completion(&app, 3).await;
-    app.discard_turn(crate::app::TurnEnd::Cancelled);
+    app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled);
     assert_ne!(app.public_status_state_reason().0, PublicState::Completed);
     app.start_turn(4);
     request_session_completion(&app, 4).await;
-    assert!(app.run_lua(r#"smelt.settings.auto_continue = 'always'"#));
-    app.discard_turn(crate::app::TurnEnd::Complete);
+    assert!(app
+        .run_session_lua(r#"smelt.settings.auto_continue = 'always'"#)
+        .is_ok());
+    app.discard_turn(smelt_harness::session::turn::TurnEnd::Complete);
     assert_eq!(app.public_status_state_reason().0, PublicState::Busy);
-    assert!(!app.tui.conversation.document().turns().is_completed());
+    assert!(!app.session.conversation.document().turns().is_completed());
     assert!(app
         .toast()
         .is_some_and(|notice| notice.summary.contains("session completion not applied")));
@@ -221,12 +226,12 @@ async fn a_completed_session_stays_completed_in_its_next_process() {
     )));
     app.start_turn(1);
     request_session_completion(&app, 1).await;
-    app.discard_turn(crate::app::TurnEnd::Complete);
-    app.save_session_and_flush();
+    app.discard_turn(smelt_harness::session::turn::TurnEnd::Complete);
+    app.session.save_session_and_flush();
     drop(app);
 
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
-    resumed.load_session_by_id(&session);
+    assert!(resumed.resume_session(&session));
     assert_eq!(
         resumed.public_status_state_reason().0,
         PublicState::Completed
@@ -239,9 +244,10 @@ async fn public_status_completion_is_invalidated_by_history_changes() {
     use smelt_control::public_status::PublicState;
     for reset in [false, true] {
         let mut app = TestApp::builder().build();
-        app.start_turn(1);
-        request_session_completion(&app, 1).await;
-        app.discard_turn(crate::app::TurnEnd::Complete);
+        app.start_submitted_turn("task");
+        let turn_id = app.current_turn_id().unwrap();
+        request_session_completion(&app, turn_id).await;
+        app.discard_turn(smelt_harness::session::turn::TurnEnd::Complete);
         assert_eq!(app.public_status_state_reason().0, PublicState::Completed);
         if reset {
             app.reset_session();
@@ -255,22 +261,27 @@ async fn public_status_completion_is_invalidated_by_history_changes() {
 #[test]
 fn smelt_work_busy_pushes_token_and_flips_work_cells() {
     let mut app = TestApp::builder().build();
-    let lua_ok = app.run_lua(
-        r#"
+    let lua_ok = app
+        .run_session_lua(
+            r#"
                 _G._busy_handle = smelt.work.busy("syncing")
             "#,
-    );
+        )
+        .is_ok();
     assert!(lua_ok, "smelt.work.busy snippet failed");
     app.tick_signals();
     let state: String = app
+        .session
         .eval_lua(r#"return smelt.signal.get("work_state")"#)
         .expect("work_state");
     assert_eq!(state, "busy");
     let label: String = app
+        .session
         .eval_lua(r#"return smelt.signal.get("work_label")"#)
         .expect("work_label");
     assert_eq!(label, "syncing");
     let (count, first_label): (i64, String) = app
+        .session
         .eval_lua(
             r#"
                 local s = smelt.signal.get("work_busy")
@@ -281,10 +292,13 @@ fn smelt_work_busy_pushes_token_and_flips_work_cells() {
     assert_eq!(count, 1);
     assert_eq!(first_label, "syncing");
 
-    let ok = app.run_lua("_G._busy_handle:remove(); _G._busy_handle = nil");
+    let ok = app
+        .run_session_lua("_G._busy_handle:remove(); _G._busy_handle = nil")
+        .is_ok();
     assert!(ok);
     app.tick_signals();
     let state_after: String = app
+        .session
         .eval_lua(r#"return smelt.signal.get("work_state")"#)
         .expect("work_state post-release");
     assert_eq!(state_after, "idle");
@@ -417,7 +431,7 @@ fn persistent_selection_sweeps_once_without_moving_text() {
     app.fire_launch_ready();
     let resting = app.render_to_frame();
     let x = app.screen_position("persistent").unwrap().0 as usize;
-    let colors = |app: &TestApp, frame: &crate::smelt_edit::SnapshotFrame| {
+    let colors = |app: &TestApp, frame: &smelt_edit::SnapshotFrame| {
         (0..10)
             .map(|i| app.bar_cell_style(frame, x + i).unwrap())
             .collect::<Vec<_>>()
@@ -539,7 +553,7 @@ fn moved_reasoning_source_clears_pending_marker_when_usage_applies_effort() {
         context_tokens: Some(100),
         ..Default::default()
     });
-    assert!(!app.tui.reasoning_effort_pending());
+    assert!(!app.session.reasoning_effort_pending());
     let applied = app.render_to_frame();
     assert_eq!(applied.rows.last().unwrap().trim(), "high");
 }
@@ -823,8 +837,8 @@ async fn completed_background_process_output_expands_in_transcript() {
         .build_with_test_home_guard(&guard);
     app.set_terminal_size(90, 24);
     let (completion_tx, mut completion_rx) = tokio::sync::mpsc::unbounded_channel();
-    app.tui.core.jobs.set_completion_sender(completion_tx);
-    app.tui
+    app.session.core.jobs.set_completion_sender(completion_tx);
+    app.session
         .core
         .jobs
         .spawn_background_with_notification(
@@ -841,11 +855,8 @@ async fn completed_background_process_output_expands_in_transcript() {
         .await
         .expect("background process should complete")
         .expect("completion notification");
-    app.tui.core.jobs.clear();
-    app.tui
-        .handle_platform_event(crate::app::platform_runtime::PlatformEvent::JobCompleted(
-            completion,
-        ));
+    app.session.core.jobs.clear();
+    app.session.handle_job_completed(completion);
     app.wait_for_session_lifecycle();
 
     let collapsed = app.render_to_frame().text();
@@ -876,7 +887,7 @@ async fn completed_background_process_output_expands_in_transcript() {
         .with_vim(true)
         .build_without_test_home_reset(&guard);
     resumed.set_terminal_size(90, 24);
-    assert!(resumed.load_session_by_id(&session_id));
+    assert!(resumed.resume_session(&session_id));
     assert!(!resumed
         .render_to_frame()
         .text()
@@ -970,17 +981,15 @@ fn job_completion_after_final_request_starts_follow_up_turn() {
     let mut app = TestApp::builder().build();
     app.start_turn(7);
 
-    app.tui
-        .handle_platform_event(crate::app::platform_runtime::PlatformEvent::JobCompleted(
-            smelt_tools::process::JobCompletion {
-                id: "4242".into(),
-                name: None,
-                exit_code: Some(1),
-                termination: protocol::JobTermination::Exited,
-                output: "queued output".into(),
-            },
-        ));
-    assert_eq!(app.conversation_probe().runtime.pending.appends().len(), 1);
+    app.session
+        .handle_job_completed(smelt_tools::process::JobCompletion {
+            id: "4242".into(),
+            name: None,
+            exit_code: Some(1),
+            termination: protocol::JobTermination::Exited,
+            output: "queued output".into(),
+        });
+    assert_eq!(app.conversation_probe().pending.appends().len(), 1);
 
     assert!(app.finish_turn());
     app.wait_for_turn_dispatch();
@@ -1011,27 +1020,19 @@ fn platform_completion_before_ready_turn_complete_starts_follow_up_turn() {
     }))
     .expect("queue ready turn completion");
 
-    app.tui
-        .handle_platform_event(crate::app::platform_runtime::PlatformEvent::JobCompleted(
-            smelt_tools::process::JobCompletion {
-                id: "4242".into(),
-                name: None,
-                exit_code: Some(1),
-                termination: protocol::JobTermination::Exited,
-                output: "queued output".into(),
-            },
-        ));
-    assert_eq!(app.conversation_probe().runtime.pending.appends().len(), 1);
+    app.session
+        .handle_job_completed(smelt_tools::process::JobCompletion {
+            id: "4242".into(),
+            name: None,
+            exit_code: Some(1),
+            termination: protocol::JobTermination::Exited,
+            output: "queued output".into(),
+        });
+    assert_eq!(app.conversation_probe().pending.appends().len(), 1);
 
-    let outcome = app
-        .tui
-        .drain_ready_engine_outputs_for_frame_to(&mut std::io::sink());
+    app.session.drain_engine_outputs();
     app.wait_for_turn_dispatch();
 
-    assert_eq!(
-        outcome,
-        crate::app::render_loop::EngineOutputDrainOutcome::FrameBoundary
-    );
     assert!(app.agent_running());
     assert!(app.drain_engine_sends().iter().any(|command| matches!(
         command,
@@ -1051,16 +1052,14 @@ fn job_completion_consumed_mid_turn_does_not_start_follow_up_turn() {
         "",
     );
 
-    app.tui
-        .handle_platform_event(crate::app::platform_runtime::PlatformEvent::JobCompleted(
-            smelt_tools::process::JobCompletion {
-                id: "4242".into(),
-                name: None,
-                exit_code: Some(0),
-                termination: protocol::JobTermination::Exited,
-                output: String::new(),
-            },
-        ));
+    app.session
+        .handle_job_completed(smelt_tools::process::JobCompletion {
+            id: "4242".into(),
+            name: None,
+            exit_code: Some(0),
+            termination: protocol::JobTermination::Exited,
+            output: String::new(),
+        });
     app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
         TurnEvent::HistoryAppended {
             turn_id: 7,
@@ -1070,7 +1069,7 @@ fn job_completion_consumed_mid_turn_does_not_start_follow_up_turn() {
             ),
         },
     )));
-    assert_eq!(app.conversation_probe().runtime.pending.appends().len(), 0);
+    assert_eq!(app.conversation_probe().pending.appends().len(), 0);
 
     assert!(app.finish_turn());
 
@@ -1084,16 +1083,14 @@ fn mid_turn_job_completions_wait_dimmed_at_the_transcript_end() {
     app.start_turn(7);
     let mut notes = Vec::new();
     for (id, code) in [("4242", 0), ("4243", 1)] {
-        app.tui
-            .handle_platform_event(crate::app::platform_runtime::PlatformEvent::JobCompleted(
-                smelt_tools::process::JobCompletion {
-                    id: id.into(),
-                    name: None,
-                    exit_code: Some(code),
-                    termination: protocol::JobTermination::Exited,
-                    output: String::new(),
-                },
-            ));
+        app.session
+            .handle_job_completed(smelt_tools::process::JobCompletion {
+                id: id.into(),
+                name: None,
+                exit_code: Some(code),
+                termination: protocol::JobTermination::Exited,
+                output: String::new(),
+            });
         notes.push(protocol::HistoryItem::note(
             protocol::HistoryNote::delivery(
                 protocol::DeliveryEvent::process_ended(
@@ -1164,16 +1161,14 @@ fn pending_job_completions_scroll_with_the_transcript() {
     );
     let top = app.tui.transcript_scroll_top();
 
-    app.tui
-        .handle_platform_event(crate::app::platform_runtime::PlatformEvent::JobCompleted(
-            smelt_tools::process::JobCompletion {
-                id: "4242".into(),
-                name: None,
-                exit_code: Some(0),
-                termination: protocol::JobTermination::Exited,
-                output: String::new(),
-            },
-        ));
+    app.session
+        .handle_job_completed(smelt_tools::process::JobCompletion {
+            id: "4242".into(),
+            name: None,
+            exit_code: Some(0),
+            termination: protocol::JobTermination::Exited,
+            output: String::new(),
+        });
     let frame = app.render_to_frame();
     assert!(
         !frame.text().contains("background process"),

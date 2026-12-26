@@ -149,7 +149,7 @@ fn failed_pill_remount_preserves_active_presentation() {
     assert!(app.run_lua("local w = smelt.transcript.win; w:set_scroll(w:scroll().top - 1)"));
     app.render_silent();
     let buffers = app.tui.ui.iter_bufs().count();
-    let renderers = app.tui.lua.shared().win_renderers.lock().unwrap().len();
+    let renderers = app.tui.lua.shared().win_renderers().len();
     app.exec_lua_entry(
         r#"
       local bar, ui = smelt.transcript.pills.bottom, smelt.ui
@@ -172,10 +172,7 @@ fn failed_pill_remount_preserves_active_presentation() {
     )
     .expect("keep old presentation until replacement mount succeeds");
     assert_eq!(app.tui.ui.iter_bufs().count(), buffers);
-    assert_eq!(
-        app.tui.lua.shared().win_renderers.lock().unwrap().len(),
-        renderers - 1
-    );
+    assert_eq!(app.tui.lua.shared().win_renderers().len(), renderers - 1);
     assert!(app.render_to_frame().text().contains("active candidate"));
     click(&mut app, "__candidate_pill");
     assert!(app.transcript_window().following_tail);
@@ -302,6 +299,7 @@ fn growing_custom_pill_keeps_navigation_below_current_geometry() {
 fn rejected_pill_mount_releases_owned_leaves() {
     let mut app = conversation();
     let buffers = app.tui.ui.iter_bufs().count();
+    let paints = app.paint_registry_probe().all_ids().count();
     app.exec_lua_entry(r#"
       local ui = smelt.ui
       for _, stop in ipairs({ true, false }) do
@@ -322,7 +320,7 @@ fn rejected_pill_mount_releases_owned_leaves() {
         smelt.transcript.pills.top:set_view(nil)
       end
     "#).expect("roll back rejected pill mount");
-    assert!(app.paint_registry_probe().all_ids().next().is_none());
+    assert_eq!(app.paint_registry_probe().all_ids().count(), paints);
     assert_eq!(app.tui.ui.iter_bufs().count(), buffers);
 }
 
@@ -486,7 +484,7 @@ fn end_chord_window(app: &mut TestApp) {
 fn double_escape(app: &mut TestApp) {
     app.press(KeyCode::Esc);
     app.press(KeyCode::Esc);
-    drive_lua_tasks(app);
+    app.drive_lua_tasks();
     app.render_silent();
     end_chord_window(app);
 }
@@ -532,10 +530,7 @@ fn double_escape_jumps_to_latest_before_rewinding() {
         assert!(app.state().active_modal.is_none());
 
         double_escape(&mut app);
-        assert!(
-            app.state().active_modal.is_some(),
-            "Esc Esc rewinds once at the bottom"
-        );
+        app.wait_for_lua_dialog();
     }
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use smelt_core::signals::NotificationScope;
 
 #[derive(Debug)]
 pub(crate) struct Toast {
@@ -10,9 +11,21 @@ pub(crate) struct Toast {
     pub session_id: Option<String>,
 }
 
+fn set_settings(part: &mut impl Configured, settings: smelt_core::config::ResolvedSettings) {
+    let core = part.parts_mut().0;
+    let old = std::mem::replace(&mut core.config.settings, settings);
+    core.config.revision = core.config.revision.wrapping_add(1);
+    if core.startup_overrides.request_audit_env.is_none() {
+        core.config.request_audit =
+            protocol::RequestAuditMode::parse(&core.config.settings.request_audit)
+                .unwrap_or_default();
+    }
+    smelt_harness::lifecycle::apply_settings(part, &old);
+}
+
 impl TestApp {
-    fn picker_overlays(&self) -> std::collections::HashSet<crate::smelt_edit::OverlayId> {
-        use crate::smelt_edit::ScopeOwner;
+    fn picker_overlays(&self) -> std::collections::HashSet<smelt_edit::OverlayId> {
+        use smelt_edit::ScopeOwner;
         let ui = &self.tui.ui;
         ui.iter_wins()
             .filter_map(|(id, _)| ui.overlay_for_leaf(id))
@@ -56,28 +69,23 @@ impl TestApp {
     /// reach by submitting a prompt, without going through the full
     /// HTTP/auth-bearing `begin_agent_turn` flow.
     pub fn start_turn(&mut self, turn_id: u64) {
-        if self.tui.conversation.is_active() {
+        let session = &mut self.session;
+        if session.agent_is_running() {
             return;
         }
-        self.tui.conversation.begin_turn();
+        session.conversation.begin_turn();
         // Like `turn::start`, so an earlier cancel does not end this turn.
-        self.tui.conversation.runtime.turns.begin(turn_id);
-        smelt_harness::session_host::turn::accepted(
-            &mut self.tui.conversation.runtime,
-            turn_id,
-            0,
-            None,
-        );
-        self.tui
+        session.conversation.turns.begin(turn_id);
+        session.turn_accepted(turn_id, None);
+        session
             .core
             .session_control
-            .begin_turn(&self.tui.conversation.session().id, turn_id);
-        self.tui
+            .begin_turn(session.conversation.id(), turn_id);
+        session
             .conversation
-            .set_active(Some(crate::app::TurnState {
+            .set_active(Some(smelt_harness::session::agent::TurnState {
                 turn_id,
-                pending: Vec::new(),
-                submitted_history_idx: self.tui.session_history_len().saturating_sub(1),
+                submitted_history_idx: session.session_history_len().saturating_sub(1),
                 rewind_history_idx: None,
                 assistant_output_started: false,
                 _perf: smelt_perf::perf::begin("test_harness:turn"),
@@ -86,23 +94,23 @@ impl TestApp {
         // and publishes `turn_start` before yielding an active turn. The
         // harness short-circuits the HTTP-bearing dispatch path; mirror those
         // side effects so plugins and invariants see the same lifecycle.
-        self.tui
+        session
             .working
-            .begin(crate::app::working::TurnPhase::Working);
-        self.tui.core.signals.emit_dyn(
+            .begin(smelt_harness::session::working::TurnPhase::Working);
+        session.core.signals.emit_dyn(
             "turn_start",
             std::rc::Rc::new(smelt_core::signals::EventStub),
         );
-        self.tui.pump_lua();
+        session.pump_lua();
+        self.sync();
     }
 
     pub fn start_submitted_turn(&mut self, text: &str) {
         self.ensure_writer_ready();
-        let sent_at_ms = protocol::clock::unix_time_ms(self.tui.core.clock.as_ref());
-        self.tui
-            .begin_agent_turn(text, protocol::Content::text(text), sent_at_ms);
+        self.session.begin_agent_turn(text);
         self.wait_for_turn_dispatch();
         assert!(self.agent_running(), "test app has a usable model");
+        self.sync();
     }
 
     /// Wait until a submitted turn finished preparing its input and context and
@@ -113,7 +121,7 @@ impl TestApp {
     }
 
     /// Wait explicitly for a dialog whose contents are loaded by a Lua worker.
-    pub fn wait_for_lua_dialog(&mut self) {
+    pub(crate) fn wait_for_lua_dialog(&mut self) {
         let deadline = super::wait_deadline();
         while self.state().active_modal.is_none() {
             self.advance_lua(deadline, "Lua dialog");
@@ -121,35 +129,34 @@ impl TestApp {
     }
 
     /// Settle a selected stored rewind without making key dispatch wait for it.
-    pub fn wait_for_rewind(&mut self) {
+    pub(crate) fn wait_for_rewind(&mut self) {
         let deadline = super::wait_deadline();
-        while self.tui.pending_rewind.is_some() {
-            self.tui.drain_persist_reports();
-            if let Some(event) = self.tui.platform.try_recv_app_event() {
-                self.tui.handle_app_event(event);
-                self.tui.pump_lua();
+        while self.session.rewind_is_pending() {
+            self.session.drain_persist_reports();
+            if let Some(event) = self.session.take_event() {
+                self.session.handle_event(event);
+                self.session.pump_lua();
             }
             super::assert_before(deadline, "rewind");
             std::thread::sleep(super::POLL_INTERVAL);
         }
+        self.sync();
     }
 
     pub(crate) fn wait_for_turn_dispatch_until(&mut self, deadline: std::time::Instant) {
         loop {
-            self.tui.drain_persist_reports();
-            if let Some(event) = self.tui.platform.try_recv_app_event() {
-                self.tui.handle_app_event(event);
+            self.session.drain_persist_reports();
+            if let Some(event) = self.session.take_event() {
+                self.session.handle_event(event);
             }
-            self.tui.pump_lua();
-            if self.tui.frame_scheduler.has_pending() {
-                self.tui.render_normal_to(&mut std::io::sink());
-            }
-            if !self.tui.turn_submission_is_pending() {
+            self.session.pump_lua();
+            if !self.session.turn_submission_is_pending() {
                 break;
             }
             super::assert_before(deadline, "turn dispatch");
             std::thread::sleep(super::POLL_INTERVAL);
         }
+        self.sync();
     }
 
     /// Complete the active synthetic turn through the normal engine-event path.
@@ -169,29 +176,34 @@ impl TestApp {
 
     /// Whether an agent turn is currently active.
     pub fn agent_running(&self) -> bool {
-        self.tui.agent_is_running()
+        self.session.agent_is_running()
     }
 
     /// The turn that is running, which a queued one can follow at once.
     pub fn active_turn(&self) -> Option<u64> {
-        self.tui.conversation.runtime.turns.active_id()
+        self.session.conversation.turns.active_id()
+    }
+
+    pub(crate) fn pending_turn_tools(
+        &self,
+    ) -> impl Iterator<Item = &smelt_harness::session::agent::PendingTool> {
+        let tools = self.session.conversation.pending_tools().iter();
+        tools.filter(|tool| tool.origin == smelt_core::confirms::Origin::Turn)
     }
 
     /// Snapshot the pending invocation identities on the active turn. Returns
     /// an empty vector when no turn is active.
     pub fn pending_tool_invocation_ids(&self) -> Vec<protocol::InvocationId> {
-        self.tui
-            .conversation
-            .active()
-            .map(|turn| turn.pending.iter().map(|tool| tool.invocation_id).collect())
-            .unwrap_or_default()
+        self.pending_turn_tools()
+            .map(|tool| tool.invocation_id)
+            .collect()
     }
 
     /// Whether streaming `text` / `thinking` / exec buffers currently hold
     /// uncommitted content. Used by post-event invariants that assert a
     /// specific event flushed the relevant buffer.
     pub fn streaming_state(&self) -> StreamingState {
-        let (text, thinking, exec) = self.tui.conversation.streaming_state();
+        let (text, thinking, exec) = self.session.conversation.streaming_state();
         StreamingState {
             text,
             thinking,
@@ -202,14 +214,14 @@ impl TestApp {
     /// User-facing session history length. Used by post-event invariants that
     /// assert compaction or `set_history` replaced the conversation.
     pub fn session_message_count(&self) -> usize {
-        self.tui.session_history_len()
+        self.session.session_history_len()
     }
 
     /// Canonical session history as seen by the TUI. Focused engine-event and
     /// persistence state machines compare this against independent suffix and
     /// append models after every transition.
     pub fn session_history(&self) -> Vec<protocol::HistoryItem> {
-        let conversation = &self.tui.conversation;
+        let conversation = &self.session.conversation;
         conversation
             .document()
             .history_range(0..conversation.history_len())
@@ -218,19 +230,19 @@ impl TestApp {
 
     /// Id of the live session.
     pub fn session_id(&self) -> String {
-        self.tui.conversation.session().id.clone()
+        self.session.conversation.id().to_owned()
     }
 
     /// Fresh, unsaved session bound to this app's process id and working
     /// directory.
     pub fn new_session(&self) -> smelt_session::Session {
-        smelt_session::Session::new(self.tui.core.env.pid(), self.tui.core.env.cwd())
+        smelt_session::Session::new(self.session.core.env.pid(), self.session.core.env.cwd())
     }
 
     /// Read-only copy of current session state, with its whole history, for
     /// integration assertions.
-    pub fn session_snapshot(&self) -> smelt_session::Session {
-        let mut session = self.tui.conversation.session().clone();
+    pub(crate) fn session_snapshot(&self) -> smelt_session::Session {
+        let mut session = self.session.conversation.session().clone();
         session.history = self.session_history();
         session
     }
@@ -239,44 +251,44 @@ impl TestApp {
     /// synthesize engine events whose dispatch is gated on a matching id
     /// (e.g. `TurnComplete`, `Messages`).
     pub fn current_turn_id(&self) -> Option<u64> {
-        self.tui.active_agent_turn_id()
+        self.session.active_agent_turn_id()
     }
 
     /// Number of messages already promoted into the active turn's request
     /// queue. Used by `Steered` invariants that assert ack drain semantics.
     pub fn queued_request_count(&self) -> usize {
-        self.tui.queue().request_ids().len()
+        self.session.queue().request_ids().len()
     }
 
     /// The steer ids of the request queue, oldest first.
     pub fn queued_steer_ids(&self) -> Vec<protocol::SteerId> {
-        self.tui.queue().request_ids().collect()
+        self.session.queue().request_ids().collect()
     }
 
     /// Whether Lua registered a tool named `name`.
     pub fn has_lua_tool(&self, name: &str) -> bool {
-        self.tui.lua.has_tool(name)
+        self.session.lua.has_tool(name)
     }
 
     /// The id the app allocates to its next turn.
     pub fn next_turn_id(&self) -> u64 {
-        self.tui.conversation.runtime.turns.next_id()
+        self.session.conversation.turns.next_id()
     }
 
     /// Whether the conversation is paused after an interrupted or failed turn.
     pub fn turn_is_paused(&self) -> bool {
-        self.tui.conversation.runtime.turns.pause.is_some()
+        self.session.conversation.turns.pause.is_some()
     }
 
     /// Whether no input of any stage waits behind the running work.
     pub fn queue_is_empty(&self) -> bool {
-        !self.tui.queue().has_waiting()
+        !self.session.queue().has_waiting()
     }
 
     /// Whether completing the active turn would immediately start a queued
     /// input with non-empty display text.
-    pub fn next_queued_input_starts_turn(&self) -> bool {
-        self.tui
+    pub(crate) fn next_queued_input_starts_turn(&self) -> bool {
+        self.session
             .queued_texts()
             .first()
             .is_some_and(|text| !text.is_empty())
@@ -285,12 +297,14 @@ impl TestApp {
     /// What each input that waits behind the running work shows as, first in
     /// line first.
     pub fn queued_texts(&self) -> Vec<String> {
-        self.tui.queued_texts()
+        let queued = self.tui.viewer().map(|viewer| viewer.queued());
+        let queued = queued.unwrap_or_default().into_iter();
+        queued.map(|input| input.text).collect()
     }
 
     /// The context note that describes the session now.
     pub fn context_note(&self) -> String {
-        self.tui.current_context_note_text()
+        self.session.current_context_note_text()
     }
 
     /// Side-channel: push a synthetic queued message. In production
@@ -303,11 +317,12 @@ impl TestApp {
         if text.is_empty() {
             return;
         }
-        let now = protocol::clock::unix_time_ms(self.tui.core.clock.as_ref());
-        self.tui.queue_mut().try_push(
+        let now = protocol::clock::unix_time_ms(self.session.core.clock.as_ref());
+        self.session.queue_mut().try_push(
             crate::app::QueueStage::Turn,
-            crate::app::QueuedInput::request_from_text(text.clone(), text, now),
+            smelt_harness::session::QueuedInput::request_from_text(text.clone(), text, now),
         );
+        self.sync();
     }
 
     /// Side-channel: seed prompt history without submitting through the engine.
@@ -321,21 +336,21 @@ impl TestApp {
     /// `animating == false`, `Retrying` event leaves `animating == true`).
     pub fn working_state(&self) -> WorkingSnapshot {
         WorkingSnapshot {
-            animating: self.tui.working.is_animating(),
-            busy: self.tui.busy_stack.is_busy(),
+            animating: self.session.working.is_live(),
+            busy: self.session.core.busy.is_busy() || self.tui.core.busy.is_busy(),
         }
     }
 
     /// Accumulated session cost in USD. Used by `TokenUsage` invariants
     /// asserting cost is monotonically non-decreasing.
     pub fn session_cost_usd(&self) -> f64 {
-        self.tui.conversation.session().session_cost_usd
+        self.session.conversation.session().session_cost_usd
     }
 
     /// Current authoritative context-token snapshot for the live history, when
     /// a non-background usage report has set one.
     pub fn context_tokens(&self) -> Option<u32> {
-        let conversation = &self.tui.conversation;
+        let conversation = &self.session.conversation;
         conversation
             .session()
             .current_context_tokens(conversation.history_len())
@@ -345,7 +360,7 @@ impl TestApp {
     /// `TuiApp::set_history` preserves this prefix and merges incoming model
     /// history after it.
     pub fn checkpoint_first_live_index(&self) -> Option<usize> {
-        self.tui
+        self.session
             .conversation
             .session()
             .checkpoint
@@ -356,12 +371,12 @@ impl TestApp {
     /// What joins the model history at the next request or at the end of the
     /// active turn.
     pub fn deferred_history_appends(&self) -> Vec<protocol::HistoryAppend> {
-        self.tui.conversation.runtime.pending.appends().to_vec()
+        self.session.conversation.pending.appends().to_vec()
     }
 
     /// Session history index of the item the active turn submitted.
     pub fn submitted_history_idx(&self) -> Option<usize> {
-        self.tui
+        self.session
             .conversation
             .active()
             .map(|turn| turn.submitted_history_idx)
@@ -370,13 +385,14 @@ impl TestApp {
     /// Set the configured context window size used by the prompt bar's
     /// percentage display.
     pub fn set_context_window(&mut self, context_window: Option<u32>) {
-        self.tui.core.config.context_window = context_window;
+        self.session.core.config.context_window = context_window;
+        self.sync();
     }
 
     /// Make the permission policy ask before every call to `tool`.
     pub fn require_tool_confirmation(&mut self, tool: &str) {
         let tool = serde_json::to_string(tool).expect("tool name serializes");
-        self.run_lua_result(&format!(
+        self.run_session_lua(&format!(
             "smelt.extend('permissions.check', 'test.ask.' .. {tool}, function(next, call)
                if call.tool == {tool} then return 'ask' end
                return next(call)
@@ -387,94 +403,91 @@ impl TestApp {
 
     /// Approve every call to `tool` for the rest of the session.
     pub fn approve_tool_for_session(&mut self, tool: &str) {
-        self.tui
+        self.session
             .core
             .permissions
             .allow(tool, protocol::Access::Full);
+        self.sync();
     }
 
     /// Whether a session approval lets `tool` run at `access`.
-    pub fn tool_allowed(&self, tool: &str, access: protocol::Access) -> bool {
-        self.tui.core.permissions.allowed(tool, access)
+    pub(crate) fn tool_allowed(&self, tool: &str, access: protocol::Access) -> bool {
+        self.session.core.permissions.allowed(tool, access)
     }
 
     /// Replace model-picker candidates without selecting a model.
     pub fn set_available_models(&mut self, models: Vec<smelt_core::config::ResolvedModel>) {
-        self.tui.core.config.available_models = models;
+        self.session.core.config.available_models = models;
+        self.sync();
     }
 
     /// Install and select one synthetic model for model-backed scenarios.
     pub fn use_model(&mut self, model: smelt_core::config::ResolvedModel) {
-        self.tui.core.config.available_models = vec![model.clone()];
-        self.tui.core.config.set_model_selection(
-            smelt_core::ModelSelectionState {
-                requested_key: Some(model.key.clone()),
-                requested_by: smelt_core::ModelSelectionSource::CatalogDefault,
-                active: Some(smelt_core::ActiveModel::from_resolved(&model)),
-            },
-            &self.tui.core.startup_overrides,
+        let session = &mut self.session;
+        session.core.config.available_models = vec![model.clone()];
+        session.core.select_model(
+            smelt_core::ActiveModel::from_resolved(&model),
+            smelt_core::ModelSelectionSource::CatalogDefault,
         );
-        self.tui.publish_selection_signals();
+        session.publish_selection_signals();
+        self.sync();
     }
 
-    pub(crate) fn set_model_selection_for_harness(
-        &mut self,
-        selection: smelt_core::ModelSelectionState,
-    ) {
-        self.tui
-            .core
-            .config
-            .set_model_selection(selection, &self.tui.core.startup_overrides);
-        self.tui.publish_selection_signals();
+    pub(crate) fn set_model_selection(&mut self, selection: smelt_core::ModelSelectionState) {
+        self.session.core.set_model_selection(selection);
+        self.session.publish_selection_signals();
+        self.sync();
     }
 
-    pub(crate) fn replace_active_model_for_harness(&mut self, model: smelt_core::ActiveModel) {
-        let mut selection = self.tui.core.config.model_selection.clone();
+    pub(crate) fn replace_active_model(&mut self, model: smelt_core::ActiveModel) {
+        let mut selection = self.session.core.config.model_selection.clone();
         selection.active = Some(model);
-        self.tui
-            .core
-            .config
-            .set_model_selection(selection, &self.tui.core.startup_overrides);
-        self.tui.publish_selection_signals();
+        self.session.core.set_model_selection(selection);
+        self.session.publish_selection_signals();
+        self.sync();
     }
 
-    pub(crate) fn set_request_audit_for_harness(&mut self, mode: protocol::RequestAuditMode) {
-        self.tui.core.config.request_audit = mode;
+    pub(crate) fn set_request_audit(&mut self, mode: protocol::RequestAuditMode) {
+        self.session.core.config.request_audit = mode;
+        self.sync();
     }
 
-    pub(crate) fn set_configured_agent_mode_for_harness(&mut self, mode: protocol::AgentMode) {
-        self.tui.core.config.mode = mode;
+    pub(crate) fn set_configured_agent_mode(&mut self, mode: protocol::AgentMode) {
+        self.session.core.config.mode = mode;
+        self.sync();
     }
 
-    pub(crate) fn install_skill_loader_for_harness(
-        &mut self,
-        loader: std::sync::Arc<smelt_core::skills::SkillLoader>,
-    ) {
-        self.tui.core.skills = Some(loader);
+    /// Gives the agent the built-in skills and those on the disk of the test.
+    pub(crate) fn read_skills(&mut self) {
+        let env = &self.session.core.env;
+        let skills = smelt_core::skills::SkillLoader::read(env, &env.cwd());
+        self.session.core.prompt_inputs.skills = skills.into();
+        self.sync();
     }
 
     /// Number of transcript blocks. Used by event invariants that assert
     /// a block was pushed.
     pub fn transcript_block_count(&self) -> usize {
-        self.tui.conversation.transcript().history().window().len()
+        self.tui.transcript.history().blocks().len()
     }
 
     /// Number of approvals open in a dialog.
     pub fn open_confirm_count(&self) -> usize {
-        self.tui.core.confirms.open_count()
+        usize::from(self.first_open_confirm().is_some())
     }
 
-    /// Handle of the oldest open approval. Used by the resolve
+    /// The approval open in a dialog. Used by the resolve
     /// side-channel to pick a victim deterministically.
-    pub fn first_open_confirm(&self) -> Option<u64> {
-        self.tui.core.confirms.first_open()
+    pub(crate) fn first_open_confirm(&self) -> Option<&str> {
+        let open = self.tui.overlays.open_approval.as_ref();
+        open.map(|(_, request)| request.as_str())
     }
 
     /// Number of dialogs the agent has waiting.
     /// They get replayed on the next idle tick. Used to confirm the
     /// `should_queue` branch in `dispatch_control` was actually hit.
     pub fn pending_deferred_dialog_count(&self) -> usize {
-        self.tui.deferred_dialogs().count()
+        self.tui.overlays.deferred_dialogs().iter().count()
     }
 
     /// Slice of `Action`s appended since `idx`. PostChecks use this to
@@ -502,7 +515,7 @@ impl TestApp {
     }
 
     /// Resolve the first pending confirm with "allow for this session".
-    pub fn resolve_first_confirm_for_session(&mut self) -> bool {
+    pub(crate) fn resolve_first_confirm_for_session(&mut self) -> bool {
         self.resolve_first_confirm_with(
             smelt_transcript::transcript_model::ConfirmChoice::Session,
             None,
@@ -510,7 +523,7 @@ impl TestApp {
     }
 
     /// Resolve the first pending confirm with "allow `<path>` for this session".
-    pub fn resolve_first_confirm_for_session_path(&mut self) -> bool {
+    pub(crate) fn resolve_first_confirm_for_session_path(&mut self) -> bool {
         self.resolve_first_confirm_with(
             smelt_transcript::transcript_model::ConfirmChoice::SessionPath,
             None,
@@ -522,10 +535,12 @@ impl TestApp {
         choice: smelt_transcript::transcript_model::ConfirmChoice,
         message: Option<String>,
     ) -> bool {
-        let Some(handle_id) = self.first_open_confirm() else {
+        let Some(request) = self.first_open_confirm().map(str::to_owned) else {
             return false;
         };
-        let settled = self.tui.resolve_pending_confirm(handle_id, choice, message);
+        let settled = self
+            .tui
+            .answer_approval(&request, protocol::ask::Approval { choice, message });
         self.tui.pump_lua();
         self.drain_cmd();
         settled
@@ -533,7 +548,7 @@ impl TestApp {
 
     /// Whether the engine ask with this id still has a response callback.
     pub fn ask_is_pending(&self, id: u64) -> bool {
-        let shared = self.tui.lua.shared().core_arc();
+        let shared = self.session.lua.shared();
         shared
             .ask_callbacks
             .lock()
@@ -544,7 +559,7 @@ impl TestApp {
     /// Stories that drive `/btw` or other ask flows use this to
     /// pair their synthesised `EngineAskResponse` to the right id.
     pub fn pending_ask_id(&self) -> Option<u64> {
-        let shared = self.tui.lua.shared().core_arc();
+        let shared = self.session.lua.shared();
         let cbs = shared.ask_callbacks.lock().ok()?;
         cbs.keys().min().copied()
     }
@@ -554,13 +569,13 @@ impl TestApp {
     /// match this value into catalog metadata so the resume dialog's
     /// workspace filter keeps the seeded entries.
     pub fn cwd_str(&self) -> &str {
-        self.tui.workspace.cwd()
+        self.session.lifecycle.workspace.cwd()
     }
 
     /// Record `content` as read from `path`, as `read_file` does, so edit
     /// tools treat the file as seen.
     pub fn record_file_read(&self, path: &str, content: &str) {
-        let core = &self.tui.core;
+        let core = &self.session.core;
         let revision = core
             .workspace
             .metadata(std::path::Path::new(path))
@@ -577,44 +592,47 @@ impl TestApp {
         self.tui.core.env.runtime_dir()
     }
 
-    pub fn runtime_cache_root(&self) -> std::path::PathBuf {
+    pub(crate) fn runtime_cache_root(&self) -> std::path::PathBuf {
         self.tui.core.env.cache_dir().clone()
     }
 
     pub fn publish_public_status(&mut self) {
-        self.tui.publish_public_status();
+        self.session.publish_public_status();
+        self.sync();
     }
 
     pub fn public_status_path(&self) -> Option<&std::path::Path> {
-        self.tui.platform.public_status_path()
+        self.session.public_status_path()
     }
 
-    pub fn session_storage_root(&self) -> &std::path::Path {
-        self.tui.core.sessions.state_root()
+    pub(crate) fn session_storage_root(&self) -> &std::path::Path {
+        self.session.core.sessions.state_root()
     }
 
     /// Resume a canonical session through the app's normal storage path.
-    pub fn resume_session(&mut self, id: &str) -> bool {
-        let loaded = self.tui.load_session_by_id(id);
+    /// Shows the saved session `id`. Returns whether it opened.
+    pub(crate) fn resume_session(&mut self, id: &str) -> bool {
+        self.show_session(id);
         self.wait_for_session_lifecycle();
-        loaded
+        self.session.conversation.id() == id
     }
 
     pub(crate) fn ensure_writer_ready(&mut self) {
-        if !self.tui.conversation.open().has_saver() {
-            self.tui
+        if !self.session.conversation.open().has_saver() {
+            self.session
                 .conversation
                 .open_mut()
                 .claim_writer_access(None)
                 .expect("start fixture writer");
         }
         self.wait_for_writer_startup();
+        self.sync();
     }
 
     pub(super) fn wait_for_writer_startup(&mut self) {
         let deadline = super::wait_deadline();
-        while self.tui.conversation.open().writer_is_opening() {
-            self.tui.drain_persist_reports();
+        while self.session.conversation.open().writer_is_opening() {
+            self.session.drain_persist_reports();
             super::assert_before(deadline, "writer startup");
             std::thread::sleep(super::POLL_INTERVAL);
         }
@@ -622,20 +640,20 @@ impl TestApp {
 
     pub(crate) fn wait_for_session_lifecycle(&mut self) {
         let deadline = super::wait_deadline() + smelt_session::writer::DEFAULT_PERSISTENCE_DEADLINE;
-        while self.tui.session_load.is_pending() || self.tui.conversation.open().writer_is_opening()
-        {
-            self.tui.drain_persist_reports();
-            if let Some(event) = self.tui.platform.try_recv_app_event() {
-                self.tui.handle_app_event(event);
+        while self.session.conversation.open().writer_is_opening() {
+            self.session.drain_persist_reports();
+            if let Some(event) = self.session.take_event() {
+                self.session.handle_event(event);
             } else {
                 super::assert_before(deadline, "session lifecycle");
                 std::thread::sleep(super::POLL_INTERVAL);
             }
         }
+        self.sync();
     }
 
     pub fn mark_project_trusted(&self, cwd: &std::path::Path) -> Result<String, String> {
-        self.tui.lua.mark_project_trusted(cwd)
+        self.session.lua.mark_project_trusted(cwd)
     }
 
     /// Prompt cursor byte offset in source space.
@@ -647,7 +665,7 @@ impl TestApp {
             .unwrap_or(0)
     }
 
-    pub fn prompt_endpoint(&self) -> usize {
+    pub(crate) fn prompt_endpoint(&self) -> usize {
         self.tui.prompt_win().effective_endpoint()
     }
 
@@ -659,23 +677,23 @@ impl TestApp {
             .unwrap_or_default()
     }
 
-    pub fn prompt_attachment_count(&self) -> usize {
+    pub(crate) fn prompt_attachment_count(&self) -> usize {
         self.tui
             .ui
             .buf(crate::app::PROMPT_EDIT_BUF)
             .map_or(0, |buf| buf.attachments.len())
     }
 
-    pub(crate) fn configure_prompt_inputs_for_harness(
+    pub(crate) fn configure_prompt_inputs(
         &mut self,
         system_prompt_override: Option<String>,
-        instructions: Option<String>,
-        skill_section: Option<String>,
+        instructions: &str,
     ) {
-        self.tui.core.prompt_inputs.system_prompt_override = system_prompt_override;
-        self.tui.core.prompt_inputs.instructions =
-            instructions.as_deref().map(protocol::Instructions::from);
-        self.tui.core.prompt_inputs.skill_section = skill_section;
+        self.read_skills();
+        let inputs = &mut self.session.core.prompt_inputs;
+        inputs.system_prompt_override = system_prompt_override;
+        inputs.instructions = Some(instructions.into());
+        self.sync();
     }
 
     /// The `task_label` signal once the app published its state.
@@ -702,14 +720,11 @@ impl TestApp {
         })
     }
 
-    pub(crate) fn paint_rect(
-        &self,
-        id: crate::smelt_edit::PaintId,
-    ) -> Option<crate::smelt_edit::Rect> {
+    pub(crate) fn paint_rect(&self, id: smelt_edit::PaintId) -> Option<smelt_edit::Rect> {
         self.tui.ui.paint_rect(id)
     }
 
-    pub(crate) fn split_rect(&self, win: WinId) -> Option<crate::smelt_edit::Rect> {
+    pub(crate) fn split_rect(&self, win: WinId) -> Option<smelt_edit::Rect> {
         self.tui.ui.split_rect(win)
     }
 
@@ -788,54 +803,63 @@ impl TestApp {
         let chain = self.tui.keymap_chain();
         self.tui
             .lua
-            .chord_has_binding(&chain.frames(), &ch.to_string())
+            .shared()
+            .keymaps()
+            .has_binding(&chain.frames(), &ch.to_string())
     }
 
     pub fn model_history(&self) -> Vec<protocol::HistoryItem> {
-        self.tui.model_history()
+        self.session.model_history()
     }
 
-    pub fn assemble_system_prompt(&self) -> String {
-        self.tui.assemble_system_prompt()
+    pub(crate) fn assemble_system_prompt(&self) -> String {
+        self.session.system_prompt()
     }
 
-    pub(crate) fn discard_turn(&mut self, end: crate::app::TurnEnd) {
-        self.tui.discard_turn(end);
+    pub(crate) fn discard_turn(&mut self, end: smelt_harness::session::turn::TurnEnd) {
+        self.session.discard_turn(end);
+        self.sync();
     }
 
     pub fn save_session_and_flush(&mut self) {
         // Harness callers immediately inspect or reopen the exact generation.
         // Use one completion barrier that tolerates a contended test runner
         // instead of proceeding after the production persistence deadline.
-        self.tui
+        self.session
             .save_session_and_flush_with_timeout(std::time::Duration::from_secs(120));
+        self.sync();
     }
 
     pub(crate) fn finalize_graceful_shutdown(&mut self) -> Result<(), String> {
-        self.tui.finalize_graceful_shutdown()
+        let done = self.session.finalize_graceful_shutdown();
+        self.sync();
+        done
     }
 
     pub(crate) fn save_session(&mut self) {
-        self.tui.save_session();
+        self.session.save_session();
+        self.sync();
     }
 
     /// Stalls the persistence actor until the returned sender is dropped or
     /// sent to.
     #[cfg(test)]
     pub(crate) fn pause_persistence(&self) -> std::sync::mpsc::Sender<()> {
-        self.tui.conversation.open().pause_persistence()
+        self.session.conversation.open().pause_persistence()
     }
 
     pub(crate) fn flush_persist(&mut self) -> smelt_session::writer::PersistenceFlushOutcome {
-        self.tui.flush_persist()
+        let done = self.session.flush_persist();
+        self.sync();
+        done
     }
 
     pub(crate) fn session_document_has_unflushed_work(&self) -> bool {
-        self.tui.session_document_has_unflushed_work()
+        self.session.session_document_has_unflushed_work()
     }
 
     pub(crate) fn session_is_read_only(&self) -> bool {
-        self.tui.session_is_read_only()
+        self.session.session_is_read_only()
     }
 
     /// Saves `session` with the transcript of its history, then resumes it
@@ -848,56 +872,49 @@ impl TestApp {
     /// Saves `session` with the transcript of its history to the store.
     pub(crate) fn store_session(&self, session: &smelt_session::Session) {
         let transcript =
-            crate::app::transcript_rebuild::build_transcript_from_session(&self.tui.lua, session);
-        let mut commit = smelt_session::full_commit(session).expect("prepare session fixture");
-        commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
-            0,
-            transcript
-                .history
-                .stored_rows()
-                .expect("project session fixture records"),
-        ));
-        self.tui
-            .core
-            .sessions
-            .store()
-            .writer(&session.id)
-            .expect("open session fixture writer")
-            .commit(&smelt_session::store_identity(session), &commit)
-            .expect("save session fixture");
-    }
-
-    pub(crate) fn load_session_by_id(&mut self, id: &str) -> bool {
-        self.resume_session(id)
+            smelt_core::history_blocks::build_transcript_from_session(&self.session.lua, session);
+        let records = transcript.history.block_records();
+        crate::session_fixtures::save_session(&self.session.core.sessions, session, &records);
     }
 
     pub(crate) fn fork_session(&mut self) {
-        self.tui.fork_session();
+        self.sync();
+        let source = self.session.conversation.id().to_owned();
+        self.run_lua_result("smelt.session.fork()")
+            .expect("fork session");
+        self.wait_until("the fork is shown", |app| {
+            app.session.conversation.id() != source
+        });
         self.wait_for_session_lifecycle();
     }
 
     pub(crate) fn reset_session(&mut self) {
-        self.tui.reset_session();
+        self.sync();
+        self.tui.show_new_session().expect("start over");
+        self.sync();
     }
 
     /// Shows the session's whole history in the transcript.
     pub(crate) fn show_history(&mut self) {
-        self.tui.rebuild_transcript_from_history();
+        self.session.rebuild_transcript_from_history();
+        self.sync();
     }
 
-    pub(crate) fn set_settings_for_harness(
-        &mut self,
-        settings: smelt_core::config::ResolvedSettings,
-    ) {
-        self.tui.set_settings_for_harness(settings);
+    pub(crate) fn set_settings(&mut self, settings: smelt_core::config::ResolvedSettings) {
+        set_settings(&mut self.session, settings.clone());
+        set_settings(&mut self.tui, settings);
+        self.sync();
     }
 
-    pub(crate) fn set_startup_setting_override_for_harness(
+    pub(crate) fn set_startup_setting_override(
         &mut self,
         key: String,
         value: smelt_core::config::SettingValue,
     ) {
-        self.tui.core.startup_overrides.settings.insert(key, value);
+        for part in self.parts() {
+            let settings = &mut part.core_mut().startup_overrides.settings;
+            settings.insert(key.clone(), value.clone());
+        }
     }
 
     pub(crate) fn commit_request_history_item(
@@ -905,18 +922,21 @@ impl TestApp {
         item: protocol::HistoryItem,
         block: Option<smelt_transcript::transcript_model::Block>,
     ) -> protocol::ModelHistorySource {
-        self.tui.commit_request_history_item(item, block)
+        let done = self.session.commit_request_history_item(item, block);
+        self.sync();
+        done
     }
 
     pub(crate) fn history_note_to_block(
         &self,
         note: &protocol::HistoryNote,
     ) -> Option<smelt_transcript::transcript_model::Block> {
-        crate::app::transcript_rebuild::history_note_to_block(&self.tui.lua, note)
+        smelt_core::history_blocks::history_note_to_block(&self.session.lua, note)
     }
 
     pub(crate) fn session_append_history(&mut self, item: protocol::HistoryItem) {
-        self.tui.session_append_history(item);
+        self.session.session_append_history(item);
+        self.sync();
     }
 
     pub fn handle_job_completed(
@@ -925,7 +945,7 @@ impl TestApp {
         exit_code: Option<i32>,
         termination: protocol::JobTermination,
     ) {
-        self.tui
+        self.session
             .handle_job_completed(smelt_tools::process::JobCompletion {
                 id,
                 name: None,
@@ -934,10 +954,12 @@ impl TestApp {
                 output: String::new(),
             });
         self.wait_for_writer_startup();
+        self.sync();
     }
 
     pub(crate) fn record_visible_token_usage(&mut self, usage: protocol::TokenUsage) {
-        self.tui.record_visible_token_usage(usage);
+        self.session.record_visible_token_usage(usage);
+        self.sync();
     }
 
     pub fn focus_transcript(&mut self) {
@@ -950,7 +972,7 @@ impl TestApp {
         self.tui.ui.set_focus(crate::app::PROMPT_WIN);
     }
 
-    pub(crate) fn active_docked_dialog(&self) -> Option<crate::smelt_edit::ContainerId> {
+    pub(crate) fn active_docked_dialog(&self) -> Option<smelt_edit::ContainerId> {
         self.tui.active_docked_dialog()
     }
 
@@ -960,6 +982,7 @@ impl TestApp {
 
     /// Observe the bundled controller after delivery, including a paused toast.
     pub(crate) fn toast(&mut self) -> Option<Toast> {
+        self.sync();
         self.tui.drain_signals_pending();
         let item = self
             .eval_lua::<Option<mlua::Table>>("return smelt.state.get('smelt.toasts').current")
@@ -981,7 +1004,8 @@ impl TestApp {
     }
 
     pub(crate) fn notify_application_error_sticky(&mut self, message: String) {
-        self.tui.notify_application_error_sticky(message);
+        self.tui
+            .notify_error_sticky(NotificationScope::Application, message);
         self.tui.drain_signals_pending();
     }
 
@@ -990,15 +1014,17 @@ impl TestApp {
     }
 
     pub(crate) fn notify_session_error_sticky(&mut self, message: String) {
-        self.tui.notify_session_error_sticky(message);
+        let scope = NotificationScope::Session(self.session_id());
+        self.tui.notify_error_sticky(scope, message);
     }
 
-    pub(crate) fn recheck_confirm(&mut self, handle_id: u64) -> bool {
-        self.tui.recheck_confirm(handle_id)
+    pub(crate) fn recheck_confirms(&mut self) {
+        self.session.recheck_confirms();
+        self.sync();
     }
 
     pub(crate) fn mode_pending(&self) -> bool {
-        self.tui.mode_pending()
+        self.session.mode_pending()
     }
 
     pub(crate) fn public_status_state_reason(
@@ -1007,28 +1033,32 @@ impl TestApp {
         smelt_control::public_status::PublicState,
         Option<smelt_control::public_status::PublicReason>,
     ) {
-        self.tui.public_status_state_reason()
+        self.session.status_reason()
     }
 
-    pub(crate) fn set_terminal_focus_for_harness(&mut self, focused: bool) {
+    pub(crate) fn set_terminal_focus(&mut self, focused: bool) {
         self.tui.set_terminal_focus(focused);
+        self.sync();
     }
 
     pub(crate) fn apply_model(&mut self, key: &str, record: bool) {
-        let active = self.tui.core.resolve_model(key).unwrap();
-        self.tui.apply_resolved_model(active, record);
+        let active = self.session.core.resolve_model(key).unwrap();
+        self.session.apply_resolved_model(active, record);
+        self.sync();
     }
 
     pub(crate) fn fast_mode(&self) -> bool {
-        self.tui.fast_mode()
+        self.session.fast_mode()
     }
 
     pub(crate) fn set_fast_mode(&mut self, enabled: bool) {
-        self.tui.set_fast_mode(enabled);
+        self.session.set_fast_mode(enabled);
+        self.sync();
     }
 
     pub(crate) fn warn_if_api_base_normalized(&mut self) {
-        self.tui.warn_if_api_base_normalized();
+        self.session.warn_if_api_base_normalized();
+        self.sync();
     }
 
     pub(crate) fn handle_managed_auth_checked(
@@ -1039,60 +1069,87 @@ impl TestApp {
             Vec<protocol::ModelMetadata>,
         )>,
     ) {
-        self.tui.handle_managed_auth_checked(snapshots);
+        self.session.handle_managed_auth_checked(snapshots);
+        self.sync();
     }
 
     #[cfg(test)]
     pub(crate) fn install_http_client(&mut self, client: engine::HttpClient) {
-        self.tui.install_http_client(client);
+        self.session.install_http_client(client);
+        self.sync();
     }
 
     #[cfg(test)]
-    pub(crate) fn refresh_context_window_twice_for_harness(&mut self, api_key_env: &str) {
-        self.tui
+    pub(crate) fn refresh_context_window_twice(&mut self, api_key_env: &str) {
+        self.session
             .core
             .config
             .active_model_mut()
             .expect("test app has an active model")
             .api_key_env = api_key_env.into();
-        self.tui
-            .platform
-            .enable_context_window_refresh_for_harness();
-        self.tui
-            .request_context_window(crate::app::ContextWindowRequest::Reconcile);
-        self.tui
-            .request_context_window(crate::app::ContextWindowRequest::Reconcile);
+        self.session.enable_context_window_refresh();
+        self.session.request_context_window(
+            smelt_harness::session::context_window::ContextWindowRequest::Reconcile,
+        );
+        self.session.request_context_window(
+            smelt_harness::session::context_window::ContextWindowRequest::Reconcile,
+        );
+        self.sync();
     }
 
     pub(crate) fn active_context_token_identity(&self) -> smelt_session::ContextTokenIdentity {
-        self.tui.active_context_token_identity()
+        self.session.active_context_token_identity()
     }
 
+    /// Rewinds as a user of the UI does, and takes what comes back to the
+    /// empty prompt: its text and images.
     pub(crate) fn rewind_to_history(
         &mut self,
         history_idx: usize,
     ) -> Option<(String, Vec<(String, String)>)> {
-        self.tui.rewind_to_history(history_idx)
+        self.rewind_to_history_index(history_idx);
+        self.wait_for_rewind();
+        let mut prompt = crate::input::prompt_ctx_mut(&mut self.tui.ui);
+        let back = smelt_harness::session::typed::prompt(&prompt.buf.attached_text(), true);
+        self.tui.prompt.input.clear(&mut prompt);
+        let images = back.images.into_iter();
+        (!back.text.is_empty()).then(|| {
+            let images = images.map(|image| (image.label, image.url)).collect();
+            (back.text, images)
+        })
     }
 
+    /// Rewinds to the first message, and leaves the prompt empty.
     pub(crate) fn rewind_to_start(&mut self) {
-        self.tui.rewind_to_start();
+        let is_user =
+            |item: &protocol::HistoryItem| matches!(item, protocol::HistoryItem::User { .. });
+        let first = self.session_history().iter().position(is_user);
+        let first = first.expect("a message to rewind to");
+        self.rewind_to_history(first);
+        let notice = self.toast().map(|notice| notice.summary);
+        assert_eq!(self.session_history().len(), first, "{notice:?}");
     }
 
-    pub(crate) fn publish_history_delta(&mut self, kind: crate::app::history::HistoryDeltaKind) {
-        self.tui.publish_history_delta(kind);
+    pub(crate) fn publish_history_delta(
+        &mut self,
+        kind: smelt_harness::session::history::HistoryDeltaKind,
+    ) {
+        self.session.publish_history_delta(kind);
+        self.sync();
     }
 
     pub(crate) fn bump_epoch(&mut self, name: &str) {
-        self.tui.bump_epoch(name);
+        self.session.bump_epoch(name);
+        self.sync();
+        self.tui.pump_lua();
     }
 
     pub(crate) fn publish_input_submit(&mut self, text: &str) {
-        self.tui
-            .core
-            .signals
-            .emit_dyn("input_submit", std::rc::Rc::new(text.to_string()));
-        self.tui.pump_lua();
+        for part in self.parts() {
+            let signals = &mut part.core_mut().signals;
+            signals.emit_dyn("input_submit", std::rc::Rc::new(text.to_string()));
+            part.pump_lua();
+        }
         self.drive_lua_tasks();
     }
 
@@ -1102,45 +1159,45 @@ impl TestApp {
         supported: bool,
     ) {
         let model = self
-            .tui
+            .session
             .core
             .config
             .active_model_mut()
             .expect("test app has an active model");
         model.provider_type = provider_type.to_string();
         model.config.supports_fast_mode = Some(supported);
+        self.sync();
     }
 
     pub(crate) fn set_active_model_fast_mode_support(&mut self, supported: bool) {
-        self.tui
+        self.session
             .core
             .config
             .active_model_mut()
             .expect("test app has an active model")
             .config
             .supports_fast_mode = Some(supported);
+        self.sync();
     }
 
     pub(crate) fn model_history_messages(&self) -> Vec<protocol::Message> {
-        self.tui
+        self.session
             .model_history_messages()
             .expect("read model history")
     }
 
     pub(crate) fn start_next_queued_input_if_idle(&mut self) -> bool {
-        self.tui.start_next_queued_input_if_idle()
+        let done = self.session.start_next_queued_input_if_idle();
+        self.sync();
+        done
     }
 
     pub(crate) fn placeholder_text(&mut self, win: WinId) -> Option<String> {
         self.tui.placeholder_text(win)
     }
 
-    pub(crate) fn clear_transcript(&mut self) {
-        self.tui.clear_transcript();
-    }
-
     pub(crate) fn resume_argv(&self) -> Option<Vec<String>> {
-        self.tui.conversation.resume_argv()
+        self.tui.resume_argv()
     }
 
     pub(crate) fn restart_argv(&self) -> Option<Vec<String>> {
@@ -1153,23 +1210,28 @@ impl TestApp {
         slug: String,
         target_history_len: Option<usize>,
     ) {
-        self.tui.set_session_title(title, slug, target_history_len);
+        self.session
+            .set_session_title(title, slug, target_history_len);
+        self.sync();
     }
 
     pub(crate) fn notify_session_save_failure(&mut self, session_id: &str, message: &str) {
-        self.tui.notify_session_save_failure(session_id, message);
+        self.session
+            .notify_session_save_failure(session_id, message);
+        self.sync();
     }
 
     pub(crate) fn dismiss_session_save_failure_notification(&mut self, session_id: &str) {
-        self.tui
+        self.session
             .dismiss_session_save_failure_notification(session_id);
+        self.sync();
     }
 
     pub(crate) fn session_history_range(
         &self,
         range: std::ops::Range<usize>,
     ) -> Vec<protocol::HistoryItem> {
-        self.tui
+        self.session
             .session_history_range(range)
             .expect("read session history range")
     }
@@ -1178,35 +1240,37 @@ impl TestApp {
         &mut self,
         append: &protocol::HistoryAppend,
     ) -> protocol::HistoryAppendResult {
-        self.tui.apply_history_append_to_history(append)
+        let done = self.session.apply_history_append_to_history(append);
+        self.sync();
+        done
     }
 
-    pub(crate) fn rewind_history_for_harness(
+    pub(crate) fn rewind_history(
         &mut self,
         index: usize,
         truncate: bool,
         identity: smelt_session::ContextTokenIdentity,
     ) {
-        self.tui
+        self.session
             .conversation
             .rewind_history(index, truncate, identity)
             .expect("prepare harness rewind count");
+        self.sync();
     }
 
     pub(crate) fn session_set_checkpoint(
         &mut self,
         checkpoint: Option<smelt_session::ContextCheckpoint>,
     ) {
-        self.tui.session_set_checkpoint(checkpoint);
+        self.session.session_set_checkpoint(checkpoint);
+        self.sync();
     }
 
-    pub(crate) fn rewind_to_history_index(
-        &mut self,
-        history_idx: Option<usize>,
-        restore_vim_insert: bool,
-    ) {
-        self.tui
-            .rewind_to_history_index(history_idx, restore_vim_insert);
+    /// Rewinds as a user of the UI does.
+    pub(crate) fn rewind_to_history_index(&mut self, history_index: usize) {
+        let action = smelt_control::Action::Rewind { history_index };
+        self.tui.act_in_session("rewind the session", action);
+        self.sync();
     }
 
     pub(crate) fn set_prompt_placeholder_text(&mut self, text: String) {
@@ -1216,123 +1280,161 @@ impl TestApp {
     pub(crate) fn managed_model_status(
         &self,
         provider: smelt_llm::auth::AuthProvider,
-    ) -> smelt_core::ManagedModelsStatus {
-        self.tui.managed_model_catalog().provider(provider).status
+    ) -> smelt_harness::managed_models::ManagedModelsStatus {
+        self.session
+            .managed_model_catalog()
+            .provider(provider)
+            .status
     }
 
-    pub(crate) fn begin_managed_model_refreshes(&mut self) -> Vec<smelt_core::RefreshToken> {
-        self.tui.begin_managed_model_refreshes()
+    pub(crate) fn begin_managed_model_refreshes(
+        &mut self,
+    ) -> Vec<smelt_harness::managed_models::RefreshToken> {
+        let done = self.session.begin_managed_model_refreshes();
+        self.sync();
+        done
     }
 
     #[cfg(test)]
     pub(crate) fn handle_managed_model_refresh(
         &mut self,
-        token: smelt_core::RefreshToken,
+        token: smelt_harness::managed_models::RefreshToken,
         outcome: smelt_llm::auth::ManagedModelsRefreshOutcome,
     ) {
-        self.tui.handle_managed_models_refresh(token, outcome);
+        self.session.handle_managed_models_refresh(token, outcome);
+        self.sync();
     }
 
     #[cfg(test)]
-    pub(crate) fn activate_managed_model_retry_for_harness(
+    pub(crate) fn activate_managed_model_retry(
         &mut self,
-        token: smelt_core::RefreshToken,
+        token: smelt_harness::managed_models::RefreshToken,
     ) -> bool {
-        self.tui.activate_managed_model_retry_for_harness(token)
+        let done = self.session.activate_managed_model_retry(token);
+        self.sync();
+        done
     }
 
     #[cfg(test)]
-    pub(crate) fn sync_managed_models_for_harness(
+    pub(crate) fn sync_managed_models(
         &mut self,
         config: &smelt_core::config::Config,
         revision: u64,
     ) -> bool {
-        self.tui.sync_managed_models_for_harness(config, revision)
+        let done = self.session.sync_managed_models(config, revision);
+        self.sync();
+        done
     }
 
-    pub(crate) fn handle_app_event(&mut self, event: crate::app::AppEvent) {
-        self.tui.handle_app_event(event);
+    /// Saves a session with `records` and resumes it.
+    pub(crate) fn resume_saved(&mut self, records: &[smelt_core::TranscriptBlockRecord]) {
+        let env = &self.session.core.env;
+        let mut session = smelt_session::Session::new(env.pid(), env.cwd());
+        let items = (0..records.len()).map(|index| format!("item {index}"));
+        let user = |text| protocol::HistoryItem::user(protocol::Content::text(text));
+        session.history = items.map(user).collect();
+        crate::session_fixtures::save_session(&self.session.core.sessions, &session, records);
+        assert!(self.resume_session(&session.id));
     }
 
-    #[cfg(test)]
-    pub(crate) fn try_recv_app_event(&mut self) -> Option<crate::app::AppEvent> {
-        self.tui.platform.try_recv_app_event()
-    }
-
-    /// Applies app events until the live search has its worker result, and draws
-    /// the frames that load the transcript window its match is in.
-    #[cfg(test)]
-    pub(crate) fn settle_live_search(&mut self) {
-        let deadline = super::wait_deadline();
-        while self.tui.overlays.search_state().awaiting_worker() {
-            match self.tui.platform.try_recv_app_event() {
-                Some(event) => self.tui.handle_app_event(event),
-                None if self.tui.conversation.transcript().window_load_is_pending() => {
-                    self.render_unchecked();
-                }
-                None => {
-                    super::assert_before(deadline, "live search worker");
-                    std::thread::yield_now();
-                }
-            }
+    /// Has the UI get every entry of the transcript.
+    pub(crate) fn fetch_whole_transcript(&mut self) {
+        loop {
+            let history = self.tui.transcript.history();
+            let viewer = self.tui.viewer();
+            let Some(first) = viewer.and_then(|viewer| viewer.earliest(history)) else {
+                return;
+            };
+            self.tui
+                .viewer_mut()
+                .unwrap()
+                .ask_before(protocol::feed::Earlier::before(first));
+            self.sync();
         }
     }
 
+    /// The block that previews the summary of a running compaction.
     #[cfg(test)]
-    pub(crate) fn set_context_token_baseline_for_harness(&mut self, tokens: Option<u32>) {
-        if let Some(tokens) = tokens {
-            let identity = self.tui.active_context_token_identity();
-            self.tui
-                .conversation
-                .record_context_tokens_for_harness(tokens, identity);
+    pub(crate) fn compaction_preview_id(&self) -> Option<smelt_core::BlockId> {
+        let history = self.session.conversation.records().history();
+        let mut blocks = history.blocks().iter().copied();
+        blocks.find(|id| history.block_kind(*id) == Some("compaction_preview"))
+    }
+
+    /// Handles one event that is ready, in the session or the UI. Returns
+    /// whether there was any.
+    pub(crate) fn step_app_event(&mut self) -> bool {
+        if let Some(event) = self.session.take_event() {
+            self.session.handle_event(event);
+        } else if let Some(event) = self.take_ui_event() {
+            self.tui.handle_event(event);
         } else {
-            self.tui
-                .conversation
-                .set_context_token_baseline_for_harness(None);
+            return false;
         }
+        self.sync();
+        true
     }
 
-    pub(crate) fn replace_history_for_harness(&mut self, history: Vec<protocol::HistoryItem>) {
-        self.tui.conversation.replace_history_for_harness(history);
+    /// An event that waits for the UI.
+    pub(crate) fn take_ui_event(&mut self) -> Option<crate::app::AppEvent> {
+        self.tui.events.try_recv().ok()
     }
 
     #[cfg(test)]
-    pub(crate) fn set_session_id_for_harness(&mut self, id: String) {
-        self.tui.conversation.document_mut().session_mut().id = id;
+    pub(crate) fn set_context_token_baseline(&mut self, tokens: Option<u32>) {
+        if let Some(tokens) = tokens {
+            let identity = self.session.active_context_token_identity();
+            self.session
+                .conversation
+                .record_context_tokens(tokens, identity);
+        } else {
+            self.session.conversation.set_context_token_baseline(None);
+        }
+        self.sync();
+    }
+
+    pub(crate) fn replace_history(&mut self, history: Vec<protocol::HistoryItem>) {
+        self.session.conversation.replace_history(history);
+        self.sync();
     }
 
     #[cfg(test)]
-    pub(crate) fn set_history_resave_from_for_harness(&mut self, history_index: usize) {
-        self.tui
+    pub(crate) fn set_history_resave_from(&mut self, history_index: usize) {
+        self.session
             .conversation
             .document_mut()
             .set_history_resave_from_for_test(history_index);
+        self.sync();
     }
 
     #[cfg(test)]
     pub(crate) fn inject_commit_failure(&self, failure: smelt_store::StoreError) {
-        self.tui.conversation.open().inject_commit_failure(failure);
+        self.session
+            .conversation
+            .open()
+            .inject_commit_failure(failure);
     }
 
     pub(crate) fn set_mode(&mut self, mode: protocol::AgentMode) {
-        self.tui.set_mode(mode, false);
+        self.session.set_mode(mode, false);
+        self.sync();
     }
 
     // Focused white-box probes are read-only and domain-scoped. Integration
     // actions stay on TestApp so tests cannot mutate the whole application.
-    pub(crate) fn ui_probe(&self) -> &crate::smelt_edit::Ui {
+    pub(crate) fn ui_probe(&self) -> &smelt_edit::Ui {
         &self.tui.ui
     }
 
-    pub(crate) fn conversation_probe(&self) -> &crate::app::conversation::ConversationRuntime {
-        &self.tui.conversation
+    pub(crate) fn conversation_probe(&self) -> &smelt_harness::session::conversation::Conversation {
+        &self.session.conversation
     }
 
     pub(crate) fn core_probe(&self) -> &smelt_core::Core {
         &self.tui.core
     }
 
-    pub(crate) fn lua_probe(&self) -> &crate::app::lua_lifecycle::LuaRuntimeController {
+    pub(crate) fn lua_probe(&self) -> &smelt_core::lua::LuaController<crate::lua::LuaRuntime> {
         &self.tui.lua
     }
 
@@ -1340,24 +1442,24 @@ impl TestApp {
         &self.tui.overlays
     }
 
-    pub(crate) fn workspace_probe(&self) -> &crate::app::cwd::WorkspaceState {
-        &self.tui.workspace
+    pub(crate) fn workspace_probe(&self) -> &smelt_harness::lifecycle::Workspace {
+        &self.session.lifecycle.workspace
     }
 
     pub(crate) fn prompt_probe(&self) -> &crate::app::prompt_runtime::PromptRuntime {
         &self.tui.prompt
     }
 
-    pub(crate) fn working_probe(&self) -> &crate::app::working::WorkingState {
-        &self.tui.working
+    pub(crate) fn working_probe(&self) -> &smelt_harness::session::working::WorkingState {
+        &self.session.working
     }
 
     pub(crate) fn timers_probe(&self) -> &crate::app::Timers {
         &self.tui.timers
     }
 
-    pub(crate) fn auto_reload_probe(&self) -> &crate::auto_reload::AutoReloadController {
-        &self.tui.auto_reload
+    pub(crate) fn auto_reload_probe(&self) -> &smelt_harness::lifecycle::AutoReload {
+        &self.tui.lifecycle.auto_reload
     }
 
     pub(crate) fn paint_registry_probe(&self) -> &crate::lua::paint::PaintRegistry {

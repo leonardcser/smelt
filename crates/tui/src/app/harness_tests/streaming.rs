@@ -14,12 +14,7 @@ fn response_draft_rejection_removes_only_attempt_output() {
             called_at_ms: 0,
         },
     )));
-    let before = app
-        .conversation_probe()
-        .transcript()
-        .history()
-        .window()
-        .len();
+    let before = app.conversation_probe().records().history().blocks().len();
     app.feed_one(SourceEvent::engine(EngineEvent::Turn(
         TurnEvent::ReasoningPartDelta {
             id: "raw:0".into(),
@@ -53,11 +48,7 @@ fn response_draft_rejection_removes_only_attempt_output() {
         TurnEvent::ResponseDraftRejected,
     )));
     assert_eq!(
-        app.conversation_probe()
-            .transcript()
-            .history()
-            .window()
-            .len(),
+        app.conversation_probe().records().history().blocks().len(),
         before
     );
     let frame = app.render_to_frame().text();
@@ -317,7 +308,7 @@ fn response_draft_rejection_survives_unrelated_tool_start() {
 #[test]
 fn auxiliary_draft_callbacks_respect_a_dead_guard() {
     let mut app = TestApp::builder().build();
-    assert!(app.run_lua(
+    assert!(app.run_session_lua(
         r#"
         __ask_guard = smelt.guard():latest("ask")
         __ask_callbacks = 0
@@ -328,15 +319,15 @@ fn auxiliary_draft_callbacks_respect_a_dead_guard() {
             __ask_error = err.kind
         end)
     "#
-    ));
+    ).is_ok());
     app.drive_lua_tasks();
     let id = app.pending_ask_id().expect("guarded ask callbacks");
     app.feed_one(SourceEvent::engine(EngineEvent::EngineAskDraftRejected {
         id,
     }));
-    assert!(app.run_lua(
+    assert!(app.run_session_lua(
         "assert(__ask_callbacks == 1); smelt.guard():latest('ask'); assert(not __ask_guard:alive())"
-    ));
+    ).is_ok());
     for event in [
         EngineEvent::EngineAskDelta {
             id,
@@ -352,7 +343,9 @@ fn auxiliary_draft_callbacks_respect_a_dead_guard() {
         app.feed_one(SourceEvent::engine(event));
     }
     app.drive_lua_tasks();
-    assert!(app.run_lua("assert(__ask_callbacks == 1 and __ask_error == 'cancelled')"));
+    assert!(app
+        .run_session_lua("assert(__ask_callbacks == 1 and __ask_error == 'cancelled')")
+        .is_ok());
     assert!(app.pending_ask_id().is_none());
     app.assert_invariants();
 }
@@ -379,9 +372,9 @@ fn starting_a_new_turn_keeps_long_tool_names_materialized_at_tail() {
 }
 
 #[test]
-fn fresh_session_render_does_not_probe_uncreated_transcript_store() {
+fn frames_without_a_change_reuse_the_projection_of_an_unsaved_session() {
     let mut app = TestApp::builder().build();
-    let session_dir = app.tui.conversation.open().artifact_dir();
+    let session_dir = app.session.conversation.open().artifact_dir();
     assert!(
         !session_dir.exists(),
         "fresh session should not be persisted before its first message"
@@ -391,16 +384,10 @@ fn fresh_session_render_does_not_probe_uncreated_transcript_store() {
         app.render_silent();
     }
 
-    let transcript = app.tui.conversation.transcript();
     assert_eq!(
-        transcript.projection_count_for_harness(),
+        app.tui.transcript.projection_count(),
         1,
         "unchanged frames must reuse the retained transcript projection"
-    );
-    assert_eq!(
-        transcript.store_open_attempt_count_for_harness(),
-        0,
-        "rendering a fresh session must not probe a transcript store that cannot exist yet"
     );
 }
 
@@ -414,7 +401,8 @@ fn streaming_search_tool_summaries_keep_patterns_while_absolute_paths_collapse()
         ("glob", "crates/**/*.rs"),
     ] {
         let mut app = TestApp::builder().build();
-        assert!(app.run_lua(&format!("require('smelt.plugins.{tool_name}')")));
+        app.run_config_lua(&format!("require('smelt.plugins.{tool_name}')"))
+            .unwrap();
         app.set_terminal_size(120, 12);
         app.start_turn(1);
         let stream_id = format!("{tool_name}-stream");
@@ -544,6 +532,7 @@ fn fast_streaming_keeps_thinking_before_answer() {
         app.render_to_frame();
 
         let thinking = "The user is asking for a longer story. Let me write a longer, more developed version of that lighthouse story.";
+        let mut frames = Vec::new();
         for event in [
             EngineEvent::Turn(TurnEvent::ReasoningPartStarted {
                 id: "raw:0".into(),
@@ -574,24 +563,18 @@ fn fast_streaming_keeps_thinking_before_answer() {
                 content: thinking.into(),
             }),
         ] {
-            app.inject_engine(event).unwrap();
-        }
-        let mut frames = Vec::new();
-        while let Ok(output) = app.try_receive_engine_output() {
-            app.tui
-                .dispatch_engine_output_in_render_loop_to(output, &mut std::io::sink());
-            frames.push(app.presented_frame().text());
+            app.dispatch_engine_event(event);
             if paint_after_event {
                 frames.push(app.render_to_frame().text());
             }
         }
+        frames.push(app.render_to_frame().text());
         assert!(
             frames
                 .iter()
                 .any(|frame| frame.lines().any(|line| line.trim() == "T")),
-            "no frame painted the first answer character while draining the stream"
+            "no frame painted the first answer character while the answer streams"
         );
-        frames.push(app.render_to_frame().text());
         assert!(
             !frames
                 .last()
@@ -631,144 +614,6 @@ fn fast_streaming_keeps_thinking_before_answer() {
 }
 
 #[test]
-fn main_transcript_paints_a_selected_delta_before_a_coalesced_turn_completion() {
-    let mut app = TestApp::builder().build();
-    app.set_terminal_size(70, 22);
-    app.start_turn(42);
-    app.render_to_frame();
-
-    app.inject_engine(EngineEvent::Turn(TurnEvent::TextDelta {
-        delta: "coalesced live transcript marker".into(),
-    }))
-    .expect("queue transcript delta");
-    app.inject_engine(EngineEvent::Turn(TurnEvent::TurnComplete {
-        turn_id: 42,
-        history: None,
-        meta: None,
-    }))
-    .expect("queue turn completion");
-
-    let selected_delta = app
-        .try_receive_engine_output()
-        .expect("select loop should receive the first delta");
-    app.tui
-        .dispatch_engine_output_in_render_loop_to(selected_delta, &mut std::io::sink());
-    app.tui
-        .drain_ready_engine_outputs_for_frame_to(&mut std::io::sink());
-
-    // The frame painted before the turn completed.
-    let streamed_frame = app.presented_frame().text();
-    assert!(
-        streamed_frame.lines().any(|line| line.trim() == "c"),
-        "no frame painted the selected delta: {streamed_frame}"
-    );
-
-    assert!(app
-        .render_to_frame()
-        .text()
-        .contains("coalesced live transcript marker"));
-    assert!(!app.agent_running(), "turn completion was not dispatched");
-}
-
-#[test]
-fn main_transcript_streams_before_a_busy_engine_queue_completes_the_turn() {
-    let mut app = TestApp::builder().build();
-    app.set_terminal_size(70, 22);
-    app.start_turn(42);
-    app.render_to_frame();
-
-    let queued_deltas = crate::app::READY_QUEUE_DRAIN_MAX_ITEMS_PER_FRAME * 2;
-    for index in 0..queued_deltas {
-        app.inject_engine(EngineEvent::Turn(TurnEvent::TextDelta {
-            delta: format!("live transcript marker {index}\n"),
-        }))
-        .expect("queue transcript delta");
-    }
-    app.inject_engine(EngineEvent::Turn(TurnEvent::TurnComplete {
-        turn_id: 42,
-        history: None,
-        meta: None,
-    }))
-    .expect("queue turn completion");
-
-    app.tui
-        .drain_ready_engine_outputs_for_frame_to(&mut std::io::sink());
-    app.render_to_frame();
-    app.feed_one(SourceEvent::Tick(16));
-    let frame = app.render_to_frame().text();
-    assert!(frame.contains("live transcript marker"), "frame: {frame}");
-    assert!(
-        app.agent_running(),
-        "turn completed before a streaming frame"
-    );
-    assert!(
-        app.streaming_state().text,
-        "streaming text was flushed early"
-    );
-
-    for _ in 0..=queued_deltas {
-        if !app.agent_running() {
-            break;
-        }
-        app.tui
-            .drain_ready_engine_outputs_for_frame_to(&mut std::io::sink());
-    }
-    assert!(!app.agent_running(), "turn completion was not drained");
-    assert!(
-        !app.streaming_state().text,
-        "streaming text was not finalized"
-    );
-}
-
-#[test]
-fn tool_output_paints_before_a_coalesced_tool_completion() {
-    let mut app = TestApp::builder().build();
-    app.set_terminal_size(70, 22);
-    app.start_turn(42);
-    app.render_to_frame();
-
-    let invocation_id = protocol::InvocationId::new(1);
-    let call_id = "streaming-tool".to_string();
-    app.inject_engine(EngineEvent::Turn(TurnEvent::ToolStarted {
-        invocation_id,
-        call_id: call_id.clone(),
-        tool_name: "bash".into(),
-        args: std::collections::HashMap::from([("command".into(), serde_json::json!("sleep 1"))]),
-        called_at_ms: 0,
-    }))
-    .expect("queue tool start");
-    app.inject_engine(EngineEvent::Turn(TurnEvent::ToolOutput {
-        invocation_id,
-        call_id: call_id.clone(),
-        line: "coalesced live tool marker".into(),
-    }))
-    .expect("queue tool output");
-    app.inject_engine(EngineEvent::Turn(TurnEvent::ToolFinished {
-        tool_name: "bash".into(),
-        invocation_id,
-        call_id,
-        result: protocol::ToolOutcome::new("done".into(), false, None),
-        elapsed_ms: Some(10),
-    }))
-    .expect("queue tool completion");
-
-    let selected_start = app
-        .try_receive_engine_output()
-        .expect("select loop should receive the tool start");
-    app.tui
-        .dispatch_engine_output_in_render_loop_to(selected_start, &mut std::io::sink());
-    app.tui
-        .drain_ready_engine_outputs_for_frame_to(&mut std::io::sink());
-
-    // The frame painted before the tool completed.
-    let streamed_frame = app.presented_frame().text();
-    assert!(
-        streamed_frame.contains("coalesced live tool marker"),
-        "no frame painted the tool output: {streamed_frame}"
-    );
-}
-
-#[test]
 fn provider_tool_completion_reuses_streamed_content_identity() {
     let mut app = TestApp::builder().build();
     app.start_turn(42);
@@ -797,13 +642,13 @@ fn provider_tool_completion_reuses_streamed_content_identity() {
 
     let block_id = app
         .conversation_probe()
-        .transcript()
+        .records()
         .history()
         .last_transcript_block_id()
         .expect("tool block");
     let streamed_id = app
         .conversation_probe()
-        .transcript()
+        .records()
         .history()
         .tool_state(block_id)
         .and_then(|state| state.output.as_ref())
@@ -830,7 +675,7 @@ fn provider_tool_completion_reuses_streamed_content_identity() {
 
     let output = app
         .conversation_probe()
-        .transcript()
+        .records()
         .history()
         .tool_state(block_id)
         .and_then(|state| state.output.as_ref())
@@ -1016,7 +861,7 @@ fn truncated_live_output_is_replaced_by_the_final_bounded_output() {
     app.render_silent();
     let block_id = app
         .conversation_probe()
-        .transcript()
+        .records()
         .history()
         .last_transcript_block_id()
         .expect("tool block");
@@ -1033,337 +878,12 @@ fn truncated_live_output_is_replaced_by_the_final_bounded_output() {
 
     let output = app
         .conversation_probe()
-        .transcript()
+        .records()
         .history()
         .tool_state(block_id)
         .and_then(|state| state.output.as_ref())
         .expect("finished output");
     assert_eq!(output.content.snapshot(), "line 1\nline 2\nline 3");
-}
-
-#[test]
-fn oversized_provider_output_is_sliced_before_completion_and_turn_finalization() {
-    const SLICE_BYTES: usize = 4 * 1024 * 1024;
-
-    let mut app = TestApp::builder().build();
-    app.start_turn(42);
-    let invocation_id = protocol::InvocationId::new(1);
-    let call_id = "bounded-provider-output".to_string();
-    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
-        TurnEvent::ToolStarted {
-            invocation_id,
-            call_id: call_id.clone(),
-            tool_name: "bash".into(),
-            args: std::collections::HashMap::new(),
-            called_at_ms: 0,
-        },
-    )));
-
-    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
-        TurnEvent::ToolOutput {
-            invocation_id,
-            call_id: call_id.clone(),
-            line: "x".repeat(3 * SLICE_BYTES),
-        },
-    )));
-    app.render_silent();
-    let block_id = app
-        .conversation_probe()
-        .transcript()
-        .history()
-        .last_transcript_block_id()
-        .expect("tool block");
-    let streamed_id = app
-        .conversation_probe()
-        .transcript()
-        .history()
-        .tool_state(block_id)
-        .and_then(|state| state.output.as_ref())
-        .map(|output| output.content.id())
-        .expect("streamed output");
-    assert_eq!(
-        app.conversation_probe()
-            .transcript()
-            .history()
-            .tool_state(block_id)
-            .and_then(|state| state.output.as_ref())
-            .map(|output| output.content.len()),
-        Some(SLICE_BYTES),
-        "provider dispatch must ingest only the first bounded slice"
-    );
-
-    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
-        TurnEvent::ToolFinished {
-            tool_name: "bash".into(),
-            invocation_id,
-            call_id,
-            result: protocol::ToolOutcome::new(
-                "provider final payload must not replace streamed content".into(),
-                false,
-                Some(serde_json::json!({ "exit_code": 0 })),
-            ),
-            elapsed_ms: Some(10),
-        },
-    )));
-    assert_eq!(
-        app.conversation_probe()
-            .transcript()
-            .history()
-            .tool_state(block_id)
-            .map(|state| state.status),
-        Some(smelt_transcript::transcript_model::ToolStatus::Pending),
-        "tool completion must wait for queued output slices"
-    );
-
-    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
-        TurnEvent::TurnComplete {
-            turn_id: 42,
-            history: None,
-            meta: None,
-        },
-    )));
-    assert!(
-        app.tui.conversation.is_active(),
-        "turn completion must wait for queued output slices"
-    );
-    assert_eq!(
-        app.conversation_probe()
-            .transcript()
-            .history()
-            .tool_state(block_id)
-            .and_then(|state| state.output.as_ref())
-            .map(|output| output.content.len()),
-        Some(2 * SLICE_BYTES),
-        "the pre-event transient frame must ingest at most one slice"
-    );
-
-    app.render_silent();
-    let state = app
-        .conversation_probe()
-        .transcript()
-        .history()
-        .tool_state(block_id)
-        .expect("streaming tool state");
-    assert_eq!(
-        state.status,
-        smelt_transcript::transcript_model::ToolStatus::Pending
-    );
-    assert_eq!(
-        state.output.as_ref().map(|output| output.content.len()),
-        Some(3 * SLICE_BYTES)
-    );
-
-    app.render_silent();
-    let state = app
-        .conversation_probe()
-        .transcript()
-        .history()
-        .tool_state(block_id)
-        .expect("completed tool state");
-    let output = state.output.as_ref().expect("completed output");
-    assert_eq!(
-        state.status,
-        smelt_transcript::transcript_model::ToolStatus::Ok
-    );
-    assert_eq!(output.content.id(), streamed_id);
-    assert_eq!(output.content.snapshot(), "x".repeat(3 * SLICE_BYTES));
-    assert_eq!(output.metadata, Some(serde_json::json!({ "exit_code": 0 })));
-    assert!(
-        app.tui.conversation.is_active(),
-        "turn finalization must remain queued behind tool completion"
-    );
-
-    app.render_silent();
-    assert!(
-        !app.tui.conversation.is_active(),
-        "turn completes after retained output and tool lifecycle settle"
-    );
-}
-
-#[test]
-fn oversized_output_does_not_block_an_independent_tool() {
-    const SLICE_BYTES: usize = 4 * 1024 * 1024;
-
-    let mut app = TestApp::builder().build();
-    app.start_turn(42);
-    let first_invocation = protocol::InvocationId::new(1);
-    let second_invocation = protocol::InvocationId::new(2);
-    assert!(
-        app.dispatch_engine_event(EngineEvent::Turn(TurnEvent::ToolStarted {
-            invocation_id: first_invocation,
-            call_id: "large-tool".into(),
-            tool_name: "bash".into(),
-            args: std::collections::HashMap::new(),
-            called_at_ms: 0,
-        }))
-    );
-    let first_block = app
-        .conversation_probe()
-        .transcript()
-        .history()
-        .last_transcript_block_id()
-        .expect("large tool block");
-    assert!(
-        app.dispatch_engine_event(EngineEvent::Turn(TurnEvent::ToolStarted {
-            invocation_id: second_invocation,
-            call_id: "small-tool".into(),
-            tool_name: "bash".into(),
-            args: std::collections::HashMap::new(),
-            called_at_ms: 0,
-        }))
-    );
-    let second_block = app
-        .conversation_probe()
-        .transcript()
-        .history()
-        .last_transcript_block_id()
-        .expect("small tool block");
-
-    assert!(
-        app.dispatch_engine_event(EngineEvent::Turn(TurnEvent::ToolOutput {
-            invocation_id: first_invocation,
-            call_id: "large-tool".into(),
-            line: "a".repeat(2 * SLICE_BYTES),
-        }))
-    );
-    assert!(
-        app.dispatch_engine_event(EngineEvent::Turn(TurnEvent::ToolOutput {
-            invocation_id: second_invocation,
-            call_id: "small-tool".into(),
-            line: "small output".into(),
-        }))
-    );
-    assert!(
-        app.dispatch_engine_event(EngineEvent::Turn(TurnEvent::ToolFinished {
-            tool_name: "bash".into(),
-            invocation_id: second_invocation,
-            call_id: "small-tool".into(),
-            result: protocol::ToolOutcome::new("ignored final output".into(), false, None),
-            elapsed_ms: Some(1),
-        }))
-    );
-
-    let history = app.conversation_probe().transcript().history();
-    assert_eq!(
-        history.tool_state(second_block).map(|state| state.status),
-        Some(smelt_transcript::transcript_model::ToolStatus::Ok)
-    );
-    assert_eq!(
-        history
-            .tool_state(second_block)
-            .and_then(|state| state.output.as_ref())
-            .map(|output| output.content.snapshot()),
-        Some("small output".to_string())
-    );
-    assert_eq!(
-        history
-            .tool_state(first_block)
-            .and_then(|state| state.output.as_ref())
-            .map(|output| output.content.len()),
-        Some(SLICE_BYTES),
-        "independent tool events must not synchronously drain the large output"
-    );
-
-    assert!(
-        app.dispatch_engine_event(EngineEvent::Turn(TurnEvent::ToolFinished {
-            tool_name: "bash".into(),
-            invocation_id: first_invocation,
-            call_id: "large-tool".into(),
-            result: protocol::ToolOutcome::new("ignored final output".into(), false, None),
-            elapsed_ms: Some(2),
-        }))
-    );
-    app.render_silent();
-    assert_eq!(
-        app.conversation_probe()
-            .transcript()
-            .history()
-            .tool_state(first_block)
-            .and_then(|state| state.output.as_ref())
-            .map(|output| output.content.len()),
-        Some(SLICE_BYTES),
-        "the first render boundary only schedules queued indexing"
-    );
-    app.render_silent();
-    app.render_silent();
-    assert_eq!(
-        app.conversation_probe()
-            .transcript()
-            .history()
-            .tool_state(first_block)
-            .map(|state| state.status),
-        Some(smelt_transcript::transcript_model::ToolStatus::Ok)
-    );
-}
-
-#[test]
-fn cancellation_discards_queued_provider_output_and_lifecycle_events() {
-    const SLICE_BYTES: usize = 4 * 1024 * 1024;
-
-    let mut app = TestApp::builder().build();
-    app.start_turn(42);
-    let invocation_id = protocol::InvocationId::new(1);
-    assert!(
-        app.dispatch_engine_event(EngineEvent::Turn(TurnEvent::ToolStarted {
-            invocation_id,
-            call_id: "cancelled-large-tool".into(),
-            tool_name: "bash".into(),
-            args: std::collections::HashMap::new(),
-            called_at_ms: 0,
-        }))
-    );
-    let block_id = app
-        .conversation_probe()
-        .transcript()
-        .history()
-        .last_transcript_block_id()
-        .expect("tool block");
-    assert!(
-        app.dispatch_engine_event(EngineEvent::Turn(TurnEvent::ToolOutput {
-            invocation_id,
-            call_id: "cancelled-large-tool".into(),
-            line: "x".repeat(3 * SLICE_BYTES),
-        }))
-    );
-    assert!(
-        app.dispatch_engine_event(EngineEvent::Turn(TurnEvent::ToolFinished {
-            tool_name: "bash".into(),
-            invocation_id,
-            call_id: "cancelled-large-tool".into(),
-            result: protocol::ToolOutcome::new("ignored final output".into(), false, None),
-            elapsed_ms: Some(1),
-        }))
-    );
-    assert!(
-        app.dispatch_engine_event(EngineEvent::Turn(TurnEvent::TurnComplete {
-            turn_id: 42,
-            history: None,
-            meta: None,
-        }))
-    );
-
-    app.cancel();
-    for _ in 0..4 {
-        app.render_silent();
-    }
-
-    let state = app
-        .conversation_probe()
-        .transcript()
-        .history()
-        .tool_state(block_id)
-        .expect("cancelled tool state");
-    assert_eq!(
-        state.output.as_ref().map(|output| output.content.len()),
-        Some(SLICE_BYTES),
-        "queued slices must not append after cancellation"
-    );
-    assert_ne!(
-        state.status,
-        smelt_transcript::transcript_model::ToolStatus::Ok,
-        "deferred completion must not apply after cancellation"
-    );
-    assert!(!app.agent_running());
 }
 
 #[test]
@@ -1458,7 +978,7 @@ fn repeated_provider_call_ids_keep_distinct_live_tool_blocks() {
         )));
         block_ids.push(
             app.conversation_probe()
-                .transcript()
+                .records()
                 .history()
                 .last_transcript_block_id()
                 .expect("tool block"),
@@ -1482,7 +1002,7 @@ fn repeated_provider_call_ids_keep_distinct_live_tool_blocks() {
         )));
         assert_eq!(
             app.conversation_probe()
-                .transcript()
+                .records()
                 .history()
                 .tool_state(*block_id)
                 .and_then(|state| state.output.as_ref())
@@ -1493,7 +1013,7 @@ fn repeated_provider_call_ids_keep_distinct_live_tool_blocks() {
 
     let records = app
         .conversation_probe()
-        .transcript()
+        .records()
         .history()
         .block_records_with_ids();
     let restored =

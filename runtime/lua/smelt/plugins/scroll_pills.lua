@@ -25,7 +25,7 @@ local function present(kind, view, label, target)
     math.max(0, view.viewport.width - (kind == "top" and 1 or 0)), {
       name = bar.name, anchor = "win", target = view.window,
       attach = kind == "top" and "nw" or "s", reserve = kind == "top", z = 5,
-      modal = false, blocks_agent = false, border = "none",
+      modal = false, for_agent = false, border = "none",
     })
 end
 

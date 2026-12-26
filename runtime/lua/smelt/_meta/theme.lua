@@ -12,7 +12,6 @@ local theme = {}
 ---@type fun(theme: string|smelt.theme.ThemeSpec): nil
 theme.apply = nil
 
---- Tier: Host - Available in every runtime, including headless mode.
 --- Describe the theme that shows: its colorscheme `name`, whether it is `light`, and its `syntax` theme. It reflects session overrides from `set_session`.
 ---@type fun(): smelt.theme.Current
 theme.current = nil
@@ -21,12 +20,10 @@ theme.current = nil
 ---@type fun(group: string): table
 theme.get = nil
 
---- Tier: Host - Available in every runtime, including headless mode.
 --- Return metadata for a built-in colorscheme by display name or module slug.
 ---@type fun(name: string): table?
 theme.info = nil
 
---- Tier: Host - Available in every runtime, including headless mode.
 --- Return built-in colorschemes as `{ name, module, syntax, light, detail? }` rows.
 ---@type fun(): table[]
 theme.list = nil

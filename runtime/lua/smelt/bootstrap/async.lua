@@ -133,38 +133,6 @@ if smelt.transcript then
     end
     return { label = found.label, read = read }
   end
-
-  local function loaded(name, request)
-    require_yieldable(name)
-    local result = smelt.task.external(function(id)
-      request(function(value) smelt.task.resume(id, { value = value }) end)
-    end)
-    if result.value == nil then return nil, "another session replaced the transcript" end
-    return result.value, nil
-  end
-
-  --- Return the display text of the loaded transcript window, newline-joined,
-  --- once the next frame has loaded it. Lays out every loaded block: prefer
-  --- `rows(first, last)` for bounded reads. Must run in a yieldable task.
-  --- Returns `nil, err` when the session changes first.
-  ---@tier ui_host
-  ---@type fun(): string?, string?
-  function smelt.transcript.loaded_text()
-    return loaded("smelt.transcript.loaded_text", internal.transcript.__request_loaded_text)
-  end
-
-  --- Return the blocks of the loaded transcript window as `{ record_index,
-  --- block_id, role, first_row, rows, first_line, streaming }`, once the next
-  --- frame has loaded it. Lays out every loaded block: prefer
-  --- `visible_blocks()`. `record_index` is the block's position in the whole
-  --- transcript but not a navigation handle; use committed view targets with
-  --- `reveal`. Must run in a yieldable task. Returns `nil, err` when the
-  --- session changes first.
-  ---@tier ui_host
-  ---@type fun(): table[]?, string?
-  function smelt.transcript.loaded_blocks()
-    return loaded("smelt.transcript.loaded_blocks", internal.transcript.__request_loaded_blocks)
-  end
 end
 
 if smelt.prompt then
@@ -240,6 +208,21 @@ if smelt.session then
     require_yieldable("smelt.session.fork_aside")
     local result = smelt.task.external(function(id) internal.session.__start_fork_aside(id, opts) end)
     return result.id, result.err
+  end
+
+  --- Save a copy of the current session as a new one, and show that. Useful for
+  --- branching off an experiment without losing the original timeline.
+  ---@see smelt.session.fork_aside
+  ---@tier ui_host
+  ---@type fun(): nil
+  function smelt.session.fork()
+    smelt.spawn(function()
+      local source = smelt.session.id()
+      local id, err = smelt.session.fork_aside()
+      if not id then return smelt.notify.error("failed to fork session: " .. err) end
+      smelt.sessions.load(id)
+      smelt.notify.info("forked from " .. source)
+    end)
   end
 end
 

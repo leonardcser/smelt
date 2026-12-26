@@ -338,7 +338,7 @@ fn transcript_shift_selection_copy_copies_document_range() {
     }
     app.press_mod(KeyCode::Char('c'), KeyModifiers::SUPER);
 
-    let yank = app.core_probe().clipboard.kill_ring.current().text();
+    let yank = app.tui.clipboard.kill_ring.current().text();
     assert!(yank.contains("row 000 alpha beta"), "yank was {yank:?}");
     assert!(yank.contains("row 014 alpha beta"), "yank was {yank:?}");
 }
@@ -393,10 +393,7 @@ fn transcript_triple_click_event_pipeline_yanks_clicked_display_line() {
         })));
     }
 
-    assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
-        expected
-    );
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), expected);
 }
 
 /// Screen cell of byte `byte_offset` into the first rendered `needle` in
@@ -459,7 +456,7 @@ fn running_tool_output_app() -> TestApp {
         )));
     }
     app.render_silent();
-    app.configure_transcript_vim(true, crate::smelt_edit::VimMode::Normal);
+    app.configure_transcript_vim(true, smelt_edit::VimMode::Normal);
     app
 }
 
@@ -470,10 +467,7 @@ fn transcript_double_click_keeps_word_when_pointer_jitters() {
 
     double_click_and_drag(&mut app, cell, cell);
 
-    assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
-        "several"
-    );
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), "several");
 }
 
 #[test]
@@ -485,16 +479,13 @@ fn transcript_double_click_drag_extends_by_whole_words() {
 
     double_click_and_drag(&mut app, cell, forward);
     assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
+        app.tui.clipboard.kill_ring.current().text(),
         "several words"
     );
 
     app.clock.advance(std::time::Duration::from_secs(1));
     double_click_and_drag(&mut app, cell, backward);
-    assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
-        "with several"
-    );
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), "with several");
 }
 
 /// The compaction preview is never saved, so no record holds it. Rows
@@ -513,7 +504,7 @@ fn transcript_double_click_keeps_word_on_streaming_compaction_preview() {
             content: format!("assistant row {index}: {}", "response ".repeat(8)).into(),
         });
     }
-    app.set_context_token_baseline_for_harness(Some(500));
+    app.set_context_token_baseline(Some(500));
     app.follow_transcript_tail();
     app.render_silent();
     assert!(app.run_lua(r#"smelt.cmd.run("compact")"#));
@@ -536,10 +527,7 @@ fn transcript_double_click_keeps_word_on_streaming_compaction_preview() {
     stream(&mut app, "\nsummary line 2");
     send_pointer(&mut app, MouseEventKind::Up(MouseButton::Left), cell);
 
-    assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
-        "compacting"
-    );
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), "compacting");
 }
 
 #[test]
@@ -561,7 +549,7 @@ fn decorative_copy_owner_does_not_exclude_adjacent_content() {
     app.render_silent();
     drag_transcript_text(&mut app, "Keep", "message.");
     assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
+        app.tui.clipboard.kill_ring.current().text(),
         "Keep this selectable message."
     );
 }
@@ -579,12 +567,9 @@ fn user_timestamp_is_excluded_from_drag_copy_without_changing_wrapping() {
 
     let selected_rows = drag_transcript_text(&mut app, "14:37:03", "end.");
     assert!(selected_rows.count() >= 4);
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), message);
     assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
-        message
-    );
-    assert_eq!(
-        app.core_probe().clipboard.kill_ring.last_clipboard_write(),
+        app.tui.clipboard.kill_ring.last_clipboard_write(),
         Some(message)
     );
 }
@@ -613,13 +598,10 @@ fn transcript_drag_copy_preserves_bash_command_hard_newlines_only() {
         "command must span at least three visual rows"
     );
     assert_eq!(
-        app.core_probe().clipboard.kill_ring.last_clipboard_write(),
+        app.tui.clipboard.kill_ring.last_clipboard_write(),
         Some(command)
     );
-    assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
-        command
-    );
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), command);
 }
 
 #[test]
@@ -664,7 +646,7 @@ fn transcript_triple_click_wrapped_markdown_highlights_and_copies_paragraph() {
         let line_idx = (local_scroll..visible_end)
             .find(|&idx| buf.lines()[idx].contains("curly"))
             .expect("wrapped markdown row visible");
-        let abs_row = materialized.absolute_row(line_idx as crate::smelt_edit::RowIndex);
+        let abs_row = materialized.absolute_row(line_idx as smelt_edit::RowIndex);
         let line = &buf.lines()[line_idx];
         let hit_col = smelt_buffer::text::byte_to_cell(line, line.find("curly").unwrap()) as u16;
         (
@@ -692,10 +674,10 @@ fn transcript_triple_click_wrapped_markdown_highlights_and_copies_paragraph() {
         })));
     }
 
-    let copied = app.core_probe().clipboard.kill_ring.current().text();
+    let copied = app.tui.clipboard.kill_ring.current().text();
     assert_eq!(copied, expected);
     assert_eq!(
-        app.core_probe().clipboard.kill_ring.last_clipboard_write(),
+        app.tui.clipboard.kill_ring.last_clipboard_write(),
         Some(expected)
     );
     assert!(
@@ -891,7 +873,7 @@ fn transcript_click_drag_in_vim_survives_multiple_drag_events() {
     })));
 
     assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
+        app.tui.clipboard.kill_ring.current().text(),
         "hello",
         "vim drag selection should stay active across every Drag event"
     );
@@ -1010,10 +992,7 @@ fn transcript_visual_selection_keeps_its_text_across_a_width_change() {
     app.type_char('y');
 
     let expected = "kilo lima mike november oscar";
-    assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
-        expected
-    );
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), expected);
 
     app.set_terminal_size(60, 20);
     app.render_silent();
@@ -1046,13 +1025,7 @@ fn transcript_wheel_during_drag_moves_selection_end_to_text_under_pointer() {
     assert!(under_pointer.starts_with("row 09"), "{under_pointer:?}");
     send_pointer(&mut app, MouseEventKind::Up(MouseButton::Left), pointer);
 
-    let copied = app
-        .core_probe()
-        .clipboard
-        .kill_ring
-        .current()
-        .text()
-        .to_string();
+    let copied = app.tui.clipboard.kill_ring.current().text().to_string();
     assert!(
         copied.starts_with(&under_pointer) && !copied.contains("row 098"),
         "selection should run from {under_pointer:?} to the press, copied {copied:?}"
@@ -1064,13 +1037,7 @@ fn transcript_focus_loss_mid_drag_drops_the_selection() {
     use crossterm::event::{MouseButton, MouseEventKind};
 
     let mut app = running_tool_output_app();
-    let before = app
-        .core_probe()
-        .clipboard
-        .kill_ring
-        .current()
-        .text()
-        .to_string();
+    let before = app.tui.clipboard.kill_ring.current().text().to_string();
     let from = transcript_cell_of(&app, "several", 0);
     let to = transcript_cell_of(&app, "words", 2);
     send_pointer(&mut app, MouseEventKind::Down(MouseButton::Left), from);
@@ -1090,10 +1057,7 @@ fn transcript_focus_loss_mid_drag_drops_the_selection() {
         .is_none());
 
     send_pointer(&mut app, MouseEventKind::Up(MouseButton::Left), to);
-    assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
-        before
-    );
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), before);
     assert!(app
         .transcript_window()
         .document_view
@@ -1106,13 +1070,7 @@ fn transcript_click_wheel_click_is_two_single_clicks() {
     use crossterm::event::{MouseButton, MouseEventKind};
 
     let mut app = row_document_transcript_app(100, true);
-    let before = app
-        .core_probe()
-        .clipboard
-        .kill_ring
-        .current()
-        .text()
-        .to_string();
+    let before = app.tui.clipboard.kill_ring.current().text().to_string();
     let cell = transcript_cell_of(&app, "row 095", 4);
     send_pointer(&mut app, MouseEventKind::Down(MouseButton::Left), cell);
     send_pointer(&mut app, MouseEventKind::Up(MouseButton::Left), cell);
@@ -1122,10 +1080,7 @@ fn transcript_click_wheel_click_is_two_single_clicks() {
     send_pointer(&mut app, MouseEventKind::Down(MouseButton::Left), cell);
     send_pointer(&mut app, MouseEventKind::Up(MouseButton::Left), cell);
 
-    assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
-        before
-    );
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), before);
 }
 
 fn drafted_email_app(email: &str) -> TestApp {
@@ -1144,12 +1099,7 @@ fn drag_cells(app: &mut TestApp, from: (u16, u16), to: (u16, u16)) -> String {
     app.mouse(MouseEventKind::Drag(MouseButton::Left), to);
     app.mouse(MouseEventKind::Up(MouseButton::Left), to);
     app.clock.advance(std::time::Duration::from_secs(1));
-    app.core_probe()
-        .clipboard
-        .kill_ring
-        .current()
-        .text()
-        .to_owned()
+    app.tui.clipboard.kill_ring.current().text().to_owned()
 }
 
 #[test]
@@ -1216,7 +1166,7 @@ fn clicks_on_a_path_with_a_file_icon_copy_what_they_highlight() {
         let icon_and_path = format!("\u{e68b} {path}");
         let cell = transcript_cell_of(&app, &icon_and_path, icon_and_path.len() / 2);
         let copied = |app: &TestApp| {
-            let ring = &app.core_probe().clipboard.kill_ring;
+            let ring = &app.tui.clipboard.kill_ring;
             ring.current().text().to_owned()
         };
 
@@ -1298,7 +1248,7 @@ fn double_click_during(
     app.render_silent();
     app.mouse(MouseEventKind::Up(MouseButton::Left), cell);
 
-    let copied = app.core_probe().clipboard.kill_ring.current().text().into();
+    let copied = app.tui.clipboard.kill_ring.current().text().into();
     let win = app.transcript_window();
     let highlighted = win.document_view.yank_flash.map(|flash| {
         let (start, end) = (flash.range.start, flash.range.end);

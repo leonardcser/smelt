@@ -102,7 +102,7 @@ pub(super) struct Session {
 
 impl Session {
     pub(super) fn new(text: &str) -> Self {
-        Self::with_clipboard(text, Clipboard::null())
+        Self::with_clipboard(text, Clipboard::internal())
     }
 
     pub(super) fn with_clipboard(text: &str, clipboard: Clipboard) -> Self {

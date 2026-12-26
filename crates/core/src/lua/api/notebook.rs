@@ -21,7 +21,7 @@ pub(super) fn register(lua: &Lua, shared: &std::sync::Arc<crate::lua::LuaShared>
             let mut args = value::table_to_object(lua, &args)
                 .map_err(|error| LuaError::RuntimeError(format!("notebook preparation: {error}")))?;
             resolve_notebook_path(&mut args, &context);
-            let files = crate::host::try_with_core(|core| core.files.clone());
+            let files = crate::host::try_with_session_core(|core| core.files.clone());
             let workspace = context.workspace();
             Ok(context.start_blocking(move || {
                 let files = files.ok_or("notebook: no runtime host")?;
@@ -46,7 +46,7 @@ pub(super) fn register(lua: &Lua, shared: &std::sync::Arc<crate::lua::LuaShared>
             resolve_notebook_path(&mut args, &context);
             let cwd = context.evaluation_cwd();
             let home = context.runtime_home();
-            let files = crate::host::try_with_core(|core| core.files.clone());
+            let files = crate::host::try_with_session_core(|core| core.files.clone());
             let workspace = context.workspace();
             Ok(context.start_blocking(move || {
                 let edit = smelt_tools::notebook::NotebookEdit {

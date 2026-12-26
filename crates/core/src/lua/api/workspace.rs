@@ -124,8 +124,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "List explicit session directory grants.",
         &[],
         |_, ()| {
-            crate::host::try_with_core(|host| {
-                host.permissions
+            Ok(crate::host::try_with_session_core(|core| {
+                core.permissions
                     .directories()
                     .iter()
                     .map(|(path, access)| DirectoryGrant {
@@ -134,7 +134,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                     })
                     .collect::<Vec<_>>()
             })
-            .ok_or_else(|| LuaError::runtime("no session is running"))
+            .unwrap_or_default())
         },
     )?;
     permissions.live_only_fn(

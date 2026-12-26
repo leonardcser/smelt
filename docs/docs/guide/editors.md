@@ -44,6 +44,4 @@ Add smelt to `settings.json`, then start a new thread with it from the agent pan
 - **Config** is your `init.lua`, except for what needs the terminal UI.
 - **MCP servers** are set up in smelt, not in the editor.
 
-This needs Linux or macOS.
-
 To run another agent inside smelt, see [ACP agents](../customize/providers.md#acp-agents).

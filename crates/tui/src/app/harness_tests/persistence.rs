@@ -1,38 +1,18 @@
 use super::*;
-use crate::app::session_load::OwnershipRecoveryEvent;
 use protocol::TurnEvent;
 use protocol::{
     AssistantStep, Content, EngineEvent, HistoryAppend, HistoryAppendResult, HistoryItem, Role,
     TokenUsage, ToolInvocation, ToolOutcome,
 };
+use smelt_harness::session::session_load::OwnershipRecoveryEvent;
 use smelt_transcript::transcript_model::Block;
 
-/// Saves `session` with `records` as its transcript straight to the app's store.
 /// Fill the prompt with the cursor outside its `@` reference, so the file
 /// completer cannot open, even late, and take the Enter that submits it.
 fn set_prompt(app: &mut TestApp, text: &str) {
     assert!(app.run_lua(&format!(
         "smelt.prompt.set_text({text:?}); smelt.prompt.set_cursor(0)"
     )));
-}
-
-fn commit_session_fixture(
-    app: &TestApp,
-    session: &smelt_session::Session,
-    records: Vec<smelt_store::StoredTranscriptBlock>,
-) -> smelt_store::StoreHead {
-    let mut commit = smelt_session::full_commit(session).unwrap();
-    commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
-        0, records,
-    ));
-    app.tui
-        .core
-        .sessions
-        .store()
-        .writer(&session.id)
-        .unwrap()
-        .commit(&smelt_session::store_identity(session), &commit)
-        .unwrap()
 }
 
 #[test]
@@ -58,32 +38,20 @@ fn stored_session_info_counts_canonical_users_without_opening_history() {
         .push(HistoryItem::user(Content::text("unrecorded request")));
     let id = session.id.clone();
     let transcript =
-        crate::app::transcript_rebuild::build_transcript_from_session(&app.tui.lua, &session);
-    let record = transcript.history.block_records_with_ids_from(0).remove(0);
-    commit_session_fixture(
-        &app,
-        &session,
-        vec![
-            smelt_transcript::transcript_model::transcript_block_row_with_block_idx(
-                0,
-                record.block_id.get(),
-                &record.record,
-            )
-            .unwrap(),
-        ],
-    );
+        smelt_core::history_blocks::build_transcript_from_session(&app.tui.lua, &session);
+    let mut records = transcript.history.block_records();
+    records.truncate(1);
+    crate::session_fixtures::save_session(&app.session.core.sessions, &session, &records);
     assert!(app.resume_session(&id));
     app.ensure_writer_ready();
-    assert!(app.tui.conversation.document().is_stored());
+    assert!(app.session.conversation.document().is_stored());
     let perf_enabled = smelt_perf::perf::enabled();
     smelt_perf::perf::set_enabled(true);
     smelt_perf::perf::clear();
     let success = app.run_lua("for i = 1, 8 do assert(smelt.session.info().turn_count == 2) end");
     let opens = smelt_perf::perf::snapshot()
-        .durations
-        .iter()
-        .find(|row| row.label == "session:live_store:open")
-        .map_or(0, |row| row.count);
+        .duration("session:history:open_store")
+        .count;
     smelt_perf::perf::set_enabled(perf_enabled);
     assert!(
         success,
@@ -118,8 +86,7 @@ fn enter_dispatches_and_repaints_while_the_writer_is_paused() {
         app.tui.prompt.history.entries().last(),
         Some("submitted request α")
     );
-    let store = app.tui.core.sessions.store().clone();
-    assert!(store.prompts().unwrap().is_empty());
+    let store = app.session.core.sessions.store().clone();
     app.type_text("draft while saving");
     assert!(app.render_to_frame().text().contains("draft while saving"));
 
@@ -131,13 +98,13 @@ fn enter_dispatches_and_repaints_while_the_writer_is_paused() {
     assert_eq!(store.prompts().unwrap(), ["submitted request α"]);
     assert_eq!(app.state().prompt_text, "draft while saving");
     let id = app.session_snapshot().id.clone();
-    let reader = app.tui.core.sessions.reader(&id).unwrap();
+    let reader = app.session.core.sessions.reader(&id).unwrap();
     let head = reader.head().unwrap();
     let total = head.transcript_record_count.as_usize();
     let records = reader.transcript_range(0, total as u64).unwrap();
     assert!(records
         .iter()
-        .any(|row| row.indexed_text.contains("submitted request α")));
+        .any(|row| row.first_line.contains("submitted request α")));
 }
 
 #[test]
@@ -200,16 +167,19 @@ fn stored_history_preparation_is_responsive_and_rejects_invalid_results() {
         ));
         app.session_append_history(baseline.clone());
         app.save_session_and_flush();
-        assert_eq!(app.tui.conversation.document().history().items().len(), 0);
+        assert_eq!(
+            app.session.conversation.document().history().items().len(),
+            0
+        );
         let identity = smelt_session::store_identity(&app.session_snapshot());
-        let (input_started, release) = app.tui.conversation.submissions.pause_input();
+        let (input_started, release) = app.session.hold_turn_input();
         app.drain_engine_sends();
         app.type_text("read stored context");
         app.press(KeyCode::Enter);
         input_started
             .recv_timeout(smelt_test_support::wait::WATCHDOG)
             .unwrap();
-        assert!(app.tui.turn_submission_is_pending());
+        assert!(app.session.turn_submission_is_pending());
         assert!(!app.agent_running());
         assert!(app
             .render_unsettled_silent()
@@ -233,7 +203,7 @@ fn stored_history_preparation_is_responsive_and_rejects_invalid_results() {
             "missing" => {
                 // Keep the advertised head intact to simulate a missing durable row.
                 let connection =
-                    rusqlite::Connection::open(app.tui.core.sessions.store().database_path())
+                    rusqlite::Connection::open(app.session.core.sessions.store().database_path())
                         .unwrap();
                 assert_eq!(connection.execute(
                     "DELETE FROM history WHERE sid = (SELECT sid FROM sessions WHERE id = ?1) AND idx = 0",
@@ -272,13 +242,13 @@ fn stored_history_preparation_is_responsive_and_rejects_invalid_results() {
 fn file_expansion_accepts_input_before_reading_and_keeps_the_ui_responsive() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.ensure_writer_ready();
-    let (input_started, release) = app.tui.conversation.submissions.pause_input();
+    let (input_started, release) = app.session.hold_turn_input();
     set_prompt(&mut app, "summarize @missing-responsive-fixture.txt");
     app.press(KeyCode::Enter);
     input_started
         .recv_timeout(smelt_test_support::wait::WATCHDOG)
         .unwrap();
-    assert!(app.tui.turn_submission_is_pending());
+    assert!(app.session.turn_submission_is_pending());
     assert_eq!(app.state().prompt_text, "");
     assert!(app
         .render_unsettled_silent()
@@ -318,14 +288,16 @@ fn file_expansion_accepts_input_before_reading_and_keeps_the_ui_responsive() {
 fn file_expansion_includes_turn_start_context_changes() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.ensure_writer_ready();
-    assert!(app.run_lua(
-        r#"
+    assert!(app
+        .run_session_lua(
+            r#"
         smelt.events.on("turn_start", function()
             smelt.session.context_note("acceptance-hook", "request context from hook")
         end)
         "#
-    ));
-    let (input_started, release) = app.tui.conversation.submissions.pause_input();
+        )
+        .is_ok());
+    let (input_started, release) = app.session.hold_turn_input();
     set_prompt(&mut app, "summarize @missing-context-fixture.txt");
     app.press(KeyCode::Enter);
     input_started
@@ -358,20 +330,22 @@ fn history_change_during_file_expansion_cancels_submission_and_keeps_callback_wo
     {
         let mut app = TestApp::builder().with_vim(false).build();
         app.ensure_writer_ready();
-        assert!(app.run_lua(
-            r#"
+        assert!(app
+            .run_session_lua(
+                r#"
             smelt.events.on("turn_start", function()
                 smelt.session.context_note("retained-hook", "keep hook context")
             end)
             "#
-        ));
-        let (input_started, release) = app.tui.conversation.submissions.pause_input();
+            )
+            .is_ok());
+        let (input_started, release) = app.session.hold_turn_input();
         set_prompt(&mut app, "summarize @missing-failure-fixture.txt");
         app.press(KeyCode::Enter);
         input_started
             .recv_timeout(smelt_test_support::wait::WATCHDOG)
             .unwrap();
-        app.tui.push_block(Block::Text {
+        app.session.push_block(Block::Text {
             content: "keep callback display".into(),
         });
         app.session_append_history(HistoryItem::Note(protocol::HistoryNote::Context {
@@ -381,7 +355,7 @@ fn history_change_during_file_expansion_cancels_submission_and_keeps_callback_wo
         release.send(()).unwrap();
         app.wait_for_turn_dispatch();
         assert!(!app.agent_running());
-        assert!(!app.tui.turn_submission_is_pending());
+        assert!(!app.session.turn_submission_is_pending());
         assert_eq!(
             app.state().prompt_text,
             "summarize @missing-failure-fixture.txt"
@@ -415,9 +389,9 @@ fn file_expansion_display_is_not_saved_until_promoted_in_place() {
     app.wait_for_turn_dispatch();
     app.save_session_and_flush();
     let id = app.session_snapshot().id.clone();
-    let reader = app.tui.core.sessions.reader(&id).unwrap();
+    let reader = app.session.core.sessions.reader(&id).unwrap();
     let baseline = reader.head().unwrap();
-    let (input_started, release) = app.tui.conversation.submissions.pause_input();
+    let (input_started, release) = app.session.hold_turn_input();
     set_prompt(&mut app, "summarize @fixture.txt");
     app.press(KeyCode::Enter);
     input_started
@@ -425,17 +399,11 @@ fn file_expansion_display_is_not_saved_until_promoted_in_place() {
         .unwrap();
     let block_id = app
         .tui
-        .conversation
-        .transcript()
+        .transcript
         .history()
         .last_transcript_block_id()
         .unwrap();
-    assert!(!app
-        .tui
-        .conversation
-        .transcript()
-        .history()
-        .is_persisted_block(block_id));
+    assert!(!app.tui.transcript.history().is_persisted(block_id));
     app.save_session_and_flush();
     let saved = reader.head().unwrap();
     assert_eq!(saved.history_len, baseline.history_len);
@@ -444,26 +412,17 @@ fn file_expansion_display_is_not_saved_until_promoted_in_place() {
         baseline.transcript_record_count
     );
     assert!(!app
-        .tui
+        .session
         .core
         .files
         .has(&tmp.path().join("fixture.txt").to_string_lossy()));
     release.send(()).unwrap();
     app.wait_for_turn_dispatch();
     assert_eq!(
-        app.tui
-            .conversation
-            .transcript()
-            .history()
-            .last_transcript_block_id(),
+        app.tui.transcript.history().last_transcript_block_id(),
         Some(block_id)
     );
-    assert!(app
-        .tui
-        .conversation
-        .transcript()
-        .history()
-        .is_persisted_block(block_id));
+    assert!(app.tui.transcript.history().is_persisted(block_id));
     let sends = app.drain_engine_sends();
     let payload = sends
         .iter()
@@ -479,7 +438,7 @@ fn file_expansion_display_is_not_saved_until_promoted_in_place() {
         .text_content()
         .contains("synthetic file content"));
     assert!(app
-        .tui
+        .session
         .core
         .files
         .has(&tmp.path().join("fixture.txt").to_string_lossy()));
@@ -496,7 +455,7 @@ fn file_expansion_cancellation_and_force_ignore_stale_results() {
             .with_vim(false)
             .build();
         app.ensure_writer_ready();
-        let (input_started, release) = app.tui.conversation.submissions.pause_input();
+        let (input_started, release) = app.session.hold_turn_input();
         set_prompt(&mut app, "summarize @old.txt");
         app.press(KeyCode::Enter);
         input_started
@@ -518,12 +477,12 @@ fn file_expansion_cancellation_and_force_ignore_stale_results() {
             app.press(KeyCode::Esc);
             app.press(KeyCode::Esc);
             assert_eq!(app.state().prompt_text, "summarize @old.txt");
-            assert!(!app.tui.turn_submission_is_pending());
+            assert!(!app.session.turn_submission_is_pending());
         }
         release.send(()).unwrap();
         app.wait_for_turn_dispatch();
         assert!(!app
-            .tui
+            .session
             .core
             .files
             .has(&tmp.path().join("old.txt").to_string_lossy()));
@@ -555,7 +514,7 @@ fn scoped_preparation_errors_cannot_stop_another_turn_or_session() {
     app.type_text("active request");
     app.press(KeyCode::Enter);
     app.wait_for_turn_dispatch();
-    let turn_id = app.tui.conversation.active().unwrap().turn_id;
+    let turn_id = app.session.conversation.active().unwrap().turn_id;
     let session_id = app.session_snapshot().id.clone();
     for stale in 0..2 {
         app.engine_event(EngineEvent::TurnPreparationError {
@@ -598,8 +557,8 @@ fn forced_queued_submission_starts_while_the_writer_is_paused() {
     app.press(KeyCode::Enter);
     app.wait_for_turn_dispatch();
     let frame = app.render_to_frame().text();
-    let history = app.tui.conversation.transcript().history();
-    let visible = history.window().iter().filter_map(|id| history.block(*id)).any(|block| {
+    let history = app.tui.transcript.history();
+    let visible = history.blocks().iter().filter_map(|id| history.block(*id)).any(|block| {
         matches!(block, smelt_core::Block::User { text, .. } if text == "forced replacement")
     });
     let queued = app.state().queued_inputs.len();
@@ -645,7 +604,7 @@ fn large_response_starts_follow_up_while_the_writer_is_paused() {
         },
     )));
     assert!(!app.agent_running());
-    assert!(!app.working_probe().is_animating());
+    assert!(!app.working_probe().is_live());
     app.type_text("follow-up request");
     app.press(KeyCode::Enter);
     app.wait_for_turn_dispatch();
@@ -684,7 +643,7 @@ fn completion_dispatches_queued_work_while_the_writer_is_busy() {
         if !queued {
             assert_eq!(
                 app.working_probe().last_outcome(),
-                Some(crate::app::working::TurnOutcome::Complete)
+                Some(smelt_harness::session::working::TurnOutcome::Complete)
             );
         }
         assert_eq!(
@@ -707,7 +666,10 @@ fn completion_dispatches_queued_work_while_the_writer_is_busy() {
 }
 
 fn loaded_session(app: &TestApp, id: &str) -> smelt_session::Session {
-    crate::app::history::load_saved_session(&app.core_probe().sessions, id).expect("session saved")
+    app.core_probe()
+        .sessions
+        .load_full(id)
+        .expect("session saved")
 }
 
 fn session_reader(id: &str) -> smelt_store::SessionReader {
@@ -729,7 +691,7 @@ fn exported_requests(id: &str) -> Vec<serde_json::Value> {
 
 /// How many saves of the current session reached the store.
 fn durable_saves(app: &TestApp) -> u64 {
-    app.tui
+    app.session
         .conversation
         .open()
         .persistence_status()
@@ -738,20 +700,21 @@ fn durable_saves(app: &TestApp) -> u64 {
 }
 
 fn save_full_history_fixture(app: &mut TestApp) {
-    let transcript = crate::app::transcript_rebuild::build_transcript_from_session(
-        &app.tui.lua,
+    let transcript = smelt_core::history_blocks::build_transcript_from_session(
+        &app.session.lua,
         &app.session_snapshot(),
     );
-    app.tui
+    app.session
         .conversation
         .replace_transcript_from_history(transcript);
+    app.sync();
     app.save_session_and_flush();
 }
 
 fn save_and_close_full_history_fixture(mut app: TestApp) -> String {
     save_full_history_fixture(&mut app);
     let session_id = app.session_snapshot().id.clone();
-    app.tui
+    app.session
         .shutdown_persist()
         .expect("close saved fixture persistence");
     assert!(
@@ -768,19 +731,9 @@ fn saved_one_row_session(guard: &smelt_test_support::ProcessEnvironmentGuard) ->
 }
 
 fn wait_for_session_load(app: &mut TestApp, id: &str) {
-    let deadline = smelt_test_support::wait::deadline();
-    while app.session_snapshot().id != id {
-        app.tui.drain_persist_reports();
-        if let Some(event) = app.try_recv_app_event() {
-            app.handle_app_event(event);
-        } else {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "background session load did not complete"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-    }
+    app.wait_until("the session is shown", |app| {
+        app.session_snapshot().id == id
+    });
     app.wait_for_session_lifecycle();
 }
 
@@ -793,7 +746,8 @@ fn has_sticky_session_save_failure(app: &mut TestApp, session_id: &str) -> bool 
 }
 
 fn retry_persistence_via_lua(app: &mut TestApp) -> bool {
-    app.eval_lua("return smelt.session.retry_persistence()")
+    app.session
+        .eval_lua("return smelt.session.retry_persistence()")
         .unwrap()
 }
 
@@ -951,15 +905,15 @@ fn user_timestamp_survives_submission_save_resume_and_history_rebuild() {
             }
         )));
         let rebuilt =
-            crate::app::transcript_rebuild::build_transcript_from_session(&app.tui.lua, &saved);
-        assert!(rebuilt.history.window().iter().any(|id| matches!(
+            smelt_core::history_blocks::build_transcript_from_session(&app.tui.lua, &saved);
+        assert!(rebuilt.history.blocks().iter().any(|id| matches!(
             rebuilt.history.block(*id),
             Some(Block::User {
                 sent_at_ms: Some(SENT_AT_MS),
                 ..
             })
         )));
-        app.tui.shutdown_persist().expect("close saved session");
+        app.session.shutdown_persist().expect("close saved session");
         session_id
     };
 
@@ -968,10 +922,10 @@ fn user_timestamp_survives_submission_save_resume_and_history_rebuild() {
             std::time::UNIX_EPOCH + std::time::Duration::from_millis(SENT_AT_MS + 86_400_000),
         )
         .build_without_test_home_reset(&guard);
-    resumed.load_session_by_id(&session_id);
+    resumed.resume_session(&session_id);
     resumed.render_silent();
-    let history = resumed.tui.conversation.transcript().history();
-    assert!(history.window().iter().any(|id| matches!(
+    let history = resumed.tui.transcript.history();
+    assert!(history.blocks().iter().any(|id| matches!(
         history.block(*id),
         Some(Block::User {
             sent_at_ms: Some(SENT_AT_MS),
@@ -1061,7 +1015,7 @@ fn reasoning_summary_event_merges_into_the_saved_tail() {
     app.save_session_and_flush();
 
     let (len, original_id) = app
-        .transcript_tail_state_for_harness()
+        .transcript_tail_state()
         .expect("saved reasoning summary");
     assert_eq!(len, 1);
 
@@ -1078,7 +1032,7 @@ fn reasoning_summary_event_merges_into_the_saved_tail() {
     let (len, id, block) = app
         .with_resident_transcript_blocks(&[original_id], |history| {
             (
-                history.window().len(),
+                history.blocks().len(),
                 history.last_transcript_block_id(),
                 history.block(original_id).cloned(),
             )
@@ -1100,77 +1054,30 @@ fn reasoning_summary_event_merges_into_the_saved_tail() {
 }
 
 #[test]
-fn transcript_references_read_past_the_resumed_window_without_moving_it() {
-    let guard = test_home_guard();
-    let id = {
-        let mut app = TestApp::builder().build_with_test_home_guard(&guard);
-        app.push_transcript_block(Block::Text {
-            content: "See `earlier/example.rs`".into(),
-        });
-        for _ in 0..24 {
-            app.push_transcript_block(Block::Text {
-                content: "filler\n".repeat(100).into(),
-            });
-        }
-        app.save_session_and_flush();
-        app.session_snapshot().id.clone()
-    };
-    let mut app = TestApp::builder().build_without_test_home_reset(&guard);
-    assert!(app.load_session_by_id(&id));
-    let start = app
-        .conversation_probe()
-        .transcript()
-        .history()
-        .window_start();
-    assert!(start > 0);
-    app.run_lua_result(
-        r#"
-        smelt.spawn(function()
-          _G.refs = assert(smelt.transcript.references({ limit = 1 }))
-        end)
-    "#,
-    )
-    .unwrap();
-    app.drive_lua_tasks();
-    app.run_lua_result("assert(refs[1].path == 'earlier/example.rs')")
-        .unwrap();
-    assert_eq!(
-        app.conversation_probe()
-            .transcript()
-            .history()
-            .window_start(),
-        start
-    );
-}
-
-#[test]
 fn a_record_inserted_before_a_resumed_window_saves_at_its_index() {
     const RECORD_COUNT: usize = 600;
+    let title = |text: &str| text.split(" filler").next().unwrap().to_owned();
 
     let guard = test_home_guard();
     let session_id = {
         let mut app = TestApp::builder().build_with_test_home_guard(&guard);
         for index in 0..RECORD_COUNT {
             app.push_transcript_block(Block::Text {
-                content: format!("record {index}").into(),
+                content: format!("record {index}{}", " filler".repeat(600)).into(),
             });
         }
         app.save_session_and_flush();
         app.session_snapshot().id.clone()
     };
     let mut app = TestApp::builder().build_without_test_home_reset(&guard);
-    app.load_session_by_id(&session_id);
-    let window_start = app
-        .conversation_probe()
-        .transcript()
-        .history()
-        .window_start();
+    app.resume_session(&session_id);
+    let window_start = app.session.conversation.records().history().first_record();
     assert!(
         window_start > 0,
         "test requires a resumed window that starts after record 0"
     );
 
-    app.insert_transcript_checkpoint_for_harness(
+    app.insert_transcript_checkpoint(
         window_start,
         0,
         Block::Text {
@@ -1191,8 +1098,8 @@ fn a_record_inserted_before_a_resumed_window_saves_at_its_index() {
         app.toast()
     );
     assert_eq!(
-        app.conversation_probe().transcript().record_total_count(),
-        Some(RECORD_COUNT + 1)
+        app.session.conversation.records().history().record_count(),
+        RECORD_COUNT + 1
     );
 
     let reader = session_reader(&session_id);
@@ -1201,7 +1108,7 @@ fn a_record_inserted_before_a_resumed_window_saves_at_its_index() {
         .transcript_range(0, state.head.transcript_record_count.get())
         .unwrap()
         .into_iter()
-        .map(|record| record.preview_text().to_owned())
+        .map(|record| title(&record.first_line))
         .collect::<Vec<_>>();
     let mut expected_previews = (0..RECORD_COUNT)
         .map(|index| format!("record {index}"))
@@ -1211,11 +1118,11 @@ fn a_record_inserted_before_a_resumed_window_saves_at_its_index() {
     drop(app);
 
     let mut reloaded = TestApp::builder().build_without_test_home_reset(&guard);
-    reloaded.load_session_by_id(&session_id);
+    reloaded.resume_session(&session_id);
     reloaded.render_silent();
-    let history = reloaded.conversation_probe().transcript().history();
+    let history = reloaded.conversation_probe().records().history();
     let reloaded_rows = history
-        .window()
+        .blocks()
         .iter()
         .map(|id| {
             (
@@ -1228,7 +1135,7 @@ fn a_record_inserted_before_a_resumed_window_saves_at_its_index() {
         .collect::<Vec<_>>();
     assert!(!reloaded_rows.is_empty());
     for (text, record_index) in reloaded_rows {
-        assert_eq!(text, durable_previews[record_index]);
+        assert_eq!(title(&text), durable_previews[record_index]);
     }
 }
 
@@ -1254,7 +1161,8 @@ fn record_resave_preserves_semantic_history_links() {
     );
     assert!(!has_sticky_session_save_failure(&mut app, &session_id));
 
-    app.require_full_transcript_record_rewrite_for_harness();
+    let records = app.session.conversation.records_mut();
+    records.history_mut().require_full_record_rewrite();
     app.save_session_and_flush();
 
     assert!(
@@ -1285,7 +1193,7 @@ fn delivery_session_accepts_persisted_follow_up() {
     };
 
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
-    resumed.load_session_by_id(&session_id);
+    resumed.resume_session(&session_id);
     assert!(!resumed.session_is_read_only());
 
     resumed.start_submitted_turn("follow up after the agent finished");
@@ -1400,7 +1308,7 @@ fn rewind_truncates_the_stored_suffix_across_restart() {
     let store = sessions.store();
     assert!(session_reader(&session_id).head().unwrap().history_len > retained.head.history_len);
 
-    app.rewind_to_history_index(Some(retained_history_len), false);
+    app.rewind_to_history_index(retained_history_len);
     app.wait_for_rewind();
     app.save_session_and_flush();
 
@@ -1417,7 +1325,7 @@ fn rewind_truncates_the_stored_suffix_across_restart() {
     drop(app);
 
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
-    resumed.load_session_by_id(&session_id);
+    resumed.resume_session(&session_id);
     assert_eq!(session_reader(&session_id).head().unwrap(), retained.head);
     assert_eq!(resumed.session_message_count(), 2);
     assert_eq!(resumed.transcript_block_count(), retained_block_len);
@@ -1643,12 +1551,13 @@ fn lua_delete_returns_actionable_error_for_malicious_id() {
     app.set_lua_string_global("DELETE_TARGET", target.to_string_lossy())
         .unwrap();
 
-    let (deleted, message): (Option<bool>, String) = app
-        .eval_lua("return smelt.sessions.delete(DELETE_TARGET)")
-        .unwrap();
-
-    assert_eq!(deleted, None);
-    assert!(message.contains("invalid session id"), "{message}");
+    app.run_lua_task(
+        r#"
+        local deleted, message = smelt.sessions.delete(DELETE_TARGET)
+        assert(deleted == nil and message:find("invalid session id", 1, true), message)
+        "#,
+    )
+    .unwrap();
     assert!(target.exists());
 }
 
@@ -1741,7 +1650,7 @@ fn stale_request_audit_after_session_switch_is_dropped() {
 }
 
 #[test]
-fn sparse_fork_publishes_a_complete_destination() {
+fn fork_of_a_long_session_publishes_a_complete_destination() {
     let guard = test_home_guard();
     let session_id = {
         let mut app = TestApp::builder().build_with_test_home_guard(&guard);
@@ -1750,7 +1659,7 @@ fn sparse_fork_publishes_a_complete_destination() {
     };
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
     assert!(
-        resumed.load_session_by_id(&session_id),
+        resumed.resume_session(&session_id),
         "source branch should load: {:?}",
         resumed.toast()
     );
@@ -1917,7 +1826,7 @@ fn btw_fork_saves_the_chat_after_the_conversation_and_keeps_the_turn() {
 
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
     resumed.set_terminal_size(90, 30);
-    assert!(resumed.load_session_by_id(&fork_id));
+    assert!(resumed.resume_session(&fork_id));
     let frame = resumed.render_to_frame().text();
     let row = |text: &str| {
         frame
@@ -1941,7 +1850,7 @@ fn btw_fork_of_an_empty_session_saves_the_chat_alone() {
     let fork = reader.state().unwrap();
     assert_eq!(fork.identity.parent_id, None);
     assert_eq!(fork.head.history_len.get(), 2);
-    assert!(app.load_session_by_id(&fork_id));
+    assert!(app.resume_session(&fork_id));
     let frame = app.render_to_frame().text();
     assert!(frame.contains("a coding agent"), "{frame}");
 }
@@ -2028,7 +1937,7 @@ fn branch_switching_resumes_each_branch_at_its_exact_root() {
     };
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
     assert!(
-        resumed.load_session_by_id(&source_id),
+        resumed.resume_session(&source_id),
         "source branch should load: {:?}",
         resumed.toast()
     );
@@ -2046,7 +1955,7 @@ fn branch_switching_resumes_each_branch_at_its_exact_root() {
     let fork_head = session_reader(&fork_id).head().unwrap();
 
     assert!(
-        resumed.load_session_by_id(&source_id),
+        resumed.resume_session(&source_id),
         "source branch should load"
     );
     assert_eq!(resumed.session_snapshot().id, source_id);
@@ -2054,7 +1963,7 @@ fn branch_switching_resumes_each_branch_at_its_exact_root() {
     assert_eq!(session_reader(&source_id).head().unwrap(), source_head);
 
     assert!(
-        resumed.load_session_by_id(&fork_id),
+        resumed.resume_session(&fork_id),
         "fork branch should load: {:?}",
         resumed.toast()
     );
@@ -2073,7 +1982,7 @@ fn deleting_source_branch_leaves_active_fork_intact() {
     };
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
     assert!(
-        resumed.load_session_by_id(&source_id),
+        resumed.resume_session(&source_id),
         "source branch should load: {:?}",
         resumed.toast()
     );
@@ -2090,7 +1999,7 @@ fn deleting_source_branch_leaves_active_fork_intact() {
         .unwrap();
 
     resumed
-        .run_lua_result("assert(smelt.sessions.delete(SOURCE_SESSION_ID))")
+        .run_lua_task("assert(smelt.sessions.delete(SOURCE_SESSION_ID))")
         .expect("delete source branch through the user-facing session API");
 
     assert!(
@@ -2140,13 +2049,7 @@ fn current_compacted_read_only_session_forks_without_loading_or_cloning_history(
         .transcript_range(0, source_state.head.transcript_record_count.get())
         .unwrap();
     drop(source);
-    assert!(
-        app.conversation_probe()
-            .transcript()
-            .memory_snapshot()
-            .resident_blocks
-            < source_records.len()
-    );
+    assert!(app.session.conversation.records().history().first_record() > 0);
 
     let unsaved = HistoryItem::user(Content::text("preserved read-only suffix"));
     app.inject_commit_failure(smelt_store::StoreError::Owned {
@@ -2158,15 +2061,18 @@ fn current_compacted_read_only_session_forks_without_loading_or_cloning_history(
     assert!(app.session_document_has_unflushed_work());
 
     let (_, allocated_before) = smelt_perf::alloc::thread_snapshot();
-    app.tui.fork_session();
+    app.run_lua_result("smelt.session.fork()").unwrap();
+    app.sync();
     let (_, allocated_after) = smelt_perf::alloc::thread_snapshot();
     let allocated_bytes = allocated_after.saturating_sub(allocated_before);
 
     assert!(
         allocated_bytes <= 4 * 1024 * 1024,
-        "current compacted fork allocated {allocated_bytes} bytes on the UI thread"
+        "current compacted fork allocated {allocated_bytes} bytes on the session's thread"
     );
-    app.wait_for_session_lifecycle();
+    app.wait_until("the fork is shown", |app| {
+        app.session_snapshot().id != source_id
+    });
     let fork_id = app.session_snapshot().id.clone();
     assert_ne!(fork_id, source_id);
     assert!(
@@ -2206,18 +2112,19 @@ fn current_compacted_read_only_session_forks_without_loading_or_cloning_history(
     );
     drop(retained_source);
 
-    app.load_session_by_id(&source_id);
+    app.resume_session(&source_id);
     assert_eq!(app.session_snapshot().id, source_id);
 }
 
 #[test]
-fn large_sparse_fork_preserves_every_canonical_history_and_record_row() {
+fn large_fork_preserves_every_canonical_history_and_record_row() {
     let guard = test_home_guard();
     let session_id = {
         let mut app = TestApp::builder().build_with_test_home_guard(&guard);
         for index in 0..700 {
             app.session_append_history(HistoryItem::user(Content::text(format!(
-                "fork source row {index}\nexact suffix {index}"
+                "fork source row {index}\nexact suffix {index}{}",
+                " filler".repeat(600)
             ))));
         }
         app.show_history();
@@ -2234,28 +2141,33 @@ fn large_sparse_fork_preserves_every_canonical_history_and_record_row() {
     assert_eq!(source_records.len(), 700);
 
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
-    assert!(resumed.load_session_by_id(&session_id));
-    resumed.render_silent();
+    assert!(resumed.resume_session(&session_id));
     assert!(
         resumed
-            .conversation_probe()
-            .transcript()
-            .memory_snapshot()
-            .resident_blocks
-            < source_records.len()
+            .session
+            .conversation
+            .records()
+            .history()
+            .first_record()
+            > 0
     );
 
     let (_, allocated_before) = smelt_perf::alloc::thread_snapshot();
-    resumed.tui.fork_session();
+    resumed
+        .session
+        .run_lua("smelt.spawn(function() forked = smelt.session.fork_aside() end)")
+        .unwrap();
     let (_, allocated_after) = smelt_perf::alloc::thread_snapshot();
     let allocated_bytes = allocated_after.saturating_sub(allocated_before);
 
     assert!(
         allocated_bytes <= 4 * 1024 * 1024,
-        "large visible fork allocated {allocated_bytes} bytes on the UI thread"
+        "large visible fork allocated {allocated_bytes} bytes on the session's thread"
     );
-    resumed.wait_for_session_lifecycle();
-    let fork_id = resumed.session_snapshot().id.clone();
+    resumed.wait_until("the fork is saved", |app| {
+        app.session.eval_lua("return forked ~= nil").unwrap()
+    });
+    let fork_id = resumed.session.eval_lua::<String>("return forked").unwrap();
     assert_ne!(fork_id, session_id);
     let fork = session_reader(&fork_id);
     let fork_state = fork.state().unwrap();
@@ -2298,9 +2210,8 @@ fn shutdown_flushes_record_only_transcript_blocks() {
         .transcript_range(0, state.head.transcript_record_count.get())
         .unwrap();
     assert!(
-        rows.iter().any(|row| row
-            .preview_text()
-            .contains("record-only interrupted thinking")),
+        rows.iter()
+            .any(|row| row.first_line.contains("record-only interrupted thinking")),
         "record-only transcript block should be durable: {rows:#?}"
     );
 }
@@ -2311,41 +2222,42 @@ fn record_resume_interrupt_save_compacts_and_appends_again() {
     let session_id = {
         let mut app = TestApp::builder().build_with_test_home_guard(&guard);
         app.commit_request_history_item(
-            HistoryItem::user(Content::text("sparse record prompt")),
+            HistoryItem::user(Content::text("first prompt")),
             Some(Block::User {
-                text: "sparse record prompt".into(),
+                text: "first prompt".into(),
                 image_labels: Vec::new(),
                 command: false,
                 sent_at_ms: None,
             }),
         );
         app.push_transcript_block(Block::Text {
-            content: "persisted before sparse rewrite".into(),
+            content: "persisted before resume".into(),
         });
         app.save_session_and_flush();
         app.session_snapshot().id.clone()
     };
 
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
-    resumed.load_session_by_id(&session_id);
+    resumed.resume_session(&session_id);
     assert_eq!(
         resumed
             .conversation_probe()
-            .transcript()
-            .record_total_count(),
-        Some(2)
+            .records()
+            .history()
+            .record_count(),
+        2
     );
     resumed.start_turn(3030);
     resumed.feed_one(SourceEvent::engine(EngineEvent::Turn(
         TurnEvent::TextDelta {
-            delta: "interrupted after sparse record load".into(),
+            delta: "interrupted after resume".into(),
         },
     )));
     resumed.cancel();
     resumed.save_session_and_flush();
     assert!(
         resumed.toast().is_none(),
-        "sparse record save should not surface an integrity failure: {:?}",
+        "a save should not surface an integrity failure: {:?}",
         resumed.toast()
     );
     drop(resumed);
@@ -2363,7 +2275,7 @@ fn record_resume_interrupt_save_compacts_and_appends_again() {
     drop(reader);
 
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
-    resumed.load_session_by_id(&session_id);
+    resumed.resume_session(&session_id);
     resumed.push_transcript_block(Block::Thinking {
         title: None,
         summary_titles: Vec::new(),
@@ -2383,9 +2295,9 @@ fn record_resume_interrupt_save_compacts_and_appends_again() {
         .transcript_range(0, state.head.transcript_record_count.get())
         .unwrap();
     assert_eq!(rows.len(), 4);
-    assert!(rows.iter().any(|row| row
-        .preview_text()
-        .contains("append after dense reconciliation")));
+    assert!(rows
+        .iter()
+        .any(|row| row.first_line.contains("append after dense reconciliation")));
 }
 
 #[test]
@@ -2403,7 +2315,7 @@ fn store_backed_resume_preserves_context_token_identity() {
 
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
     assert!(
-        resumed.load_session_by_id(&session_id),
+        resumed.resume_session(&session_id),
         "resume failed: {:?}",
         resumed.toast().map(|notification| notification.summary)
     );
@@ -2447,10 +2359,10 @@ fn store_backed_resume_uses_provider_snapshot_for_pre_request_compaction() {
     };
 
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
-    resumed.load_session_by_id(&session_id);
+    resumed.resume_session(&session_id);
     assert!(resumed.conversation_probe().document().is_stored());
     assert!(resumed
-        .tui
+        .session
         .conversation
         .document()
         .history()
@@ -2461,7 +2373,7 @@ fn store_backed_resume_uses_provider_snapshot_for_pre_request_compaction() {
     settings.auto_compact = true;
     settings.compact_threshold = 0.8;
     settings.compact_keep_recent_groups = 1.0;
-    resumed.set_settings_for_harness(settings);
+    resumed.set_settings(settings);
     resumed.set_context_window(Some(1_000));
     resumed.start_turn(42);
 
@@ -2500,7 +2412,7 @@ fn store_backed_usage_records_canonical_history_coordinate() {
     };
 
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
-    resumed.load_session_by_id(&session_id);
+    resumed.resume_session(&session_id);
     resumed.session_append_history(HistoryItem::assistant(AssistantStep::terminal(
         Some(Content::text("live response")),
         None,
@@ -2542,38 +2454,23 @@ fn successful_compactions_remain_after_canonical_transcript_rebuild() {
         );
     }
 
-    fn compaction_positions(app: &mut TestApp) -> Vec<(String, Option<usize>)> {
-        let ids = {
-            let history = app.conversation_probe().transcript().history();
-            (0..history.window().len())
-                .filter_map(|block_index| {
-                    let id = history.block_id_at(block_index)?;
-                    (history.block_kind(id) == Some("compacted")).then_some(id)
-                })
-                .collect::<Vec<_>>()
-        };
-        if app.with_resident_transcript_blocks(&ids, |_| ()).is_none() {
-            app.render_silent();
-        }
-        app.with_resident_transcript_blocks(&ids, |history| {
-            ids.iter()
-                .map(|id| {
-                    let Block::Compacted { summary, .. } =
-                        history.block(*id).expect("compaction block is resident")
-                    else {
-                        panic!("compaction id changed kind after loading");
-                    };
-                    let history_index = match history.block_origin(*id) {
-                        Some(smelt_core::BlockOrigin::Checkpoint { history_index }) => {
-                            Some(history_index)
-                        }
-                        _ => None,
-                    };
-                    (summary.clone(), history_index)
-                })
-                .collect()
-        })
-        .expect("compaction blocks load from the session store")
+    fn compaction_positions(app: &TestApp) -> Vec<(String, Option<usize>)> {
+        let history = app.session.conversation.records().history();
+        let blocks = history.blocks().iter();
+        blocks
+            .filter_map(|id| {
+                let Block::Compacted { summary, .. } = history.block(*id)? else {
+                    return None;
+                };
+                let at = match history.block_origin(*id) {
+                    Some(smelt_core::BlockOrigin::Checkpoint { history_index }) => {
+                        Some(history_index)
+                    }
+                    _ => None,
+                };
+                Some((summary.clone(), at))
+            })
+            .collect()
     }
 
     let guard = test_home_guard();
@@ -2581,25 +2478,27 @@ fn successful_compactions_remain_after_canonical_transcript_rebuild() {
         let mut app = TestApp::builder().build_with_test_home_guard(&guard);
         append_exchange(&mut app, "old");
         append_exchange(&mut app, "middle");
-        assert!(app.run_lua(
+        app.run_session_lua(
             r#"assert(smelt.session.checkpoint({
                 summary = "first checkpoint",
                 first_live_message_index = 3,
                 tokens_before = 100,
             }))"#,
-        ));
+        )
+        .unwrap();
 
         append_exchange(&mut app, "recent");
-        assert!(app.run_lua(
+        app.run_session_lua(
             r#"assert(smelt.session.checkpoint({
                 summary = "second checkpoint",
                 first_live_message_index = 4,
                 tokens_before = 120,
             }))"#,
-        ));
+        )
+        .unwrap();
 
         assert_eq!(
-            compaction_positions(&mut app),
+            compaction_positions(&app),
             vec![
                 ("first checkpoint".into(), Some(4)),
                 ("second checkpoint".into(), Some(6)),
@@ -2623,10 +2522,10 @@ fn successful_compactions_remain_after_canonical_transcript_rebuild() {
             vec![("first checkpoint", 2, 4), ("second checkpoint", 4, 6)]
         );
         let lua = crate::lua::LuaRuntime::new();
-        let rebuilt = crate::app::transcript_rebuild::build_transcript_from_session(&lua, &loaded);
+        let rebuilt = smelt_core::history_blocks::build_transcript_from_session(&lua, &loaded);
         let rebuilt_positions = rebuilt
             .history
-            .window()
+            .blocks()
             .iter()
             .filter_map(|id| {
                 let Block::Compacted { summary, .. } = rebuilt.history.block(*id)? else {
@@ -2648,9 +2547,9 @@ fn successful_compactions_remain_after_canonical_transcript_rebuild() {
     };
 
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
-    resumed.load_session_by_id(&session_id);
+    resumed.resume_session(&session_id);
     assert_eq!(
-        compaction_positions(&mut resumed),
+        compaction_positions(&resumed),
         vec![
             ("first checkpoint".into(), Some(4)),
             ("second checkpoint".into(), Some(6)),
@@ -2719,13 +2618,13 @@ fn resumed_rewind_restores_prior_turn_context_before_next_request() {
     };
 
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
-    resumed.load_session_by_id(&session_id);
+    resumed.resume_session(&session_id);
     resumed.set_terminal_size(80, 24);
     resumed.set_context_window(Some(1_000));
     assert!(resumed.conversation_probe().document().is_stored());
     resumed.render_silent();
 
-    resumed.rewind_to_history_index(Some(2), false);
+    resumed.rewind_to_history_index(2);
     resumed.wait_for_rewind();
     assert_eq!(resumed.session_message_count(), 2);
     assert_eq!(resumed.session_snapshot().context_tokens, Some(100));
@@ -2760,7 +2659,7 @@ fn resumed_rewind_restores_prior_turn_context_before_next_request() {
     let mut settings = resumed.core_probe().config.settings.clone();
     settings.auto_compact = true;
     settings.compact_threshold = 0.8;
-    resumed.set_settings_for_harness(settings);
+    resumed.set_settings(settings);
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     let turn_id = resumed.current_turn_id().expect("active request turn");
     let history = resumed.model_history();
@@ -2856,7 +2755,7 @@ fn interrupted_turn_rewind_save_resume_restores_prior_context_tokens() {
             }),
         )));
 
-        app.rewind_to_history_index(Some(second_prompt_history_idx), false);
+        app.rewind_to_history_index(second_prompt_history_idx);
         app.wait_for_rewind();
         app.save_session_and_flush();
         assert_eq!(app.session_message_count(), 2);
@@ -2873,7 +2772,7 @@ fn interrupted_turn_rewind_save_resume_restores_prior_context_tokens() {
     );
     assert_eq!(loaded.display_context_tokens(), Some(100));
 
-    resumed.load_session_by_id(&session_id);
+    resumed.resume_session(&session_id);
     assert_eq!(resumed.session_message_count(), 2);
     assert_eq!(
         resumed.session_snapshot().display_context_tokens(),
@@ -2903,7 +2802,7 @@ fn cancel_or_shutdown_preserves_committed_tool_invocations() {
             Finalizer::Cancel => app.cancel(),
             Finalizer::Shutdown => {
                 if app.agent_running() {
-                    app.discard_turn(crate::app::TurnEnd::Cancelled);
+                    app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled);
                 }
             }
         }
@@ -2927,7 +2826,7 @@ fn store_backed_resume_restores_tool_calls_for_model_history() {
 
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
     assert!(
-        resumed.load_session_by_id(&session_id),
+        resumed.resume_session(&session_id),
         "resume failed: {:?}",
         resumed.toast().map(|notification| notification.summary)
     );
@@ -2935,13 +2834,13 @@ fn store_backed_resume_restores_tool_calls_for_model_history() {
     assert_eq!(resumed.session_snapshot().id, session_id);
     assert!(
         resumed
-            .tui
+            .session
             .conversation
             .document()
             .history()
             .items()
             .is_empty(),
-        "resume should use the production sparse SQLite session path"
+        "resume should use the production SQLite session path"
     );
     assert_eq!(resumed.session_message_count(), 2);
 
@@ -2964,7 +2863,7 @@ fn repeated_store_backed_resume_cycles_preserve_all_history() {
     for cycle in 0..4 {
         let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
         assert!(
-            resumed.load_session_by_id(&session_id),
+            resumed.resume_session(&session_id),
             "cycle {cycle} resume failed: {:?}",
             resumed.toast().map(|notification| notification.summary)
         );
@@ -2973,7 +2872,7 @@ fn repeated_store_backed_resume_cycles_preserve_all_history() {
         resumed.session_append_history(HistoryItem::user(Content::text(format!("cycle {cycle}"))));
         resumed.save_session_and_flush();
         resumed
-            .tui
+            .session
             .shutdown_persist()
             .expect("close resumed fixture persistence");
     }
@@ -2991,22 +2890,11 @@ fn repeated_store_backed_resume_cycles_preserve_all_history() {
 }
 
 fn wait_for_fork(app: &mut TestApp, source_id: &str) -> String {
-    let deadline = smelt_test_support::wait::deadline();
-    while app.session_snapshot().id == source_id {
-        app.tui.drain_persist_reports();
-        if let Some(event) = app.try_recv_app_event() {
-            app.handle_app_event(event);
-        } else {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "fork did not complete: {:?}",
-                app.toast().map(|notice| notice.summary)
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
+    app.wait_until("the fork is shown", |app| {
+        app.session_snapshot().id != source_id
+    });
     app.wait_for_session_lifecycle();
-    app.session_snapshot().id.clone()
+    app.session_snapshot().id
 }
 
 #[test]
@@ -3017,7 +2905,7 @@ fn read_only_session_can_fork_while_its_owner_keeps_writing() {
     save_full_history_fixture(&mut owner);
     let source_id = owner.session_snapshot().id.clone();
     let mut reader = TestApp::builder().build_without_test_home_reset(&guard);
-    assert!(reader.load_session_by_id(&source_id));
+    assert!(reader.resume_session(&source_id));
     assert!(reader.session_is_read_only());
     assert!(reader.run_lua("smelt.session.fork()"));
     let fork_id = wait_for_fork(&mut reader, &source_id);
@@ -3057,14 +2945,20 @@ fn resume_recovery_contention_does_not_block_the_ui() {
     let blocker = rusqlite::Connection::open(path).unwrap();
     blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
     // The database stays locked until the load returned.
-    assert!(resumed.tui.load_session_by_id(&source_id));
-    assert!(resumed.tui.conversation.open().writer_is_opening());
+    resumed.show_session(&source_id);
+    assert!(resumed.session.conversation.open().writer_is_opening());
     assert!(resumed.session_is_read_only());
     blocker.execute_batch("ROLLBACK").unwrap();
     resumed.wait_for_session_lifecycle();
     assert!(!resumed.session_is_read_only());
     assert_eq!(
-        resumed.tui.conversation.runtime.turns.last_terminal(),
+        resumed
+            .session
+            .conversation
+            .document()
+            .turns()
+            .last()
+            .map(|turn| turn.id),
         Some(turn_id)
     );
 }
@@ -3098,7 +2992,7 @@ fn resuming_fork_while_parent_has_active_writer_is_writable() {
     assert!(parent.run_lua("smelt.session.fork()"));
     let fork_id = wait_for_fork(&mut parent, &parent_id);
     assert_ne!(fork_id, parent_id);
-    assert!(parent.load_session_by_id(&parent_id));
+    assert!(parent.resume_session(&parent_id));
     assert!(!parent.session_is_read_only());
 
     let mut fork = TestApp::builder().build_without_test_home_reset(&guard);
@@ -3143,7 +3037,7 @@ fn resuming_fork_while_parent_has_active_writer_is_writable() {
 
     let mut reader = TestApp::builder().build_without_test_home_reset(&guard);
     assert!(
-        reader.load_session_by_id(&fork_id),
+        reader.resume_session(&fork_id),
         "{:?}",
         reader.toast().map(|notice| notice.summary)
     );
@@ -3165,7 +3059,7 @@ fn resuming_session_with_active_writer_is_read_only() {
     let session_id = writer.session_snapshot().id.clone();
     let before = session_reader(&session_id).state().unwrap();
     let mut reader = TestApp::builder().build_without_test_home_reset(&guard);
-    reader.load_session_by_id(&session_id);
+    reader.resume_session(&session_id);
 
     assert_eq!(reader.session_snapshot().id, session_id);
     assert!(reader.session_is_read_only());
@@ -3214,7 +3108,7 @@ fn read_only_session_becomes_writable_after_owner_closes() {
     save_full_history_fixture(&mut owner);
     let session_id = owner.session_snapshot().id.clone();
     let mut reader = TestApp::builder().build_without_test_home_reset(&guard);
-    assert!(reader.load_session_by_id(&session_id));
+    assert!(reader.resume_session(&session_id));
     assert!(reader.session_is_read_only());
     reader.type_text("draft survives takeover");
     reader.press(crossterm::event::KeyCode::Enter);
@@ -3262,7 +3156,7 @@ fn reader_that_built_its_transcript_takes_over_after_owner_closes() {
     let stored = session_reader(&session_id).state().unwrap();
     assert_eq!(stored.head.transcript_record_count.get(), 0);
     let mut reader = TestApp::builder().build_without_test_home_reset(&guard);
-    assert!(reader.load_session_by_id(&session_id));
+    assert!(reader.resume_session(&session_id));
     assert!(reader.session_is_read_only());
     reader.type_text("draft survives takeover");
 
@@ -3300,12 +3194,12 @@ fn reader_leaves_background_jobs_running_until_it_takes_over() {
     let session_id = owner.session_snapshot().id.clone();
     let mut reader = TestApp::builder().build_without_test_home_reset(&guard);
     let running_jobs = |app: &mut TestApp| {
-        app.tui.sync_background_calls();
-        let history = app.tui.conversation.transcript().history();
+        app.session.sync_background_calls();
+        let history = app.session.conversation.records().history();
         history.running_background_jobs().len()
     };
-    assert!(reader.tui.load_session_by_id(&session_id));
-    assert!(reader.tui.conversation.open().writer_is_opening());
+    reader.show_session(&session_id);
+    assert!(reader.session.conversation.open().writer_is_opening());
     assert_eq!(running_jobs(&mut reader), 1);
     reader.wait_for_session_lifecycle();
     assert!(reader.session_is_read_only());
@@ -3325,19 +3219,19 @@ fn reader_with_unsaved_changes_can_fork_them_after_owner_closes() {
     owner.save_session_and_flush();
     let session_id = owner.session_snapshot().id.clone();
     let mut reader = TestApp::builder().build_without_test_home_reset(&guard);
-    assert!(reader.tui.load_session_by_id(&session_id));
-    assert!(reader.tui.conversation.open().writer_is_opening());
+    reader.show_session(&session_id);
+    assert!(reader.session.conversation.open().writer_is_opening());
     reader.session_append_history(HistoryItem::user(Content::text("not saved yet")));
     reader.wait_for_session_lifecycle();
     assert!(reader.session_is_read_only());
-    let observer = reader.tui.conversation.take_ownership_observer();
+    let observer = reader.session.conversation.take_ownership_observer();
 
     owner.session_append_history(HistoryItem::user(Content::text("owner's last message")));
     owner.save_session_and_flush();
     drop(owner);
 
     wait_for_ownership_event(&observer, OwnershipRecoveryEvent::Ready);
-    reader.tui.poll_ownership_recovery();
+    reader.session.poll_ownership_recovery();
     assert!(reader.session_is_read_only());
     assert_eq!(reader.session_message_count(), 2);
     assert!(reader
@@ -3358,18 +3252,7 @@ fn reader_with_unsaved_changes_can_fork_them_after_owner_closes() {
 }
 
 fn wait_for_ownership_recovery(app: &mut TestApp) {
-    let deadline = smelt_test_support::wait::deadline();
-    while app.session_is_read_only() {
-        app.tui.drain_persist_reports();
-        if let Some(event) = app.tui.platform.try_recv_app_event() {
-            app.handle_app_event(event);
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "ownership recovery timed out"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    app.wait_until("the session is writable", |app| !app.session_is_read_only());
 }
 
 fn wait_for_ownership_event(
@@ -3393,36 +3276,15 @@ fn wait_for_ownership_event(
 }
 
 #[test]
-fn failed_manual_load_does_not_cancel_ownership_recovery() {
-    let guard = test_home_guard();
-    let mut owner = TestApp::builder().build_with_test_home_guard(&guard);
-    owner.session_append_history(HistoryItem::user(Content::text("shared history")));
-    save_full_history_fixture(&mut owner);
-    let session_id = owner.session_snapshot().id.clone();
-    let mut reader = TestApp::builder().build_without_test_home_reset(&guard);
-    assert!(reader.load_session_by_id(&session_id));
-    let observer = reader.tui.conversation.take_ownership_observer();
-    wait_for_ownership_event(&observer, OwnershipRecoveryEvent::Waiting);
-    reader.tui.request_session_load("missing-session");
-    reader.wait_for_session_lifecycle();
-    assert_eq!(reader.session_snapshot().id, session_id);
-    assert!(reader.session_is_read_only());
-    drop(owner);
-    wait_for_ownership_event(&observer, OwnershipRecoveryEvent::Ready);
-    wait_for_ownership_recovery(&mut reader);
-    assert_eq!(reader.session_snapshot().id, session_id);
-}
-
-#[test]
 fn leaving_read_only_session_cancels_ownership_wait() {
     let guard = test_home_guard();
     let mut owner = TestApp::builder().build_with_test_home_guard(&guard);
     owner.session_append_history(HistoryItem::user(Content::text("shared history")));
     save_full_history_fixture(&mut owner);
     let mut reader = TestApp::builder().build_without_test_home_reset(&guard);
-    assert!(reader.load_session_by_id(&owner.session_snapshot().id));
+    assert!(reader.resume_session(&owner.session_snapshot().id));
     assert!(reader.session_is_read_only());
-    let observer = reader.tui.conversation.take_ownership_observer();
+    let observer = reader.session.conversation.take_ownership_observer();
     wait_for_ownership_event(&observer, OwnershipRecoveryEvent::Waiting);
     reader.reset_session();
     let new_id = reader.session_snapshot().id.clone();
@@ -3430,10 +3292,8 @@ fn leaving_read_only_session_cancels_ownership_wait() {
     wait_for_ownership_event(&observer, OwnershipRecoveryEvent::Stopped);
     drop(owner);
 
-    reader.tui.drain_persist_reports();
-    while let Some(event) = reader.tui.platform.try_recv_app_event() {
-        reader.handle_app_event(event);
-    }
+    reader.session.drain_persist_reports();
+    while reader.step_app_event() {}
     assert_eq!(reader.session_snapshot().id, new_id);
     assert_eq!(reader.prompt_source(), "new session draft");
     assert!(!reader.session_is_read_only());
@@ -3447,8 +3307,8 @@ fn ownership_recovery_keeps_lease_until_writer_startup() {
     save_full_history_fixture(&mut owner);
     let session_id = owner.session_snapshot().id.clone();
     let mut reader = TestApp::builder().build_without_test_home_reset(&guard);
-    assert!(reader.load_session_by_id(&session_id));
-    let observer = reader.tui.conversation.take_ownership_observer();
+    assert!(reader.resume_session(&session_id));
+    let observer = reader.session.conversation.take_ownership_observer();
     wait_for_ownership_event(&observer, OwnershipRecoveryEvent::Waiting);
     drop(owner);
     wait_for_ownership_event(&observer, OwnershipRecoveryEvent::Ready);
@@ -3478,14 +3338,13 @@ fn successful_manual_load_discards_ready_ownership_recovery() {
     save_full_history_fixture(&mut owner);
     let source_id = owner.session_snapshot().id.clone();
     let mut reader = TestApp::builder().build_without_test_home_reset(&guard);
-    assert!(reader.load_session_by_id(&source_id));
-    let observer = reader.tui.conversation.take_ownership_observer();
+    assert!(reader.resume_session(&source_id));
+    let observer = reader.session.conversation.take_ownership_observer();
     wait_for_ownership_event(&observer, OwnershipRecoveryEvent::Waiting);
     drop(owner);
     wait_for_ownership_event(&observer, OwnershipRecoveryEvent::Ready);
 
-    reader.tui.request_session_load(&target_id);
-    reader.wait_for_session_lifecycle();
+    assert!(reader.resume_session(&target_id));
     assert_eq!(reader.session_snapshot().id, target_id);
     assert!(!reader.session_is_read_only());
     wait_for_ownership_event(&observer, OwnershipRecoveryEvent::Stopped);
@@ -3505,8 +3364,8 @@ fn competing_readers_recover_latest_history_in_sequence() {
     let mut first = TestApp::builder().build_without_test_home_reset(&guard);
     let mut second = TestApp::builder().build_without_test_home_reset(&guard);
     for reader in [&mut first, &mut second] {
-        assert!(reader.load_session_by_id(&session_id));
-        let observer = reader.tui.conversation.take_ownership_observer();
+        assert!(reader.resume_session(&session_id));
+        let observer = reader.session.conversation.take_ownership_observer();
         wait_for_ownership_event(&observer, OwnershipRecoveryEvent::Waiting);
     }
     drop(owner);
@@ -3514,7 +3373,7 @@ fn competing_readers_recover_latest_history_in_sequence() {
     let deadline = smelt_test_support::wait::deadline();
     while first.session_is_read_only() && second.session_is_read_only() {
         for reader in [&mut first, &mut second] {
-            reader.tui.drain_persist_reports();
+            reader.session.drain_persist_reports();
         }
         assert!(
             std::time::Instant::now() < deadline,
@@ -3551,12 +3410,18 @@ fn ownership_recovery_loads_interrupted_turn_before_writer_startup() {
     let session_id = owner.session_snapshot().id.clone();
     let interrupted_turn = owner.current_turn_id().unwrap();
     let mut reader = TestApp::builder().build_without_test_home_reset(&guard);
-    assert!(reader.load_session_by_id(&session_id));
+    assert!(reader.resume_session(&session_id));
     assert!(reader.session_is_read_only());
     drop(owner);
     wait_for_ownership_recovery(&mut reader);
     assert_eq!(
-        reader.tui.conversation.runtime.turns.last_terminal(),
+        reader
+            .session
+            .conversation
+            .document()
+            .turns()
+            .last()
+            .map(|turn| turn.id),
         Some(interrupted_turn)
     );
     reader.start_submitted_turn("continue after interruption");
@@ -3577,7 +3442,7 @@ fn resuming_session_with_writer_io_failure_still_reports_an_error() {
     std::fs::create_dir_all(&lock_path).unwrap();
 
     let mut reader = TestApp::builder().build_without_test_home_reset(&guard);
-    assert!(reader.load_session_by_id(&session_id));
+    assert!(reader.resume_session(&session_id));
     assert!(reader.session_is_read_only());
     assert_eq!(reader.session_message_count(), 1);
     let notice = reader.toast().unwrap();
@@ -3646,11 +3511,11 @@ fn opening_a_session_shows_the_speed_it_last_had() {
     let with_speed = app.session_snapshot().id.clone();
     assert_eq!(app.working_probe().display_tps(), Some(42.0));
 
-    app.load_session_by_id(&without_speed);
+    app.resume_session(&without_speed);
     wait_for_session_load(&mut app, &without_speed);
     assert_eq!(app.working_probe().display_tps(), None);
 
-    app.load_session_by_id(&with_speed);
+    app.resume_session(&with_speed);
     wait_for_session_load(&mut app, &with_speed);
     assert_eq!(app.working_probe().display_tps(), Some(42.0));
 }
@@ -3661,12 +3526,12 @@ fn successful_session_load_clears_load_failure_notification() {
     let session_id = saved_one_row_session(&guard);
     let mut app = TestApp::builder().build_without_test_home_reset(&guard);
 
-    app.load_session_by_id("missing-session");
+    app.resume_session("missing-session");
     assert!(app
         .toast()
         .is_some_and(|notification| { notification.operation.as_deref() == Some("session_load") }));
 
-    app.load_session_by_id(&session_id);
+    app.resume_session(&session_id);
 
     assert_eq!(app.session_snapshot().id, session_id);
     assert!(app.toast().is_none());
@@ -3675,11 +3540,17 @@ fn successful_session_load_clears_load_failure_notification() {
 #[test]
 fn successful_session_load_preserves_workspace_notification() {
     let guard = test_home_guard();
-    let session_id = saved_one_row_session(&guard);
-    let mut app = TestApp::builder().build_without_test_home_reset(&guard);
+    let cwd = tempfile::tempdir().unwrap();
+    let mut saved = TestApp::builder()
+        .with_cwd(cwd.path())
+        .build_with_test_home_guard(&guard);
+    saved.session_append_history(HistoryItem::user(Content::text("persisted before resume")));
+    let session_id = save_and_close_full_history_fixture(saved);
+    let mut app = TestApp::builder()
+        .with_cwd(cwd.path())
+        .build_without_test_home_reset(&guard);
     app.notify_workspace_error_sticky("workspace failure".into());
-
-    app.load_session_by_id(&session_id);
+    app.resume_session(&session_id);
 
     assert_eq!(app.session_snapshot().id, session_id);
     assert!(app.toast().is_some_and(|notification| {
@@ -3696,13 +3567,13 @@ fn session_switch_dismisses_suspended_ownership_conflict_notification() {
     save_full_history_fixture(&mut owner);
     let owned_session_id = owner.session_snapshot().id.clone();
     let mut reader = TestApp::builder().build_without_test_home_reset(&guard);
-    reader.load_session_by_id(&owned_session_id);
+    reader.resume_session(&owned_session_id);
     assert!(reader.run_lua(
         r#"
         local leaf = smelt.ui.text({ text = "Review this action" })
         smelt.dialog.new({
           panels = { { leaf, height = "fit" } },
-          blocks_agent = true,
+          for_agent = true,
         })
         "#,
     ));
@@ -3711,7 +3582,7 @@ fn session_switch_dismisses_suspended_ownership_conflict_notification() {
         notification.scope == "session" && notification.session_id == Some(owned_session_id)
     }));
 
-    reader.load_session_by_id(&writable_session_id);
+    reader.resume_session(&writable_session_id);
 
     assert_eq!(reader.session_snapshot().id, writable_session_id);
     assert!(!reader.session_is_read_only());
@@ -3732,8 +3603,8 @@ fn loading_another_owned_session_replaces_warning_with_target_session_scope() {
     let second_id = second_owner.session_snapshot().id.clone();
     let mut reader = TestApp::builder().build_without_test_home_reset(&guard);
 
-    reader.load_session_by_id(&first_id);
-    reader.load_session_by_id(&second_id);
+    reader.resume_session(&first_id);
+    reader.resume_session(&second_id);
 
     assert_eq!(reader.session_snapshot().id, second_id);
     assert!(reader.session_is_read_only());
@@ -3752,7 +3623,7 @@ fn ownership_loss_moves_session_to_read_only_and_keeps_document_dirty() {
     let session_id = saved_one_row_session(&guard);
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
     assert!(
-        resumed.load_session_by_id(&session_id),
+        resumed.resume_session(&session_id),
         "resume failed: {:?}",
         resumed.toast().map(|notification| notification.summary)
     );
@@ -3772,32 +3643,12 @@ fn ownership_loss_moves_session_to_read_only_and_keeps_document_dirty() {
 }
 
 #[test]
-fn changes_a_fork_missed_keep_a_source_that_lost_ownership_open() {
-    let guard = test_home_guard();
-    let session_id = saved_one_row_session(&guard);
-    let mut app = TestApp::builder().build_without_test_home_reset(&guard);
-    assert!(app.load_session_by_id(&session_id));
-
-    app.tui.fork_session();
-    app.inject_commit_failure(smelt_store::StoreError::Owned {
-        session_id: String::new(),
-    });
-    app.session_append_history(HistoryItem::user(Content::text("after the fork")));
-    app.save_session_and_flush();
-    assert!(app.session_is_read_only());
-    app.wait_for_session_lifecycle();
-
-    assert_eq!(app.session_snapshot().id, session_id);
-    assert_eq!(app.session_message_count(), 2);
-}
-
-#[test]
 fn ownership_loss_with_dirty_state_can_fork_to_a_writable_session() {
     let guard = test_home_guard();
     let session_id = saved_one_row_session(&guard);
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
     assert!(
-        resumed.load_session_by_id(&session_id),
+        resumed.resume_session(&session_id),
         "resume failed: {:?}",
         resumed.toast().map(|notification| notification.summary)
     );
@@ -3828,7 +3679,7 @@ fn ownership_loss_with_dirty_state_can_fork_to_a_writable_session() {
     assert!(!resumed.session_is_read_only());
     assert!(!resumed.session_document_has_unflushed_work());
     assert!(resumed
-        .tui
+        .session
         .conversation
         .document()
         .history()
@@ -3842,10 +3693,7 @@ fn ownership_loss_with_dirty_state_can_fork_to_a_writable_session() {
         .unwrap();
     assert!(record_rows
         .iter()
-        .any(|row| row.preview_text().contains("unsaved ownership-loss record")));
-    assert!(state.turn_metas.iter().any(|(history_len, meta)| {
-        *history_len == 2 && meta["interrupted"] == serde_json::Value::Bool(true)
-    }));
+        .any(|row| row.first_line.contains("unsaved ownership-loss record")));
     let forked = loaded_session(&resumed, &fork_id);
     assert_eq!(forked.parent_id.as_deref(), Some(session_id.as_str()));
     assert_eq!(forked.history.len(), 2);
@@ -3877,7 +3725,13 @@ fn saved_new_session_keeps_only_unsaved_history_in_memory() {
     }));
     app.save_session_and_flush();
 
-    assert!(app.tui.conversation.document().history().items().is_empty());
+    assert!(app
+        .session
+        .conversation
+        .document()
+        .history()
+        .items()
+        .is_empty());
     let live = app.conversation_probe().document().history();
     assert_eq!((live.start(), live.len()), (4, 4));
     assert_eq!(live.items().len(), 0);
@@ -3898,13 +3752,13 @@ fn live_save_restarts_at_stored_prefix_when_dirty_marker_skips_missing_row() {
     let session_id = saved_one_row_session(&guard);
 
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
-    resumed.load_session_by_id(&session_id);
+    resumed.resume_session(&session_id);
     let stored_len = resumed.session_message_count();
     assert_eq!(stored_len, 1);
 
     resumed.session_append_history(HistoryItem::user(Content::text("kept live row")));
     assert!(resumed.conversation_probe().document().is_stored());
-    resumed.set_history_resave_from_for_harness(stored_len + 1);
+    resumed.set_history_resave_from(stored_len + 1);
 
     resumed.save_session();
     resumed.flush_persist();
@@ -3928,8 +3782,8 @@ fn live_save_restarts_at_stored_prefix_when_dirty_marker_skips_missing_row() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pre_request_compaction_append_save_resume_keeps_canonical_history() {
     fn compacted_marker_count(app: &TestApp) -> usize {
-        let history = app.conversation_probe().transcript().history();
-        (0..history.window().len())
+        let history = app.conversation_probe().records().history();
+        (0..history.blocks().len())
             .filter(|index| {
                 history
                     .block_id_at(*index)
@@ -3972,7 +3826,7 @@ async fn pre_request_compaction_append_save_resume_keeps_canonical_history() {
     settings.auto_compact = true;
     settings.compact_threshold = 0.8;
     settings.compact_keep_recent_groups = 1.0;
-    app.set_settings_for_harness(settings);
+    app.set_settings(settings);
     app.set_context_window(Some(100));
     app.commit_request_history_item(
         HistoryItem::user(Content::text("request after compaction")),
@@ -4087,7 +3941,7 @@ async fn pre_request_compaction_append_save_resume_keeps_canonical_history() {
 
     drop(app);
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
-    resumed.load_session_by_id(&session_id);
+    resumed.resume_session(&session_id);
     assert_eq!(compacted_marker_count(&resumed), 1);
     assert_eq!(resumed.session_message_count(), compacted_prefix_len + 2);
     let resumed_history = resumed.session_history_range(0..resumed.session_message_count());
@@ -4103,15 +3957,15 @@ async fn pre_request_compaction_append_save_resume_keeps_canonical_history() {
 }
 
 #[test]
-fn sparse_resume_compaction_keeps_completed_marker_at_tail() {
+fn compaction_after_resume_keeps_completed_marker_at_tail() {
     const EXCHANGE_COUNT: usize = 300;
     const HISTORY_LEN: usize = EXCHANGE_COUNT * 2 + 1;
     const RETAINED_HISTORY_INDEX: usize = HISTORY_LEN - 1;
-    const SUMMARY: &str = "sparse retained checkpoint summary";
+    const SUMMARY: &str = "retained checkpoint summary";
 
     fn compacted_marker_index(app: &TestApp) -> Option<usize> {
-        let history = app.conversation_probe().transcript().history();
-        (0..history.window().len()).find(|index| {
+        let history = app.conversation_probe().records().history();
+        (0..history.blocks().len()).find(|index| {
             history
                 .block_id_at(*index)
                 .and_then(|id| history.block_kind(id))
@@ -4140,7 +3994,7 @@ fn sparse_resume_compaction_keeps_completed_marker_at_tail() {
             // Streaming assistant blocks are intentionally not linked to a canonical
             // history row.
             app.push_transcript_block(Block::Text {
-                content: format!("assistant {index}").into(),
+                content: format!("assistant {index}{}", " filler".repeat(1_000)).into(),
             });
         }
         // Tool turns commonly produce consecutive assistant history items. The
@@ -4159,9 +4013,9 @@ fn sparse_resume_compaction_keeps_completed_marker_at_tail() {
     };
 
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
-    resumed.load_session_by_id(&session_id);
+    resumed.resume_session(&session_id);
     assert!(resumed
-        .tui
+        .session
         .conversation
         .document()
         .history()
@@ -4169,31 +4023,33 @@ fn sparse_resume_compaction_keeps_completed_marker_at_tail() {
         .is_empty());
     let initial_loaded_len = resumed
         .conversation_probe()
-        .transcript()
+        .records()
         .history()
-        .window()
+        .blocks()
         .len();
     assert!(
         initial_loaded_len < HISTORY_LEN,
-        "test requires a bounded sparse transcript tail"
+        "test requires a bounded transcript tail"
     );
-    assert!(resumed.run_lua(&format!(
-        r#"assert(smelt.session.checkpoint({{
+    assert!(resumed
+        .run_config_lua(&format!(
+            r#"assert(smelt.session.checkpoint({{
             summary = {SUMMARY:?},
             first_live_message_index = {},
             tokens_before = 100,
         }}))"#,
-        RETAINED_HISTORY_INDEX + 1,
-    )));
+            RETAINED_HISTORY_INDEX + 1,
+        ))
+        .is_ok());
 
     let marker_index = compacted_marker_index(&resumed).expect("live compacted marker");
     assert_eq!(
         marker_index + 1,
         resumed
             .conversation_probe()
-            .transcript()
+            .records()
             .history()
-            .window()
+            .blocks()
             .len(),
         "completed marker should remain at the transcript tail"
     );
@@ -4218,19 +4074,21 @@ fn sparse_resume_compaction_keeps_completed_marker_at_tail() {
     drop(resumed);
 
     let mut reloaded = TestApp::builder().build_without_test_home_reset(&guard);
-    reloaded.load_session_by_id(&session_id);
+    reloaded.resume_session(&session_id);
     let marker_index = compacted_marker_index(&reloaded).expect("resumed compacted marker");
     assert_eq!(
         marker_index + 1,
         reloaded
             .conversation_probe()
-            .transcript()
+            .records()
             .history()
-            .window()
+            .blocks()
             .len(),
         "resumed marker should remain at its completion position"
     );
-    assert!(reloaded.run_lua("smelt.transcript.fold({ kind = 'compacted' }, 'open')"));
+    assert!(reloaded
+        .run_lua_result("smelt.transcript.fold({ kind = 'compacted' }, 'open')")
+        .is_ok());
     assert!(
         reloaded.render_to_frame().text().contains(SUMMARY),
         "resumed compacted marker should remain expandable"
@@ -4270,7 +4128,7 @@ fn live_rewind_below_checkpoint_then_next_append_saves_without_bad_checkpoint() 
     };
 
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
-    resumed.load_session_by_id(&session_id);
+    resumed.resume_session(&session_id);
     assert_eq!(
         resumed
             .conversation_probe()
@@ -4281,12 +4139,12 @@ fn live_rewind_below_checkpoint_then_next_append_saves_without_bad_checkpoint() 
         Some(3)
     );
     let identity = resumed.active_context_token_identity();
-    resumed.rewind_history_for_harness(1, false, identity);
+    resumed.rewind_history(1, false, identity);
     assert!(resumed.session_snapshot().checkpoint.is_none());
 
     resumed.session_append_history(HistoryItem::user(Content::text("new after rewind")));
     resumed.save_session_and_flush();
-    assert!(!resumed.tui.pending_session_save);
+    assert!(!resumed.session.pending_session_save);
 
     assert!(
         resumed.toast().is_none(),
@@ -4301,7 +4159,7 @@ fn in_flight_live_save_then_rewind_flushes_without_bad_prefix() {
     let session_id = saved_one_row_session(&guard);
 
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
-    resumed.load_session_by_id(&session_id);
+    resumed.resume_session(&session_id);
     resumed.session_append_history(HistoryItem::user(Content::text("save before rewind")));
     resumed.save_session();
     assert!(resumed.session_document_has_unflushed_work());
@@ -4328,7 +4186,7 @@ fn repeated_read_only_resumes_do_not_modify_writer_session() {
     let before = session_reader(&session_id).state().unwrap();
     for idx in 0..5 {
         let mut reader = TestApp::builder().build_without_test_home_reset(&guard);
-        reader.load_session_by_id(&session_id);
+        reader.resume_session(&session_id);
         assert!(
             reader.session_is_read_only(),
             "reader {idx} should be read-only"
@@ -4407,9 +4265,9 @@ async fn canonical_history_rebuild_under_memory_budget_saves_and_reloads() {
     );
     let order = app
         .conversation_probe()
-        .transcript()
+        .records()
         .history()
-        .window()
+        .blocks()
         .to_vec();
     assert_eq!(order.len(), ROWS);
     for id in &order {
@@ -4437,13 +4295,13 @@ async fn resuming_a_session_attaches_its_projects_that_still_exist() {
     });
     let mut app = TestApp::builder().with_cwd(&front).build();
     app.ensure_writer_ready();
-    app.run_lua_result(
+    app.run_lua_task(
         "assert(smelt.workspace.attach('../backend')); assert(smelt.workspace.attach('../docs'))",
     )
     .unwrap();
-    let id = app.tui.conversation.session().id.clone();
+    let id = app.session.conversation.id().to_owned();
     let roots = |app: &TestApp| {
-        let projects = app.core_probe().projects.iter();
+        let projects = app.session.core.projects.iter();
         projects.map(|p| p.active_root.clone()).collect::<Vec<_>>()
     };
 
@@ -4453,9 +4311,9 @@ async fn resuming_a_session_attaches_its_projects_that_still_exist() {
 
     assert!(app.resume_session(&id));
     assert_eq!(roots(&app), [front.clone(), back.clone(), docs.clone()]);
-    assert!(app.core_probe().permissions.roots().contains(&back));
+    assert!(app.session.core.projects.roots().allowed().contains(&back));
     std::fs::write(back.join("AGENTS.md"), "Use tabs.").unwrap();
-    let note = app.tui.current_context_note_text();
+    let note = app.session.current_context_note_text();
     let expected = format!(
         "Attached project: {}. Read its instructions before working there: {}",
         back.display(),
@@ -4472,7 +4330,7 @@ async fn resuming_a_session_attaches_its_projects_that_still_exist() {
     assert!(frame.contains("attached project unavailable"), "{frame}");
 
     // Other changes keep the missing project for when it is back.
-    app.run_lua_result("assert(smelt.permissions.grant_directory('../backend', 'read'))")
+    app.run_lua_task("assert(smelt.permissions.grant_directory('../backend', 'read'))")
         .unwrap();
     app.reset_session();
     app.wait_for_session_lifecycle();

@@ -140,7 +140,7 @@ pub enum ColorDecl {
 }
 
 impl ColorDecl {
-    pub fn to_color(&self, is_light: bool) -> Option<Color> {
+    pub(crate) fn to_color(&self, is_light: bool) -> Option<Color> {
         match self {
             ColorDecl::Color(c) => Some(*c),
             ColorDecl::Branch { light, dark } => {
@@ -434,7 +434,7 @@ fn resolve_group(
 /// live app theme (e.g. `format.rs`, transcript parser unit tests).
 /// The fallback is immutable and dark; light-mode callers use
 /// `default_baked_with_background`.
-pub fn default_baked() -> &'static Arc<Theme> {
+pub(crate) fn default_baked() -> &'static Arc<Theme> {
     static T: OnceLock<Arc<Theme>> = OnceLock::new();
     T.get_or_init(|| {
         let spec = baked_default_spec();
@@ -442,7 +442,7 @@ pub fn default_baked() -> &'static Arc<Theme> {
     })
 }
 
-pub fn default_baked_with_background(is_light: bool) -> Theme {
+pub(crate) fn default_baked_with_background(is_light: bool) -> Theme {
     let spec = baked_default_spec();
     compile(&spec, is_light).expect("baked default spec must compile")
 }

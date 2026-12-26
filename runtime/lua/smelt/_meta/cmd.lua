@@ -7,12 +7,12 @@
 ---@class smelt.cmd
 local cmd = {}
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- UI only: It raises in the session, such as in a tool.
 --- Remove the default command input, search input and navigation bindings with `smelt.cmd.command_line:remove()`.
 ---@type smelt.Reg
 cmd.command_line = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- UI only: It raises in the session, such as in a tool.
 --- Schedule a terminal Ex command after this callback. Pass the text after `:`, for example `close` or `!git log`. Only local UI code can submit Ex commands.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(text: string): nil

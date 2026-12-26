@@ -19,7 +19,7 @@
 //! Older sessions run the new binary's CLI, so keep report fields backward
 //! compatible (see `json_report_keeps_its_field_names`).
 
-use tui::releases;
+use smelt_harness::releases;
 mod status;
 mod unstable;
 
@@ -27,6 +27,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use smelt_cli::{Flag, Matches};
+use smelt_core::build_info::BuildInfo;
 use status::{Snapshot, Stage, Status};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -187,26 +188,17 @@ struct Build {
 
 impl Build {
     fn current() -> Self {
-        Self::from_parts(
-            env!("CARGO_PKG_VERSION"),
-            tui::BUILD_TAG,
-            tui::DISPLAY,
-            tui::BUILD_REVISION,
-            tui::BUILD_TARGET,
-        )
+        Self::of(&crate::build::INFO)
     }
 
-    fn from_parts(version: &str, tag: &str, display: &str, sha: &str, target: &str) -> Self {
-        let release = version != tui::SOURCE_BUILD_VERSION;
-        // Source builds keep the manifest placeholder; their nearest release
-        // tag tells which release they contain.
-        let version = if release { version } else { tag };
+    fn of(build: &BuildInfo) -> Self {
+        let version = parse_version(build.release_version());
         Self {
-            display: display.to_string(),
-            version: parse_version(version).unwrap_or(Version::new(0, 0, 0)),
-            release,
-            sha: known(sha).map(str::to_string),
-            target: known(target).map(str::to_string),
+            display: build.display.to_owned(),
+            version: version.unwrap_or(Version::new(0, 0, 0)),
+            release: build.is_release(),
+            sha: build.revision.map(str::to_owned),
+            target: build.target.map(str::to_owned),
         }
     }
 }
@@ -279,7 +271,7 @@ async fn execute(
 ) -> Result<Outcome, String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate smelt: {e}"))?;
     if matches!(args.command, Some(UpgradeCommand::Status)) {
-        return Snapshot::read(&exe, tui::DISPLAY).map(Outcome::Following);
+        return Snapshot::read(&exe, crate::build::INFO.display).map(Outcome::Following);
     }
     let channel = match args.channel {
         Some(channel) => channel,
@@ -485,7 +477,7 @@ async fn upgrade_inner(
 async fn start_background(channel: Channel, policy: InstallPolicy) -> Result<Snapshot, String> {
     use tokio::io::{AsyncBufReadExt, BufReader};
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate smelt: {e}"))?;
-    if let Ok(snapshot) = Snapshot::read(&exe, tui::DISPLAY) {
+    if let Ok(snapshot) = Snapshot::read(&exe, crate::build::INFO.display) {
         if snapshot.status.as_ref().is_some_and(|s| s.running) {
             return Ok(snapshot);
         }
@@ -1096,10 +1088,6 @@ fn parse_version(value: &str) -> Option<Version> {
     Version::parse(value.strip_prefix('v').unwrap_or(value)).ok()
 }
 
-fn known(value: &str) -> Option<&str> {
-    (!value.is_empty() && value != "unknown").then_some(value)
-}
-
 fn short_sha(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
@@ -1107,17 +1095,30 @@ fn short_sha(sha: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smelt_core::build_info::SOURCE_VERSION;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    fn release_build(version: &str) -> Build {
-        Build::from_parts(
+    /// A build of `version`, which is on top of the release `tag`.
+    fn build(version: &'static str, tag: Option<&'static str>) -> Build {
+        Build::of(&BuildInfo {
             version,
-            &format!("v{version}"),
-            &format!("v{version}"),
-            "abc1234",
-            "x86_64-unknown-linux-musl",
-        )
+            sha: Some("abc1234"),
+            revision: Some("abc1234"),
+            date: None,
+            target: Some("x86_64-unknown-linux-musl"),
+            tag,
+            commits: 0,
+            dirty: false,
+            display: tag.unwrap_or(version),
+        })
+    }
+
+    fn release_build(version: &'static str) -> Build {
+        Build {
+            display: format!("v{version}"),
+            ..build(version, None)
+        }
     }
 
     fn source(server: &MockServer) -> Source {
@@ -1246,21 +1247,12 @@ mod tests {
 
     #[test]
     fn source_builds_compare_by_their_release_tag_and_never_auto_install() {
-        let build = Build::from_parts(
-            tui::SOURCE_BUILD_VERSION,
-            "v0.6.2",
-            "v0.6.2-5-abc1234",
-            "abc1234",
-            "x86_64-unknown-linux-musl",
-        );
-        assert!(!build.release);
-        assert_eq!(build.version, Version::new(0, 6, 2));
+        let tagged = build(SOURCE_VERSION, Some("v0.6.2"));
+        assert!(!tagged.release);
+        assert_eq!(tagged.version, Version::new(0, 6, 2));
 
-        let untagged =
-            Build::from_parts(tui::SOURCE_BUILD_VERSION, "unknown", "v0.0.0-dev", "", "");
-        assert_eq!(untagged.version, Version::new(0, 0, 0));
-        assert_eq!(untagged.sha, None);
-        assert_eq!(untagged.target, None);
+        let untagged = build(SOURCE_VERSION, None);
+        assert!(untagged.version < Version::new(0, 0, 0));
     }
 
     #[test]

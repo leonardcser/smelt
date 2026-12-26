@@ -1,12 +1,7 @@
 use std::path::Path;
 
-pub fn cwd_note(cwd: &Path, worktree_root: &Path) -> String {
-    let project = smelt_worktree::project_context(cwd, Some(worktree_root));
-    cwd_note_for_project(cwd, &project)
-}
-
-pub fn workspace_note(cwd: &Path, core: &smelt_core::Core) -> String {
-    let mut text = cwd_note_for_project(cwd, core.projects.active());
+pub(crate) fn workspace_note(cwd: &Path, core: &smelt_core::SessionCore) -> String {
+    let mut text = cwd_note(cwd, core.projects.active());
     for project in core.projects.iter().skip(1) {
         text.push_str(&format!(
             "\nAttached project: {}",
@@ -35,7 +30,7 @@ pub fn workspace_note(cwd: &Path, core: &smelt_core::Core) -> String {
 }
 
 /// Format the workspace note from already discovered Git data.
-pub fn cwd_note_for_project(cwd: &Path, project: &smelt_worktree::ProjectContext) -> String {
+pub(crate) fn cwd_note(cwd: &Path, project: &smelt_worktree::ProjectContext) -> String {
     if project.managed_worktree {
         let base_path = project
             .default_base_path
@@ -43,7 +38,7 @@ pub fn cwd_note_for_project(cwd: &Path, project: &smelt_worktree::ProjectContext
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "not currently checked out".to_string());
         return format!(
-            "Current working directory: {cwd}. This is a Smelt-managed worktree: branch {branch}, worktree path {path}, default base {base}, base checkout {base_path}.",
+            "Current working directory: {cwd}. This is a smelt-managed worktree: branch {branch}, worktree path {path}, default base {base}, base checkout {base_path}.",
             cwd = cwd.display(),
             branch = if project.branch.is_empty() { "HEAD" } else { &project.branch },
             path = project.active_root.display(),
@@ -60,8 +55,9 @@ mod tests {
     #[test]
     fn cwd_note_for_regular_directory() {
         let dir = tempfile::tempdir().unwrap();
+        let project = smelt_worktree::project_context(dir.path(), Some(dir.path()));
         assert_eq!(
-            cwd_note(dir.path(), dir.path()),
+            cwd_note(dir.path(), &project),
             format!("Current working directory: {}.", dir.path().display())
         );
     }

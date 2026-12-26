@@ -1,7 +1,7 @@
 //! `smelt.question`: questions of the session, as data any UI can show. Its
 //! public functions live in the bundled `bootstrap/question.lua` chunk.
 
-use crate::host::{with_core, with_session};
+use crate::host::with_session_core;
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
 use crate::lua::value;
@@ -21,18 +21,10 @@ pub(super) fn register(lua: &Lua, smelt: &LuaTable) -> LuaResult<()> {
         &["name", "data", "task"],
         |lua, (name, data, task): (String, LuaValue, u64)| -> LuaResult<u64> {
             let data = value::to_json(lua, &data)?;
-            with_core(|core| core.questions.open(Question { name, data, task }))
+            with_session_core(|core| core.questions.open(Question { name, data, task }))
         },
     )?;
     m.private_live_only_fn("__close", &["id"], |_, id: u64| -> LuaResult<bool> {
-        with_core(|core| core.questions.take(id).is_some())
-    })?;
-    m.private_live_only_fn(
-        "__answer",
-        &["request", "answer"],
-        |lua, (request, answer): (String, LuaValue)| -> LuaResult<bool> {
-            let answer = value::to_json(lua, &answer)?;
-            Ok(with_session(|session| session.answer(&request, answer))?.is_ok())
-        },
-    )
+        with_session_core(|core| core.questions.take(id).is_some())
+    })
 }

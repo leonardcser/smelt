@@ -153,11 +153,6 @@ pub fn control_dir() -> io::Result<PathBuf> {
     Ok(directory)
 }
 
-#[cfg(unix)]
-pub fn control_path(pid: u32) -> io::Result<PathBuf> {
-    Ok(control_dir()?.join(format!("{pid}.sock")))
-}
-
 /// Where a process works.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicWorkspace {

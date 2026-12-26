@@ -2814,7 +2814,7 @@ mod tests {
             history: &smelt_transcript::transcript_model::BlockHistory,
         ) -> Vec<String> {
             let mut rows = Vec::new();
-            for index in 0..history.window().len() {
+            for index in 0..history.blocks().len() {
                 if let Some(smelt_transcript::transcript_model::Block::Text { content }) =
                     history.block_at(index)
                 {

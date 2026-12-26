@@ -76,7 +76,7 @@ fn agent_observation_viewer_shows_nested_tree_tokens_and_agent_errors() {
     "#,
     )
     .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     let frame = app.render_to_frame().text();
     let probe = app.ui_probe();
     let win = probe.win(probe.focus().unwrap()).unwrap();
@@ -109,7 +109,7 @@ fn agent_observation_viewer_shows_nested_tree_tokens_and_agent_errors() {
         })),
     }));
     app.feed_one(SourceEvent::Tick(300));
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     let probe = app.ui_probe();
     let win = probe.win(probe.focus().unwrap()).unwrap();
     assert_eq!(win.cursor_row(), 1);
@@ -168,7 +168,7 @@ fn agent_observation_viewer_lists_active_agents_first_and_bolds_running_ones() {
     }
     app.run_lua_result("require('smelt.plugins.subagents').open()")
         .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     let frame = app.render_to_frame();
     let text = frame.text();
     let probe = app.ui_probe();
@@ -203,15 +203,12 @@ fn agent_observation_viewer_lists_active_agents_first_and_bolds_running_ones() {
     assert!(!text.contains("ctrl+x stop"), "{text}");
     app.drain_engine_sends();
     app.press(KeyCode::Char('j'));
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     let text = app.render_to_frame().text();
     assert!(text.contains("transcript · Live child"), "{text}");
     assert!(text.contains("ctrl+x stop"), "{text}");
     app.type_text("dd");
-    assert!(app
-        .drain_engine_sends()
-        .into_iter()
-        .any(|command| matches!(command,
+    assert!(sent(&mut app, |command| matches!(command,
         protocol::UiCommand::StopAgent { agent_id, .. } if agent_id == "c")));
     app.press(KeyCode::Char('q'));
     assert!(app.state().focused_overlay.is_none());
@@ -235,7 +232,7 @@ fn agent_observation_viewer_does_not_enable_delegation_or_require_a_parent_turn(
         require('smelt.plugins.subagents').open()
     "#
     ));
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert!(app.state().focused_overlay.is_some());
     assert!(
         app.session_history().is_empty(),
@@ -249,10 +246,11 @@ fn agent_observation_viewer_does_not_enable_delegation_or_require_a_parent_turn(
         assert(smelt.agent.stop(smelt.session.info().id, 'native-child'))
     "#
     ));
-    assert!(app.drain_engine_sends().into_iter().any(|command| matches!(command,
-        protocol::UiCommand::StopAgent { session_id, agent_id, .. } if session_id == parent && agent_id == "native-child")));
+    assert!(sent(&mut app, |command| matches!(command,
+        protocol::UiCommand::StopAgent { session_id, agent_id, .. } if *session_id == parent && agent_id == "native-child")));
     observed(&mut app, protocol::AgentStatus::Completed);
-    assert!(app.run_lua("assert(not smelt.agent.stop(smelt.session.info().id, 'native-child'))"));
+    app.run_session_lua("assert(not smelt.agent.stop(smelt.session.info().id, 'native-child'))")
+        .unwrap();
     app.press(KeyCode::Esc);
     assert!(app.state().focused_overlay.is_none());
 }
@@ -262,7 +260,9 @@ fn a_stopped_agent_shows_stopped_at_once_and_runs_again_when_refused() {
     let mut app = TestApp::builder().build();
     observed(&mut app, protocol::AgentStatus::Running);
     let status = r#"return smelt.agent.runs(smelt.session.info().id)[1].status"#;
-    assert!(app.run_lua("assert(smelt.agent.stop(smelt.session.info().id, 'native-child'))"));
+    assert!(app
+        .run_session_lua("assert(smelt.agent.stop(smelt.session.info().id, 'native-child'))")
+        .is_ok());
     let action = app
         .drain_engine_sends()
         .into_iter()
@@ -271,18 +271,20 @@ fn a_stopped_agent_shows_stopped_at_once_and_runs_again_when_refused() {
             _ => None,
         })
         .expect("stop request");
-    assert_eq!(app.eval_lua::<String>(status).unwrap(), "cancelled");
-    assert!(app.run_lua("assert(not smelt.agent.stop(smelt.session.info().id, 'native-child'))"));
+    assert_eq!(app.session.eval_lua::<String>(status).unwrap(), "cancelled");
+    assert!(app
+        .run_session_lua("assert(not smelt.agent.stop(smelt.session.info().id, 'native-child'))")
+        .is_ok());
 
     // An update that still runs does not show the stop yet.
     observed(&mut app, protocol::AgentStatus::Running);
-    assert_eq!(app.eval_lua::<String>(status).unwrap(), "cancelled");
+    assert_eq!(app.session.eval_lua::<String>(status).unwrap(), "cancelled");
 
     app.feed_one(SourceEvent::engine(EngineEvent::ActionFailed {
         action,
         error: "busy".into(),
     }));
-    assert_eq!(app.eval_lua::<String>(status).unwrap(), "running");
+    assert_eq!(app.session.eval_lua::<String>(status).unwrap(), "running");
     let frame = app.render_to_frame().text();
     assert!(frame.contains("cannot stop the agent: busy"), "{frame}");
 }
@@ -300,9 +302,10 @@ fn native_session(app: &mut TestApp, active: bool, working: bool) -> String {
 /// Runs a native turn whose parent completes while its session stays open
 /// for background agents.
 fn native_background_session(app: &mut TestApp) -> String {
-    app.start_turn(1);
+    app.start_submitted_turn("work in the background");
     let session_id = native_session(app, true, true);
     assert!(app.finish_turn());
+    app.clear_actions();
     session_id
 }
 
@@ -325,13 +328,13 @@ fn native_turn_keeps_working_until_its_background_agents_settle() {
     app.start_turn(1);
     native_session(&mut app, true, true);
     assert_eq!(work_label(&mut app), "working");
-    let since = app.tui.busy_stack.since();
+    let since = app.session.core.busy.since();
     assert!(since.is_some());
 
     assert!(app.finish_turn());
     assert_eq!(work_label(&mut app), "working");
     assert_eq!(
-        app.tui.busy_stack.since(),
+        app.session.core.busy.since(),
         since,
         "the work timer continues past the turn"
     );
@@ -339,12 +342,12 @@ fn native_turn_keeps_working_until_its_background_agents_settle() {
     native_session(&mut app, true, false);
     assert_eq!(work_label(&mut app), "");
     assert!(
-        app.tui.core.native_session.is_some(),
+        app.session.core.native_session.is_some(),
         "an idle native process stays bound to the session"
     );
 
     native_session(&mut app, false, false);
-    assert!(app.tui.core.native_session.is_none());
+    assert!(app.session.core.native_session.is_none());
 }
 
 #[test]
@@ -356,13 +359,13 @@ fn a_prompt_queues_until_the_native_session_finishes_its_own_work() {
     app.press(KeyCode::Enter);
     app.wait_for_turn_dispatch();
     app.feed_one(SourceEvent::Tick(0));
-    assert_eq!(app.tui.queued_texts(), vec!["next question".to_owned()]);
+    assert_eq!(app.queued_texts(), vec!["next question".to_owned()]);
     assert!(!started_turn(&app));
 
     native_session(&mut app, true, false);
     app.wait_for_turn_dispatch();
     app.feed_one(SourceEvent::Tick(0));
-    assert!(app.tui.queued_texts().is_empty());
+    assert!(app.queued_texts().is_empty());
     assert!(started_turn(&app));
 }
 
@@ -379,7 +382,7 @@ fn enter_on_an_empty_prompt_sends_a_queued_prompt_while_the_native_session_works
     app.press(KeyCode::Enter);
     app.wait_for_turn_dispatch();
     app.feed_one(SourceEvent::Tick(0));
-    assert!(app.tui.queued_texts().is_empty());
+    assert!(app.queued_texts().is_empty());
     assert!(started_turn(&app));
 }
 
@@ -387,13 +390,13 @@ fn enter_on_an_empty_prompt_sends_a_queued_prompt_while_the_native_session_works
 fn enter_on_an_empty_prompt_keeps_a_queued_prompt_while_a_plugin_is_busy() {
     let mut app = TestApp::builder().build();
     native_background_session(&mut app);
-    app.tui.busy_stack.push("plugin".into());
+    app.session.core.busy.push_token("plugin".into());
     app.type_text("next question");
     app.press(KeyCode::Enter);
     app.press(KeyCode::Enter);
     app.wait_for_turn_dispatch();
     app.feed_one(SourceEvent::Tick(0));
-    assert_eq!(app.tui.queued_texts(), vec!["next question".to_owned()]);
+    assert_eq!(app.queued_texts(), vec!["next question".to_owned()]);
     assert!(!started_turn(&app));
 }
 
@@ -413,26 +416,27 @@ fn esc_esc_on_a_clean_turn_interrupts_and_spares_native_background_work() {
 
     app.press(KeyCode::Esc);
     app.press(KeyCode::Esc);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert!(app.actions().iter().any(|action| matches!(action,
         Action::EngineSend(command) if matches!(command.as_ref(), protocol::UiCommand::Cancel))));
     assert!(!sent(&mut app, |command| matches!(
         command,
         protocol::UiCommand::EndNativeSession
     )));
-    assert_eq!(app.tui.core.native_session, Some(session_id));
+    assert_eq!(app.session.core.native_session, Some(session_id));
 }
 
 #[test]
 fn native_session_events_for_another_session_are_ignored() {
     let mut app = TestApp::builder().build();
     native_background_session(&mut app);
+    let end = app.session_history().len();
     app.feed_one(SourceEvent::engine(EngineEvent::NativeSessionEvent {
         session_id: "other-session".into(),
         event: Box::new(protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
             turn_id: 1,
             delta: protocol::HistoryDelta::new(
-                0,
+                end,
                 vec![protocol::HistoryItem::Assistant(
                     protocol::AssistantStep::terminal(
                         Some(protocol::Content::text("STALE_REPLY")),
@@ -443,7 +447,7 @@ fn native_session_events_for_another_session_are_ignored() {
             ),
         })),
     }));
-    assert!(app.session_history().is_empty());
+    assert_eq!(app.session_history().len(), end);
 }
 
 #[test]
@@ -457,7 +461,7 @@ fn ctrl_c_interrupts_idle_native_background_work_and_keeps_its_session() {
         command,
         protocol::UiCommand::EndNativeSession
     )));
-    assert_eq!(app.tui.core.native_session, Some(session_id));
+    assert_eq!(app.session.core.native_session, Some(session_id));
 
     app.type_text("fresh prompt");
     app.press(KeyCode::Enter);
@@ -473,12 +477,12 @@ fn ctrl_c_interrupts_idle_native_background_work_and_keeps_its_session() {
 fn rewinding_ends_the_native_session() {
     let mut app = TestApp::builder().build();
     native_background_session(&mut app);
-    app.rewind_to_history_index(None, false);
+    app.rewind_to_start();
     assert!(sent(&mut app, |command| matches!(
         command,
         protocol::UiCommand::EndNativeSession
     )));
-    assert!(app.tui.core.native_session.is_none());
+    assert!(app.session.core.native_session.is_none());
 }
 
 #[test]
@@ -487,7 +491,7 @@ fn history_a_native_session_records_as_its_turn_is_cancelled_is_kept() {
     app.start_submitted_turn("first");
     let turn_id = app.current_turn_id().unwrap();
     let session_id = native_session(&mut app, true, true);
-    app.discard_turn(crate::app::TurnEnd::Cancelled);
+    app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled);
     let appended = |index, text: &str| {
         protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
             turn_id,
@@ -515,11 +519,11 @@ fn history_a_native_session_records_as_its_turn_is_cancelled_is_kept() {
         "{kept}"
     );
 
-    app.rewind_to_history_index(None, false);
+    app.rewind_to_start();
     app.wait_for_rewind();
     native_session(&mut app, false, false);
     native_session(&mut app, true, true);
-    assert!(app.tui.core.native_session.is_some());
+    assert!(app.session.core.native_session.is_some());
     let kept = app.session_history().len();
     app.feed_one(SourceEvent::engine(appended(kept, "STALE_STEP")));
     assert_eq!(app.session_history().len(), kept);
@@ -530,16 +534,16 @@ fn history_a_native_session_records_as_its_turn_is_cancelled_is_kept() {
 fn reports_from_a_rewound_native_session_do_not_show_work() {
     let mut app = TestApp::builder().build();
     native_background_session(&mut app);
-    app.rewind_to_history_index(None, false);
+    app.rewind_to_start();
     // Claude Code reports its interrupt before it reads the end.
     native_session(&mut app, true, true);
-    assert!(app.tui.core.native_session.is_none());
+    assert!(app.session.core.native_session.is_none());
     assert_eq!(work_label(&mut app), "");
 
     native_session(&mut app, false, false);
     native_session(&mut app, true, true);
     assert!(
-        app.tui.core.native_session.is_some(),
+        app.session.core.native_session.is_some(),
         "the next session reports work again"
     );
     assert_eq!(work_label(&mut app), "working");
@@ -555,10 +559,10 @@ fn rewinding_applies_a_queued_report_that_the_native_session_ended() {
         working: false,
     })
     .unwrap();
-    app.rewind_to_history_index(None, false);
+    app.rewind_to_start();
 
     native_session(&mut app, true, true);
-    assert_eq!(app.tui.core.native_session, Some(session_id));
+    assert_eq!(app.session.core.native_session, Some(session_id));
 }
 
 #[test]
@@ -566,18 +570,29 @@ fn rewinding_applies_queued_reports_that_outlive_the_history() {
     let mut app = TestApp::builder().build();
     native_background_session(&mut app);
     app.feed_one(SourceEvent::engine(native_shell(0, true)));
-    assert_eq!(app.tui.core.native_processes.len(), 1);
-    assert!(app.run_lua(
-        r#"smelt.spawn(function()
+    assert_eq!(app.session.core.native_processes.len(), 1);
+    assert!(app
+        .run_session_lua(
+            r#"smelt.spawn(function()
             smelt.engine.ask({
                 inherit = true,
                 messages = { { role = "user", content = "question" } },
             })
             answered = true
         end)"#
-    ));
-    drive_lua_tasks(&mut app);
-    let id = app.pending_ask_id().expect("pending request");
+        )
+        .is_ok());
+    app.drive_lua_tasks();
+    let asked = app
+        .drain_engine_sends()
+        .into_iter()
+        .find_map(|command| match command {
+            protocol::UiCommand::EngineAsk(ask) => {
+                (ask.messages == [user_message("question")]).then_some(ask.id)
+            }
+            _ => None,
+        });
+    let id = asked.expect("pending request");
     for event in [
         EngineEvent::NativeProcesses {
             processes: Vec::new(),
@@ -590,23 +605,28 @@ fn rewinding_applies_queued_reports_that_outlive_the_history() {
     ] {
         app.inject_engine(event).unwrap();
     }
-    app.rewind_to_history_index(None, false);
-    drive_lua_tasks(&mut app);
+    app.rewind_to_start();
+    app.drive_lua_tasks();
 
-    assert!(app.tui.core.native_processes.is_empty());
-    assert!(app.eval_lua::<bool>("return answered == true").unwrap());
+    assert!(app.session.core.native_processes.is_empty());
+    assert!(app
+        .session
+        .eval_lua::<bool>("return answered == true")
+        .unwrap());
 }
 
 #[test]
 fn a_turn_completing_after_a_rewind_does_not_restore_its_history() {
     let mut app = TestApp::builder().build();
-    app.start_turn(1);
-    app.rewind_to_history_index(None, false);
+    app.start_submitted_turn("rewound prompt");
+    let turn_id = app.current_turn_id().unwrap();
+    app.rewind_to_start();
+    let rewound = app.session_history().len();
     app.feed_one(SourceEvent::engine(EngineEvent::Turn(
         TurnEvent::TurnComplete {
-            turn_id: 1,
+            turn_id,
             history: Some(protocol::HistoryDelta::new(
-                0,
+                rewound,
                 vec![protocol::HistoryItem::user(protocol::Content::text(
                     "rewound prompt",
                 ))],
@@ -614,7 +634,7 @@ fn a_turn_completing_after_a_rewind_does_not_restore_its_history() {
             meta: None,
         },
     )));
-    assert!(app.session_history().is_empty());
+    assert_eq!(app.session_history().len(), rewound);
 }
 
 #[test]
@@ -651,6 +671,7 @@ fn native_shell(started_at_ms: u64, background: bool) -> EngineEvent {
 }
 
 fn sent(app: &mut TestApp, expected: impl Fn(&protocol::UiCommand) -> bool) -> bool {
+    app.drive_lua_tasks();
     app.drain_engine_sends().iter().any(expected)
 }
 
@@ -664,10 +685,10 @@ async fn native_background_shells_wait_without_blocking_completion() {
     use smelt_control::public_status::PublicState;
 
     let mut app = TestApp::builder().build();
-    app.tui.core.session_control.initialize().unwrap();
+    app.session.core.session_control.initialize().unwrap();
     let now = protocol::clock::unix_time_ms(app.tui.core.clock.as_ref());
     app.start_turn(1);
-    let socket = app.tui.core.session_control.agent_env()[CONTROL_SOCKET_ENV].clone();
+    let socket = app.session.core.session_control.agent_env()[CONTROL_SOCKET_ENV].clone();
     let session = native_session(&mut app, true, true);
     app.feed_one(SourceEvent::engine(native_shell(now, true)));
     native_session(&mut app, true, false);
@@ -703,6 +724,7 @@ fn native_shells_join_the_process_list_and_stop_through_their_agent() {
     let now = protocol::clock::unix_time_ms(app.tui.core.clock.as_ref());
     app.feed_one(SourceEvent::engine(native_shell(now - 65_000, true)));
     let (id, command, elapsed, text, running): (String, String, u64, String, bool) = app
+        .session
         .eval_lua(
             r#"
             local row = smelt.process.list()[1]
@@ -725,21 +747,33 @@ fn native_shells_join_the_process_list_and_stop_through_their_agent() {
     assert!(app.run_lua("smelt.process.stop('claude-code:task')"));
     assert!(sent(&mut app, |command| matches!(command,
         protocol::UiCommand::StopNativeProcess { session_id: to, id, .. } if *to == session_id && id == "claude-code:task")));
-    let rows: i64 = app.eval_lua("return #smelt.process.list()").unwrap();
+    let rows: i64 = app
+        .session
+        .eval_lua("return #smelt.process.list()")
+        .unwrap();
     assert_eq!(rows, 0);
-    app.run_lua_result("local row = smelt.process.list({finished = true})[1]; assert(row.running and row.stopping)").unwrap();
+    app.run_session_lua("local row = smelt.process.list({finished = true})[1]; assert(row.running and row.stopping)").unwrap();
     assert!(!app.render_to_frame().text().contains("proc"));
     app.feed_one(SourceEvent::engine(EngineEvent::NativeProcesses {
         processes: Vec::new(),
     }));
-    assert!(app.run_lua("assert(not smelt.process.detach_foreground())"));
+    assert!(app
+        .session
+        .run_lua("assert(not smelt.process.detach_foreground())")
+        .is_ok());
 
     app.feed_one(SourceEvent::engine(native_shell(now, false)));
-    assert!(app.run_lua("assert(smelt.process.detach_foreground())"));
+    assert!(app
+        .session
+        .run_lua("assert(smelt.process.detach_foreground())")
+        .is_ok());
     assert!(sent(&mut app, |command| matches!(command,
         protocol::UiCommand::BackgroundNativeCall { session_id: to, call_id, .. } if *to == session_id && call_id == "call-dev")));
     // It shows in the background at once, so asking again sends nothing.
-    assert!(app.run_lua("assert(not smelt.process.detach_foreground())"));
+    assert!(app
+        .session
+        .run_lua("assert(not smelt.process.detach_foreground())")
+        .is_ok());
 
     // A subagent waits for its own shell; the main agent has nothing to leave.
     let EngineEvent::NativeProcesses { mut processes } = native_shell(now, false) else {
@@ -749,12 +783,18 @@ fn native_shells_join_the_process_list_and_stop_through_their_agent() {
     app.feed_one(SourceEvent::engine(EngineEvent::NativeProcesses {
         processes,
     }));
-    assert!(app.run_lua("assert(not smelt.process.detach_foreground())"));
+    assert!(app
+        .session
+        .run_lua("assert(not smelt.process.detach_foreground())")
+        .is_ok());
 
     app.feed_one(SourceEvent::engine(EngineEvent::NativeProcesses {
         processes: Vec::new(),
     }));
-    let rows: i64 = app.eval_lua("return #smelt.process.list()").unwrap();
+    let rows: i64 = app
+        .session
+        .eval_lua("return #smelt.process.list()")
+        .unwrap();
     assert_eq!(rows, 0);
     assert!(!app.render_to_frame().text().contains("proc"));
 }
@@ -831,13 +871,16 @@ fn ps_dialog_lists_a_shell_the_agent_starts_while_it_is_open() {
 
     let now = protocol::clock::unix_time_ms(app.tui.core.clock.as_ref());
     app.feed_one(SourceEvent::engine(native_shell(now, true)));
-    let frame = app.advance_animation(1000).text();
-    assert!(frame.contains("npm run dev"), "{frame}");
-    assert!(!frame.contains("no background processes"), "{frame}");
+    app.wait_until("the shell to show", |app| {
+        let frame = app.advance_animation(1000).text();
+        frame.contains("npm run dev") && !frame.contains("no background processes")
+    });
 
     app.feed_one(SourceEvent::engine(EngineEvent::NativeProcesses {
         processes: Vec::new(),
     }));
+    app.advance_animation(1000);
+    app.drive_lua_tasks();
     let frame = app.advance_animation(1000).text();
     assert!(frame.contains("no background processes"), "{frame}");
 }
@@ -861,7 +904,7 @@ fn rewinding_drops_a_reply_claude_code_is_streaming_on_its_own() {
     }
     assert!(app.render_to_frame().text().contains("WAKE_REPLY"));
 
-    app.rewind_to_history_index(Some(first), false);
+    app.rewind_to_history_index(first);
     app.wait_for_rewind();
     app.press_mod(KeyCode::Char('u'), KeyModifiers::CONTROL);
     app.start_submitted_turn("again");
@@ -894,7 +937,7 @@ fn rewinding_drops_a_reply_claude_code_is_streaming_on_its_own() {
 }
 
 fn use_claude_code(app: &mut TestApp) {
-    let current = app.core_probe().config.available_models[0].clone();
+    let current = app.session.core.config.available_models[0].clone();
     let mut opus = current.clone();
     opus.key = "claude-code/opus".into();
     opus.provider_name = "claude-code".into();
@@ -938,7 +981,7 @@ fn claude_codes_compactions_are_counted_across_resume_and_rewind() {
     app.show_history();
     app.save_session_and_flush();
     let id = app.session_id();
-    assert!(app.load_session_by_id(&id));
+    assert!(app.resume_session(&id));
     assert!(app
         .conversation_probe()
         .document()
@@ -957,8 +1000,7 @@ fn claude_codes_compactions_are_counted_across_resume_and_rewind() {
     assert!(!row.contains("auto") && !row.contains("manual"), "{row}");
     app.press(KeyCode::F(12));
 
-    app.ensure_writer_ready();
-    app.tui.session_truncate_from(2).unwrap();
+    app.rewind_to_history(2);
     assert_eq!(shown_compactions(&mut app).as_deref(), Some("1"));
 }
 
@@ -1202,7 +1244,7 @@ fn viewer_over_two_agents(app: &mut TestApp) -> String {
 fn open_viewer(app: &mut TestApp) {
     app.run_lua_result("require('smelt.plugins.subagents').open()")
         .unwrap();
-    drive_lua_tasks(app);
+    app.drive_lua_tasks();
 }
 
 /// Two running agents, Alpha and Beta, that have each said something.
@@ -1231,7 +1273,7 @@ fn click(app: &mut TestApp, text: &str) {
         .unwrap_or_else(|| panic!("{text} on screen"));
     app.mouse(MouseEventKind::Down(MouseButton::Left), at);
     app.mouse(MouseEventKind::Up(MouseButton::Left), at);
-    drive_lua_tasks(app);
+    app.drive_lua_tasks();
 }
 
 fn viewer_visible(app: &mut TestApp) -> bool {
@@ -1295,7 +1337,7 @@ fn the_viewer_stays_closed_however_it_closes() {
         // Ctrl+C in a run's transcript closes the whole viewer.
         |app| {
             app.press(KeyCode::Enter);
-            drive_lua_tasks(app);
+            app.drive_lua_tasks();
             app.press_mod(KeyCode::Char('c'), KeyModifiers::CONTROL);
         },
     ];
@@ -1305,7 +1347,7 @@ fn the_viewer_stays_closed_however_it_closes() {
         let windows = app.ui_probe().iter_wins().count();
         open_viewer(&mut app);
         close(&mut app);
-        drive_lua_tasks(&mut app);
+        app.drive_lua_tasks();
         assert!(!viewer_visible(&mut app));
 
         app.feed_one(SourceEvent::engine(agent(
@@ -1347,7 +1389,7 @@ fn a_permission_prompt_waits_for_the_viewer_to_close() {
         summary: protocol::StyledLines::from_plain("x"),
         access: protocol::Access::Write,
     }));
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.tui.open_deferred_dialogs();
     let frame = app.render_to_frame().text();
     assert!(frame.contains("─ subagents ─"), "{frame}");
@@ -1355,7 +1397,7 @@ fn a_permission_prompt_waits_for_the_viewer_to_close() {
 
     app.press(KeyCode::Esc);
     app.tui.open_deferred_dialogs();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     let frame = app.render_to_frame().text();
     assert!(!frame.contains("─ subagents ─"), "{frame}");
     assert!(frame.contains("claude-code/ToolSearch: x"), "{frame}");
@@ -1495,7 +1537,7 @@ fn a_running_agent_shows_the_tool_calls_it_makes() {
 
     app.run_lua_result("require('smelt.plugins.subagents').open()")
         .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     let frame = app.render_to_frame().text();
     let row = frame.lines().find(|row| row.contains('●')).unwrap();
     assert!(row.contains("Fix the build"), "{frame}");
@@ -1510,11 +1552,11 @@ fn reopening_the_viewer_starts_at_the_run_list() {
     app.press(KeyCode::Enter);
     assert!(!viewer_visible(&mut app), "the transcript fills the viewer");
     app.press_mod(KeyCode::Char('c'), KeyModifiers::CONTROL);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
 
     app.run_lua_result("require('smelt.plugins.subagents').open()")
         .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert!(viewer_visible(&mut app));
     app.press(KeyCode::Char('j'));
     assert!(app.render_to_frame().text().contains("BETA_TEXT"));
@@ -1576,7 +1618,7 @@ fn the_viewer_shows_sessions_that_this_one_started_and_their_newest_output() {
     let sessions = smelt_session::SessionStorage::in_state_dir();
     let mut worker = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
     worker.title = Some("My worker".into());
-    worker.started_by = Some(app.tui.conversation.session().id.clone());
+    worker.started_by = Some(app.session.conversation.id().to_owned());
     let mut say = |text: &str| {
         let content = protocol::Content::text(text);
         worker.history.push(protocol::HistoryItem::user(content));

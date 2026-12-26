@@ -141,7 +141,7 @@ local compose = smelt.ui.composer("dialog", { body = { "body" }, frame = { "head
 ---@field height? any Fixed total view size, including chrome: integer cells, `"N%"`, `"fill"`, or `"fit"`.
 ---@field max_height? any Maximum root-layout height while fitting content.
 ---@field min_height? any Minimum root-layout height while fitting content.
----@field blocks_agent? boolean Block the agent loop while the dialog is open. Defaults to `false`.
+---@field for_agent? boolean Whether the agent waits for the user to settle this. Such a dialog has an accented edge, and the next one of the agent opens only once it closed. Use `smelt.ui.request` to open it when the user is free. Defaults to `false`.
 ---@field placement? string `docked`, `page` or `center`. `ui.show` also accepts slots such as `screen.right`.
 ---@field width? integer|string Total width of a floating dialog.
 ---@field data? any Context passed to panel factories.
@@ -412,7 +412,7 @@ local function mount(dialog, place, host)
       set_visible(host[#host], false)
     else
       host = { place = place, native = smelt.overlay.new({
-        layout = view, on_close = close, modal = place.modal ~= false, blocks_agent = spec.blocks_agent,
+        layout = view, on_close = close, modal = place.modal ~= false, for_agent = spec.for_agent,
         anchor = place.anchor, corner = place.corner, row = place.row, col = place.col,
         target = place.target, attach = place.attach, border = "none", width = place.width,
         height = place.height, min_height = spec.min_height,
@@ -426,7 +426,7 @@ local function mount(dialog, place, host)
     dialog._host = __smelt_internal.dialog.__open({
       layout = view, cleanup = views:cleanup(close), height = place.height,
       min_height = spec.min_height, max_height = spec.max_height,
-      blocks_agent = spec.blocks_agent or false, resizable = spec.resizable ~= false,
+      for_agent = spec.for_agent or false, resizable = spec.resizable ~= false,
     })
     dialog._host:scope(scope, actions)
   end
@@ -457,7 +457,7 @@ end
 function Dialog:detail(spec)
   local host = self._overlay
   assert(not self._resolved and (not host or host[#host] == self), "smelt.dialog: browser is not active")
-  assert(not spec.blocks_agent, "blocking dialogs cannot be details")
+  assert(not spec.for_agent, "a dialog the agent waits for cannot be a detail")
   if not host then smelt.dialog.new(spec); return end
   mount(handle(__smelt_internal.options("smelt.dialog.Spec", spec)), host.place, host)
 end
@@ -495,12 +495,12 @@ local requesting = setmetatable({}, { __mode = "k" })
 local function ask(spec)
   local page = {}
   for key, value in pairs(spec) do page[key] = value end
-  page.blocks_agent = true
+  page.for_agent = true
   return smelt.dialog.new(page):wait()
 end
 
 --- Wait until the user stops typing or closes their view, then return `request(ask)`.
---- Build windows inside the callback. Each `ask(spec)` opens a blocking dialog
+--- Build windows inside the callback. Each `ask(spec)` opens a dialog
 --- and waits for its result. Call it once per page. Other questions and approvals
 --- of the agent wait until the request returns.
 ---@type fun(request: fun(ask: fun(spec: smelt.dialog.Spec): any): any): any
@@ -523,7 +523,7 @@ end
 function smelt.ui.show(spec)
   spec = __smelt_internal.options("smelt.dialog.Spec", spec)
   assert(type(spec.name) == "string" and spec.name ~= "", "ui.show requires a name")
-  assert(not spec.blocks_agent, "blocking dialogs cannot be viewers")
+  assert(not spec.for_agent, "a dialog the agent waits for cannot be a view")
   spec = smelt.ui.presentation(spec.name, spec)
   if spec.height then spec.max_height = nil end
   local previous = panels[spec.name]

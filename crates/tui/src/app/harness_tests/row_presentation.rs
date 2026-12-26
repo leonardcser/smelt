@@ -175,7 +175,7 @@ fn picker_renderers_preserve_original_items_for_floating_and_prompt_pickers() {
                 render_accepted = true
             end)
         "#)).unwrap();
-        drive_lua_tasks(&mut app);
+        app.drive_lua_tasks();
         if placement == "prompt_docked" {
             app.type_text("original");
         }
@@ -195,7 +195,7 @@ fn picker_renderers_preserve_original_items_for_floating_and_prompt_pickers() {
             "{frame}"
         );
         app.press(KeyCode::Enter);
-        drive_lua_tasks(&mut app);
+        app.drive_lua_tasks();
         app.run_lua_result("assert(render_accepted)").unwrap();
     }
 }
@@ -216,9 +216,9 @@ fn prompt_picker_preserves_duplicate_string_index() {
     "#,
     )
     .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.press(KeyCode::Enter);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.run_lua_result("assert(string_accepted)").unwrap();
 }
 

@@ -50,6 +50,7 @@ smelt-tools = { workspace = true }
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
 smelt-test-support = { workspace = true }
 smelt-sandbox = { workspace = true }
+smelt-harness.workspace = true
 
 [[bin]]
 name = "smelt_loop"

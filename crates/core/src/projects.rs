@@ -1,6 +1,7 @@
 //! Explicit workspace membership. A checkout is identified by its canonical
 //! root, not its display name, shared Git directory or permission roots.
-use crate::Core;
+use crate::permissions::WorkspaceRoots;
+use crate::{Core, SessionCore};
 use smelt_worktree::ProjectContext;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,6 +14,7 @@ pub struct Projects {
     members: Vec<Arc<ProjectContext>>,
     // Saved roots that were gone on resume, kept so they attach again later.
     unavailable: Vec<String>,
+    roots: WorkspaceRoots,
 }
 
 /// The projects attached to a saved session, looked up on disk.
@@ -82,12 +84,24 @@ impl std::fmt::Display for UnavailableDirectory {
 
 impl Projects {
     pub fn new(active: ProjectContext) -> Self {
-        Self {
+        let mut projects = Self {
             origin: Some(active.active_root.clone()),
             active: Arc::new(active),
             members: Vec::new(),
             unavailable: Vec::new(),
-        }
+            roots: WorkspaceRoots::default(),
+        };
+        projects.find_roots();
+        projects
+    }
+
+    /// Where tools may work, as the disk was when the projects last changed.
+    pub fn roots(&self) -> &WorkspaceRoots {
+        &self.roots
+    }
+
+    fn find_roots(&mut self) {
+        self.roots = WorkspaceRoots::of(self);
     }
 
     pub fn active(&self) -> &ProjectContext {
@@ -178,6 +192,7 @@ impl Projects {
         {
             *member = Arc::clone(&self.active);
         }
+        self.find_roots();
     }
 
     fn attach(&mut self, project: ProjectContext) -> bool {
@@ -200,7 +215,23 @@ impl Projects {
             }
             self.members.push(Arc::new(project));
         }
+        self.find_roots();
         true
+    }
+
+    /// Attaches the projects of another session, which starts at the active one.
+    fn replace_members(&mut self, saved: SavedProjects, worktree_root: &Path) {
+        self.origin = Some(self.active.active_root.clone());
+        self.members = saved
+            .available
+            .into_iter()
+            .map(|mut project| {
+                project.set_worktree_root(Some(worktree_root));
+                Arc::new(project)
+            })
+            .collect();
+        self.unavailable = saved.unavailable;
+        self.find_roots();
     }
 
     /// Returns whether `root` was unavailable.
@@ -229,6 +260,7 @@ impl Projects {
         if !self.is_multi() {
             self.members.clear();
         }
+        self.find_roots();
         Ok(())
     }
 }
@@ -245,7 +277,7 @@ pub enum WorkspaceChange {
 #[derive(PartialEq, Eq)]
 pub struct WorkspaceUpdate {
     change: WorkspaceChange,
-    pub(crate) path: PathBuf,
+    pub path: PathBuf,
 }
 
 impl WorkspaceChange {
@@ -278,6 +310,20 @@ impl Core {
         ))
     }
 
+    pub fn activate_project(&mut self, project: ProjectContext) {
+        self.projects.activate(project);
+        self.workspace_files.retain_projects(&self.projects);
+    }
+
+    /// Replace the attached projects with those of another session.
+    pub fn reset_projects(&mut self, saved: SavedProjects) {
+        let worktrees = Path::new(&self.config.settings.worktree_root);
+        self.projects.replace_members(saved, worktrees);
+        self.workspace_files.retain_projects(&self.projects);
+    }
+}
+
+impl SessionCore {
     pub fn update_workspace(&mut self, update: WorkspaceUpdate) -> Result<(), String> {
         use WorkspaceChange::*;
         let WorkspaceUpdate { change, path } = update;
@@ -298,35 +344,10 @@ impl Core {
             }
         }
         if matches!(change, Attach | Detach) {
-            self.sync_projects();
+            let core = &mut **self;
+            core.workspace_files.retain_projects(&core.projects);
         }
         Ok(())
-    }
-
-    pub fn activate_project(&mut self, project: ProjectContext) {
-        self.projects.activate(project);
-        self.sync_projects();
-    }
-
-    /// Replace the attached projects with those of another session.
-    pub fn reset_projects(&mut self, saved: SavedProjects) {
-        let worktrees = Path::new(&self.config.settings.worktree_root);
-        self.projects.origin = Some(self.projects.active.active_root.clone());
-        self.projects.members = saved
-            .available
-            .into_iter()
-            .map(|mut project| {
-                project.set_worktree_root(Some(worktrees));
-                Arc::new(project)
-            })
-            .collect();
-        self.projects.unavailable = saved.unavailable;
-        self.sync_projects();
-    }
-
-    fn sync_projects(&mut self) {
-        self.permissions.set_projects(&self.projects);
-        self.workspace_files.retain_projects(&self.projects);
     }
 }
 
@@ -482,14 +503,18 @@ mod tests {
         assert_eq!(projects.origin(), Some(a.active_root.as_path()));
         assert_eq!(projects.iter().count(), 3);
         use crate::permissions::{Intent, Permissions, Rule, RuleSet};
-        let mut permissions = Permissions::default();
-        permissions.set_projects(&projects);
-        assert!(permissions.roots().contains(&a.active_root));
-        assert!(permissions.roots().contains(&b.active_root));
+        assert!(projects.roots().allowed().contains(&a.active_root));
+        assert!(projects.roots().allowed().contains(&b.active_root));
         let mut rules = RuleSet::default();
         rules.layer_mut(None).insert(".env".into(), Rule::Deny);
-        let policy = permissions
-            .resolve_rules(&rules, "write", &a.active_root, dirs[0].path())
+        let policy = Permissions::default()
+            .resolve_rules(
+                projects.roots(),
+                &rules,
+                "write",
+                &a.active_root,
+                dirs[0].path(),
+            )
             .unwrap();
         assert_eq!(policy.need(&b.active_root.join(".env"), Intent::Read), None);
         assert!(policy

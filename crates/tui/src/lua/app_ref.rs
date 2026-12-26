@@ -8,22 +8,24 @@ use crate::app::viewer::ViewerAccess;
 use crate::app::TuiApp;
 use crate::lua::ui_ops;
 use scoped_tls_hkt::scoped_thread_local;
-use smelt_harness::session_host::lua::LuaAccess;
+use smelt_control::Action;
+use smelt_core::host::{ExitStatus, LuaPart, LuaSession};
+use smelt_core::part::Part;
 
 pub(crate) enum DeferredLuaOperation {
     WindowKeymap {
-        window: crate::smelt_edit::WinId,
-        key: crate::smelt_edit::KeyBind,
+        window: smelt_edit::WinId,
+        key: smelt_edit::KeyBind,
         callback_id: u64,
     },
     WindowEvent {
-        window: crate::smelt_edit::WinId,
-        event: crate::smelt_edit::WinEvent,
+        window: smelt_edit::WinId,
+        event: smelt_edit::WinEvent,
         callback_id: u64,
     },
     PaintEvent {
-        paint: crate::smelt_edit::layout::PaintId,
-        event: crate::smelt_edit::WinEvent,
+        paint: smelt_edit::layout::PaintId,
+        event: smelt_edit::WinEvent,
         callback_id: u64,
     },
 }
@@ -87,7 +89,6 @@ struct DeferredLuaDrain;
 impl Drop for DeferredLuaDrain {
     fn drop(&mut self) {
         TUI_APP.with(drain_deferred_lua_operations);
-        TUI_APP.with(crate::app::host_dispatch::drain_deferred_host_replies);
     }
 }
 
@@ -98,15 +99,19 @@ impl smelt_core::host::LuaHost for TuiCoreBridge {
         }
     }
 
-    fn with_session(
-        &mut self,
-        callback: &mut dyn FnMut(&mut dyn smelt_core::host::LuaSession),
-    ) -> bool {
-        try_with_app(|app| match app.viewer() {
-            Some(_) => callback(&mut ViewerAccess(app)),
-            None => callback(&mut LuaAccess(app)),
-        })
-        .is_some()
+    fn with_session(&mut self, callback: &mut dyn FnMut(&mut dyn LuaSession)) -> bool {
+        let shown = try_with_app(|app| {
+            let mut session = ViewerAccess::of(app);
+            if let Some(session) = &mut session {
+                callback(session);
+            }
+            session.is_some()
+        });
+        shown.unwrap_or(false)
+    }
+
+    fn with_part(&mut self, callback: &mut dyn FnMut(&mut dyn LuaPart)) -> bool {
+        try_with_app(|app| callback(app)).is_some()
     }
 
     fn show_notice(&mut self, notice: smelt_core::messages::Notice) {
@@ -116,33 +121,41 @@ impl smelt_core::host::LuaHost for TuiCoreBridge {
     }
 }
 
-#[cfg(any(test, feature = "harness"))]
-fn harness_async_runtime() -> &'static tokio::runtime::Handle {
-    static HANDLE: std::sync::OnceLock<tokio::runtime::Handle> = std::sync::OnceLock::new();
-    HANDLE.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        std::thread::Builder::new()
-            .name("smelt-harness-async".into())
-            .spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("build harness async runtime");
-                tx.send(runtime.handle().clone())
-                    .expect("publish harness async runtime");
-                runtime.block_on(std::future::pending::<()>());
-            })
-            .expect("start harness async runtime");
-        rx.recv().expect("receive harness async runtime")
-    })
+impl LuaPart for TuiApp {
+    fn quit(&mut self, status: Option<ExitStatus>) {
+        self.request_quit(status);
+    }
+
+    fn detach(&mut self, next: Option<String>) -> Result<(), String> {
+        self.request_detach(next)
+    }
+
+    fn reload(&mut self, now: bool) -> bool {
+        self.request_reload(now)
+    }
+
+    fn restart(&mut self, now: bool) -> Result<(), String> {
+        self.request_restart(now)
+    }
+
+    fn withdraw_restart(&mut self) -> bool {
+        self.act_in_session("withdraw the restart", Action::WithdrawRestart)
+    }
+
+    fn show_session(&mut self, id: String) -> Result<(), String> {
+        self.show_saved_session(&id, Some(smelt_control::Afterwards::Finish));
+        Ok(())
+    }
+
+    fn settings_written(&mut self) {
+        self.lifecycle.schedule_reconcile();
+    }
 }
 
 /// Lend `app` to Lua for the dynamic extent of one Lua entry.
 pub(crate) fn scope_app<R>(app: &mut TuiApp, body: impl FnOnce() -> R) -> R {
     #[cfg(any(test, feature = "harness"))]
-    let _runtime = tokio::runtime::Handle::try_current()
-        .is_err()
-        .then(|| harness_async_runtime().enter());
+    let _runtime = smelt_harness::testing::enter_runtime();
     TUI_APP.set(app, || {
         let mut core = TuiCoreBridge;
         smelt_core::host::scope_host(&mut core, || {
@@ -179,26 +192,25 @@ pub(crate) fn with_app<R>(callback: impl FnOnce(&mut TuiApp) -> R) -> mlua::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use smelt_harness::session_host::SessionFrontend as _;
 
     #[test]
     fn nested_scope_restores_the_outer_app() {
         let mut outer = crate::app::test_harness::TestApp::builder().build();
         let mut nested = crate::app::test_harness::TestApp::builder().build();
-        outer.tui.conversation.document_mut().session_mut().id = "outer".into();
+        let (outer_id, nested_id) = (outer.session_id(), nested.session_id());
         outer.tui.core.config.settings.fast_mode = false;
-        nested.tui.conversation.document_mut().session_mut().id = "nested".into();
         nested.tui.core.config.settings.fast_mode = true;
+        let shown = || with_app(|app| app.session_id().to_owned()).unwrap();
 
         scope_app(&mut outer.tui, || {
-            assert_eq!(with_app(|app| app.session_id()).unwrap(), "outer");
+            assert_eq!(shown(), outer_id);
             scope_app(&mut nested.tui, || {
-                assert_eq!(with_app(|app| app.session_id()).unwrap(), "nested");
+                assert_eq!(shown(), nested_id);
                 assert!(
                     smelt_core::host::with_core(|core| core.config.settings.fast_mode).unwrap()
                 );
             });
-            assert_eq!(with_app(|app| app.session_id()).unwrap(), "outer");
+            assert_eq!(shown(), outer_id);
             assert!(!smelt_core::host::with_core(|core| core.config.settings.fast_mode).unwrap());
         });
         assert!(try_with_app(|_| ()).is_none());
@@ -215,7 +227,7 @@ mod tests {
                 assert!(smelt_core::host::try_with_core(|_| ()).is_none());
             })
             .unwrap();
-            assert!(try_with_app(|app| app.session_id()).is_some());
+            assert!(try_with_app(|_| ()).is_some());
         });
     }
 }

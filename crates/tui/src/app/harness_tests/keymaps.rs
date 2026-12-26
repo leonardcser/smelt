@@ -362,7 +362,7 @@ fn keybindings_doc() -> PathBuf {
 /// The docs reference of every declared scope, as a collapsed block titled
 /// with its name and description: its parent and a table of the keys it adds
 /// to its parent, plus actions without keys.
-fn scope_reference(keymaps: &smelt_core::lua::keymaps::Keymaps) -> String {
+fn scope_reference(keymaps: &crate::keymap::Keymaps) -> String {
     let mode_name = |mode: &str| match mode {
         "n" => "normal",
         "i" => "insert",
@@ -396,7 +396,7 @@ fn scope_reference(keymaps: &smelt_core::lua::keymaps::Keymaps) -> String {
             // Like help, leave out bindings without a description.
             .filter(|row| row.description.is_some())
             .map(|row| {
-                let key = format!("`{}`", crate::lua::label_chord_sequence(row.chord));
+                let key = format!("`{}`", crate::keymap::label_chord_sequence(row.chord));
                 let mode = mode_name(row.mode);
                 (
                     row.action.unwrap_or("-"),
@@ -436,8 +436,8 @@ const END: &str = "<!-- KEYMAP_SCOPES_END -->";
 /// keys. Run with `SMELT_UPDATE_DOCS=1` to rewrite the region.
 #[test]
 fn keymap_scope_reference_is_current() {
-    let app = TestApp::builder().build();
-    let body = scope_reference(&app.tui.lua.core_shared().keymaps.lock().unwrap());
+    let app = TestApp::builder().with_upgrade_plugin().build();
+    let body = scope_reference(&app.tui.lua.shared().keymaps());
     let path = keybindings_doc();
     let doc = std::fs::read_to_string(&path).unwrap();
     let start = doc.find(BEGIN).expect("begin marker") + BEGIN.len();

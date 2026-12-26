@@ -162,14 +162,6 @@ fn relevant_file(rel: &Path) -> bool {
     false
 }
 
-pub fn project_trust_state(cwd: &Path) -> TrustState {
-    TrustStore::from_process().project_trust_state(cwd)
-}
-
-pub fn mark_trusted(cwd: &Path) -> Result<String, String> {
-    TrustStore::from_process().mark_trusted(cwd)
-}
-
 fn canonical_key(cwd: &Path) -> String {
     fs::canonicalize(cwd)
         .unwrap_or_else(|_| cwd.to_path_buf())
@@ -187,7 +179,7 @@ mod tests {
         let _g = xdg_state_guard();
         let tmp = tempfile::tempdir().unwrap();
         assert!(matches!(
-            project_trust_state(tmp.path()),
+            TrustStore::from_process().project_trust_state(tmp.path()),
             TrustState::NoContent
         ));
     }
@@ -202,7 +194,7 @@ mod tests {
         let state = tempfile::tempdir().unwrap();
         let _g = isolate_xdg_state(state.path());
         assert!(matches!(
-            project_trust_state(tmp.path()),
+            TrustStore::from_process().project_trust_state(tmp.path()),
             TrustState::Untrusted { .. }
         ));
     }
@@ -218,8 +210,8 @@ mod tests {
         let state = tempfile::tempdir().unwrap();
         let _g = isolate_xdg_state(state.path());
 
-        let hash = mark_trusted(tmp.path()).unwrap();
-        match project_trust_state(tmp.path()) {
+        let hash = TrustStore::from_process().mark_trusted(tmp.path()).unwrap();
+        match TrustStore::from_process().project_trust_state(tmp.path()) {
             TrustState::Trusted { hash: h } => assert_eq!(h, hash),
             other => panic!("expected Trusted, got {other:?}"),
         }
@@ -227,7 +219,7 @@ mod tests {
         // Edit a file → mismatch.
         fs::write(smelt.join("init.lua"), "-- v2\n").unwrap();
         assert!(matches!(
-            project_trust_state(tmp.path()),
+            TrustStore::from_process().project_trust_state(tmp.path()),
             TrustState::Untrusted { .. }
         ));
     }

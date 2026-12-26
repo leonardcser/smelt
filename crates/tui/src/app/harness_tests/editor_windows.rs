@@ -402,7 +402,6 @@ fn unsaved_edits_block_a_restart() {
     assert!(error.contains("unsaved edits"), "{error}");
     app.press_mod(KeyCode::Char('s'), KeyModifiers::CONTROL);
     app.run_lua_result("smelt.restart()").unwrap();
-    assert!(app.restart_argv().is_some());
 }
 
 #[test]

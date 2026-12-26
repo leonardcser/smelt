@@ -97,17 +97,17 @@ function Preview:render_text(id, opts)
   return { status = "ready", total_rows = self.text.page and #self.text.page.rows or 1 }
 end
 
--- Render session `id` with `opts`, `{ width, height, updated_at_ms?, query?, history_index? }`, and
+-- Render session `id` with `opts`, `{ width, height, agent?, updated_at_ms?, query?, history_index? }`, and
 -- return what `smelt.sessions.render_preview` returns.
 function Preview:render(id, opts)
-  if not is_here(id) then return self:render_text(id, opts) end
+  if not opts.agent and not is_here(id) then return self:render_text(id, opts) end
   local query = opts.history_index and opts.query
   -- A newer revision replaces what shows without blanking it first.
   local fresh = id ~= self.id or query ~= self.args.query or opts.history_index ~= self.args.history_index
   if fresh then self:cancel() end
   self.id = id
-  self.args = { buf = self.buf, win = self.win, width = opts.width, height = opts.height,
-    updated_at_ms = opts.updated_at_ms, query = query, history_index = opts.history_index }
+  self.args = { win = self.win, width = opts.width, height = opts.height,
+    agent = opts.agent, updated_at_ms = opts.updated_at_ms, query = query, history_index = opts.history_index }
   local result = smelt.sessions.render_preview(id, self.args)
   if fresh and result and result.status == "pending" then
     self:announce(function()

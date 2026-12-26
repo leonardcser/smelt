@@ -326,8 +326,15 @@ pub fn detach(command: &mut std::process::Command) {
             });
         }
     }
-    #[cfg(not(unix))]
-    let _ = command;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        // The process gets a console that nobody sees, which the commands it
+        // runs share instead of opening windows of their own.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
 }
 
 fn create_log(dir: &Path) -> std::io::Result<(PathBuf, File)> {
@@ -352,7 +359,8 @@ fn create_log(dir: &Path) -> std::io::Result<(PathBuf, File)> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::public_status::{control_path, StatusPublisher};
+    use crate::public_status::StatusPublisher;
+    use crate::transport::address;
     use serde_json::json;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
@@ -377,7 +385,7 @@ mod tests {
         status
             .publish(serde_json::from_value(report).unwrap())
             .unwrap();
-        let listener = UnixListener::bind(control_path(std::process::id()).unwrap()).unwrap();
+        let listener = UnixListener::bind(address(std::process::id()).unwrap()).unwrap();
         let owner = std::thread::spawn(move || {
             let read = || {
                 let (stream, _) = listener.accept().unwrap();

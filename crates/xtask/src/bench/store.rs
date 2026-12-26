@@ -19,7 +19,7 @@ use protocol::{AssistantStep, Content, HistoryItem, ReasoningBlock, ToolInvocati
 use serde_json::{json, Value};
 use smelt_store::{
     HistorySuffix, SessionCommit, SessionIdentity, SessionMetadata, Store, StoredTranscriptBlock,
-    TranscriptRecordChanges, TranscriptSearchDirection,
+    TranscriptRecordChanges,
 };
 
 const DEFAULT_SESSIONS: usize = 300;
@@ -28,6 +28,8 @@ const DEFAULT_BIG_TURNS: usize = 4000;
 const DEFAULT_RUNS: usize = 20;
 /// History items a resume reads as model context.
 const RESUME_CONTEXT_ITEMS: u64 = 400;
+/// Bytes of the latest transcript records that a resume reads.
+const RESUME_TRANSCRIPT_BYTES: usize = 1024 * 1024;
 /// Interactions a user waits on must stay below this at any store size.
 const INTERACTION_CEILING: Duration = Duration::from_millis(100);
 /// A save at the end of a long session may cost at most this many times one at
@@ -229,7 +231,6 @@ impl Report {
         let mut failures = Vec::new();
         for name in [
             "resume_p95_ms",
-            "transcript_search_hit_p95_ms",
             "session_search_rare_p95_ms",
             "session_search_common_p95_ms",
             "session_search_absent_p95_ms",
@@ -407,11 +408,7 @@ impl SessionBuilder<'_> {
             .sum::<u64>();
         self.logical_bytes += records
             .iter()
-            .map(|record| {
-                (record.indexed_text.len()
-                    + record.block_json.len()
-                    + record.tool_state_json.as_ref().map_or(0, String::len)) as u64
-            })
+            .map(|record| record.bytes() as u64)
             .sum::<u64>();
         (history, records)
     }
@@ -469,11 +466,8 @@ fn record(
         block_idx: 0,
         history_idx: None,
         kind: kind.to_owned(),
-        tool_call_id: None,
-        tool_name: None,
         content_hash: String::new(),
-        estimated_text_bytes: text.len() as u64,
-        indexed_text: text.to_owned(),
+        first_line: text.lines().next().unwrap_or_default().to_owned(),
         block_json: block.to_string(),
         origin_json: None,
         tool_state_json: tool_state.map(|state| state.to_string()),
@@ -586,32 +580,13 @@ fn measure_reads(
         reader.read_snapshot(|reader| {
             reader.state()?;
             let context = reader.history_range(len.saturating_sub(RESUME_CONTEXT_ITEMS), len)?;
-            let tail = reader.transcript_tail_for_rows_with_total(records, 120, 48)?;
+            let tail = reader.transcript_before(records, RESUME_TRANSCRIPT_BYTES)?;
             Ok((context.len(), tail.len()))
         })
     })?;
     report.add("resume_p50_ms", ms(percentile(&resume, 50)));
     report.add("resume_p95_ms", ms(percentile(&resume, 95)));
     report.add("resume_peak_mib", peak as f64 / 1048576.0);
-
-    let reader = &reader;
-    let search = |query: &'static str| {
-        move || {
-            reader.search_transcript_candidate_page(
-                query,
-                None,
-                TranscriptSearchDirection::Backward,
-                128,
-            )
-        }
-    };
-    let (hit, _) = timed_with_peak(runs, search("the"))?;
-    report.add("transcript_search_hit_p95_ms", ms(percentile(&hit, 95)));
-    let (miss, _) = timed_with_peak(runs.min(5), search(ABSENT))?;
-    report.add(
-        "transcript_search_full_miss_p50_ms",
-        ms(percentile(&miss, 50)),
-    );
 
     let (text, _) = timed_with_peak(runs, || reader.conversation_text())?;
     report.add("conversation_text_p95_ms", ms(percentile(&text, 95)));

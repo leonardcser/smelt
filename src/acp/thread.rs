@@ -262,7 +262,7 @@ impl Shown {
         loop {
             let mut update = match follow.next().await {
                 Ok(Some(Followed::Update(update))) => update,
-                Ok(Some(Followed::Lost)) => continue,
+                Ok(Some(Followed::Answered(_) | Followed::Lost)) => continue,
                 Ok(Some(Followed::Ended(ended))) if ended.restarts => continue,
                 Ok(Some(Followed::Ended(_) | Followed::Moved(_)) | None) => return,
                 Err(error) => {
@@ -272,8 +272,8 @@ impl Shown {
             };
             let events = std::mem::take(&mut update.events);
             let news = News::of(&update);
-            if mirror.apply(update).is_err() {
-                follow.start_over();
+            if mirror.apply(*update).is_err() {
+                follow.handle().start_over();
                 continue;
             }
             if ready.is_some() && replay {
@@ -284,7 +284,7 @@ impl Shown {
                 let more = mirror.earliest().filter(|first| reading != Some(*first));
                 if let Some(first) = more {
                     reading = Some(first);
-                    follow.fetch_earlier(Earlier::before(first));
+                    follow.handle().fetch_earlier(Earlier::before(first));
                     continue;
                 }
             }

@@ -2,10 +2,10 @@ use crate::input::History;
 use crossterm::event::Event;
 
 use super::handoff::Draft;
-use super::{remote_input, PlaceholderState};
-use crate::input::{Action, PromptCut, PromptState};
-use crate::smelt_edit::{AttachedText, BufId, Buffer, Clipboard};
+use super::placeholders::Placeholders;
+use crate::input::{Action, PromptState};
 use crate::text_edit::{EditCtx, EditCtxRef};
+use smelt_edit::{AttachedText, BufId, Buffer, Clipboard};
 
 /// Owns prompt editing sidecars, history, placeholders, and height state.
 ///
@@ -14,20 +14,9 @@ use crate::text_edit::{EditCtx, EditCtxRef};
 pub(crate) struct PromptRuntime {
     pub(crate) history: History,
     pub(crate) input: PromptState,
-    /// The steer the agent reads next, since everything the turn waited for
-    /// moved to the background.
-    pub(super) cleared_steer: Option<protocol::SteerId>,
-    /// The steer the user asked to send now, which interrupts the turn once
-    /// that loses nothing.
-    pub(super) interrupting_steer: Option<protocol::SteerId>,
     last_published_text: std::sync::Arc<String>,
     last_published_source: Option<(BufId, u64)>,
-    pub(crate) placeholders: PlaceholderState,
-    /// The user elsewhere whose request runs now, until something keeps it to
-    /// give back input later.
-    pub(super) sender: Option<remote_input::Sender>,
-    /// Takes the queued input that comes back.
-    pub(super) unqueued_by: Option<remote_input::Sender>,
+    pub(crate) placeholders: Placeholders,
 }
 
 /// A temporary prompt editor can roll back without making its filter text
@@ -37,61 +26,17 @@ pub(crate) struct PromptDraft {
     text: AttachedText,
     cursor: usize,
     from_paste: bool,
-    history: crate::smelt_edit::UndoHistory,
-}
-
-pub(super) struct PendingPromptRecovery {
-    pub(super) from_queue: bool,
-    replay: crate::input::PromptReplay,
-    skip_shell_escape: bool,
-    removed: Option<RemovedPromptRange>,
-    /// Who sent it from elsewhere.
-    pub(super) sender: Option<remote_input::Sender>,
-}
-
-struct RemovedPromptRange {
-    start: usize,
-    text: AttachedText,
-    buffer_id: BufId,
-    source_tick: u64,
-}
-
-impl PendingPromptRecovery {
-    pub(super) fn for_request(replay: crate::input::PromptReplay, from_queue: bool) -> Self {
-        Self {
-            from_queue,
-            replay,
-            // Accepted model input must not become a shell command on retry.
-            skip_shell_escape: true,
-            removed: None,
-            sender: None,
-        }
-    }
-
-    pub(super) fn record_applied_edit(&mut self, buf: &Buffer) {
-        if let Some(removed) = self.removed.as_mut() {
-            removed.buffer_id = buf.id();
-            removed.source_tick = buf.source_tick();
-        }
-    }
+    history: smelt_edit::UndoHistory,
 }
 
 impl PromptRuntime {
-    pub(crate) fn new(
-        history: History,
-        input: PromptState,
-        placeholders: PlaceholderState,
-    ) -> Self {
+    pub(crate) fn new(history: History, input: PromptState, placeholders: Placeholders) -> Self {
         Self {
             history,
             input,
-            cleared_steer: None,
-            interrupting_steer: None,
             last_published_text: std::sync::Arc::default(),
             last_published_source: None,
             placeholders,
-            sender: None,
-            unqueued_by: None,
         }
     }
 
@@ -118,53 +63,6 @@ impl PromptRuntime {
         ctx.win.commit_pending_caret_click(ctx.buf);
         self.input
             .run_text_action(ctx, action, Some(&mut self.history), clipboard, now)
-    }
-
-    pub(super) fn prepare_submission_recovery(
-        &self,
-        ctx: EditCtxRef<'_>,
-        cut: &PromptCut,
-        replay: crate::input::PromptReplay,
-    ) -> PendingPromptRecovery {
-        let removed = match cut {
-            PromptCut::Clear => None,
-            PromptCut::Range(range) => Some(RemovedPromptRange {
-                start: smelt_buffer::text::snap(ctx.buf.source(), range.start),
-                text: AttachedText::slice_of(ctx.buf.source(), &ctx.buf.attachments, range.clone()),
-                buffer_id: ctx.buf.id(),
-                source_tick: ctx.buf.source_tick(),
-            }),
-        };
-        PendingPromptRecovery {
-            from_queue: false,
-            replay,
-            skip_shell_escape: self.input.skip_shell_escape(),
-            removed,
-            sender: None,
-        }
-    }
-
-    pub(super) fn restore_failed_submission(
-        &mut self,
-        ctx: &mut EditCtx<'_>,
-        recovery: PendingPromptRecovery,
-    ) {
-        if let Some(sender) = recovery.sender {
-            sender.give_back(&recovery.replay.into_attached());
-            return;
-        }
-        let skip_shell_escape = self.input.skip_shell_escape() || recovery.skip_shell_escape;
-        if let Some(removed) = recovery.removed.filter(|removed| {
-            removed.buffer_id == ctx.buf.id() && removed.source_tick == ctx.buf.source_tick()
-        }) {
-            self.input
-                .restore_removed_range(ctx, removed.start, removed.text);
-        } else {
-            let text = recovery.replay.into_attached();
-            let cpos = text.text().len();
-            self.input.restore_attached(ctx, text, cpos);
-        }
-        self.input.from_paste = skip_shell_escape;
     }
 
     pub(crate) fn draft(&self, ctx: EditCtxRef<'_>) -> PromptDraft {

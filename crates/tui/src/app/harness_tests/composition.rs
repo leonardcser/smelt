@@ -242,7 +242,7 @@ fn viewer_placement_preserves_commands_focus_and_scoped_work() {
     "#,
     )
     .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     let frame = app.render_to_frame().text();
     assert!(frame.contains("side stats"), "{frame}");
     app.set_terminal_size(110, 33);
@@ -263,7 +263,7 @@ fn viewer_placement_preserves_commands_focus_and_scoped_work() {
     "#,
     )
     .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.render_silent();
     app.run_lua_result("assert(smelt.dialog.current():leaves()[1]:rect().width == 68)")
         .unwrap();
@@ -358,7 +358,7 @@ fn dialog_composition_changes_chrome_without_replacing_behavior() {
             }):wait()
         end)
     "#).unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     let frame = app.render_to_frame().text();
     assert!(frame.contains("custom dialog"), "{frame}");
     assert!(frame.contains("reusable body"), "{frame}");
@@ -368,7 +368,7 @@ fn dialog_composition_changes_chrome_without_replacing_behavior() {
         4
     );
     app.press(KeyCode::Enter);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert_eq!(
         app.eval_lua::<String>("return dialog_result").unwrap(),
         "accepted"
@@ -445,14 +445,14 @@ fn browser_preview_tracks_selection_and_releases_its_subscription() {
     "#,
     )
     .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     let frame = app.render_to_frame().text();
     assert!(frame.contains("selected second"), "{frame}");
     app.press(KeyCode::Down);
     let frame = app.render_to_frame().text();
     assert!(frame.contains("selected first"), "{frame}");
     app.press(KeyCode::Esc);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.run_lua_result("assert(released and smelt.dialog.current() == nil)")
         .unwrap();
     app.assert_invariants();
@@ -476,7 +476,7 @@ fn process_preview_replacement_tracks_selection_without_reading_output() {
         "#,
     )
     .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert!(app.render_to_frame().text().contains("selected one"));
     app.press(KeyCode::Down);
     assert!(app.render_to_frame().text().contains("selected two"));
@@ -533,7 +533,7 @@ fn picker_presentation_keeps_navigation_and_original_items() {
                 picked = picker:wait()
             end)
         "#)).unwrap();
-        drive_lua_tasks(&mut app);
+        app.drive_lua_tasks();
         let frame = app.render_to_frame();
         let (x, y): (u16, u16) = app
             .eval_lua("local r = styled_win:rect(); return r.x, r.y")
@@ -550,7 +550,7 @@ fn picker_presentation_keeps_navigation_and_original_items() {
             .unwrap();
         app.press(KeyCode::F(6));
         app.press(KeyCode::Enter);
-        drive_lua_tasks(&mut app);
+        app.drive_lua_tasks();
         assert_eq!(app.eval_lua::<u32>("return picked.item.id").unwrap(), 9);
         assert!(!app.has_pickers());
         app.assert_invariants();
@@ -624,7 +624,7 @@ fn ui_inspector_lists_borrowed_parts_without_running_factories() {
     "#,
     )
     .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     let frame = app.render_to_frame().text();
     assert!(
         frame
@@ -751,7 +751,7 @@ fn overlay_slots_chain_sources_and_release_only_mounted_views() {
     );
     app.run_lua_result("replace(); assert(closes == 0); overlay:close()")
         .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.run_lua_result("check(2); assert(closes == 1)").unwrap();
     app.assert_invariants();
 }
@@ -782,7 +782,7 @@ fn independent_slot_mounts_release_nested_work_on_external_close() {
     "#,
     )
     .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.run_lua_result("check_nested()").unwrap();
     app.assert_invariants();
 }
@@ -892,7 +892,7 @@ fn screen_parts_reorder_bars_and_preserve_delegated_geometry() {
     );
     app.run_lua_result("assert(saw_prompt and inner_width == 98); smelt.cmd.run('stats')")
         .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert!(app.render_to_frame().text().contains("stats"));
     app.press(KeyCode::Esc);
     app.assert_invariants();
@@ -1170,23 +1170,23 @@ fn process_list_opens_live_output_and_returns_to_the_list() {
     "#,
     )
     .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     let list = app.render_to_frame().text();
     assert!(
         list.contains("run sample") && list.contains("live output") && list.contains("exit 7"),
         "{list}"
     );
     app.press(KeyCode::Enter);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     let logs = app.render_to_frame().text();
     for text in ["job42", "running 2s", "pid 491", "live output"] {
         assert!(logs.contains(text), "{logs}");
     }
     app.press(KeyCode::Esc);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert_eq!(app.render_to_frame().text(), list);
     app.press(KeyCode::Esc);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.assert_invariants();
 }
 
@@ -1206,7 +1206,7 @@ fn process_browser_keeps_height_selection_and_scroll_across_output() {
         smelt.cmd.run('ps')
         "#,
     ).unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     let header = |app: &mut TestApp| {
         let frame = app.render_to_frame().text();
         frame
@@ -1228,22 +1228,22 @@ fn process_browser_keeps_height_selection_and_scroll_across_output() {
     }
     let list = app.render_to_frame().text();
     app.press(KeyCode::Enter);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert_eq!(app.state().active_modal, Some(modal));
     assert_eq!(header(&mut app), 8);
     let logs = app.render_to_frame().text();
     assert!(logs.contains("output for job21"), "{logs}");
     app.press(KeyCode::Esc);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert_eq!(app.render_to_frame().text(), list);
     app.press(KeyCode::Enter);
     drag(&mut app, 8, 0);
     app.press(KeyCode::Esc);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.set_terminal_size(95, 30);
     assert_eq!(header(&mut app), 0);
     app.press(KeyCode::Esc);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert!(app.state().active_modal.is_none());
     app.assert_invariants();
 }
@@ -1311,7 +1311,7 @@ fn locked_browser_keeps_its_size_and_releases_both_pages_on_host_close() {
     app.render_silent();
     app.run_lua_result("assert(output:rect().y == 11)").unwrap();
     assert!(app.tui.close_active_modal());
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.run_lua_result(
         "assert(not entries:buf() and not output:buf() and not smelt.dialog.current())",
     )
@@ -1370,7 +1370,7 @@ fn usage_and_cost_use_matching_provider_panel_with_its_own_actions() {
     for cmd in ["/usage", "/cost"] {
         app.type_text(cmd);
         app.press(KeyCode::Enter);
-        drive_lua_tasks(&mut app);
+        app.drive_lua_tasks();
         let frame = app.render_to_frame().text();
         assert!(
             frame.contains("Refresh totals") && !frame.contains("Refresh usage"),
@@ -1383,7 +1383,7 @@ fn usage_and_cost_use_matching_provider_panel_with_its_own_actions() {
         app.run_lua_result("assert(not default_fetch)").unwrap();
         assert!(!frame.contains("cost $"), "{frame}");
         app.press(KeyCode::Esc);
-        drive_lua_tasks(&mut app);
+        app.drive_lua_tasks();
         app.assert_invariants();
     }
 }
@@ -1412,7 +1412,7 @@ fn picker_source_tracks_selection_filter_resize_and_close() {
             picked = smelt.picker.new({name = 'sample', placement = 'prompt_docked', items = {'alpha', 'beta'}}):wait()
         end)
     "#).unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     let frame = app.render_to_frame().text();
     assert!(frame.contains("selected: alpha"), "{frame}");
     app.run_lua_result("assert(controller:selected() == 'alpha' and controller:win():rect().width < 50); controller:move(1)")
@@ -1424,7 +1424,7 @@ fn picker_source_tracks_selection_filter_resize_and_close() {
     let frame = app.render_to_frame().text();
     assert!(frame.contains("selected: alpha"), "{frame}");
     app.run_lua_result("controller:submit()").unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert!(app
         .eval_lua::<bool>("return details_closed and picked.item == 'alpha'")
         .unwrap());
@@ -1659,7 +1659,7 @@ fn gallery_api_consumers() {
             .tui
             .lua
             .core_shared()
-            .session
+            .services
             .messages
             .lock()
             .unwrap()
@@ -1711,48 +1711,13 @@ fn tool_turns_extend_the_row_index_without_rebuilding_it() {
         ));
         app.finish_turn();
         app.render_silent();
-        let rebuilds = smelt_perf::perf::snapshot()
-            .durations
-            .iter()
-            .find(|row| row.label == "transcript:prepare_row_index:rebuild_index")
-            .map_or(0, |row| row.count);
+        let perf = smelt_perf::perf::snapshot();
+        let rebuilds = perf
+            .duration("transcript:prepare_row_index:rebuild_index")
+            .count;
         if turn > 1 {
             assert_eq!(rebuilds, 0, "turn {turn} rebuilt the whole row index");
         }
     }
     smelt_perf::perf::set_enabled(false);
-}
-
-#[test]
-fn transcript_cache_budget_follows_the_viewport_until_pinned() {
-    let budget = |app: &TestApp| {
-        app.tui
-            .conversation
-            .transcript()
-            .memory_snapshot()
-            .rendered_budget_bytes
-    };
-    let mut app = TestApp::builder().build();
-    app.push_user_block("prompt");
-    app.set_terminal_size(80, 24);
-    app.render_silent();
-    let small = budget(&app);
-    app.set_terminal_size(160, 40);
-    app.render_silent();
-    let large = budget(&app);
-    assert!(large > small);
-    let default = crate::app::transcript::TranscriptMemoryBudget::default();
-    assert!(large < default.rendered_rows, "{large:?}");
-
-    let pinned = crate::app::transcript::TranscriptMemoryBudget {
-        record_window: 2 << 20,
-        rendered_rows: 5 << 20,
-    };
-    app.tui
-        .conversation
-        .transcript_mut()
-        .set_memory_budget(pinned);
-    app.set_terminal_size(100, 30);
-    app.render_silent();
-    assert_eq!(budget(&app), 5 << 20);
 }

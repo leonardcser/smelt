@@ -82,10 +82,10 @@ CREATE TABLE side_rows (
     PRIMARY KEY (sid, tbl, key)
 );
 
--- Transcript records. `rows_*` hold the cumulative estimated row count through
--- this record at each profile width, so any range's extent is one subtraction.
--- `indexed_text` is the record's search text as a document holding one JSON string.
--- `payload` is a document of the block, origin and tool state, one JSON line each.
+-- Transcript records. `payload` is a document of the block, origin and tool
+-- state, one JSON line each. COMPAT(transcript-columns): `role`, `rows_*`,
+-- `text_bytes`, `tool_call_id`, `tool_name`, `indexed_text` and the index on
+-- `role` are unused.
 CREATE TABLE transcript (
     sid INTEGER NOT NULL REFERENCES sessions (sid) ON DELETE CASCADE,
     idx INTEGER NOT NULL,

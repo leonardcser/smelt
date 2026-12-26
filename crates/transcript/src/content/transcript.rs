@@ -15,7 +15,7 @@ impl Default for Transcript {
 impl Transcript {
     pub fn new() -> Self {
         Self {
-            history: BlockHistory::new(),
+            history: BlockHistory::default(),
         }
     }
 
@@ -45,8 +45,8 @@ impl Transcript {
         self.history.block(id)
     }
 
-    pub fn drain_finished_blocks(&mut self) -> Vec<BlockId> {
-        self.history.drain_finished_blocks()
+    pub fn take_finished_blocks(&mut self) -> usize {
+        self.history.take_finished_blocks()
     }
 
     // ── Mutations ─────────────────────────────────────────────────────
@@ -230,7 +230,7 @@ mod tests {
         t.push(Block::Text {
             content: "later".into(),
         });
-        let later = t.history.window().last().copied().unwrap();
+        let later = t.history.blocks().last().copied().unwrap();
         t.history.clear_record_changes();
         let earlier = t
             .insert_before(
@@ -240,7 +240,7 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(t.history.window(), [earlier, later]);
+        assert_eq!(t.history.blocks(), [earlier, later]);
         let changes = t.history.capture_records(None);
         assert!(matches!(
             changes.shifts.as_slice(),
@@ -259,7 +259,7 @@ mod tests {
                 .is_none());
         }
         assert_eq!(t.history.record_change_generation(), generation);
-        assert_eq!(t.history.window(), [earlier, later]);
+        assert_eq!(t.history.blocks(), [earlier, later]);
     }
 
     #[test]
@@ -302,7 +302,7 @@ mod tests {
             summary: "".into(),
             kept: Vec::new(),
         });
-        assert!(t.history.window().is_empty());
+        assert!(t.history.blocks().is_empty());
     }
 
     #[test]
@@ -363,8 +363,8 @@ mod tests {
             },
             tool_state(),
         );
-        assert_eq!(t.history.window().len(), 1);
-        assert!(t.history.tool_state(t.history.window()[0]).is_some());
+        assert_eq!(t.history.blocks().len(), 1);
+        assert!(t.history.tool_state(t.history.blocks()[0]).is_some());
     }
 
     #[test]
@@ -373,7 +373,7 @@ mod tests {
         t.push(Block::Text {
             content: "x".into(),
         });
-        let id = t.history.window()[0];
+        let id = t.history.blocks()[0];
         assert!(t.block(id).is_some());
         let missing = crate::transcript_model::BlockId::new(9999);
         assert!(t.block(missing).is_none());
@@ -392,16 +392,6 @@ mod tests {
             content: "c".into(),
         });
         t.truncate_records(1);
-        assert_eq!(t.history.window().len(), 1);
-    }
-
-    #[test]
-    fn drain_finished_blocks_returns_empty_when_none_streaming() {
-        let mut t = Transcript::new();
-        t.push(Block::Text {
-            content: "x".into(),
-        });
-        let drained = t.drain_finished_blocks();
-        assert!(drained.is_empty());
+        assert_eq!(t.history.blocks().len(), 1);
     }
 }

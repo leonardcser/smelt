@@ -1,8 +1,8 @@
 //! Compare against the exact commit Cargo will install. Never use the user's
 //! working tree: a source build may be running in an unrelated repository.
 use serde::{Deserialize, Serialize};
+use smelt_harness::releases::{lock, now, recent, HOUR, RETRY};
 use std::{fs, path::Path, process::Stdio, time::Duration};
-use tui::releases::{lock, now, recent, HOUR, RETRY};
 
 #[derive(Serialize, Deserialize)]
 struct Check {

@@ -2,6 +2,7 @@
 //! `smelt.signal.get("reasoning")` reads, `smelt.reasoning.set(v)` sets in a live
 //! session, and `smelt.reasoning.cycle_list()` returns the configured cycle.
 
+use crate::host::SessionStatus;
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
 use mlua::prelude::*;
@@ -30,14 +31,12 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Return the configured reasoning-effort cycle.",
         &[],
         |_, ()| -> LuaResult<Vec<String>> {
-            Ok(crate::host::try_with_core(|core| {
-                core.config
-                    .reasoning_cycle
-                    .iter()
-                    .map(|effort| effort.label().to_string())
-                    .collect()
-            })
-            .unwrap_or_default())
+            let cycle = SessionStatus::current().map(|status| status.reasoning_cycle);
+            let cycle = cycle.unwrap_or_default();
+            Ok(cycle
+                .iter()
+                .map(|effort| effort.label().to_owned())
+                .collect())
         },
     )?;
 
@@ -46,11 +45,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Return `{ efforts, default }` for the active model. `efforts` contains supported native labels; an empty list means the supported levels are unknown. `default` is the model's default effort when known.",
         &[],
         |lua, ()| -> LuaResult<mlua::Table> {
-            let catalog = crate::host::try_with_core(|core| {
-                core.config.active_model().map(|model| model.reasoning_catalog())
-            })
-            .flatten()
-            .unwrap_or_default();
+            let catalog = SessionStatus::current()
+                .and_then(|status| status.active_model)
+                .map(|model| model.reasoning_catalog())
+                .unwrap_or_default();
             let efforts = catalog.supported_reasoning_efforts.iter()
                 .map(|effort| effort.label().to_string())
                 .collect::<Vec<_>>();

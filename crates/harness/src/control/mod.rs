@@ -1,42 +1,41 @@
-//! Local controllers borrow neither the engine nor its event receiver. A bounded
-//! mailbox brings commands to the owner of the live document, including while
-//! that owner is waiting for a permission decision.
+//! What other processes ask of the session. A bounded mailbox brings it to the
+//! main loop, also while the session waits for a permission decision.
 
-use crate::session_host::{
-    act::{self, Done},
+use crate::session::{
+    actions::{Done, SETTLED},
+    changes::Review,
+    control::ExitIntent,
     feed::{Follower, LastAction, Next},
     inspect::{self, Providers},
     observe::Observer,
+    queue::Literal,
+    submissions::{self, Submitted},
     viewers::Presence,
+    Session,
 };
-use smelt_control::wire::{Envelope, Operation, Reply};
-use smelt_control::{approval, Acted, Action, Decision, Request, SubmissionId, Usage};
+use smelt_control::wire::{Envelope, Following, Operation, Reply};
+use smelt_control::{approval, Action, Decision, Request, SubmissionId, Usage};
+#[cfg(feature = "harness")]
+pub mod link;
 mod socket;
-#[cfg_attr(not(unix), path = "transport_unsupported.rs")]
-mod transport;
 
-use crate::session_host::operations::{self, ExitIntent, Submitted};
-use crate::session_host::schedule::{self, Literal};
-
-use crate::session_host::SessionFrontend;
 use protocol::ask::{Approval, Ask, ConfirmChoice};
 use protocol::feed::Earlier;
 use protocol::{DeliveryEvent, HistoryNote};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{json, Value};
 use smelt_control::public_status::LiveControl;
-use smelt_core::host::{
-    apply_controlled, ControlError, PendingReply, Review, SessionError, TurnReceipt, TurnReply,
-};
+use smelt_core::confirms::ConfirmEntry;
+use smelt_core::host::{ControlError, PendingReply, SessionError, TurnReceipt, TurnReply};
 use smelt_core::lua::ApiCaller;
-use smelt_core::Core;
+use smelt_core::part::Part as _;
+use smelt_core::{RequestId, SessionCore};
 use smelt_session::conversation::{self, Query};
 use smelt_session::turns::Submission;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit};
 
@@ -46,17 +45,47 @@ const MESSAGES_PER_MINUTE: usize = 8;
 /// Counts one long request until its connection and the work it started end.
 type WaitSlot = std::sync::Arc<OwnedSemaphorePermit>;
 
+/// An operation that somebody asks of the session through its endpoint.
 pub struct Call {
-    envelope: Envelope,
-    slot: Option<WaitSlot>,
+    session: String,
+    operation: Operation,
+    caller: Caller,
     reply: oneshot::Sender<Result<Response, SessionError>>,
     flushed: Option<oneshot::Receiver<()>>,
-    /// It comes on the connection of a viewer that is present.
+}
+
+/// Who asks for an operation.
+struct Caller {
+    /// The session it names itself.
+    from: Option<String>,
+    slot: Option<WaitSlot>,
+    /// It is the connection of a viewer.
     shows: bool,
-    /// Of the connection it comes on.
+    /// Of its connection.
     last_action: LastAction,
+    /// If it asks what changes next, it hears of it even if nothing did.
+    at_once: bool,
     /// Takes what a function it calls gives before the answer.
     parts: Option<ApiCaller>,
+    /// It is a program at the endpoint, so the user may have to approve what it
+    /// changes. Otherwise it is the user or Lua of the session itself, which runs
+    /// with the authority of its task.
+    controls: bool,
+}
+
+impl Caller {
+    /// The user, or Lua of the session itself.
+    fn trusted(from: Option<String>) -> Self {
+        Self {
+            from,
+            slot: None,
+            shows: false,
+            last_action: LastAction::default(),
+            at_once: false,
+            parts: None,
+            controls: false,
+        }
+    }
 }
 
 /// What an endpoint takes from local processes.
@@ -82,7 +111,8 @@ pub struct Endpoint {
     messages: VecDeque<Instant>,
     inbox: mpsc::Receiver<Call>,
     review: Option<Pending>,
-    _socket: socket::Listener,
+    /// Without one, only a [`link`] reaches it.
+    _socket: Option<socket::Listener>,
 }
 
 /// A session change that waits for an approver.
@@ -110,15 +140,11 @@ pub(crate) fn random<const N: usize>() -> Result<[u8; N], String> {
 }
 
 impl Endpoint {
-    /// Listens, or stops to, and gives `access`. The UIs that show the session
-    /// stay connected. After a failed change the endpoint is closed, so the old
+    /// Listens, and gives `access`. The UIs that show the session stay
+    /// connected. After a failed change the endpoint is closed, so the old
     /// access is not in force.
-    pub fn sync(slot: &mut Option<Self>, access: Option<Access>) -> Result<(), String> {
-        let current = slot.take();
-        let Some(access) = access else {
-            return Ok(());
-        };
-        let endpoint = match current {
+    pub fn sync(slot: &mut Option<Self>, access: Access) -> Result<(), String> {
+        let endpoint = match slot.take() {
             Some(endpoint) if endpoint.access == access => endpoint,
             Some(endpoint) => endpoint.give(access)?,
             None => Self::bind()?.give(access)?,
@@ -134,15 +160,24 @@ impl Endpoint {
     fn bind() -> Result<Self, String> {
         let (tx, inbox) = mpsc::channel(32);
         let (controlled, control) = watch::channel(false);
-        Ok(Self {
+        let socket = socket::Listener::bind(tx, control).map_err(|e| e.to_string())?;
+        Ok(Self::new(inbox, controlled, Some(socket)))
+    }
+
+    fn new(
+        inbox: mpsc::Receiver<Call>,
+        controlled: watch::Sender<bool>,
+        socket: Option<socket::Listener>,
+    ) -> Self {
+        Self {
             access: Access::Viewers,
             controlled,
             approver_key: None,
             messages: VecDeque::new(),
             inbox,
             review: None,
-            _socket: socket::Listener::bind(tx, control).map_err(|e| e.to_string())?,
-        })
+            _socket: socket,
+        }
     }
 
     fn give(mut self, access: Access) -> Result<Self, String> {
@@ -187,7 +222,7 @@ impl Endpoint {
         static REVIEWS: AtomicU64 = AtomicU64::new(1);
         let review_id = REVIEWS.fetch_add(1, Ordering::Relaxed);
         let pending = self.review.insert(Pending {
-            request: format!("{}:change:{review_id}", nonce()?),
+            request: RequestId::Change(review_id).to_string(),
             generation,
             review,
         });
@@ -198,20 +233,19 @@ impl Endpoint {
         matches!(self.access, Access::Control { .. })
     }
 
-    pub fn takes_messages(&self) -> bool {
+    pub(crate) fn takes_messages(&self) -> bool {
         self.access != Access::Viewers
     }
 
-    pub fn status(&self, core: &Core) -> Option<LiveControl> {
+    pub fn status(&self, core: &SessionCore) -> Option<LiveControl> {
         self.controls().then(|| LiveControl {
             approvals: self.approver_key.is_some(),
-            requests: requests(
-                core,
-                self.review(core.lua_generation).map(Pending::description),
-            )
-            .into_iter()
-            .map(|(_, request)| request.id().to_owned())
-            .collect(),
+            requests: {
+                let tools = core.confirms.iter();
+                let tools = tools.map(|(handle, _)| RequestId::Tool(handle).to_string());
+                let review = self.review(core.lua_generation);
+                tools.chain(review.map(|it| it.request.clone())).collect()
+            },
         })
     }
 
@@ -227,43 +261,21 @@ impl Endpoint {
     }
 }
 
-/// What an approver can decide now: each request, with the handle of a tool
-/// call's dialog.
-fn requests(core: &Core, review: Option<Request>) -> Vec<(Option<u64>, Request)> {
-    let mut requests = Vec::new();
-    let Ok(nonce) = nonce() else {
-        return requests;
-    };
-    for handle in core.confirms.handles() {
-        let Some(entry) = core.confirms.get(handle) else {
-            continue;
-        };
-        let request = Request::Tool {
-            request: format!("{nonce}:tool:{handle}"),
-            tool: entry.req.tool_name.clone(),
-            args: entry.req.args.clone(),
-            provider: entry.req.provider.clone(),
-            access: entry.req.access,
-        };
-        requests.push((Some(handle), request));
+/// The call that waits for approval `handle`, as its approver signs it.
+fn tool_request(handle: u64, entry: &ConfirmEntry) -> Request {
+    Request::Tool {
+        request: RequestId::Tool(handle).to_string(),
+        tool: entry.req.tool_name.clone(),
+        args: entry.req.args.clone(),
+        provider: entry.req.provider.clone(),
+        access: entry.req.access,
     }
-    requests.extend(review.map(|review| (None, review)));
-    requests
-}
-
-/// Scopes request IDs to this process: an answer never fits another.
-pub(crate) fn nonce() -> Result<&'static str, String> {
-    static NONCE: OnceLock<String> = OnceLock::new();
-    if NONCE.get().is_none() {
-        let _ = NONCE.set(approval::encode(&random::<8>()?));
-    }
-    Ok(NONCE.get().expect("just set"))
 }
 
 /// The change that waits for its approver.
-pub(crate) fn review(owner: &mut impl SessionFrontend) -> Option<Ask> {
-    let generation = owner.core().lua_generation;
-    let review = owner.runtime().control.as_ref()?.review(generation)?;
+pub(crate) fn review(session: &Session) -> Option<Ask> {
+    let generation = session.core.lua_generation;
+    let review = session.clients.control.as_ref()?.review(generation)?;
     Some(Ask::Change {
         request: review.request.clone(),
         operation: review.review.description(),
@@ -274,38 +286,27 @@ impl Call {
     /// Whether the call only asks for what changes next. It changes nothing
     /// that the session shows.
     pub fn follows(&self) -> bool {
-        matches!(self.envelope.operation, Operation::Follow { .. })
+        matches!(self.operation, Operation::Follow { .. })
     }
 
-    pub async fn serve(self, owner: &mut impl SessionFrontend) {
+    pub async fn serve(self, session: &mut Session) {
         let Self {
-            envelope:
-                Envelope {
-                    session,
-                    operation,
-                    from,
-                },
-            slot,
+            session: id,
+            operation,
+            caller,
             reply,
             flushed,
-            shows,
-            last_action,
-            parts,
         } = self;
         if reply.is_closed() {
             return;
         }
-        let caller = Caller {
-            session: session.clone(),
-            from,
-            slot,
-            shows,
-            last_action,
-            parts,
-            remote: true,
-        };
-        let response = admitted(owner, &session, &operation, shows)
-            .and_then(|()| dispatch(operation, owner, caller));
+        // The session is saved already. Without an answer, its UI asks the
+        // process that runs it next.
+        if session.clients.feed.has_ended() && matches!(operation, Operation::Act { .. }) {
+            return;
+        }
+        let response = admitted(session, &id, &operation, caller.shows)
+            .and_then(|()| dispatch(operation, session, caller));
         let accepted = response.is_ok();
         let _ = reply.send(response);
         // Bound the grace period for writing acceptance before listener teardown.
@@ -313,21 +314,6 @@ impl Call {
             let _ = tokio::time::timeout(Duration::from_secs(1), flushed).await;
         }
     }
-}
-
-/// Who asks for an operation, and of which session.
-struct Caller {
-    session: String,
-    /// The session it names itself.
-    from: Option<String>,
-    slot: Option<WaitSlot>,
-    /// It is the connection of a viewer that is present.
-    shows: bool,
-    last_action: LastAction,
-    parts: Option<ApiCaller>,
-    /// It reached the session through its endpoint. Otherwise it is Lua of the
-    /// session itself, which runs with the authority of its task.
-    remote: bool,
 }
 
 /// Whether `operation` is for controllers alone. A UI shows and does what the
@@ -339,34 +325,24 @@ fn needs_control(operation: &Operation) -> bool {
     )
 }
 
-/// Whether the endpoint takes `operation` for the open conversation. With
-/// `shows` it comes from a UI that shows whatever is open.
+/// Whether the endpoint takes `operation` for `session`. With `shows` it comes
+/// from a UI in front of it.
 fn admitted(
-    owner: &impl SessionFrontend,
-    session: &str,
+    session: &Session,
+    id: &str,
     operation: &Operation,
     shows: bool,
 ) -> Result<(), SessionError> {
-    let endpoint = owner.runtime().control.as_ref();
+    let endpoint = session.clients.control.as_ref();
     let endpoint = endpoint.ok_or("control disabled")?;
-    // Someone who follows the session that was open before learns that it moved.
-    let follows = matches!(operation, Operation::Follow { .. });
-    let goes_along = match operation {
-        Operation::Act { action, .. } if shows => {
-            let leaves = matches!(action, Action::Leave { .. } | Action::Present { .. });
-            if owner.runtime().feed.sends_on() && !leaves {
-                return Err("the terminal goes to another session".into());
-            }
-            // These are about the contents of the session the user saw.
-            !matches!(action, Action::Call { .. } | Action::Rewind { .. })
-        }
-        _ => follows,
-    };
-    if owner.session_id() != session && !goes_along {
-        if shows {
-            return Err("the session started over meanwhile".into());
-        }
+    if session.conversation.id() != id {
         return Err(ControlError::UnknownSession.into());
+    }
+    if let Operation::Act { action, .. } = operation {
+        let leaves = matches!(action, Action::Leave { .. } | Action::Present { .. });
+        if shows && session.clients.feed.sends_on() && !leaves {
+            return Err("the terminal goes to another session".into());
+        }
     }
     let allowed = match operation {
         Operation::Message { .. } => endpoint.takes_messages(),
@@ -378,17 +354,9 @@ fn admitted(
 }
 
 /// Run an operation for Lua of the session itself.
-pub(crate) fn call(owner: &mut impl SessionFrontend, operation: Operation) -> PendingReply {
-    let caller = Caller {
-        session: owner.session_id(),
-        from: Some(owner.session_id()),
-        slot: None,
-        shows: false,
-        last_action: LastAction::default(),
-        parts: None,
-        remote: false,
-    };
-    match dispatch(operation, owner, caller) {
+pub(crate) fn call(session: &mut Session, operation: Operation) -> PendingReply {
+    let caller = Caller::trusted(Some(session.conversation.id().to_owned()));
+    match dispatch(operation, session, caller) {
         Ok(response) => response.reply(),
         Err(error) => PendingReply::Ready(Err(error)),
     }
@@ -420,67 +388,70 @@ fn accepted() -> Response {
     Response::Ready(json!(Decision::Accepted { accepted: true }))
 }
 
-/// Every change to the session goes through its owner, on the owner's loop.
+/// Every change to the session goes through its session, on the session's loop.
 fn dispatch(
     operation: Operation,
-    owner: &mut impl SessionFrontend,
+    session: &mut Session,
     caller: Caller,
 ) -> Result<Response, SessionError> {
     let Caller {
-        session,
         from,
         slot,
         shows,
         last_action,
+        at_once,
         parts,
-        remote,
+        controls,
     } = caller;
-    let generation = owner.core().lua_generation;
-    let now = protocol::clock::unix_time_ms(owner.core().clock.as_ref());
-    let runtime = owner.runtime();
+    let generation = session.core.lua_generation;
+    let now = protocol::clock::unix_time_ms(session.core.clock.as_ref());
+    let conversation = &session.conversation;
     let ready = |value| Ok(Response::Ready(value));
     match operation {
-        Operation::Get => ready(json!(inspect::snapshot(owner))),
-        Operation::Models => ready(json!(inspect::models(owner.core()))),
-        Operation::Providers => ready(json!(Providers::read(owner).list())),
-        Operation::Modes => ready(json!(inspect::modes(owner))),
-        Operation::Permissions => ready(json!(inspect::permissions(owner.core()))),
-        Operation::Submissions => ready(json!(runtime.submissions())),
-        Operation::Turn { turn } => ready(json!(runtime.turn(turn)?)),
+        Operation::Get => ready(json!(session.snapshot())),
+        Operation::Models => ready(json!(inspect::models(&session.core))),
+        Operation::Providers => ready(json!(Providers::read(session).list())),
+        Operation::Modes => ready(json!(session.mode_infos())),
+        Operation::Permissions => ready(json!(inspect::permissions(&session.core))),
+        Operation::Submissions => ready(json!(conversation.submissions())),
+        Operation::Turn { turn } => ready(json!(conversation.turn(turn)?)),
         Operation::Turns { after, limit } => {
-            ready(json!(runtime.open.document().turns().page(after, limit)?))
+            ready(json!(conversation.document().turns().page(after, limit)?))
         }
         Operation::Usage { refresh } => {
-            let session = runtime.open.session();
+            let saved = conversation.session();
             let usage = Usage {
-                tokens: session.session_usage.clone(),
-                cost_usd: session.session_cost_usd,
+                tokens: saved.session_usage.clone(),
+                cost_usd: saved.session_cost_usd,
                 accounts: Default::default(),
             };
-            Ok(Response::Usage(Providers::read(owner), usage, refresh))
+            Ok(Response::Usage(Providers::read(session), usage, refresh))
         }
-        Operation::Events => Ok(Response::Events(runtime.observe())),
+        Operation::Events => Ok(Response::Events(session.clients.observations.subscribe())),
         Operation::Follow {
             since,
             before,
             through,
+            agent,
             viewer,
         } => {
-            let viewer = viewer.filter(|_| session == owner.session_id());
-            let runtime = owner.runtime_mut();
-            let presence = viewer.map(|viewer| runtime.viewers.join(viewer));
+            let clients = &mut session.clients;
+            let presence = viewer.map(|viewer| clients.viewers.join(viewer));
             let follower = Follower {
-                session,
-                since,
-                earlier: before.map(|before| Earlier { before, through }),
+                at: Following {
+                    since,
+                    earlier: before.map(|before| Earlier { before, through }),
+                    agent,
+                },
                 shows: shows || presence.is_some(),
                 last_action,
+                at_once,
             };
             let connection = Connection {
                 _presence: presence,
-                _follows: runtime.feed.connect(),
+                _follows: clients.feed.connect(),
             };
-            Ok(Response::Follow(runtime.feed.follow(follower)?, connection))
+            Ok(Response::Follow(clients.feed.follow(follower), connection))
         }
         Operation::Stop { .. } | Operation::Restart => {
             let intent = match operation {
@@ -488,14 +459,13 @@ fn dispatch(
                 Operation::Stop { now: true } => ExitIntent::StopNow,
                 _ => ExitIntent::Stop,
             };
-            owner.check_exit(intent)?;
-            owner.exit(intent)?;
+            session.check_exit(intent)?;
+            session.exit_for_control(intent)?;
             Ok(accepted())
         }
         Operation::Ask { text } => {
             let (tx, rx) = oneshot::channel();
-            operations::ask(
-                owner,
+            session.ask_question(
                 checked_text(text)?,
                 Box::new(move |result| {
                     let _slot = slot;
@@ -505,9 +475,9 @@ fn dispatch(
             Ok(Response::Callback(rx))
         }
         Operation::Submission { submission } => {
-            ready(json!(runtime.submission(&submission)?.state()))
+            ready(json!(conversation.submission(&submission)?.state()))
         }
-        Operation::Wait { submission } => match runtime.submission(&submission)? {
+        Operation::Wait { submission } => match conversation.submission(&submission)? {
             Submitted::Live(receipt) => Ok(Response::Turn(receipt)),
             Submitted::Settled(state) => {
                 let answer = state.result().ok_or(ControlError::TurnRunning)??;
@@ -515,10 +485,10 @@ fn dispatch(
             }
         },
         Operation::Withdraw { submission } => {
-            let Submitted::Live(receipt) = runtime.submission(&submission)? else {
+            let Submitted::Live(receipt) = conversation.submission(&submission)? else {
                 return Err("submission is no longer active".into());
             };
-            schedule::withdraw(owner, &receipt)?;
+            session.withdraw(&receipt)?;
             Ok(accepted())
         }
         Operation::Messages {
@@ -526,26 +496,25 @@ fn dispatch(
             limit,
             before,
         } => {
-            let read = Query::page(view, limit, before)?.live(runtime.open.document())?;
+            let read = Query::page(view, limit, before)?.live(conversation.document())?;
             Ok(Response::Page(read))
         }
-        Operation::Last => Ok(Response::Last(Query::last().live(runtime.open.document())?)),
-        Operation::Commands => ready(json!(inspect::commands(owner))),
+        Operation::Last => Ok(Response::Last(Query::last().live(conversation.document())?)),
+        Operation::Commands => ready(json!(session.control_commands())),
         Operation::Requests => {
-            let endpoint = runtime.control.as_ref().ok_or("control disabled")?;
+            let endpoint = session.clients.control.as_ref().ok_or("control disabled")?;
             let review = endpoint.review(generation).map(Pending::description);
-            let requests = requests(owner.core(), review).into_iter();
-            ready(json!(requests
-                .map(|(_, request)| request)
-                .collect::<Vec<_>>()))
+            let tools = session.core.confirms.iter();
+            let tools = tools.map(|(handle, entry)| tool_request(handle, entry));
+            ready(json!(tools.chain(review).collect::<Vec<_>>()))
         }
         Operation::Steer { turn, .. } | Operation::Cancel { turn }
-            if runtime.turns.running_id() != Some(turn) =>
+            if conversation.turns.running_id() != Some(turn) =>
         {
             Err(ControlError::StaleTurn.into())
         }
         Operation::Cancel { .. } => {
-            owner.cancel_turn();
+            session.cancel_turn();
             Ok(accepted())
         }
         Operation::Act { action, key } => {
@@ -554,44 +523,52 @@ fn dispatch(
                 Action::Operation { operation } => matches!(**operation, Operation::Change(_)),
                 _ => true,
             };
-            let response = if once && owner.runtime_mut().keys.repeats(key.clone()) {
-                Response::Ready(json!(Acted::default()))
-            } else if let Action::Operation { operation } = action {
-                if operation.streams() || matches!(*operation, Operation::Act { .. }) {
-                    return Err("this operation is a request of its own".into());
+            let act = |session: &mut Session| match action {
+                Action::Operation { operation }
+                    if operation.streams() || matches!(*operation, Operation::Act { .. }) =>
+                {
+                    Err("this operation is a request of its own".into())
                 }
-                let caller = Caller {
-                    shows: false,
-                    last_action: last_action.clone(),
-                    session,
-                    from,
-                    slot,
-                    parts: None,
-                    remote: false,
-                };
-                dispatch(*operation, owner, caller)?
-            } else {
-                match act::act(owner, action, parts)? {
+                Action::Operation { operation } => {
+                    let caller = Caller {
+                        slot,
+                        ..Caller::trusted(from)
+                    };
+                    dispatch(*operation, session, caller)
+                }
+                action => Ok(match session.act(action, parts)? {
                     Done::Now(acted) => Response::Ready(json!(acted)),
-                    Done::Later(acted) => Response::Acting(acted),
-                }
+                    Done::Later(acted) => {
+                        Response::Acting(Box::pin(async move { Ok(json!(acted.await?)) }))
+                    }
+                }),
             };
-            if let Some(key) = key {
-                owner.runtime_mut().feed.acted(&last_action, key);
-            }
+            let Some(key) = key else {
+                return act(session);
+            };
+            let response = if !once {
+                act(session)?
+            } else if let Some(answer) = session.clients.answers.get(&key) {
+                Response::Acting(Box::pin(answer))
+            } else {
+                let response = act(session);
+                let answer = async { response?.reply().wait().await };
+                let answer = session.clients.answers.keep(key.clone(), answer);
+                Response::Acting(Box::pin(answer))
+            };
+            session.clients.feed.acted(&last_action, key);
             Ok(response)
         }
-        _ if runtime.open.is_read_only() => Err("session is read-only".into()),
-        Operation::Change(change) if !remote => {
-            smelt_core::lua::apply_change(owner, change)?;
+        _ if session.session_is_read_only() => Err("session is read-only".into()),
+        Operation::Change(change) if !controls => {
+            session.change(change)?;
             Ok(accepted())
         }
         Operation::Change(change) => {
-            let Some(review) = smelt_core::lua::with_control(|| apply_controlled(owner, change))?
-            else {
+            let Some(review) = session.change_for_controller(change)? else {
                 return Ok(accepted());
             };
-            let endpoint = owner.runtime_mut().control.as_mut();
+            let endpoint = session.clients.control.as_mut();
             let request = endpoint
                 .ok_or("control disabled")?
                 .request_review(generation, review)?;
@@ -599,12 +576,12 @@ fn dispatch(
         }
         Operation::Message { from, text } => {
             let note = message_note(from, text)?;
-            if let Some(endpoint) = &mut owner.runtime_mut().control {
+            if let Some(endpoint) = &mut session.clients.control {
                 endpoint.admit_message(Instant::now())?;
             }
-            owner.deliver(note)?;
-            if remote {
-                owner.input_queued();
+            session.enqueue_delivery(note)?;
+            if controls {
+                session.start_next_queued_input_if_idle();
             }
             Ok(accepted())
         }
@@ -619,9 +596,8 @@ fn dispatch(
                 let _slot = slot;
                 let _ = tx.send(result.map(|()| json!(Decision::Accepted { accepted: true })));
             });
-            let busy = owner.active_run().is_some();
-            let lua = owner.lua();
-            owner.scope(|| lua.run_control_command(command, args, busy, reply))?;
+            let busy = session.active_run().is_some();
+            session.with_lua(|lua| lua.run_control_command(command, args, busy, reply))?;
             Ok(Response::Callback(rx))
         }
         Operation::Send { text, images, key } => {
@@ -643,17 +619,17 @@ fn dispatch(
             };
             let retry = key
                 .clone()
-                .map(|key| operations::retry_key(key, &content))
+                .map(|key| submissions::retry_key(key, &content))
                 .transpose()?;
             if let Some(retry) = &retry {
-                if let Some(existing) = runtime.repeated(retry)? {
+                if let Some(existing) = conversation.repeated(retry)? {
                     return Ok(acknowledge(existing));
                 }
             }
             let (reply, receipt) = TurnReply::channel();
             let id = SubmissionId::new(u64::from_be_bytes(random()?));
-            // Known before it is queued: an idle owner may start it at once.
-            let submissions = &mut owner.runtime_mut().submissions;
+            // Known before it is queued: an idle session may start it at once.
+            let submissions = &mut session.conversation.submissions;
             let submission = Submission {
                 id: id.clone(),
                 retry,
@@ -665,25 +641,22 @@ fn dispatch(
                 sent_at_ms: now,
                 reply: Some(reply),
             };
-            if let Err(error) = schedule::submit(owner, literal) {
-                owner.runtime_mut().submissions.forget(&id);
+            if let Err(error) = session.submit_literal(literal) {
+                session.conversation.submissions.forget(&id);
                 return Err(error.into());
             }
             // Lua of this session returns before its loop starts the turn.
-            if remote {
-                owner.input_queued();
+            if controls {
+                session.start_next_queued_input_if_idle();
             }
             Ok(acknowledge(id))
         }
         Operation::Steer { text, .. } => {
-            schedule::submit(
-                owner,
-                Literal {
-                    content: protocol::Content::text(checked_text(text)?),
-                    sent_at_ms: now,
-                    reply: None,
-                },
-            )?;
+            session.submit_literal(Literal {
+                content: protocol::Content::text(checked_text(text)?),
+                sent_at_ms: now,
+                reply: None,
+            })?;
             Ok(accepted())
         }
         Operation::Answer {
@@ -691,30 +664,36 @@ fn dispatch(
             allow,
             signature,
         } => {
-            let session = owner.session_id();
-            let endpoint = owner.runtime().control.as_ref();
+            let id = session.conversation.id().to_owned();
+            let endpoint = session.clients.control.as_ref();
             let endpoint = endpoint.ok_or("control disabled")?;
             let key = endpoint.approver_key.ok_or("external approvals disabled")?;
-            let review = endpoint.review(generation).map(Pending::description);
-            let (handle, pending) = requests(owner.core(), review)
-                .into_iter()
-                .find(|(_, pending)| pending.id() == request)
-                .ok_or("request is no longer pending")?;
-            approval::verify(key, &session, &pending, allow, &signature)?;
-            let Some(handle) = handle else {
-                let review = owner.runtime_mut().control.as_mut();
-                let review = review.and_then(|endpoint| endpoint.review.take());
-                if let Some(pending) = review.filter(|_| allow) {
-                    smelt_core::lua::with_control(|| pending.review.approve(owner))?;
+            let verify = |pending| approval::verify(key, &id, &pending, allow, &signature);
+            let handle = match RequestId::parse(&request) {
+                Some(RequestId::Tool(handle)) => {
+                    let entry = session.core.confirms.get(handle).ok_or(SETTLED)?;
+                    verify(tool_request(handle, entry))?;
+                    handle
                 }
-                return Ok(accepted());
+                Some(RequestId::Change(_)) => {
+                    let review = endpoint.review(generation);
+                    let review = review.filter(|review| review.request == request);
+                    verify(review.ok_or(SETTLED)?.description())?;
+                    let review = session.clients.control.as_mut();
+                    let review = review.and_then(|endpoint| endpoint.review.take());
+                    if let Some(pending) = review.filter(|_| allow) {
+                        session.approve(pending.review)?;
+                    }
+                    return Ok(accepted());
+                }
+                Some(RequestId::Question(_)) | None => return Err(SETTLED.into()),
             };
             let choice = if allow {
                 ConfirmChoice::Yes
             } else {
                 ConfirmChoice::No
             };
-            owner.answer_permission(
+            session.settle_approval(
                 handle,
                 Approval {
                     choice,
@@ -747,7 +726,7 @@ enum Response {
     Last(conversation::Read),
     Callback(oneshot::Receiver<Result<Value, String>>),
     /// What a user did from a UI elsewhere.
-    Acting(Pin<Box<dyn Future<Output = Result<Acted, String>> + Send>>),
+    Acting(Pin<Box<dyn Future<Output = Reply> + Send>>),
     Turn(TurnReceipt),
 }
 
@@ -769,7 +748,7 @@ impl Response {
                     async move { Ok(rx.await.map_err(|_| "operation cancelled")??) },
                 )
             }
-            Self::Acting(acted) => PendingReply::waiting(async move { Ok(json!(acted.await?)) }),
+            Self::Acting(acted) => PendingReply::Waiting(acted),
             Self::Turn(receipt) => {
                 PendingReply::waiting(async move { Ok(json!(receipt.wait().await?)) })
             }
@@ -777,7 +756,7 @@ impl Response {
     }
 }
 
-/// Storage the owner did not have loaded is read off the async threads.
+/// Storage the session did not have loaded is read off the async threads.
 fn finish(read: conversation::Read, answer: fn(conversation::Page) -> Value) -> PendingReply {
     let storage = read.needs_storage();
     let finish = move || Ok(answer(read.finish()?));

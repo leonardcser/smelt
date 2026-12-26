@@ -3,8 +3,8 @@
 use crate::app::transcript_scroll::TranscriptScrollIntent;
 use crate::app::{AppFocus, EventOutcome, TuiApp};
 use crate::content::layout::HitRegion;
-use crate::smelt_edit::{ChromeOwner, HitTarget, RowIndex, WinId};
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use smelt_edit::{ChromeOwner, HitTarget, RowIndex, WinId};
 
 /// `true` for the four wheel directions.
 pub(crate) fn is_scroll_event(kind: MouseEventKind) -> bool {
@@ -38,7 +38,7 @@ pub(crate) fn focus_for_region_click(
     }
 }
 
-fn projected_buf_breaks(buf: &crate::smelt_edit::Buffer) -> (Vec<usize>, Vec<usize>) {
+fn projected_buf_breaks(buf: &smelt_edit::Buffer) -> (Vec<usize>, Vec<usize>) {
     let lines = buf.lines();
     let mut soft = Vec::new();
     let mut hard = Vec::new();
@@ -75,7 +75,7 @@ struct TranscriptScrollInputCandidate {
 
 impl TuiApp {
     /// The window a click on `win` focuses instead of `win` itself.
-    fn click_focus_of(&self, win: crate::smelt_edit::WinId) -> Option<crate::smelt_edit::WinId> {
+    fn click_focus_of(&self, win: smelt_edit::WinId) -> Option<smelt_edit::WinId> {
         self.ui.win(win).and_then(|w| w.config().click_focus)
     }
 
@@ -105,7 +105,7 @@ impl TuiApp {
                 self.scroll.cancel();
                 if let Some(HitTarget::Paint(paint)) = hit {
                     let leaf = WinId(paint.0);
-                    let event = crate::smelt_edit::WinEvent::Wheel;
+                    let event = smelt_edit::WinEvent::Wheel;
                     if self.ui.has_win_event(leaf, event) {
                         self.fire_pointer_event(leaf, event, me, None);
                     }
@@ -119,7 +119,7 @@ impl TuiApp {
             _ => {
                 self.scroll.cancel();
                 self.ui
-                    .dispatch_event(crate::smelt_edit::Event::Mouse(me), &mut |_, _, _| {});
+                    .dispatch_event(smelt_edit::Event::Mouse(me), &mut |_, _, _| {});
                 self.pin_well_known_horizontal_scroll();
                 return EventOutcome::Noop;
             }
@@ -128,7 +128,7 @@ impl TuiApp {
             let settings = self
                 .lua
                 .lua()
-                .app_data_ref::<super::scroll::WheelSettings>()
+                .app_data_ref::<smelt_core::config::WheelSettings>()
                 .expect("wheel settings registered");
             self.scroll
                 .wheel(window, direction, self.core.clock.instant_now(), &settings)
@@ -222,11 +222,9 @@ impl TuiApp {
         };
         let target = self.transcript_scroll_target(owner)?;
         let window_scroll_before = self.ui.win(owner).map_or(0, |window| window.scroll_top());
-        let bar = self.ui.win(owner)?.viewport.and_then(|view| view.scrollbar);
         let intent = self
             .ui
             .scrollbar_pointer_fraction(owner, me.row)
-            .map(|fraction| bar.map_or(fraction, |bar| bar.held_fraction(fraction)))
             .map(
                 |(numerator, denominator)| TranscriptScrollIntent::ScrollbarFraction {
                     numerator,
@@ -247,6 +245,14 @@ impl TuiApp {
     fn apply_transcript_scroll_input(&mut self, candidate: TranscriptScrollInputCandidate) -> bool {
         match candidate.target {
             TranscriptScrollTarget::Main => {
+                if let TranscriptScrollIntent::ScrollbarFraction {
+                    numerator,
+                    denominator,
+                } = candidate.intent
+                {
+                    self.scroll_transcript_to(numerator, denominator);
+                    return true;
+                }
                 self.record_transcript_scroll_intent(
                     candidate.label,
                     candidate.intent,
@@ -269,15 +275,14 @@ impl TuiApp {
             return me;
         }
         let size = self.ui.terminal_size();
-        let lua = self.lua.execution();
         let mut at = (me.column, me.row);
         let mut failed = Vec::new();
-        crate::lua::scope_app(self, || {
+        self.with_ui_lua(|lua| {
             for slot in &maps {
                 let Some(map) = slot.map_pointer() else {
                     continue;
                 };
-                match crate::lua::paint::map_pointer(&lua, map, at, size) {
+                match crate::lua::paint::map_pointer(lua, map, at, size) {
                     Ok(mapped) => at = mapped,
                     Err(error) => failed.push((slot.id, error)),
                 }
@@ -314,13 +319,7 @@ impl TuiApp {
         // Border-title spans with an id act as buttons for the window they frame.
         if is_left_down(me.kind) {
             if let Some((win, title)) = self.ui.title_target_at(me.column, me.row) {
-                self.fire_mouse_event(
-                    win,
-                    crate::smelt_edit::WinEvent::Press,
-                    me,
-                    None,
-                    Some(title),
-                );
+                self.fire_mouse_event(win, smelt_edit::WinEvent::Press, me, None, Some(title));
                 return EventOutcome::Noop;
             }
         }
@@ -337,7 +336,7 @@ impl TuiApp {
         if virtual_transcript_scrollbar
             && matches!(
                 self.ui.dispatch_virtual_scrollbar_event(me),
-                crate::smelt_edit::Status::Consumed
+                smelt_edit::Status::Consumed
             )
         {
             if let Some(scroll_input) = scroll_input {
@@ -347,8 +346,8 @@ impl TuiApp {
         }
         if matches!(
             self.ui
-                .dispatch_event(crate::smelt_edit::Event::Mouse(me), &mut |_, _, _| {}),
-            crate::smelt_edit::Status::Consumed
+                .dispatch_event(smelt_edit::Event::Mouse(me), &mut |_, _, _| {}),
+            smelt_edit::Status::Consumed
         ) {
             let cap_after = self.ui.capture();
             if let Some(scroll_input) = scroll_input {
@@ -414,11 +413,11 @@ impl TuiApp {
             // Built-in transcript / input / list handling below still runs - pointer
             // events are purely additive for Lua subscribers.
             let pointer_event = if is_down {
-                Some(crate::smelt_edit::WinEvent::Press)
+                Some(smelt_edit::WinEvent::Press)
             } else if is_up {
-                Some(crate::smelt_edit::WinEvent::Release)
+                Some(smelt_edit::WinEvent::Release)
             } else if is_drag {
-                Some(crate::smelt_edit::WinEvent::Drag)
+                Some(smelt_edit::WinEvent::Drag)
             } else {
                 None
             };
@@ -498,7 +497,7 @@ impl TuiApp {
                 if let Some(before) = list_row {
                     self.notify_list_selection(win, before);
                 }
-                if matches!(status, crate::smelt_edit::Status::Ignored) {
+                if matches!(status, smelt_edit::Status::Ignored) {
                     if is_down {
                         self.ui.cancel_pointer_interaction();
                     }
@@ -593,7 +592,7 @@ impl TuiApp {
     fn fire_pointer_event(
         &mut self,
         leaf: WinId,
-        event: crate::smelt_edit::WinEvent,
+        event: smelt_edit::WinEvent,
         me: MouseEvent,
         clicks: Option<u8>,
     ) {
@@ -603,7 +602,7 @@ impl TuiApp {
     fn fire_mouse_event(
         &mut self,
         leaf: WinId,
-        event: crate::smelt_edit::WinEvent,
+        event: smelt_edit::WinEvent,
         me: MouseEvent,
         clicks: Option<u8>,
         title: Option<std::sync::Arc<str>>,
@@ -611,7 +610,7 @@ impl TuiApp {
         let button = match me.kind {
             MouseEventKind::Down(MouseButton::Left)
             | MouseEventKind::Drag(MouseButton::Left)
-            | MouseEventKind::Up(MouseButton::Left) => Some(crate::smelt_edit::MouseButton::Left),
+            | MouseEventKind::Up(MouseButton::Left) => Some(smelt_edit::MouseButton::Left),
             _ => None,
         };
         let wheel = match me.kind {
@@ -626,12 +625,12 @@ impl TuiApp {
             .win(leaf)
             .and_then(|w| w.viewport)
             .map(|v| v.rect)
-            .or_else(|| self.ui.paint_rect(crate::smelt_edit::PaintId::from(leaf)));
+            .or_else(|| self.ui.paint_rect(smelt_edit::PaintId::from(leaf)));
         let origin = rect.map_or((0, 0), |rect| (rect.x, rect.y));
         self.ui.fire_win_event(
             leaf,
             event,
-            crate::smelt_edit::Payload::Mouse {
+            smelt_edit::Payload::Mouse {
                 x: i32::from(me.column) - i32::from(origin.0),
                 y: i32::from(me.row) - i32::from(origin.1),
                 button,
@@ -662,7 +661,7 @@ impl TuiApp {
     /// Whether plain pointer motion matters to anything: a hover listener on
     /// some leaf, or a paint that tracks the pointer. Both are opt-in.
     fn wants_pointer_motion(&self) -> bool {
-        use crate::smelt_edit::WinEvent;
+        use smelt_edit::WinEvent;
         self.paint_registry.tracks_pointer()
             || [
                 WinEvent::PointerEnter,
@@ -676,7 +675,7 @@ impl TuiApp {
     /// Pointer motion with no button held: fire hover events and repaint
     /// pointer-tracking paints.
     fn handle_pointer_move(&mut self, me: MouseEvent) -> EventOutcome {
-        use crate::smelt_edit::WinEvent;
+        use smelt_edit::WinEvent;
         // Motion without a button means the release happened outside the
         // terminal, so the drag is over.
         if matches!(self.ui.capture(), Some(HitTarget::Chrome { .. })) {
@@ -704,19 +703,17 @@ impl TuiApp {
         EventOutcome::Noop
     }
 
-    pub(crate) fn yank_to_clipboard(&mut self, out: crate::smelt_edit::CopyOutput) {
+    pub(crate) fn yank_to_clipboard(&mut self, out: smelt_edit::CopyOutput) {
         if out.clipboard.is_empty() && out.kill_ring.is_empty() {
             return;
         }
-        if !out.clipboard.is_empty() && self.core.clipboard.write(&out.clipboard).is_ok() {
-            self.core
-                .clipboard
+        if !out.clipboard.is_empty() && self.clipboard.write(&out.clipboard).is_ok() {
+            self.clipboard
                 .kill_ring
                 .record_clipboard_write(out.clipboard);
         }
         if !out.kill_ring.is_empty() {
-            self.core
-                .clipboard
+            self.clipboard
                 .kill_ring
                 .set_with_linewise(out.kill_ring, false);
         }
@@ -743,7 +740,7 @@ impl TuiApp {
             let Some(buf) = self.ui.buf(buf_id) else {
                 return;
             };
-            crate::smelt_edit::hard_breaks_for_text(buf.source())
+            smelt_edit::hard_breaks_for_text(buf.source())
         };
         let soft = Vec::new();
         let yank = {
@@ -753,7 +750,7 @@ impl TuiApp {
             let buf = buf.expect("prompt edit buffer");
             let win = win.expect("prompt window");
             buf.ensure_rendered_at(usable as u16);
-            let mouse_ctx = crate::smelt_edit::MouseCtx {
+            let mouse_ctx = smelt_edit::MouseCtx {
                 soft_breaks: &soft,
                 hard_breaks: &hard,
                 viewport: vp,
@@ -773,7 +770,7 @@ impl TuiApp {
         }
     }
 
-    fn set_document_cursor(&mut self, win: WinId, pos: crate::smelt_edit::DocPosition) {
+    fn set_document_cursor(&mut self, win: WinId, pos: smelt_edit::DocPosition) {
         let Some(buf) = self.ui.win(win).map(|win| win.buf) else {
             return;
         };
@@ -797,18 +794,15 @@ impl TuiApp {
     /// this host path only dispatches the event and applies copied text on `Up`.
     fn handle_selectable_leaf_mouse(
         &mut self,
-        win: crate::smelt_edit::WinId,
+        win: smelt_edit::WinId,
         me: MouseEvent,
         click_count: u8,
-    ) -> (
-        crate::smelt_edit::Status,
-        Option<crate::smelt_edit::CopyOutput>,
-    ) {
+    ) -> (smelt_edit::Status, Option<smelt_edit::CopyOutput>) {
         let Some(viewport) = self.ui.win(win).and_then(|win| win.viewport) else {
-            return (crate::smelt_edit::Status::Ignored, None);
+            return (smelt_edit::Status::Ignored, None);
         };
         let Some(buf_id) = self.ui.win(win).map(|w| w.buf) else {
-            return (crate::smelt_edit::Status::Ignored, None);
+            return (smelt_edit::Status::Ignored, None);
         };
         let (soft, hard) = self
             .ui
@@ -816,7 +810,7 @@ impl TuiApp {
             .map(projected_buf_breaks)
             .unwrap_or_default();
         let (status, range) = {
-            let mouse_ctx = crate::smelt_edit::MouseCtx {
+            let mouse_ctx = smelt_edit::MouseCtx {
                 soft_breaks: &soft,
                 hard_breaks: &hard,
                 viewport,
@@ -825,7 +819,7 @@ impl TuiApp {
             let (win_mut, buf_mut) = self.ui.win_and_buf_mut(win, buf_id);
             match (win_mut, buf_mut) {
                 (Some(win_mut), Some(buf_mut)) => win_mut.handle_mouse(buf_mut, me, mouse_ctx),
-                _ => return (crate::smelt_edit::Status::Ignored, None),
+                _ => return (smelt_edit::Status::Ignored, None),
             }
         };
         let Some(range) = range else {
@@ -839,7 +833,7 @@ impl TuiApp {
         if let Some(win) = self.ui.win_mut(win) {
             win.set_byte_yank_flash(range.0..range.1, now);
         }
-        let out = crate::smelt_edit::CopyOutput::same(text);
+        let out = smelt_edit::CopyOutput::same(text);
         let out = if out.is_empty() { None } else { Some(out) };
         (status, out)
     }
@@ -848,7 +842,7 @@ impl TuiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::smelt_edit::HitTarget;
+    use smelt_edit::HitTarget;
 
     fn ev(kind: MouseEventKind) -> MouseEventKind {
         kind
@@ -930,7 +924,7 @@ mod tests {
     fn app_with_seeded_prompt_top_bar() -> crate::app::test_harness::TestApp {
         let mut test_app = crate::app::test_harness::TestApp::builder().build();
         let app = &mut test_app.tui;
-        app.push_block(smelt_core::Block::Text {
+        app.transcript.push(smelt_core::Block::Text {
             content: "content focus target".into(),
         });
         app.app_focus = AppFocus::Content;
@@ -942,30 +936,23 @@ mod tests {
             .named_win("smelt.prompt.top")
             .expect("prompt top bar window");
         app.ui.set_terminal_size(20, 3);
-        app.ui.set_layout(crate::smelt_edit::LayoutTree::vbox(vec![
+        app.ui.set_layout(smelt_edit::LayoutTree::vbox(vec![
             (
-                crate::smelt_edit::Constraint::Length(1),
-                crate::smelt_edit::LayoutTree::leaf(top),
+                smelt_edit::Constraint::Length(1),
+                smelt_edit::LayoutTree::leaf(top),
             ),
             (
-                crate::smelt_edit::Constraint::Fill,
-                crate::smelt_edit::LayoutTree::leaf(crate::app::TRANSCRIPT_WIN),
+                smelt_edit::Constraint::Fill,
+                smelt_edit::LayoutTree::leaf(crate::app::TRANSCRIPT_WIN),
             ),
             (
-                crate::smelt_edit::Constraint::Length(1),
-                crate::smelt_edit::LayoutTree::leaf(crate::app::PROMPT_WIN),
+                smelt_edit::Constraint::Length(1),
+                smelt_edit::LayoutTree::leaf(crate::app::PROMPT_WIN),
             ),
         ]));
-        let vp = crate::smelt_edit::WindowViewport::new(
-            crate::smelt_edit::Rect::new(0, 0, 20, 1),
-            20,
-            1,
-            0,
-            None,
-        );
-        let buf_id = app
-            .ui
-            .buf_create(crate::smelt_edit::BufCreateOpts::default());
+        let vp =
+            smelt_edit::WindowViewport::new(smelt_edit::Rect::new(0, 0, 20, 1), 20, 1, 0, None);
+        let buf_id = app.ui.buf_create(smelt_edit::BufCreateOpts::default());
         {
             let buf = app.ui.buf_mut(buf_id).expect("top bar buf");
             buf.set_all_lines(vec!["abc----xyz".into()]);
@@ -981,7 +968,7 @@ mod tests {
             let win = app.ui.win_mut(top).expect("top bar win");
             win.buf = buf_id;
             win.viewport = Some(vp);
-            win.configure(|c| c.surface = crate::smelt_edit::WindowSurface::selectable_text());
+            win.configure(|c| c.surface = smelt_edit::WindowSurface::selectable_text());
         }
         app.ui.set_focus(crate::app::TRANSCRIPT_WIN);
         test_app
@@ -1002,10 +989,10 @@ mod tests {
             let events = events.clone();
             app.ui.leaf_on_event(
                 paint,
-                crate::smelt_edit::WinEvent::Press,
-                crate::smelt_edit::Callback::Rust(Box::new(move |_| {
+                smelt_edit::WinEvent::Press,
+                smelt_edit::Callback::Rust(Box::new(move |_| {
                     events.borrow_mut().push("press");
-                    crate::smelt_edit::CallbackResult::Consumed
+                    smelt_edit::CallbackResult::Consumed
                 })),
             );
         }
@@ -1013,17 +1000,17 @@ mod tests {
             let events = events.clone();
             app.ui.leaf_on_event(
                 paint,
-                crate::smelt_edit::WinEvent::Release,
-                crate::smelt_edit::Callback::Rust(Box::new(move |_| {
+                smelt_edit::WinEvent::Release,
+                smelt_edit::Callback::Rust(Box::new(move |_| {
                     events.borrow_mut().push("release");
-                    crate::smelt_edit::CallbackResult::Consumed
+                    smelt_edit::CallbackResult::Consumed
                 })),
             );
         }
         app.ui.overlay_open(
-            crate::smelt_edit::Overlay::new(
-                crate::smelt_edit::LayoutTree::leaf(paint),
-                crate::smelt_edit::Anchor::ScreenCenter,
+            smelt_edit::Overlay::new(
+                smelt_edit::LayoutTree::leaf(paint),
+                smelt_edit::Anchor::ScreenCenter,
             )
             .with_size((4, 2)),
         );
@@ -1066,7 +1053,7 @@ mod tests {
         assert_eq!(app.app_focus, AppFocus::Prompt);
         assert_eq!(app.ui.focus(), Some(crate::app::PROMPT_WIN));
         assert_eq!(app.prompt_win().height_override, None);
-        assert_eq!(app.core.clipboard.kill_ring.current().text(), "abc");
+        assert_eq!(app.clipboard.kill_ring.current().text(), "abc");
     }
 
     fn prompt_resize_handle_cell(app: &mut crate::app::TuiApp) -> (u16, u16) {
@@ -1251,7 +1238,7 @@ mod tests {
         assert_eq!(app.layout.prompt.height, 2);
         assert_eq!(viewport.rect.height, 2);
         assert!(
-            viewport.total_rows > viewport.rect.height as crate::smelt_edit::RowIndex,
+            viewport.total_rows > viewport.rect.height as smelt_edit::RowIndex,
             "manual height should create a scrollable prompt viewport when content overflows"
         );
     }
@@ -1297,7 +1284,7 @@ mod tests {
     fn prompt_bottom_bar_click_focuses_prompt() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         let app = &mut app.tui;
-        app.push_block(smelt_core::Block::Text {
+        app.transcript.push(smelt_core::Block::Text {
             content: "content focus target".into(),
         });
         app.app_focus = AppFocus::Content;
@@ -1320,7 +1307,7 @@ mod tests {
         assert_eq!(app.app_focus, AppFocus::Prompt);
         assert_eq!(app.ui.focus(), Some(crate::app::PROMPT_WIN));
         assert_eq!(app.ui.capture(), None);
-        assert!(app.core.clipboard.kill_ring.current().text().is_empty());
+        assert!(app.clipboard.kill_ring.current().text().is_empty());
     }
 
     #[test]
@@ -1328,7 +1315,7 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         let app = &mut app.tui;
         for i in 0..100 {
-            app.push_block(smelt_core::Block::Text {
+            app.transcript.push(smelt_core::Block::Text {
                 content: format!("line {i}").into(),
             });
         }
@@ -1381,7 +1368,7 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         let app = &mut app.tui;
         for i in 0..100 {
-            app.push_block(smelt_core::Block::Text {
+            app.transcript.push(smelt_core::Block::Text {
                 content: format!("line {i}").into(),
             });
         }
@@ -1389,7 +1376,7 @@ mod tests {
         app.render_normal_to(&mut std::io::sink());
         let before_top = app.transcript_win().scroll_top();
 
-        app.push_block(smelt_core::Block::Text {
+        app.transcript.push(smelt_core::Block::Text {
             content: "line 100".into(),
         });
         app.render_normal_to(&mut std::io::sink());
@@ -1418,7 +1405,7 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         let app = &mut app.tui;
         for i in 0..100 {
-            app.push_block(smelt_core::Block::Text {
+            app.transcript.push(smelt_core::Block::Text {
                 content: format!("line {i}").into(),
             });
         }
@@ -1461,7 +1448,7 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         let app = &mut app.tui;
         for i in 0..100 {
-            app.push_block(smelt_core::Block::Text {
+            app.transcript.push(smelt_core::Block::Text {
                 content: format!("line {i}").into(),
             });
         }
@@ -1499,7 +1486,7 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         let app = &mut app.tui;
         for i in 0..100 {
-            app.push_block(smelt_core::Block::Text {
+            app.transcript.push(smelt_core::Block::Text {
                 content: format!("line {i}").into(),
             });
         }
@@ -1512,7 +1499,7 @@ mod tests {
             .expect("render populated transcript viewport")
             .rect
             .height;
-        let start_top = tail_top.saturating_sub(viewport_rows as crate::smelt_edit::RowIndex);
+        let start_top = tail_top.saturating_sub(viewport_rows as smelt_edit::RowIndex);
         app.transcript_win_mut().pin_scroll(start_top);
         assert!(!app.transcript_win().is_following_tail());
 
@@ -1535,7 +1522,7 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         let app = &mut app.tui;
         for i in 0..100 {
-            app.push_block(smelt_core::Block::Text {
+            app.transcript.push(smelt_core::Block::Text {
                 content: format!("line {i}").into(),
             });
         }
@@ -1547,7 +1534,7 @@ mod tests {
             .viewport
             .expect("render populated transcript viewport");
         let bar = vp.scrollbar.expect("transcript scrollbar");
-        let start_top = tail_top.saturating_sub(vp.rect.height as crate::smelt_edit::RowIndex);
+        let start_top = tail_top.saturating_sub(vp.rect.height as smelt_edit::RowIndex);
         app.transcript_win_mut().pin_scroll(start_top);
         assert!(!app.transcript_win().is_following_tail());
 
@@ -1569,7 +1556,7 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         let app = &mut app.tui;
         for i in 0..100 {
-            app.push_block(smelt_core::Block::Text {
+            app.transcript.push(smelt_core::Block::Text {
                 content: format!("line {i}").into(),
             });
         }
@@ -1611,7 +1598,7 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         let app = &mut app.tui;
         for i in 0..100 {
-            app.push_block(smelt_core::Block::Text {
+            app.transcript.push(smelt_core::Block::Text {
                 content: format!("line {i}").into(),
             });
         }
@@ -1636,7 +1623,7 @@ mod tests {
         assert!(pinned_top < tail_top, "wheel up should move off tail");
         assert!(!app.transcript_win().is_following_tail());
 
-        app.push_block(smelt_core::Block::Text {
+        app.transcript.push(smelt_core::Block::Text {
             content: "line 100".into(),
         });
         app.render_normal_to(&mut std::io::sink());
@@ -1656,7 +1643,7 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         let app = &mut app.tui;
         for i in 0..100 {
-            app.push_block(smelt_core::Block::Text {
+            app.transcript.push(smelt_core::Block::Text {
                 content: format!("line {i}").into(),
             });
         }
@@ -1673,9 +1660,8 @@ mod tests {
             let buf = app.ui.buf(win.buf).expect("transcript buffer");
             (0..vp.rect.height)
                 .find_map(|rel| {
-                    let local = win
-                        .local_row(top.saturating_add(rel as crate::smelt_edit::RowIndex))
-                        as usize;
+                    let local =
+                        win.local_row(top.saturating_add(rel as smelt_edit::RowIndex)) as usize;
                     let line = buf.get_line(local)?;
                     line.starts_with("line ").then(|| (rel, line.to_string()))
                 })
@@ -1707,7 +1693,7 @@ mod tests {
         app.render_normal_to(&mut std::io::sink());
         app.handle_mouse(up);
 
-        let yanked = app.core.clipboard.kill_ring.current().text();
+        let yanked = app.clipboard.kill_ring.current().text();
         assert!(
             yanked.starts_with(&expected_start),
             "selection should start at clicked row {expected_start:?}, got {yanked:?}"
@@ -1723,7 +1709,7 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         let app = &mut app.tui;
         for i in 0..100 {
-            app.push_block(smelt_core::Block::Text {
+            app.transcript.push(smelt_core::Block::Text {
                 content: format!("line {i}").into(),
             });
         }
@@ -1772,7 +1758,7 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         let app = &mut app.tui;
         for i in 0..100 {
-            app.push_block(smelt_core::Block::Text {
+            app.transcript.push(smelt_core::Block::Text {
                 content: format!("line {i}").into(),
             });
         }
@@ -1789,9 +1775,8 @@ mod tests {
             let buf = app.ui.buf(win.buf).expect("transcript buffer");
             (0..vp.rect.height)
                 .find_map(|rel| {
-                    let local = win
-                        .local_row(top.saturating_add(rel as crate::smelt_edit::RowIndex))
-                        as usize;
+                    let local =
+                        win.local_row(top.saturating_add(rel as smelt_edit::RowIndex)) as usize;
                     let line = buf.get_line(local)?;
                     line.starts_with("line ").then(|| (rel, line.to_string()))
                 })
@@ -1818,7 +1803,7 @@ mod tests {
         };
 
         app.handle_mouse(down);
-        app.push_block(smelt_core::Block::Text {
+        app.transcript.push(smelt_core::Block::Text {
             content: "streamed after selection started".into(),
         });
         app.render_normal_to(&mut std::io::sink());
@@ -1826,7 +1811,7 @@ mod tests {
         app.render_normal_to(&mut std::io::sink());
         app.handle_mouse(up);
 
-        let yanked = app.core.clipboard.kill_ring.current().text();
+        let yanked = app.clipboard.kill_ring.current().text();
         assert!(
             yanked.starts_with(&expected_start),
             "streaming during drag should keep selection anchored at clicked row {expected_start:?}, got {yanked:?}"
@@ -1841,7 +1826,7 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         let app = &mut app.tui;
         let source = r"\[\frac{a}{b}\]";
-        app.push_block(smelt_core::Block::Text {
+        app.transcript.push(smelt_core::Block::Text {
             content: format!("before\n\n{source}\n\nafter").into(),
         });
         app.transcript_win_mut().follow_tail();
@@ -1881,7 +1866,7 @@ mod tests {
         app.handle_mouse(down);
         app.handle_mouse(drag);
         app.handle_mouse(up);
-        let copied = app.core.clipboard.kill_ring.last_clipboard_write();
+        let copied = app.clipboard.kill_ring.last_clipboard_write();
         let copied = copied.expect("mouse drag copies text");
         assert!(copied.contains(source), "{copied:?}");
         assert!(!copied.contains('\u{10eeee}'));

@@ -93,6 +93,7 @@ smelt.transcript = smelt.transcript or {}
 ---@field status? "drafting"|"pending"|"confirm"|"ok"|"err"|"denied"|"completed"|"blocked"|"failed"|"cancelled" Tool status, `"drafting"` while the model still streams the call; or how the background agent a delivery reports ended.
 ---@field draft? boolean True while the model still streams the tool call.
 ---@field draft_finished? boolean Draft whose arguments finished streaming.
+---@field draft_error? string Why smelt will reject the streamed call, from the `draft_error` of its tool definition. It shows in place of the draft body.
 ---@field native? boolean Draft the provider runs itself, outside smelt's tool preflight.
 ---@field called_at_ms? integer Invocation start as Unix epoch milliseconds.
 ---@field elapsed_ms? integer Best-known execution duration in milliseconds.
@@ -176,7 +177,6 @@ smelt.transcript = smelt.transcript or {}
 ---@field description? fun(tool: smelt.transcript.Block|smelt.transcript.GroupChild): string? What the call is for, shown on a line above its header. In a folded group it is above the call's row, or at its right when the group is wide.
 ---@field body? fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context, opts?: smelt.transcript.ToolBodyOptions): smelt.layout.Node|nil Expanded body renderer. Return nil to suppress the body.
 ---@field draft? fun(draft: smelt.transcript.Block, ctx: smelt.transcript.Context, opts?: smelt.transcript.ToolBodyOptions): smelt.layout.Node|nil Draft body renderer. Return nil to suppress the body.
----@field draft_error? fun(draft: smelt.transcript.Block): string|nil Reason smelt's tool preflight will reject the streamed call. When it returns a string the draft shows that error instead of the `draft` body. Not consulted for `native` drafts.
 ---@field compact? fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context): string|smelt.layout.Node|nil Collapsed detail renderer. Return nil to suppress the detail.
 
 local internal_transcript = __smelt_internal.transcript

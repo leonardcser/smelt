@@ -48,11 +48,11 @@ fn theme_metadata_tracks_launch_reload_and_failed_candidates() {
         ),
         (renderer.into(), true, "palette: false / nil"),
     ] {
-        let generation = app.lua_probe().id;
+        let generation = app.lua_probe().id();
         std::fs::write(&init, source).unwrap();
         app.reload_lua();
-        assert_eq!(app.tui.lua_reload_failure().is_none(), succeeds);
-        assert_eq!(app.lua_probe().id, generation + u64::from(succeeds));
+        assert_eq!(app.tui.lua.failure().is_none(), succeeds);
+        assert_eq!(app.lua_probe().id(), generation + u64::from(succeeds));
         app.set_terminal_size(79, 24);
         app.render_silent();
         app.set_terminal_size(80, 24);
@@ -142,7 +142,7 @@ fn session_theme_and_color_show_over_config_and_ready_handlers() {
     for command in ["/theme catppuccin-latte", "/color mint"] {
         app.type_text(command);
         app.press(KeyCode::Enter);
-        drive_lua_tasks(&mut app);
+        app.drive_lua_tasks();
     }
     let session_shows = r#"
         assert(smelt.theme.current().syntax == "Catppuccin Latte")
@@ -256,7 +256,7 @@ fn launch_and_reload_evaluate_each_config_phase_once_per_generation() {
         .build();
 
     assert_eq!(
-        app.lua_probe().id,
+        app.lua_probe().id(),
         1,
         "launch must replace the early generation"
     );
@@ -274,7 +274,7 @@ fn launch_and_reload_evaluate_each_config_phase_once_per_generation() {
     app.reload_lua();
 
     assert_eq!(
-        app.lua_probe().id,
+        app.lua_probe().id(),
         2,
         "reload must commit the next generation"
     );
@@ -315,7 +315,7 @@ fn internal_lua_capabilities_stay_private_across_user_sources_and_reload() {
         assert(not pcall(require, "__smelt_internal"))
         assert(debug == nil or type(debug.getregistry) ~= "function")
         assert(type(smelt.state.get("internal-privacy-probe")) == "table")
-        assert(type(smelt.ns("internal-privacy-probe")) == "number")
+        assert(smelt.ns("internal-privacy-probe") ~= nil)
     "#;
     let source = |marker: &str| format!("{probe}\n_G.{marker} = true\n");
 
@@ -376,9 +376,9 @@ fn internal_lua_capabilities_stay_private_across_user_sources_and_reload() {
         );
     }
 
-    let generation = app.lua_probe().id;
+    let generation = app.lua_probe().id();
     app.reload_lua();
-    assert_eq!(app.lua_probe().id, generation.wrapping_add(1));
+    assert_eq!(app.lua_probe().id(), generation.wrapping_add(1));
     for marker in markers {
         assert!(
             app.eval_lua::<bool>(&format!("return {marker}"))
@@ -387,14 +387,14 @@ fn internal_lua_capabilities_stay_private_across_user_sources_and_reload() {
         );
     }
 
-    let committed_generation = app.lua_probe().id;
+    let committed_generation = app.lua_probe().id();
     std::fs::write(
         config_dir.join("init.lua"),
         format!("{probe}\nerror('internal privacy candidate probe complete')\n"),
     )
     .unwrap();
     app.reload_lua();
-    assert_eq!(app.lua_probe().id, committed_generation);
+    assert_eq!(app.lua_probe().id(), committed_generation);
     assert!(app.lua_messages_contain("internal privacy candidate probe complete"));
     assert!(app.run_lua(probe));
 }
@@ -433,7 +433,7 @@ fn generation_zero_filters_explicit_mode_cycle_against_final_lua_modes() {
         .with_mode_cycle(vec![read.clone(), review.clone(), unavailable])
         .build();
 
-    assert_eq!(app.core_probe().config.mode_cycle, vec![read, review]);
+    assert_eq!(app.session.core.config.mode_cycle, vec![read, review]);
 }
 
 #[test]
@@ -489,7 +489,7 @@ fn candidate_layout_registration_does_not_invoke_committed_composer() {
     let init = tmp.path().join("init.lua");
     std::fs::write(&init, "").unwrap();
     let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
-    let committed_generation = app.lua_probe().id;
+    let committed_generation = app.lua_probe().id();
     let marker = "committed composer invoked during candidate load";
 
     assert!(app.run_lua(&format!(
@@ -503,11 +503,11 @@ fn candidate_layout_registration_does_not_invoke_committed_composer() {
 
     app.reload_lua();
 
-    assert_eq!(app.lua_probe().id, committed_generation.wrapping_add(1));
+    assert_eq!(app.lua_probe().id(), committed_generation.wrapping_add(1));
     assert!(
         app.lua_probe()
             .core_shared()
-            .session
+            .services
             .messages
             .lock()
             .unwrap()
@@ -537,7 +537,7 @@ fn failed_lua_reload_preserves_the_committed_command_generation() {
     .unwrap();
     let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
     let command_names = app.lua_probe().command_names_handle();
-    let committed_generation = app.lua_probe().id;
+    let committed_generation = app.lua_probe().id();
     let committed_runtime = app.core_probe().config.clone();
     assert!(command_names.lock().unwrap().contains("committed_command"));
     app.type_text("/committed_command");
@@ -567,7 +567,7 @@ fn failed_lua_reload_preserves_the_committed_command_generation() {
     .unwrap();
     app.reload_lua();
 
-    assert_eq!(app.lua_probe().id, committed_generation);
+    assert_eq!(app.lua_probe().id(), committed_generation);
     assert_eq!(app.core_probe().config, committed_runtime);
     assert!(
         prompt_has_command_highlight(&mut app),
@@ -595,18 +595,18 @@ fn failed_lua_reload_preserves_the_committed_command_generation() {
     let failure_message_count = app
         .lua_probe()
         .core_shared()
-        .session
+        .services
         .messages
         .lock()
         .unwrap()
         .entries()
         .len();
     app.reload_lua();
-    assert_eq!(app.lua_probe().id, committed_generation);
+    assert_eq!(app.lua_probe().id(), committed_generation);
     assert_eq!(
         app.lua_probe()
             .core_shared()
-            .session
+            .services
             .messages
             .lock()
             .unwrap()
@@ -626,7 +626,7 @@ fn failed_lua_reload_preserves_the_committed_command_generation() {
     .unwrap();
     app.reload_lua();
 
-    assert_eq!(app.lua_probe().id, committed_generation.wrapping_add(1));
+    assert_eq!(app.lua_probe().id(), committed_generation.wrapping_add(1));
     let replacement_names = app.lua_probe().command_names_handle();
     let replacement_names = replacement_names.lock().unwrap();
     assert!(replacement_names.contains("replacement_command"));
@@ -679,7 +679,7 @@ fn failed_candidate_rejects_external_effects_and_recovers() {
     )
     .unwrap();
     let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
-    let committed_generation = app.lua_probe().id;
+    let committed_generation = app.lua_probe().id();
 
     let immediate_path = serde_json::to_string(&immediate_effect.to_string_lossy()).unwrap();
     let ready_path = serde_json::to_string(&ready_effect.to_string_lossy()).unwrap();
@@ -700,7 +700,7 @@ fn failed_candidate_rejects_external_effects_and_recovers() {
     .unwrap();
     app.reload_lua();
 
-    assert_eq!(app.lua_probe().id, committed_generation);
+    assert_eq!(app.lua_probe().id(), committed_generation);
     assert!(!immediate_effect.exists());
     assert!(!ready_effect.exists());
     assert!(app
@@ -710,7 +710,7 @@ fn failed_candidate_rejects_external_effects_and_recovers() {
     let messages = app
         .lua_probe()
         .core_shared()
-        .session
+        .services
         .messages
         .lock()
         .unwrap();
@@ -740,12 +740,12 @@ fn failed_candidate_rejects_external_effects_and_recovers() {
     .unwrap();
     app.reload_lua();
 
-    assert_eq!(app.lua_probe().id, committed_generation.wrapping_add(1));
+    assert_eq!(app.lua_probe().id(), committed_generation.wrapping_add(1));
     assert_eq!(std::fs::read_to_string(ready_effect).unwrap(), "ran");
     assert!(app
         .lua_probe()
         .core_shared()
-        .session
+        .services
         .messages
         .lock()
         .unwrap()
@@ -783,7 +783,7 @@ fn reload_applies_env_writes_only_when_candidate_commits() {
     .unwrap();
     app.reload_lua();
 
-    assert!(app.tui.lua_reload_failure().is_none());
+    assert!(app.tui.lua.failure().is_none());
     assert_eq!(std::env::var(committed).as_deref(), Ok("staged"));
 
     std::fs::write(
@@ -799,7 +799,7 @@ fn reload_applies_env_writes_only_when_candidate_commits() {
     .unwrap();
     app.reload_lua();
 
-    assert!(app.tui.lua_reload_failure().is_some());
+    assert!(app.tui.lua.failure().is_some());
     assert!(std::env::var(discarded).is_err());
     assert_eq!(std::env::var(committed).as_deref(), Ok("staged"));
 }
@@ -814,15 +814,16 @@ fn bundled_composition_uses_live_effect_guards() {
     )
     .unwrap();
     let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
-    let committed_generation = app.lua_probe().id;
+    let committed_generation = app.lua_probe().id();
 
     std::fs::write(&init, "smelt.mode.cycle()").unwrap();
     app.reload_lua();
 
-    assert_eq!(app.lua_probe().id, committed_generation);
+    assert_eq!(app.lua_probe().id(), committed_generation);
     let failure = app
         .tui
-        .lua_reload_failure()
+        .lua
+        .failure()
         .expect("the direct effect should fail candidate loading");
     assert!(
         failure
@@ -849,8 +850,8 @@ fn bundled_composition_uses_live_effect_guards() {
     .unwrap();
     app.reload_lua();
 
-    assert_eq!(app.lua_probe().id, committed_generation.wrapping_add(1));
-    assert!(app.tui.lua_reload_failure().is_none());
+    assert_eq!(app.lua_probe().id(), committed_generation.wrapping_add(1));
+    assert!(app.tui.lua.failure().is_none());
     assert!(app.run_lua("smelt.mode.cycle(); _G.__bundled_guard_called_after_commit = true"));
     assert!(app.run_lua("assert(_G.__bundled_guard_called_after_commit == true)"));
 }
@@ -865,14 +866,14 @@ fn candidate_rejects_direct_perf_mutations() {
     )
     .unwrap();
     let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
-    let committed_generation = app.lua_probe().id;
+    let committed_generation = app.lua_probe().id();
 
     for effect in ["smelt.perf.set_enabled(true)", "smelt.perf.clear()"] {
         smelt_perf::perf::set_enabled(false);
         std::fs::write(&init, effect).unwrap();
         app.reload_lua();
         assert!(!smelt_perf::perf::enabled());
-        assert_eq!(app.lua_probe().id, committed_generation);
+        assert_eq!(app.lua_probe().id(), committed_generation);
         assert!(app
             .lua_probe()
             .command_names_handle()
@@ -894,7 +895,7 @@ fn candidate_rejects_raw_lua_external_effects() {
     )
     .unwrap();
     let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
-    let committed_generation = app.lua_probe().id;
+    let committed_generation = app.lua_probe().id();
 
     std::fs::write(&protected, "preserved").unwrap();
     std::fs::write(
@@ -904,7 +905,7 @@ fn candidate_rejects_raw_lua_external_effects() {
     .unwrap();
     app.reload_lua();
     assert_eq!(std::fs::read_to_string(&protected).unwrap(), "preserved");
-    assert_eq!(app.lua_probe().id, committed_generation);
+    assert_eq!(app.lua_probe().id(), committed_generation);
     assert!(app
         .lua_probe()
         .command_names_handle()
@@ -923,7 +924,7 @@ fn candidate_filesystem_watchers_activate_only_at_commit() {
     )
     .unwrap();
     let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
-    let committed_generation = app.lua_probe().id;
+    let committed_generation = app.lua_probe().id();
     let missing = tmp.path().join("missing");
     let missing = serde_json::to_string(&missing.to_string_lossy()).unwrap();
     std::fs::write(
@@ -939,7 +940,7 @@ fn candidate_filesystem_watchers_activate_only_at_commit() {
 
     app.reload_lua();
 
-    assert_eq!(app.lua_probe().id, committed_generation);
+    assert_eq!(app.lua_probe().id(), committed_generation);
     assert!(app
         .lua_probe()
         .command_names_handle()
@@ -956,7 +957,7 @@ fn candidate_filesystem_watchers_activate_only_at_commit() {
     )
     .unwrap();
     app.reload_lua();
-    assert_eq!(app.lua_probe().id, committed_generation.wrapping_add(1));
+    assert_eq!(app.lua_probe().id(), committed_generation.wrapping_add(1));
 }
 
 #[test]
@@ -985,7 +986,7 @@ fn mcp_and_lsp_declarations_apply_only_after_candidate_commit() {
     std::fs::write(&init, config("committed", false)).unwrap();
     let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
     app.reload_lua();
-    let committed_generation = app.lua_probe().id;
+    let committed_generation = app.lua_probe().id();
     assert!(app
         .lua_probe()
         .desired()
@@ -993,9 +994,10 @@ fn mcp_and_lsp_declarations_apply_only_after_candidate_commit() {
         .mcp
         .contains_key("committed"));
     assert!(app
-        .lua_probe()
-        .shared()
         .session
+        .lua
+        .shared()
+        .services
         .lsp
         .config_snapshot()
         .servers
@@ -1003,27 +1005,27 @@ fn mcp_and_lsp_declarations_apply_only_after_candidate_commit() {
 
     std::fs::write(&init, config("discarded", true)).unwrap();
     app.reload_lua();
-    assert_eq!(app.lua_probe().id, committed_generation);
+    assert_eq!(app.lua_probe().id(), committed_generation);
     assert!(app
         .lua_probe()
         .desired()
         .config
         .mcp
         .contains_key("committed"));
-    let live_lsp = app.lua_probe().shared().session.lsp.config_snapshot();
+    let live_lsp = app.session.lua.shared().services.lsp.config_snapshot();
     assert!(live_lsp.servers.contains_key("committed"));
     assert!(!live_lsp.servers.contains_key("discarded"));
 
     std::fs::write(&init, config("replacement", false)).unwrap();
     app.reload_lua();
-    assert_eq!(app.lua_probe().id, committed_generation.wrapping_add(1));
+    assert_eq!(app.lua_probe().id(), committed_generation.wrapping_add(1));
     assert!(app
         .lua_probe()
         .desired()
         .config
         .mcp
         .contains_key("replacement"));
-    let live_lsp = app.lua_probe().shared().session.lsp.config_snapshot();
+    let live_lsp = app.session.lua.shared().services.lsp.config_snapshot();
     assert!(live_lsp.servers.contains_key("replacement"));
     assert!(!live_lsp.servers.contains_key("committed"));
 }
@@ -1058,11 +1060,12 @@ fn failed_early_lua_candidate_preserves_committed_generation_and_recovers() {
     )
     .unwrap();
     app.reload_lua();
-    let committed_generation = app.lua_probe().id;
+    let committed_generation = app.lua_probe().id();
     assert!(app.lua_probe().manifest.files.contains_key(&early));
     assert!(app.lua_probe().manifest.files.contains_key(&init));
     assert!(app
-        .core_probe()
+        .session
+        .core
         .config
         .available_models
         .iter()
@@ -1071,13 +1074,13 @@ fn failed_early_lua_candidate_preserves_committed_generation_and_recovers() {
     std::fs::write(&early, "this is not valid Lua @@@").unwrap();
     app.reload_lua();
 
-    assert_eq!(app.lua_probe().id, committed_generation);
+    assert_eq!(app.lua_probe().id(), committed_generation);
     assert!(app.lua_probe().run_command("early_phase_committed", None));
     assert!(app.run_lua("assert(_G.__early_phase_committed == true)"));
 
     std::fs::write(&early, "-- fixed\n").unwrap();
     app.reload_lua();
-    assert_eq!(app.lua_probe().id, committed_generation.wrapping_add(1));
+    assert_eq!(app.lua_probe().id(), committed_generation.wrapping_add(1));
 }
 
 #[test]
@@ -1167,7 +1170,7 @@ fn failed_candidate_at_each_filesystem_load_phase_recovers() {
         .build();
     app.mark_project_trusted(project.path()).unwrap();
     app.reload_lua();
-    let mut committed_generation = app.lua_probe().id;
+    let mut committed_generation = app.lua_probe().id();
     assert!(app
         .lua_probe()
         .command_names_handle()
@@ -1178,7 +1181,7 @@ fn failed_candidate_at_each_filesystem_load_phase_recovers() {
     std::fs::write(&project_init, "this is not valid project Lua @@@").unwrap();
     app.mark_project_trusted(project.path()).unwrap();
     app.reload_lua();
-    assert_eq!(app.lua_probe().id, committed_generation);
+    assert_eq!(app.lua_probe().id(), committed_generation);
     assert!(app
         .lua_probe()
         .command_names_handle()
@@ -1192,15 +1195,15 @@ fn failed_candidate_at_each_filesystem_load_phase_recovers() {
     .unwrap();
     app.mark_project_trusted(project.path()).unwrap();
     app.reload_lua();
-    committed_generation = app.lua_probe().id;
+    committed_generation = app.lua_probe().id();
 
     let autoload_override = runtime_smelt.join("commands/color.lua");
     std::fs::write(&autoload_override, "error('autoload candidate failure')").unwrap();
     app.reload_lua();
-    assert_eq!(app.lua_probe().id, committed_generation);
+    assert_eq!(app.lua_probe().id(), committed_generation);
     std::fs::write(&autoload_override, "return true\n").unwrap();
     app.reload_lua();
-    committed_generation = app.lua_probe().id;
+    committed_generation = app.lua_probe().id();
     assert!(app
         .lua_probe()
         .manifest
@@ -1218,15 +1221,15 @@ fn failed_candidate_at_each_filesystem_load_phase_recovers() {
     )
     .unwrap();
     app.reload_lua();
-    assert_eq!(app.lua_probe().id, committed_generation);
+    assert_eq!(app.lua_probe().id(), committed_generation);
     assert!(!bootstrap_effect.exists());
 
     std::fs::write(&bootstrap_override, "this is not valid bootstrap Lua @@@").unwrap();
     app.reload_lua();
-    assert_eq!(app.lua_probe().id, committed_generation);
+    assert_eq!(app.lua_probe().id(), committed_generation);
     std::fs::remove_file(&bootstrap_override).unwrap();
     app.reload_lua();
-    assert_eq!(app.lua_probe().id, committed_generation.wrapping_add(1));
+    assert_eq!(app.lua_probe().id(), committed_generation.wrapping_add(1));
 }
 
 #[test]
@@ -1251,15 +1254,20 @@ fn provider_reload_rebuilds_the_running_model_catalog() {
     )
     .unwrap();
     app.reload_lua();
-    assert!(app.run_lua(
-        r#"
+    assert!(app
+        .run_session_lua(
+            r#"
         _G.__phase0_provider_count = #smelt.provider.list()
         _G.__phase0_model_count = #smelt.model.list()
         "#,
-    ));
-    assert_eq!(app.lua_int_global("__phase0_provider_count"), Some(1));
+        )
+        .is_ok());
     assert_eq!(
-        app.lua_int_global("__phase0_model_count"),
+        app.session.lua_int_global("__phase0_provider_count"),
+        Some(1)
+    );
+    assert_eq!(
+        app.session.lua_int_global("__phase0_model_count"),
         Some(1),
         "committed provider declarations must immediately reach the model picker"
     );
@@ -1267,7 +1275,9 @@ fn provider_reload_rebuilds_the_running_model_catalog() {
 
 #[test]
 fn manual_reload_refreshes_context_window_without_restarting_session() {
-    use crate::app::{ContextWindowRequest, ContextWindowTarget, ContextWindowUpdate};
+    use smelt_harness::session::context_window::{
+        ContextWindowRequest, ContextWindowTarget, ContextWindowUpdate,
+    };
 
     let tmp = tempfile::tempdir().unwrap();
     let init = tmp.path().join("init.lua");
@@ -1288,60 +1298,64 @@ fn manual_reload_refreshes_context_window_without_restarting_session() {
     )));
     let session_id = app.session_snapshot().id.clone();
     let history = app.model_history();
-    let target = ContextWindowTarget::from_active(app.core_probe().config.active_model().unwrap());
-    app.tui
+    let target = ContextWindowTarget::from_active(app.session.core.config.active_model().unwrap());
+    app.session
         .request_context_window(ContextWindowRequest::Reconcile);
-    let mut revision = app.tui.platform.context_window_status().desired_revision;
-    app.tui.apply_context_window_update(ContextWindowUpdate {
-        revision,
-        target: target.clone(),
-        result: Ok(Some(32_768)),
-    });
+    let mut revision = app.session.context_window_status().desired_revision;
+    app.session
+        .apply_context_window_update(ContextWindowUpdate {
+            revision,
+            target: target.clone(),
+            result: Ok(Some(32_768)),
+        });
 
     for window in [131_072, 16_384] {
-        let previous = app.core_probe().config.context_window;
+        let previous = app.session.core.config.context_window;
         app.reload_lua();
-        assert!(app.tui.lua_reload_failure().is_none());
-        let status = app.tui.platform.context_window_status();
+        assert!(app.session.lua.failure().is_none());
+        let status = app.session.context_window_status();
         assert_eq!(status.desired_revision, revision + 1);
         assert_eq!(status.observed_revision, revision);
-        assert_eq!(app.core_probe().config.context_window, previous);
+        assert_eq!(app.session.core.config.context_window, previous);
         assert_eq!(app.session_snapshot().id, session_id);
         assert_eq!(app.model_history(), history);
 
-        app.tui.apply_context_window_update(ContextWindowUpdate {
-            revision,
-            target: target.clone(),
-            result: Ok(Some(8_192)),
-        });
-        assert_eq!(app.core_probe().config.context_window, previous);
+        app.session
+            .apply_context_window_update(ContextWindowUpdate {
+                revision,
+                target: target.clone(),
+                result: Ok(Some(8_192)),
+            });
+        assert_eq!(app.session.core.config.context_window, previous);
 
         revision = status.desired_revision;
-        app.tui.apply_context_window_update(ContextWindowUpdate {
-            revision,
-            target: target.clone(),
-            result: Ok(Some(window)),
-        });
+        app.session
+            .apply_context_window_update(ContextWindowUpdate {
+                revision,
+                target: target.clone(),
+                result: Ok(Some(window)),
+            });
+        app.sync();
         assert!(app.run_lua(&format!(
             "assert(smelt.session.status().context.window == {window})"
         )));
         assert_eq!(
-            app.tui.platform.context_window_status().observed_revision,
+            app.session.context_window_status().observed_revision,
             revision
         );
     }
 
-    let status = app.tui.platform.context_window_status();
+    let status = app.session.context_window_status();
     app.reload_lua_config();
-    assert!(app.tui.lua_reload_failure().is_none());
-    assert_eq!(app.tui.platform.context_window_status(), status);
-    assert_eq!(app.core_probe().config.context_window, Some(16_384));
+    assert!(app.session.lua.failure().is_none());
+    assert_eq!(app.session.context_window_status(), status);
+    assert_eq!(app.session.core.config.context_window, Some(16_384));
 
     std::fs::write(&init, "error('invalid candidate')").unwrap();
     app.reload_lua();
-    assert!(app.tui.lua_reload_failure().is_some());
-    assert_eq!(app.tui.platform.context_window_status(), status);
-    assert_eq!(app.core_probe().config.context_window, Some(16_384));
+    assert!(app.session.lua.failure().is_some());
+    assert_eq!(app.session.context_window_status(), status);
+    assert_eq!(app.session.core.config.context_window, Some(16_384));
     assert_eq!(app.session_snapshot().id, session_id);
     assert_eq!(app.model_history(), history);
 }
@@ -1378,12 +1392,12 @@ fn reload_clears_prompt_marks_and_failed_candidates_keep_them() {
 
     std::fs::write(&init, "error('reject candidate')").unwrap();
     app.reload_lua();
-    assert!(app.tui.lua_reload_failure().is_some());
+    assert!(app.tui.lua.failure().is_some());
     assert!(app.render_to_frame().text().contains("ZGHOSTZ"));
 
     std::fs::write(&init, "").unwrap();
     app.reload_lua();
-    assert!(app.tui.lua_reload_failure().is_none());
+    assert!(app.tui.lua.failure().is_none());
     app.type_text("hi");
     let frame = app.render_to_frame().text();
     assert!(!frame.contains("ZGHOSTZ"), "{frame}");
@@ -1511,12 +1525,12 @@ fn named_redeclaration_replaces_omitted_options_and_keeps_view() {
     assert!(!buffer.readonly);
     assert_eq!(
         buffer.history.limit(),
-        crate::smelt_edit::UndoHistory::DEFAULT_LIMIT
+        smelt_edit::UndoHistory::DEFAULT_LIMIT
     );
     assert_eq!(buffer.lines().len(), 5, "content is view state and stays");
     let window = app.ui_probe().win(win).unwrap();
     let config = window.config();
-    let default = crate::smelt_edit::WindowConfig::lua_default();
+    let default = smelt_edit::WindowConfig::lua_default();
     assert!(config.wrap && !config.hide_cursor && !config.vim_enabled);
     assert_eq!(config.gutters, default.gutters);
     assert!(config.gutter.is_some());
@@ -1742,24 +1756,24 @@ fn reload_replaces_anonymous_lua_resources_and_keeps_named() {
         let ui = app.ui_probe();
         let wins = ui
             .iter_wins()
-            .filter(|(_, window)| window.owned_by() == crate::smelt_edit::Owner::Lua)
+            .filter(|(_, window)| window.owned_by() == smelt_edit::Owner::Lua)
             .count();
         let bufs = ui
             .iter_bufs()
-            .filter(|(id, _)| crate::smelt_edit::buf_owner(*id) == crate::smelt_edit::Owner::Lua)
+            .filter(|(id, _)| smelt_edit::buf_owner(*id) == smelt_edit::Owner::Lua)
             .count();
         (wins, bufs)
     };
     let anonymous_overlay = |app: &TestApp| {
         let named = app.ui_probe().named_overlay("mix").expect("named overlay");
         (1u32..64)
-            .map(crate::smelt_edit::OverlayId)
+            .map(smelt_edit::OverlayId)
             .find(|id| {
                 *id != named
                     && app
                         .ui_probe()
                         .overlay(*id)
-                        .is_some_and(|overlay| overlay.owned_by == crate::smelt_edit::Owner::Lua)
+                        .is_some_and(|overlay| overlay.owned_by == smelt_edit::Owner::Lua)
             })
             .expect("anonymous overlay")
     };
@@ -1895,6 +1909,7 @@ fn ready_and_unload_fire_once_per_generation_phase() {
                 if ctx.kind == "reload" then error("ready boom") end
             end)
             smelt.events.on({{ "ready", "unload" }}, function(ctx, event)
+                if smelt.frontend.runs_session() then return end
                 local line = event .. ":" .. ctx.kind .. (ctx.reason and (":" .. ctx.reason) or "") .. "\n"
                 assert(smelt.fs.write({log:?}, (smelt.fs.read({log:?}) or "") .. line))
             end)
@@ -1937,7 +1952,7 @@ fn ready_and_unload_fire_once_per_generation_phase() {
     )
     .unwrap();
     app.reload_lua();
-    assert!(app.tui.lua_reload_failure().is_some());
+    assert!(app.tui.lua.failure().is_some());
     assert_eq!(events(), expected);
 
     let errors = app.shutdown_lua();
@@ -2007,30 +2022,29 @@ fn reload_clears_every_lua_surface() {
 
     let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
     app.assert_no_handle_leak_across_reload();
-    let shared = app.lua_probe().shared().core.clone();
+    let ui = app.tui.lua.shared().clone();
+    let shared = ui.core.clone();
 
     // Pre-reload: every surface has at least the seeded entry.
     assert!(shared.commands.lock().unwrap().contains("seed_cmd"));
-    assert!(shared
-        .keymaps
-        .lock()
-        .unwrap()
+    assert!(ui
+        .keymaps()
         .effective("")
         .iter()
         .any(|row| row.chord == "<C-o>"));
     assert!(shared.tools.lock().unwrap().contains("seed_tool"));
-    assert_eq!(app.tui.core.config.settings.shell, "/bin/zsh -fc");
+    assert_eq!(app.session.core.config.settings.shell, "/bin/zsh -fc");
     assert!(shared.providers.lock().unwrap().contains("seed_provider"));
     assert!(shared.mcp_configs.lock().unwrap().contains("seed_mcp"));
     assert!(!shared.hooks.response.is_empty());
-    let seeded_generation = app.lua_probe().id;
+    let seeded_generation = app.lua_probe().id();
     assert!(app
         .core_probe()
         .timers
         .contains_generation(seeded_generation));
     assert!(!shared.tasks.lock().unwrap().is_empty());
     let anon_overlay = (1u32..)
-        .map(crate::smelt_edit::OverlayId)
+        .map(smelt_edit::OverlayId)
         .find(|id| {
             Some(*id) != app.ui_probe().named_overlay("seed.ov")
                 && app.ui_probe().overlay(*id).is_some()
@@ -2051,10 +2065,7 @@ fn reload_clears_every_lua_surface() {
         "user command cleared"
     );
     assert!(
-        !shared
-            .keymaps
-            .lock()
-            .unwrap()
+        !ui.keymaps()
             .effective("")
             .iter()
             .any(|row| row.chord == "<C-o>"),
@@ -2065,7 +2076,7 @@ fn reload_clears_every_lua_surface() {
         "user tool cleared"
     );
     assert!(
-        app.tui.core.config.settings.shell.is_empty(),
+        app.session.core.config.settings.shell.is_empty(),
         "shell setting reset"
     );
     assert!(
@@ -2179,15 +2190,16 @@ fn lua_generation_swap_restores_toast_and_attachment_preview() {
 #[test]
 fn reload_keeps_host_work_and_retires_lua_work() {
     let mut app = TestApp::builder().build();
-    let host = app.tui.busy_stack.push_token("host work".into());
+    let host = app.session.core.busy.push_token("host work".into());
     assert!(app.run_lua(r#"_G.lua_busy = smelt.work.busy("lua work")"#));
 
     app.reload_lua();
 
     assert!(host.is_active());
     let labels: Vec<_> = app
-        .tui
-        .busy_stack
+        .session
+        .core
+        .busy
         .entries_snapshot()
         .into_iter()
         .map(|entry| entry.label)
@@ -2201,21 +2213,23 @@ fn scheduled_reload_waits_for_host_work_but_not_lua_work() {
     let init = tmp.path().join("init.lua");
     std::fs::write(&init, "_G.reload_version = 1\n").unwrap();
     let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
-    let host = app.tui.busy_stack.push_token("host work".into());
-    assert!(app.run_lua(r#"_G.lua_busy = smelt.work.busy("lua work")"#));
+    let host = app.session.core.busy.push_token("host work".into());
+    assert!(app
+        .run_session_lua(r#"_G.lua_busy = smelt.work.busy("lua work")"#)
+        .is_ok());
     std::fs::write(&init, "_G.reload_version = 2\n").unwrap();
 
     assert!(app.run_lua("return smelt.reload()"));
     app.drain_idle_work();
-    assert!(app.lua_transition_pending());
-    assert_eq!(app.lua_int_global("reload_version"), Some(1));
+    assert!(app.session.lifecycle.transition().is_some());
+    assert_eq!(app.session.lua_int_global("reload_version"), Some(1));
 
     assert!(host.release());
     app.drain_idle_work();
     app.wait_for_workspace();
-    assert!(!app.lua_transition_pending());
-    assert_eq!(app.lua_int_global("reload_version"), Some(2));
-    assert!(!app.tui.busy_stack.is_busy());
+    assert!(app.session.lifecycle.transition().is_none());
+    assert_eq!(app.session.lua_int_global("reload_version"), Some(2));
+    assert!(!app.session.core.busy.is_busy());
 }
 
 #[test]
@@ -2405,22 +2419,22 @@ fn manual_reload_upgrades_in_flight_config_preparation_once() {
         .with_cwd(tmp.path())
         .with_config_dir(tmp.path())
         .build();
-    let generation = app.lua_probe().id;
+    let generation = app.session.lua.id();
     std::fs::write(
         tmp.path().join("AGENTS.md"),
         "instructions for manual reload",
     )
     .unwrap();
 
-    app.tui.schedule_lua_config_reload();
+    app.schedule_lua_config_reload();
     assert!(app.lua_transition_pending());
     assert!(!app.schedule_lua_reload(false));
     assert!(!app.schedule_lua_reload(false));
     app.wait_for_workspace();
 
-    assert_eq!(app.lua_probe().id, generation.wrapping_add(1));
+    assert_eq!(app.session.lua.id(), generation.wrapping_add(1));
     assert!(app
-        .tui
+        .session
         .core
         .prompt_inputs
         .instructions_text()
@@ -2439,7 +2453,7 @@ fn manual_reload_waits_for_active_turn() {
         app.start_turn(1);
         std::fs::write(&init, "_G.reload_version = 2\n").unwrap();
 
-        assert!(app.tui.schedule_lua_config_reload());
+        app.schedule_lua_config_reload();
         for _ in 0..2 {
             match entry {
                 "command" => {
@@ -2451,9 +2465,9 @@ fn manual_reload_waits_for_active_turn() {
                 _ => unreachable!(),
             }
             assert!(app.lua_transition_pending(), "{entry} must queue reload");
-            app.drain_idle_work();
+            app.session.drain_idle_work();
             assert!(app.agent_running());
-            assert_eq!(app.lua_int_global("reload_version"), Some(1));
+            assert_eq!(app.session.lua_int_global("reload_version"), Some(1));
             assert!(app.state().queued_inputs.is_empty());
             let notice = app.toast().map(|notification| notification.summary);
             if entry == "api" {
@@ -2472,7 +2486,7 @@ fn manual_reload_waits_for_active_turn() {
         )));
         app.wait_for_workspace();
         assert!(!app.lua_transition_pending());
-        assert_eq!(app.lua_int_global("reload_version"), Some(2));
+        assert_eq!(app.session.lua_int_global("reload_version"), Some(2));
     }
 }
 
@@ -2488,8 +2502,8 @@ fn a_reload_now_replaces_the_config_before_the_next_request_of_the_turn() {
         app.start_turn(1);
         std::fs::write(&init, config).unwrap();
         app.run_prompt_command("/reload now");
-        app.drain_idle_work();
-        assert_eq!(app.lua_int_global("version"), Some(1));
+        app.session.drain_idle_work();
+        assert_eq!(app.session.lua_int_global("version"), Some(1));
 
         let (reply, mut response) = tokio::sync::oneshot::channel();
         app.dispatch_host_call(engine::HostCall::PrepareRequest {
@@ -2501,7 +2515,7 @@ fn a_reload_now_replaces_the_config_before_the_next_request_of_the_turn() {
         app.wait_for_workspace();
         assert!(app.agent_running());
         assert!(!app.lua_transition_pending());
-        assert_eq!(app.lua_int_global("version"), Some(version));
+        assert_eq!(app.session.lua_int_global("version"), Some(version));
         let decision = response.try_recv().unwrap().decision;
         assert!(
             matches!(decision, RequestDecision::Continue),
@@ -2511,18 +2525,49 @@ fn a_reload_now_replaces_the_config_before_the_next_request_of_the_turn() {
 }
 
 #[test]
+fn a_directory_change_that_joins_a_reload_now_waits_for_the_turn() {
+    use smelt_kernel::{PreparedRequestMessages, RequestDecision};
+
+    let (config, target) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let init = config.path().join("init.lua");
+    std::fs::write(&init, "_G.version = 1").unwrap();
+    let mut app = TestApp::builder().with_config_dir(config.path()).build();
+    app.start_turn(1);
+    std::fs::write(&init, "_G.version = 2").unwrap();
+    app.run_prompt_command("/reload now");
+    let (reply, mut response) = tokio::sync::oneshot::channel();
+    app.dispatch_host_call(engine::HostCall::PrepareRequest {
+        turn_id: 1,
+        messages: PreparedRequestMessages::model_only(Vec::new()),
+        estimated_tokens: 0,
+        reply,
+    });
+    let target = target.path().canonicalize().unwrap();
+    app.session.change_cwd(target.clone()).unwrap();
+    app.session.drain_idle_work();
+    let decision = response.try_recv().expect("the request goes on").decision;
+    assert!(matches!(decision, RequestDecision::Continue));
+    assert_ne!(app.session.core.env.cwd(), target);
+
+    app.finish_turn();
+    app.wait_for_workspace();
+    assert_eq!(app.session.core.env.cwd(), target);
+    assert_eq!(app.session.lua_int_global("version"), Some(2));
+}
+
+#[test]
 fn scheduled_reload_runs_after_turn_is_idle() {
     let tmp = tempfile::tempdir().unwrap();
     let init = tmp.path().join("init.lua");
     std::fs::write(&init, "_G.reload_count = (_G.reload_count or 0) + 1\n").unwrap();
 
     let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
-    assert_eq!(app.lua_int_global("reload_count"), Some(1));
+    assert_eq!(app.session.lua_int_global("reload_count"), Some(1));
 
     app.start_turn(1);
     assert!(app.run_lua("return smelt.reload()"));
     assert!(app.lua_transition_pending());
-    assert_eq!(app.lua_int_global("reload_count"), Some(1));
+    assert_eq!(app.session.lua_int_global("reload_count"), Some(1));
 
     app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
         TurnEvent::TurnComplete {
@@ -2535,7 +2580,7 @@ fn scheduled_reload_runs_after_turn_is_idle() {
     app.wait_for_workspace();
     assert!(!app.lua_transition_pending());
     assert_eq!(
-        app.lua_int_global("reload_count"),
+        app.session.lua_int_global("reload_count"),
         Some(1),
         "scheduled reload commits a fresh Lua global environment"
     );
@@ -2549,7 +2594,7 @@ fn hot_reload_registers_mode_with_its_access_policy() {
 
     let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
     let review = AgentMode::parse("review").unwrap();
-    assert!(!app.core_probe().config.mode_cycle.contains(&review));
+    assert!(!app.session.core.config.mode_cycle.contains(&review));
 
     std::fs::write(
         &init,
@@ -2560,15 +2605,16 @@ fn hot_reload_registers_mode_with_its_access_policy() {
     .unwrap();
     app.reload_lua();
 
-    assert!(app.core_probe().config.mode_cycle.contains(&review));
+    assert!(app.session.core.config.mode_cycle.contains(&review));
     let decide = |app: &mut TestApp, access: &str| {
-        app.eval_lua::<String>(&format!(
-            r#"return smelt.permissions.check({{
+        app.session
+            .eval_lua::<String>(&format!(
+                r#"return smelt.permissions.check({{
               tool = "smelt_reload", args = {{}}, access = "{access}",
               mode = smelt.mode.get("review"),
             }})"#
-        ))
-        .unwrap()
+            ))
+            .unwrap()
     };
     assert_eq!(decide(&mut app, "read"), "allow");
     assert_eq!(decide(&mut app, "write"), "deny");
@@ -2585,12 +2631,12 @@ fn plan_mode_reload_registers_present_plan_when_already_in_plan() {
         .with_config_dir(tmp.path())
         .with_mode(plan.clone())
         .build();
-    let generation = app.lua_probe().id;
+    let generation = app.lua_probe().id();
 
     app.reload_lua();
 
-    assert_eq!(app.lua_probe().id, generation.wrapping_add(1));
-    assert_eq!(app.core_probe().config.mode, plan);
+    assert_eq!(app.lua_probe().id(), generation.wrapping_add(1));
+    assert_eq!(app.session.core.config.mode, plan);
     let tools = app.lua_probe().tool_defs(protocol::Audience::INTERACTIVE);
     assert!(
         tools.iter().any(|t| t.name == "present_plan"),
@@ -2608,14 +2654,14 @@ fn full_reload_stays_full_when_merged_with_auto_reload_or_cwd_change() {
         std::fs::create_dir(&start).unwrap();
         std::fs::create_dir(&target).unwrap();
         let mut app = TestApp::builder().with_cwd(&start).build();
-        let generation = app.lua_probe().id;
-        let context_window = app.tui.platform.context_window_status();
+        let generation = app.session.lua.id();
+        let context_window = app.session.context_window_status();
         let project = if follow_up == "cwd" { &target } else { &start };
         std::fs::write(project.join("AGENTS.md"), "instructions after full reload").unwrap();
 
         assert!(app.schedule_lua_reload(false));
         match follow_up {
-            "auto_reload" => assert!(!app.tui.schedule_lua_config_reload()),
+            "auto_reload" => app.schedule_lua_config_reload(),
             "cwd" => assert!(app.run_lua(&format!(
                 "smelt.session.switch_cwd({})",
                 serde_json::to_string(&target.to_string_lossy()).unwrap()
@@ -2625,13 +2671,13 @@ fn full_reload_stays_full_when_merged_with_auto_reload_or_cwd_change() {
         app.wait_for_workspace();
 
         assert_eq!(
-            app.lua_probe().id,
+            app.session.lua.id(),
             generation.wrapping_add(1),
             "{follow_up}"
         );
         assert_eq!(app.core_probe().env.cwd(), *project, "{follow_up}");
         assert!(
-            app.tui
+            app.session
                 .core
                 .prompt_inputs
                 .instructions_text()
@@ -2640,7 +2686,7 @@ fn full_reload_stays_full_when_merged_with_auto_reload_or_cwd_change() {
             "{follow_up}"
         );
         assert_eq!(
-            app.tui.platform.context_window_status().desired_revision,
+            app.session.context_window_status().desired_revision,
             context_window.desired_revision + 1,
             "{follow_up} must keep the context window refresh"
         );
@@ -2666,7 +2712,7 @@ fn launch_config_runs_under_the_candidate_gate() {
         .build();
 
     assert_eq!(std::fs::read_to_string(&protected).unwrap(), "preserved");
-    let failure = app.tui.lua_reload_failure().expect("launch failure");
+    let failure = app.tui.lua.failure().expect("launch failure");
     assert!(
         failure
             .message
@@ -2695,7 +2741,7 @@ fn broken_launch_config_starts_bundled_runtime_and_recovers_on_reload() {
         .with_lua_launch_failure()
         .build();
 
-    let failure = app.tui.lua_reload_failure().expect("launch failure");
+    let failure = app.tui.lua.failure().expect("launch failure");
     assert!(
         failure.message.starts_with("lua launch: "),
         "{}",
@@ -2708,7 +2754,7 @@ fn broken_launch_config_starts_bundled_runtime_and_recovers_on_reload() {
     assert!(commands.lock().unwrap().contains("theme"));
     assert!(!commands.lock().unwrap().contains("broken_config_command"));
     assert!(app.run_lua("assert(_G.partial_config == nil)"));
-    let bundled = app.lua_probe().id;
+    let bundled = app.lua_probe().id();
 
     std::fs::write(
         &init,
@@ -2717,8 +2763,8 @@ fn broken_launch_config_starts_bundled_runtime_and_recovers_on_reload() {
     .unwrap();
     app.reload_lua();
 
-    assert!(app.tui.lua_reload_failure().is_none());
-    assert_eq!(app.lua_probe().id, bundled.wrapping_add(1));
+    assert!(app.tui.lua.failure().is_none());
+    assert_eq!(app.lua_probe().id(), bundled.wrapping_add(1));
     assert!(app
         .lua_probe()
         .command_names_handle()
@@ -2733,7 +2779,7 @@ fn failed_candidate_theme_leaves_transcript_inline_options_unchanged() {
     let init = tmp.path().join("init.lua");
     std::fs::write(&init, "smelt.theme.apply('catppuccin-mocha')").unwrap();
     let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
-    let committed = app.tui.conversation.transcript().inline_options().clone();
+    let committed = app.tui.transcript.inline_options().clone();
     assert!(!committed.file_icons.light);
 
     std::fs::write(
@@ -2743,11 +2789,8 @@ fn failed_candidate_theme_leaves_transcript_inline_options_unchanged() {
     .unwrap();
     app.reload_lua();
 
-    assert!(app.tui.lua_reload_failure().is_some());
-    assert_eq!(
-        app.tui.conversation.transcript().inline_options(),
-        &committed
-    );
+    assert!(app.tui.lua.failure().is_some());
+    assert_eq!(app.tui.transcript.inline_options(), &committed);
     assert!(app.run_lua("assert(not smelt.theme.current().light)"));
 }
 
@@ -2765,13 +2808,13 @@ fn reload_tells_the_engine_when_the_resolved_mode_changes() {
         .with_config_dir(tmp.path())
         .with_mode(review.clone())
         .build();
-    assert_eq!(app.core_probe().config.mode, review);
+    assert_eq!(app.session.core.config.mode, review);
     app.drain_engine_sends();
 
     std::fs::write(&init, "-- review mode removed\n").unwrap();
     app.reload_lua();
 
-    let mode = app.core_probe().config.mode.clone();
+    let mode = app.session.core.config.mode.clone();
     assert_ne!(mode, review);
     assert!(app.drain_engine_sends().iter().any(|command| matches!(
         command,
@@ -2783,40 +2826,26 @@ fn reload_tells_the_engine_when_the_resolved_mode_changes() {
 fn reload_follows_a_cwd_renamed_during_preparation() {
     use crate::app::test_harness::test_environment_guard;
 
-    for stale_error in [false, true] {
-        let environment = test_environment_guard();
-        let root = tempfile::tempdir().unwrap();
-        let root_path = std::fs::canonicalize(root.path()).unwrap();
-        let original = root_path.join("original");
-        let renamed = root_path.join("renamed");
-        std::fs::create_dir(&original).unwrap();
-        std::env::set_current_dir(&original).unwrap();
-        let mut app = TestApp::builder()
-            .with_cwd(&original)
-            .build_with_test_environment_guard(&environment);
-        let generation = app.lua_probe().id;
-        let prepared = app
-            .tui
-            .prepare_lua_inputs(original.clone(), true)
-            .unwrap()
-            .recv_timeout(smelt_test_support::wait::WATCHDOG)
-            .unwrap();
-        assert!(app.schedule_lua_reload(false));
-        let (tx, rx) = std::sync::mpsc::channel();
-        app.tui.set_lua_preparation(rx);
-        std::fs::rename(&original, &renamed).unwrap();
-        tx.send(if stale_error {
-            Err("stale missing cwd".into())
-        } else {
-            prepared
-        })
-        .unwrap();
-        app.wait_for_workspace();
+    let environment = test_environment_guard();
+    let root = tempfile::tempdir().unwrap();
+    let root_path = std::fs::canonicalize(root.path()).unwrap();
+    let original = root_path.join("original");
+    let renamed = root_path.join("renamed");
+    std::fs::create_dir(&original).unwrap();
+    std::env::set_current_dir(&original).unwrap();
+    let mut app = TestApp::builder()
+        .with_cwd(&original)
+        .build_with_test_environment_guard(&environment);
+    let generation = app.session.lua.id();
+    assert!(app.schedule_lua_reload(false));
+    let go_on = app.session.hold_transition();
+    std::fs::rename(&original, &renamed).unwrap();
+    go_on.send(()).unwrap();
+    app.wait_for_workspace();
 
-        assert_eq!(app.core_probe().env.cwd(), renamed);
-        assert_eq!(app.lua_probe().id, generation.wrapping_add(1));
-        assert!(app.tui.lua_reload_failure().is_none());
-    }
+    assert_eq!(app.core_probe().env.cwd(), renamed);
+    assert_eq!(app.session.lua.id(), generation.wrapping_add(1));
+    assert!(app.session.lua.failure().is_none());
 }
 
 /// What a config declares, as the session observes it.
@@ -2850,10 +2879,11 @@ fn config_snapshot(app: &mut TestApp) -> ConfigSnapshot {
         .map(str::to_string)
         .collect();
     commands.sort();
-    let keymaps = shared
-        .keymaps
-        .lock()
-        .unwrap()
+    let keymaps = app
+        .tui
+        .lua
+        .shared()
+        .keymaps()
         .effective("")
         .iter()
         .map(|row| {
@@ -2982,7 +3012,7 @@ fn reload_reaches_the_state_a_launch_with_the_same_config_reaches() {
         assert_ne!(config_snapshot(&mut reloaded), expected, "{fixture}");
         std::fs::write(&init, fixture).unwrap();
         reloaded.reload_lua();
-        assert!(reloaded.tui.lua_reload_failure().is_none());
+        assert!(reloaded.tui.lua.failure().is_none());
         assert_eq!(config_snapshot(&mut reloaded), expected, "{fixture}");
 
         std::fs::write(
@@ -2991,7 +3021,7 @@ fn reload_reaches_the_state_a_launch_with_the_same_config_reaches() {
         )
         .unwrap();
         reloaded.reload_lua();
-        assert!(reloaded.tui.lua_reload_failure().is_some());
+        assert!(reloaded.tui.lua.failure().is_some());
         assert_eq!(config_snapshot(&mut reloaded), expected, "{fixture}");
     }
 }
@@ -3032,7 +3062,7 @@ fn unknown_startup_model_keeps_the_user_config_and_reports_the_option() {
         .with_startup_model("bogus/model")
         .build();
 
-    assert!(app.tui.lua_reload_failure().is_none());
+    assert!(app.tui.lua.failure().is_none());
     let summary = app.toast().unwrap().summary.clone();
     assert!(
         summary.starts_with("command-line options ignored: ") && summary.contains("bogus/model"),
@@ -3045,7 +3075,8 @@ fn unknown_startup_model_keeps_the_user_config_and_reports_the_option() {
         .unwrap()
         .contains("user_config_command"));
     assert_eq!(
-        app.core_probe()
+        app.session
+            .core
             .config
             .active_model()
             .map(|model| model.key.clone()),
@@ -3053,7 +3084,7 @@ fn unknown_startup_model_keeps_the_user_config_and_reports_the_option() {
     );
 
     app.reload_lua();
-    assert!(app.tui.lua_reload_failure().is_none());
+    assert!(app.tui.lua.failure().is_none());
 }
 
 #[test]
@@ -3096,12 +3127,15 @@ fn unload_handlers_persist_state_for_the_next_generation() {
         r#"
         local probe = smelt.state.persistent("unload_probe")
         smelt.events.on("ready", function() _G.__unloads = probe:get("count") or 0 end)
-        smelt.events.on("unload", function() probe:update("count", function(n) return (n or 0) + 1 end) end)
+        smelt.events.on("unload", function()
+            if smelt.frontend.runs_session() then return end
+            probe:update("count", function(n) return (n or 0) + 1 end)
+        end)
         "#,
     )
     .unwrap();
     let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
-    app.tui.fire_launch_ready_for_harness();
+    app.fire_launch_ready();
     assert_eq!(app.lua_int_global("__unloads"), Some(0));
 
     app.reload_lua();
@@ -3123,7 +3157,7 @@ fn toasts_raised_across_a_reload_leave_the_new_generation_windows_alone() {
     )
     .unwrap();
     let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
-    app.tui.fire_launch_ready_for_harness();
+    app.fire_launch_ready();
     assert!(app.screen_position("hello toast").is_some());
 
     std::fs::write(
@@ -3141,7 +3175,7 @@ fn toasts_raised_across_a_reload_leave_the_new_generation_windows_alone() {
     .unwrap();
     app.reload_lua();
 
-    assert!(app.tui.lua_reload_failure().is_none());
+    assert!(app.tui.lua.failure().is_none());
     let fresh = app.ui_probe().named_win("fresh.win").expect("fresh window");
     assert!(app.tui.ui.win(fresh).is_some());
     let toast = app.notification_win().expect("toast");
@@ -3184,7 +3218,7 @@ fn a_loading_generation_releases_callbacks_of_the_overlays_it_closes() {
     .unwrap();
     app.reload_lua();
 
-    assert!(app.tui.lua_reload_failure().is_none());
+    assert!(app.tui.lua.failure().is_none());
     assert_eq!(callbacks(&app), baseline);
 }
 
@@ -3220,7 +3254,7 @@ fn named_windows_in_anonymous_overlay_and_decoration_survive_reload_with_keymaps
 
     app.reload_lua();
 
-    assert!(app.tui.lua_reload_failure().is_none());
+    assert!(app.tui.lua.failure().is_none());
     let ui = app.ui_probe();
     assert_eq!(ui.named_win("floating.win"), Some(floating));
     assert_eq!(ui.named_win("decorating.win"), Some(decorating));
@@ -3320,7 +3354,7 @@ fn optional_goal_and_notebook_plugins_follow_config_reload() {
     std::fs::write(&init, "").unwrap();
     let mut app = TestApp::builder().with_config_dir(config.path()).build();
     let assert_tools = |app: &mut TestApp, enabled: bool| {
-        assert!(app.run_lua(&format!(
+        assert!(app.run_session_lua(&format!(
             r#"
             local tools = {{}}
             for _, name in ipairs(smelt.tools.list()) do tools[name] = true end
@@ -3331,10 +3365,12 @@ fn optional_goal_and_notebook_plugins_follow_config_reload() {
             end
             assert((package.loaded['smelt.goal.command'] ~= nil) == {enabled})
         "#
-        )));
+        )).is_ok());
     };
     assert_tools(&mut app, false);
-    assert!(app.run_lua("assert(package.loaded['smelt.goal'] == nil)"));
+    assert!(app
+        .run_session_lua("assert(package.loaded['smelt.goal'] == nil)")
+        .is_ok());
     std::fs::write(
         &init,
         "require('smelt.plugins.goal')\nrequire('smelt.plugins.notebook')\n",

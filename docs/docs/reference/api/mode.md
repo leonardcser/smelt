@@ -18,7 +18,7 @@ smelt.mode.cycle(): nil
 Advance the active agent mode to the next entry in `smelt.mode.cycle_list()`,
 wrapping at the end. No-op when the cycle is empty.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 ## `smelt.mode.cycle_list`
 

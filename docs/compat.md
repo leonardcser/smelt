@@ -10,6 +10,13 @@ users keep their saved sessions and totals. Remove the schema 3 upgrade and
 its test one minor release after schema 4 ships, when the previous minor
 already writes schema 4.
 
+## `transcript-columns`
+
+`0.12` stored search text, row estimates and tool names for each transcript
+record. Nothing uses them now, but `0.12` sessions that still run share the
+database, so new rows fill the columns with empty values. Drop them and the
+`transcript_roles` index when a later schema has to rebuild the table.
+
 ## `image-label-text`
 
 A saved user message lists where its text shows each image. `0.11` saved only
@@ -45,3 +52,8 @@ A session's status tells in `attachable` whether another terminal can show it.
 A session that still runs a smelt from before that was possible does not say,
 and smelt asks to restart it. Make the field a plain `bool` and remove the
 `outdated` error one minor release after `attachable` ships.
+
+## `act-session`
+
+A UI names the session with each action it sends. A session of `0.12` takes no action
+without it. Drop the field one minor release after `0.13` ships.

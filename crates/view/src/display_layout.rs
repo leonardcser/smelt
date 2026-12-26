@@ -935,7 +935,7 @@ impl LayoutCache {
             .zip(keys.iter().copied())
             .filter_map(|(id, key)| {
                 history
-                    .window()
+                    .blocks()
                     .iter()
                     .position(|candidate| *candidate == id)
                     .map(|index| {
@@ -2300,7 +2300,7 @@ mod tests {
             content: "fn main() {}".into(),
             lang: "rust".into(),
         });
-        let id = transcript.history.window()[0];
+        let id = transcript.history.blocks()[0];
         let key = base_key(&transcript.history, id);
         let mut narrow = key;
         narrow.width = 40;
@@ -2587,7 +2587,7 @@ mod tests {
             command: false,
             sent_at_ms: None,
         });
-        let ids = transcript.history.window().to_vec();
+        let ids = transcript.history.blocks().to_vec();
         let keys = ids
             .iter()
             .map(|id| base_key(&transcript.history, *id))
@@ -2656,7 +2656,7 @@ mod tests {
                 sent_at_ms: None,
             });
         }
-        let ids = transcript.history.window().to_vec();
+        let ids = transcript.history.blocks().to_vec();
         let keys_at = |width: u16| {
             ids.iter()
                 .map(|id| LayoutKey {

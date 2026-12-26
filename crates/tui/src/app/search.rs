@@ -1,14 +1,10 @@
-use crate::app::transcript::{TranscriptSearchAnchor, TranscriptSearchBound};
-use crate::app::transcript_search::{
-    previous_search_position, SqliteTranscriptCandidateBlocks, TranscriptCandidateBlocks,
-    TranscriptSearchContext, TranscriptSearchOrigin, TranscriptSearchSession,
-    TranscriptSearchStore, TranscriptSearchWorker, TranscriptSearchWorkerRequest,
-    TranscriptSearchWorkerResult,
+use crate::app::transcript::{
+    TranscriptSearchCurrent, TranscriptSearchMatch, TranscriptSearchStart, TranscriptSearchStep,
+    TranscriptSearchTexts,
 };
+use crate::app::transcript_seek::{Side, TranscriptSeek};
 use crate::app::TuiApp;
-use crate::smelt_edit::{
-    BufId, Buffer, DisplayRow, DocPosition, DocRange, RowIndex, WinId, Window,
-};
+use smelt_edit::{BufId, Buffer, DisplayRow, DocPosition, DocRange, RowIndex, WinId, Window};
 
 // Search scans bounded display-row windows so large row-backed documents do not
 // need to concatenate or materialize the whole transcript at once.
@@ -29,28 +25,11 @@ impl SearchDirection {
     }
 }
 
-pub(super) enum PendingTranscriptSearch {
-    /// A live search result that waits for a window load. Retrying re-applies it
-    /// while its generation is still current, so a miss restores the preview.
-    Live {
-        generation: u64,
-        candidates: SqliteTranscriptCandidateBlocks,
-    },
-    Navigate {
-        target: WinId,
-        start: Option<SearchStart>,
-        // Signed net movement after the initial match. Opposite keys cancel.
-        repeats: isize,
-    },
-}
-
-pub(super) enum SearchStart {
-    Submit {
-        direction: SearchDirection,
-        query: String,
-        origin: Option<DocPosition>,
-    },
-    Resume(DocPosition),
+/// A search in the transcript that goes on once this UI knows more entries.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TranscriptSearch {
+    pub(crate) start: TranscriptSearchStart,
+    pub(crate) direction: SearchDirection,
 }
 
 enum DocumentSearchRefresh {
@@ -75,7 +54,9 @@ pub(crate) enum SearchBackend {
         /// The buffer's tick when `current` was last known to hold the query.
         changedtick: u64,
     },
-    Transcript(Box<TranscriptSearchSession>),
+    Transcript {
+        current: Option<TranscriptSearchMatch>,
+    },
 }
 
 pub(super) struct SearchRenderSession<'a> {
@@ -93,13 +74,13 @@ impl RowSearch<'_> {
     pub(super) fn matches(self, row: &DisplayRow, index: RowIndex) -> Vec<DocRange> {
         match self {
             Self::Interactive(query) => {
-                crate::smelt_edit::display_row_matches(row, index, query).collect()
+                smelt_edit::display_row_matches(row, index, query).collect()
             }
             Self::Literal(pattern) => pattern
                 .find_graphemes(&row.text)
                 .into_iter()
-                .filter(|hit| crate::smelt_edit::row_match_is_selectable(row, hit.start, hit.end))
-                .map(|hit| crate::smelt_edit::doc_range_for_match(index, hit.start, hit.end))
+                .filter(|hit| smelt_edit::row_match_is_selectable(row, hit.start, hit.end))
+                .map(|hit| smelt_edit::doc_range_for_match(index, hit.start, hit.end))
                 .collect(),
         }
     }
@@ -126,14 +107,13 @@ impl SearchRenderSession<'_> {
 }
 
 impl SearchSession {
-    pub(super) fn transcript_anchor(
-        &self,
-    ) -> Option<super::transcript::TranscriptSearchRangeAnchor> {
-        let SearchBackend::Transcript(session) = &self.backend else {
+    /// The match in the transcript that the search is at.
+    pub(super) fn transcript_match(&self) -> Option<TranscriptSearchCurrent> {
+        let SearchBackend::Transcript { current } = self.backend else {
             return None;
         };
-        Some(super::transcript::TranscriptSearchRangeAnchor {
-            matched: *session.matches.get(session.current?)?,
+        Some(TranscriptSearchCurrent {
+            matched: current?,
             query: self.query.clone(),
         })
     }
@@ -141,107 +121,48 @@ impl SearchSession {
     pub(crate) fn current_range(&self) -> Option<DocRange> {
         match &self.backend {
             SearchBackend::Document { current, .. } => *current,
-            SearchBackend::Transcript(session) => session
-                .current
-                .and_then(|index| session.matches.get(index).copied())
-                .map(|matched| matched.range),
+            SearchBackend::Transcript { current } => current.map(|matched| matched.range),
         }
     }
 }
 
+/// Where a window was when a live search started in it.
 #[derive(Clone, Copy, Debug)]
-struct TranscriptSearchPreviewAnchor {
-    anchor: TranscriptSearchAnchor,
-    width: u16,
-    target_screen_row: RowIndex,
-    origin_block_idx: Option<u64>,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct SearchPreviewAnchor {
+struct SearchOrigin {
     target: WinId,
     target_buf: BufId,
-    origin: DocPosition,
+    cursor: DocPosition,
     scroll_top: RowIndex,
-    transcript: Option<TranscriptSearchPreviewAnchor>,
+    /// The cursor by its content, in the transcript.
+    transcript: Option<TranscriptSearchStart>,
 }
 
+/// A search that shows its first match while the user types it.
 #[derive(Clone, Debug)]
-struct LiveSearchState {
-    /// Stable across revisions of one query; worker generations change on every edit.
-    preview_id: u64,
-    generation: u64,
-    target: WinId,
-    target_buf: BufId,
+struct LiveSearch {
+    id: u64,
     direction: SearchDirection,
-    context: TranscriptSearchContext,
+    session_id: String,
     query: String,
-    awaiting_worker: bool,
-    confirmed: bool,
-    original: SearchPreviewAnchor,
+    origin: SearchOrigin,
 }
 
+#[derive(Default)]
 pub(crate) struct SearchState {
     pub(crate) session: Option<SearchSession>,
-    pub(super) dirty_text: Option<super::transcript_search::DirtyTranscriptText>,
-    pub(super) transcript_store: Option<TranscriptSearchStore>,
-    live: Option<LiveSearchState>,
-    worker: Option<TranscriptSearchWorker>,
-    next_generation: u64,
-}
-
-impl Default for SearchState {
-    fn default() -> Self {
-        Self {
-            session: None,
-            dirty_text: None,
-            transcript_store: None,
-            live: None,
-            worker: None,
-            next_generation: 1,
-        }
-    }
-}
-
-impl SearchState {
-    #[cfg(test)]
-    pub(crate) fn awaiting_worker(&self) -> bool {
-        self.live.as_ref().is_some_and(|live| live.awaiting_worker)
-    }
-
-    fn advance_generation(&mut self) -> u64 {
-        let generation = self.next_generation;
-        self.next_generation = self
-            .next_generation
-            .checked_add(1)
-            .expect("transcript search generation overflow");
-        generation
-    }
-
-    fn cancel_worker(&mut self) -> u64 {
-        let generation = self.advance_generation();
-        if let Some(worker) = &self.worker {
-            worker.cancel();
-        }
-        generation
-    }
-
-    fn request_worker(
-        &mut self,
-        event_tx: tokio::sync::mpsc::UnboundedSender<crate::app::AppEvent>,
-        request: TranscriptSearchWorkerRequest,
-    ) {
-        let worker = self
-            .worker
-            .get_or_insert_with(|| TranscriptSearchWorker::spawn(event_tx));
-        worker.request(request);
-    }
+    live: Option<LiveSearch>,
+    lives: u64,
+    texts: TranscriptSearchTexts,
 }
 
 impl TuiApp {
     pub(crate) fn clear_search(&mut self) {
-        self.pending_transcript_search = None;
-        let Some(session) = self.overlays.take_search_session() else {
+        self.transcript.seek.drop_search();
+        let search = self.overlays.search_state_mut();
+        if search.live.is_none() {
+            search.texts = TranscriptSearchTexts::default();
+        }
+        let Some(session) = search.session.take() else {
             return;
         };
         if let Some(win) = self.ui.win_mut(session.target) {
@@ -249,105 +170,76 @@ impl TuiApp {
         }
     }
 
-    fn transcript_search_context(&self) -> TranscriptSearchContext {
-        TranscriptSearchContext {
-            session_id: self.conversation.session().id.clone(),
-        }
-    }
-
-    fn capture_search_preview_anchor(&mut self, target: WinId) -> Option<SearchPreviewAnchor> {
-        let target_buf = self.ui.win(target)?.buf;
-        let origin = self.search_origin(target)?;
-        let scroll_top = self.ui.win(target)?.scroll_top();
-        let transcript = if self.transcript_document_is_attached_to(target) {
-            let width = self.transcript_width() as u16;
-            let anchor = self
-                .conversation
-                .transcript_mut()
-                .search_anchor_at_row(&self.lua, width, origin.row);
-            let origin_block_idx = anchor
-                .block_id()
-                .map(|block_id| block_id.get())
-                .or_else(|| {
-                    self.conversation
-                        .transcript_mut()
-                        .block_id_at_or_before_row(&self.lua, width, origin.row, true)
-                        .map(|block_id| block_id.get())
-                });
-            Some(TranscriptSearchPreviewAnchor {
-                anchor,
-                width,
-                target_screen_row: origin.row.saturating_sub(scroll_top),
-                origin_block_idx,
-            })
-        } else {
-            None
-        };
-        Some(SearchPreviewAnchor {
+    fn search_origin_of(&mut self, target: WinId) -> Option<SearchOrigin> {
+        let window = self.ui.win(target)?;
+        let (target_buf, scroll_top) = (window.buf, window.scroll_top());
+        let cursor = self.search_cursor(target)?;
+        let transcript = self
+            .transcript_document_is_attached_to(target)
+            .then(|| self.transcript_search_start(cursor))
+            .flatten();
+        Some(SearchOrigin {
             target,
             target_buf,
-            origin,
+            cursor,
             scroll_top,
             transcript,
         })
     }
 
-    /// The top row of the view a live search started from, in the current
-    /// row coordinates, so each preview scrolls from that view rather than
-    /// from where the previous keystroke's preview left it.
-    fn search_preview_view_top(&mut self, original: SearchPreviewAnchor) -> RowIndex {
-        let Some(transcript) = original.transcript else {
-            return original.scroll_top;
-        };
-        let viewport_rows = self
-            .ui
-            .win(original.target)
-            .and_then(|win| win.viewport)
-            .map_or(1, |viewport| viewport.rect.height.max(1));
-        self.conversation
-            .transcript_mut()
-            .row_for_search_position(
-                &self.lua,
-                transcript.width,
-                viewport_rows,
-                transcript.anchor,
-            )
-            .map_or(original.scroll_top, |row| {
-                // Window loads since the search began shift rows by as much
-                // as they shifted the origin's.
-                (original.scroll_top.saturating_add(row)).saturating_sub(original.origin.row)
-            })
+    fn transcript_search_start(&mut self, at: DocPosition) -> Option<TranscriptSearchStart> {
+        self.sync_transcript_renderer_generation();
+        let width = self.transcript_width() as u16;
+        self.transcript.search_start(&self.lua, width, at)
     }
 
-    fn restore_search_preview_anchor(&mut self, original: SearchPreviewAnchor) {
-        if self
-            .ui
-            .win(original.target)
-            .is_none_or(|window| window.buf != original.target_buf)
-        {
+    /// Where the cursor was when a live search started, in the current rows.
+    fn cursor_of(&mut self, origin: SearchOrigin) -> DocPosition {
+        let width = self.transcript_width() as u16;
+        let row = origin
+            .transcript
+            .and_then(|start| self.transcript.row_for_node_row(&self.lua, width, start.at));
+        DocPosition {
+            row: row.unwrap_or(origin.cursor.row),
+            ..origin.cursor
+        }
+    }
+
+    /// The top row of the view a live search started from, in the current
+    /// rows, so each preview scrolls from that view rather than from where the
+    /// previous keystroke's preview left it.
+    fn view_top_of(&mut self, origin: SearchOrigin) -> RowIndex {
+        // Rows that got measured since the search began shift both alike.
+        let row = self.cursor_of(origin).row;
+        (origin.scroll_top.saturating_add(row)).saturating_sub(origin.cursor.row)
+    }
+
+    fn return_to(&mut self, origin: SearchOrigin) {
+        let window = self.ui.win(origin.target);
+        if window.is_none_or(|window| window.buf != origin.target_buf) {
             return;
         }
-        if let Some(transcript) = original.transcript {
+        if let Some(start) = origin.transcript {
             let window_scroll_before = self.transcript_scroll_top();
             self.record_transcript_scroll_intent(
                 "search_restore",
                 crate::app::transcript_scroll::TranscriptScrollIntent::SearchJump {
-                    anchor: transcript.anchor,
-                    target_screen_row: transcript.target_screen_row,
-                    match_start_byte_col: original.origin.byte_col,
-                    match_end_byte_col: original.origin.byte_col,
+                    anchor: start.at,
+                    target_screen_row: origin.cursor.row.saturating_sub(origin.scroll_top),
+                    match_start_byte_col: start.byte_col,
+                    match_end_byte_col: start.byte_col,
                 },
                 window_scroll_before,
             );
             return;
         }
         self.reveal_position(
-            original.target,
-            original.origin,
+            origin.target,
+            origin.cursor,
             crate::app::reveal::RevealOptions::default(),
         );
-        if let Some(window) = self.ui.win_mut(original.target) {
-            window.pin_scroll(original.scroll_top);
+        if let Some(window) = self.ui.win_mut(origin.target) {
+            window.pin_scroll(origin.scroll_top);
         }
     }
 
@@ -358,267 +250,106 @@ impl TuiApp {
         } else {
             SearchDirection::Forward
         };
-        self.begin_live_search(target, direction)
-    }
-
-    pub(crate) fn search_preview_target(&self, id: u64) -> Option<(WinId, SearchDirection)> {
-        let live = self.overlays.search_state().live.as_ref()?;
-        (live.preview_id == id
-            && !live.confirmed
-            && self.ui.win(live.target)?.buf == live.target_buf
-            && live.context == self.transcript_search_context())
-        .then_some((live.target, live.direction))
-    }
-
-    fn begin_live_search(&mut self, target: WinId, direction: SearchDirection) -> Option<u64> {
-        let original = self.capture_search_preview_anchor(target)?;
+        let origin = self.search_origin_of(target)?;
         self.clear_search();
-        let context = self.transcript_search_context();
+        let session_id = self.session_id().to_owned();
         let search = self.overlays.search_state_mut();
-        let generation = search.cancel_worker();
-        search.live = Some(LiveSearchState {
-            preview_id: generation,
-            generation,
-            target,
-            target_buf: original.target_buf,
+        search.lives += 1;
+        search.live = Some(LiveSearch {
+            id: search.lives,
             direction,
-            context,
+            session_id,
             query: String::new(),
-            awaiting_worker: false,
-            confirmed: false,
-            original,
+            origin,
         });
-        Some(generation)
+        Some(search.lives)
     }
 
-    pub(crate) fn update_live_search(
-        &mut self,
-        target: WinId,
-        direction: SearchDirection,
-        query: String,
-    ) {
-        let current_context = self.transcript_search_context();
-        let original = {
-            let Some(live) = self.overlays.search_state().live.as_ref() else {
-                return;
-            };
-            if live.target != target
-                || live.direction != direction
-                || self.ui.win(target).map(|window| window.buf) != Some(live.target_buf)
-                || live.context != current_context
-                || live.query == query
-            {
-                return;
-            }
-            live.original
-        };
+    /// Live search `id`, while what it searches is still there.
+    fn live_search(&self, id: u64) -> Option<&LiveSearch> {
+        let live = self.overlays.search_state().live.as_ref()?;
+        let window = self.ui.win(live.origin.target)?;
+        (live.id == id
+            && window.buf == live.origin.target_buf
+            && live.session_id == self.session_id())
+        .then_some(live)
+    }
 
-        let generation = {
-            let search = self.overlays.search_state_mut();
-            let generation = search.cancel_worker();
-            let live = search.live.as_mut().expect("live search exists");
-            live.generation = generation;
+    pub(crate) fn search_preview_is_live(&self, id: u64) -> bool {
+        self.live_search(id).is_some()
+    }
+
+    /// Shows the first match for `query`. Returns false once the search ended.
+    pub(crate) fn preview_search(&mut self, id: u64, query: String) -> bool {
+        let Some(live) = self.live_search(id) else {
+            return false;
+        };
+        if live.query == query {
+            return true;
+        }
+        let (origin, direction) = (live.origin, live.direction);
+        if let Some(live) = &mut self.overlays.search_state_mut().live {
             live.query.clone_from(&query);
-            live.awaiting_worker = false;
-            generation
-        };
-
+        }
         if query.is_empty() || query.contains('\n') {
             self.clear_search();
-            self.restore_search_preview_anchor(original);
-            return;
-        }
-        if !self.transcript_document_is_attached_to(target) {
-            self.submit_search(target, direction, query);
-            return;
-        }
-
-        if !self.conversation.document().records_persisted() {
-            // When no record is saved, the dirty scan is a complete candidate set.
-            let complete = self
-                .conversation
-                .transcript()
-                .history()
-                .every_record_unsaved();
-            self.apply_live_transcript_candidates(
-                generation,
-                current_context,
-                query,
-                direction,
-                SqliteTranscriptCandidateBlocks {
-                    available: complete,
-                    candidates: if complete {
-                        TranscriptCandidateBlocks::complete([])
-                    } else {
-                        TranscriptCandidateBlocks::default()
-                    },
-                },
-            );
-            return;
-        }
-
-        let Some(store_address) = self.conversation.transcript().store_address().cloned() else {
-            return;
-        };
-        let request = TranscriptSearchWorkerRequest {
-            generation,
-            context: current_context,
-            store_address,
-            query,
-            origin_block_idx: original
-                .transcript
-                .and_then(|anchor| anchor.origin_block_idx),
-            direction,
-        };
-        let event_tx = self.platform.app_event_sender();
-        let search = self.overlays.search_state_mut();
-        if let Some(live) = search.live.as_mut() {
-            live.awaiting_worker = true;
-        }
-        search.request_worker(event_tx, request);
-    }
-
-    fn apply_live_transcript_candidates(
-        &mut self,
-        generation: u64,
-        context: TranscriptSearchContext,
-        query: String,
-        direction: SearchDirection,
-        mut candidates: SqliteTranscriptCandidateBlocks,
-    ) {
-        let Some(live) = self.overlays.search_state().live.clone() else {
-            return;
-        };
-        if live.generation != generation
-            || live.context != context
-            || live.query != query
-            || live.direction != direction
-            || context != self.transcript_search_context()
-            || self
-                .ui
-                .win(live.target)
-                .is_none_or(|window| window.buf != live.target_buf)
-            || !self.transcript_document_is_attached_to(live.target)
-        {
-            return;
-        }
-
-        candidates
-            .candidates
-            .insert_blocks(self.dirty_transcript_candidate_blocks(&query));
-        candidates.available |= !candidates.candidates.is_empty();
-        let retry = candidates.clone();
-        let mut deferred = false;
-        if let Some(mut transcript_session) = self.new_transcript_search_session_with_candidates(
-            &query,
-            live.original.origin,
-            direction,
-            candidates,
-            live.original
-                .transcript
-                .map(|anchor| TranscriptSearchOrigin {
-                    anchor: anchor.anchor,
-                    block_idx: anchor.origin_block_idx,
-                }),
-        ) {
-            let current =
-                self.advance_transcript_search(&mut transcript_session, &query, direction, None);
-            deferred = current.is_none() && self.conversation.transcript().window_load_is_pending();
-            self.overlays.install_search_session(SearchSession {
-                target: live.target,
-                target_buf: live.target_buf,
-                query,
-                direction,
-                backend: SearchBackend::Transcript(Box::new(transcript_session)),
-            });
-            if let Some(matched) = current {
-                let view_top = self.search_preview_view_top(live.original);
-                self.jump_to_transcript_search_match(matched, Some(view_top));
-            } else if !deferred {
-                self.restore_search_preview_anchor(live.original);
-            }
-        } else if self.conversation.transcript().window_load_is_pending() {
-            deferred = true;
+            self.return_to(origin);
         } else {
-            self.clear_search();
-            self.restore_search_preview_anchor(live.original);
+            self.submit_live_search(origin, direction, query);
         }
-        if deferred {
-            // Stay live, so a confirm during a window load waits for this result.
-            self.defer_live_transcript_search(generation, retry);
-            return;
-        }
-
-        let search = self.overlays.search_state_mut();
-        if let Some(active) = search
-            .live
-            .as_mut()
-            .filter(|active| active.generation == generation)
-        {
-            active.awaiting_worker = false;
-            if active.confirmed {
-                search.live = None;
-                search.dirty_text = None;
-            }
-        }
+        true
     }
 
-    pub(crate) fn handle_transcript_search_worker_result(
+    fn submit_live_search(
         &mut self,
-        result: TranscriptSearchWorkerResult,
+        origin: SearchOrigin,
+        direction: SearchDirection,
+        query: String,
     ) {
-        self.apply_live_transcript_candidates(
-            result.generation,
-            result.context,
-            result.query,
-            result.direction,
-            result.candidates,
+        let cursor = self.cursor_of(origin);
+        self.submit_search(
+            origin.target,
+            direction,
+            query,
+            search_origin_at(cursor, direction),
         );
     }
 
-    pub(crate) fn confirm_live_search(
-        &mut self,
-        target: WinId,
-        direction: SearchDirection,
-        query: String,
-    ) {
-        if query.is_empty() || query.contains('\n') {
+    /// Ends live search `id`, at the match for `query` or, without one, where
+    /// it started.
+    pub(crate) fn finish_search_preview(&mut self, id: u64, query: Option<String>) -> bool {
+        if !self.search_preview_is_live(id) {
+            return false;
+        }
+        let Some(query) = query.filter(|query| !query.is_empty() && !query.contains('\n')) else {
             self.cancel_live_search(true);
-            return;
-        }
-        self.record_search_jump(target, true);
-        let search = self.overlays.search_state_mut();
-        let Some(live) = search.live.as_mut() else {
-            self.submit_search(target, direction, query);
-            return;
+            return true;
         };
-        if live.target != target || live.direction != direction || live.query != query {
-            search.cancel_worker();
-            search.live = None;
-            search.dirty_text = None;
-            self.submit_search(target, direction, query);
-            return;
+        let live = self.overlays.search_state_mut().live.take();
+        let Some(live) = live else { return false };
+        // The cursor already moved to the match, so the jump list takes the
+        // position the search began at.
+        if let Some(win) = self.ui.win_mut(live.origin.target) {
+            win.record_jump(live.origin.cursor);
         }
-        live.confirmed = true;
-        if !live.awaiting_worker {
-            search.live = None;
-            search.dirty_text = None;
+        if live.query != query {
+            let (origin, direction) = (live.origin, live.direction);
+            self.submit_live_search(origin, direction, query);
+        }
+        true
+    }
+
+    pub(super) fn cancel_search_preview(&mut self) {
+        if self.overlays.search_state().live.is_some() {
+            self.cancel_live_search(true);
         }
     }
 
     pub(crate) fn cancel_live_search(&mut self, restore_original: bool) {
-        let live = {
-            let search = self.overlays.search_state_mut();
-            let live = search.live.take();
-            search.dirty_text = None;
-            search.cancel_worker();
-            live
-        };
+        let live = self.overlays.search_state_mut().live.take();
         self.clear_search();
-        if restore_original {
-            if let Some(live) = live {
-                self.restore_search_preview_anchor(live.original);
-            }
+        if let Some(live) = live.filter(|_| restore_original) {
+            self.return_to(live.origin);
         }
     }
 
@@ -626,116 +357,6 @@ impl TuiApp {
         self.overlays
             .search_session()
             .is_some_and(|session| session.target == target)
-            || matches!(self.pending_transcript_search, Some(PendingTranscriptSearch::Navigate { target: pending, .. }) if pending == target)
-    }
-
-    pub(super) fn cancel_unconfirmed_preview(&mut self) {
-        if self
-            .overlays
-            .search_state()
-            .live
-            .as_ref()
-            .is_some_and(|live| !live.confirmed)
-        {
-            self.cancel_live_search(true);
-        }
-    }
-
-    fn defer_transcript_search(
-        &mut self,
-        target: WinId,
-        start: Option<SearchStart>,
-        repeats: isize,
-    ) {
-        self.conversation.transcript_mut().drop_pending_projection();
-        self.pending_transcript_search = Some(PendingTranscriptSearch::Navigate {
-            target,
-            start,
-            repeats,
-        });
-        self.request_urgent_render();
-    }
-
-    fn defer_live_transcript_search(
-        &mut self,
-        generation: u64,
-        candidates: SqliteTranscriptCandidateBlocks,
-    ) {
-        self.conversation.transcript_mut().drop_pending_projection();
-        self.pending_transcript_search = Some(PendingTranscriptSearch::Live {
-            generation,
-            candidates,
-        });
-        self.request_urgent_render();
-    }
-
-    pub(super) fn retry_pending_transcript_search(&mut self) {
-        let Some(pending) = self.pending_transcript_search.take() else {
-            return;
-        };
-        match pending {
-            PendingTranscriptSearch::Live {
-                generation,
-                candidates,
-            } => {
-                let Some(live) = self
-                    .overlays
-                    .search_state()
-                    .live
-                    .as_ref()
-                    .filter(|live| live.generation == generation)
-                else {
-                    return;
-                };
-                let (context, query, direction) =
-                    (live.context.clone(), live.query.clone(), live.direction);
-                self.apply_live_transcript_candidates(
-                    generation, context, query, direction, candidates,
-                );
-            }
-            PendingTranscriptSearch::Navigate {
-                target,
-                start,
-                mut repeats,
-            } => {
-                match start {
-                    Some(SearchStart::Submit {
-                        direction,
-                        query,
-                        origin,
-                    }) => {
-                        self.submit_search_from(target, direction, query, origin);
-                    }
-                    Some(SearchStart::Resume(origin)) => {
-                        self.advance_installed_search(target, false, Some(origin));
-                    }
-                    None => {}
-                }
-                while repeats != 0 {
-                    if let Some(PendingTranscriptSearch::Navigate {
-                        repeats: queued, ..
-                    }) = &mut self.pending_transcript_search
-                    {
-                        *queued += repeats;
-                        break;
-                    }
-                    if !self.repeat_search(target, repeats < 0) {
-                        break;
-                    }
-                    repeats -= repeats.signum();
-                }
-            }
-        }
-        self.request_urgent_render();
-    }
-
-    pub(crate) fn submit_search(
-        &mut self,
-        target: WinId,
-        direction: SearchDirection,
-        query: String,
-    ) {
-        self.submit_search_from(target, direction, query, None);
     }
 
     /// Vim `*` / `#`: search for the word under the cursor as a whole word, or
@@ -745,7 +366,7 @@ impl TuiApp {
         target: WinId,
         direction: SearchDirection,
     ) -> bool {
-        let Some(cursor) = self.search_origin(target) else {
+        let Some(cursor) = self.search_cursor(target) else {
             return false;
         };
         let line = self
@@ -760,42 +381,43 @@ impl TuiApp {
             .flatten()
             .unwrap_or_default();
         let col = smelt_buffer::text::snap_grapheme(&line, cursor.byte_col.min(line.len()));
-        let Some((start, end)) =
-            crate::smelt_edit::text::word_range_at_transparent(&line, col, &[]).or_else(|| {
+        let Some((start, end)) = smelt_edit::text::word_range_at_transparent(&line, col, &[])
+            .or_else(|| {
                 let next = line[col..]
                     .char_indices()
                     .find(|(_, c)| c.is_alphanumeric() || *c == '_')
                     .map(|(i, _)| col + i)?;
-                crate::smelt_edit::text::word_range_at_transparent(&line, next, &[])
+                smelt_edit::text::word_range_at_transparent(&line, next, &[])
             })
         else {
             return false;
         };
-        self.record_search_jump(target, false);
+        self.record_search_jump(target);
         let from = match direction {
             SearchDirection::Forward => DocPosition {
                 row: cursor.row,
                 byte_col: end,
             },
-            SearchDirection::Backward => backward_origin_before(DocPosition {
+            SearchDirection::Backward => DocPosition {
                 row: cursor.row,
                 byte_col: start,
-            }),
+            },
         };
-        let query = crate::smelt_edit::SearchPattern::whole_word(&line[start..end]);
-        self.submit_search_from(target, direction, query, Some(from));
+        let query = smelt_edit::SearchPattern::whole_word(&line[start..end]);
+        self.submit_search(target, direction, query, from);
         true
     }
 
-    /// `submit_search` starting from `origin` instead of the window's cursor.
-    fn submit_search_from(
+    /// Searches `target` for `query`, for a match that starts at `origin` or
+    /// after it, or before it going backward.
+    pub(crate) fn submit_search(
         &mut self,
         target: WinId,
         direction: SearchDirection,
         query: String,
-        origin: Option<DocPosition>,
+        origin: DocPosition,
     ) {
-        self.pending_transcript_search = None;
+        self.transcript.seek.drop_search();
         if query.is_empty() || query.contains('\n') {
             self.clear_search();
             return;
@@ -804,51 +426,15 @@ impl TuiApp {
             self.clear_search();
             return;
         };
-        let transcript_target = self.transcript_document_is_attached_to(target);
-        let explicit_origin = origin;
-        let origin = origin
-            .or_else(|| self.search_origin(target))
-            .unwrap_or_default();
-        if transcript_target {
-            let session = if self.conversation.transcript().window_load_is_pending() {
-                None
-            } else {
-                self.new_transcript_search_session(&query, origin, direction)
-            };
-            let Some(mut transcript_session) = session else {
-                if self.conversation.transcript().window_load_is_pending() {
-                    self.defer_transcript_search(
-                        target,
-                        Some(SearchStart::Submit {
-                            direction,
-                            query,
-                            origin: explicit_origin,
-                        }),
-                        0,
-                    );
-                } else {
-                    self.clear_search();
-                }
-                return;
-            };
-            let current =
-                self.advance_transcript_search(&mut transcript_session, &query, direction, None);
-            let pending =
-                current.is_none() && self.conversation.transcript().window_load_is_pending();
+        if self.transcript_document_is_attached_to(target) {
             self.overlays.install_search_session(SearchSession {
                 target,
                 target_buf,
                 query,
                 direction,
-                backend: SearchBackend::Transcript(Box::new(transcript_session)),
+                backend: SearchBackend::Transcript { current: None },
             });
-            if let Some(matched) = current {
-                self.jump_to_transcript_search_match(matched, None);
-            } else if pending {
-                // The installed session already has the store page and the
-                // original bound. Resume its walk when the candidate loads.
-                self.defer_transcript_search(target, Some(SearchStart::Resume(origin)), 0);
-            }
+            self.search_transcript_from(origin, direction);
             return;
         }
 
@@ -874,32 +460,6 @@ impl TuiApp {
     }
 
     pub(crate) fn repeat_search(&mut self, target: WinId, reverse: bool) -> bool {
-        // A repeat still waiting on its match counts this press too, so each
-        // press moves one match once the transcript loads.
-        let step = if reverse { -1 } else { 1 };
-        if let Some(PendingTranscriptSearch::Navigate {
-            target: pending_target,
-            start,
-            repeats,
-        }) = self.pending_transcript_search.as_mut()
-        {
-            if *pending_target == target {
-                *repeats += step;
-                if start.is_none() && *repeats == 0 {
-                    self.pending_transcript_search = None;
-                }
-                return true;
-            }
-        }
-        self.advance_installed_search(target, reverse, None)
-    }
-
-    fn advance_installed_search(
-        &mut self,
-        target: WinId,
-        reverse: bool,
-        initial: Option<DocPosition>,
-    ) -> bool {
         let Some(session) = self.overlays.search_session() else {
             return false;
         };
@@ -911,66 +471,12 @@ impl TuiApp {
         } else {
             session.direction
         };
-        let transcript_backend = matches!(session.backend, SearchBackend::Transcript(_));
-        if !transcript_backend || session.current_range().is_some() {
-            self.record_search_jump(target, false);
+        let in_transcript = matches!(session.backend, SearchBackend::Transcript { .. });
+        if !in_transcript || session.current_range().is_some() {
+            self.record_search_jump(target);
         }
-
-        if transcript_backend {
-            let mut session = self
-                .overlays
-                .take_search_session()
-                .expect("search session exists");
-            let SearchBackend::Transcript(transcript) = &mut session.backend else {
-                unreachable!("checked transcript backend")
-            };
-            let previous = transcript
-                .current
-                .and_then(|i| transcript.matches.get(i).copied());
-            let (origin, bound) = match (previous, direction) {
-                (Some(matched), SearchDirection::Forward) => (
-                    matched.range.end,
-                    Some(TranscriptSearchBound::inclusive(matched.end_key())),
-                ),
-                (Some(matched), SearchDirection::Backward) => (
-                    previous_search_position(matched.range.start),
-                    Some(TranscriptSearchBound::before(matched.start_key())),
-                ),
-                (None, _) => (
-                    initial
-                        .or_else(|| self.search_origin(target))
-                        .unwrap_or_default(),
-                    None,
-                ),
-            };
-            let query = &session.query;
-            let matched =
-                if self.sync_transcript_search_session(transcript, query, origin, direction) {
-                    self.advance_transcript_search(transcript, query, direction, bound)
-                } else {
-                    self.new_transcript_search_session(query, origin, direction)
-                        .and_then(|fresh| {
-                            **transcript = fresh;
-                            self.advance_transcript_search(transcript, query, direction, None)
-                        })
-                };
-            self.overlays.install_search_session(session);
-            if (matched.is_none() || matched == previous)
-                && self.conversation.transcript().window_load_is_pending()
-            {
-                let repeats = if initial.is_some() {
-                    0
-                } else if reverse {
-                    -1
-                } else {
-                    1
-                };
-                self.defer_transcript_search(target, initial.map(SearchStart::Resume), repeats);
-                return true;
-            }
-            let Some(matched) = matched else { return false };
-            self.jump_to_transcript_search_match(matched, None);
-            return true;
+        if in_transcript {
+            return self.repeat_transcript_search(target, direction);
         }
 
         match self.sync_document_search(target, direction) {
@@ -987,8 +493,8 @@ impl TuiApp {
         };
         let origin = match (session.current_range(), direction) {
             (Some(range), SearchDirection::Forward) => range.end,
-            (Some(range), SearchDirection::Backward) => backward_origin_before(range.start),
-            (None, _) => self.search_origin(target).unwrap_or_default(),
+            (Some(range), SearchDirection::Backward) => range.start,
+            (None, _) => self.search_origin_here(target, direction),
         };
         let query = session.query.clone();
         let Some(range) = self.search_next_match(target, &query, origin, direction) else {
@@ -1032,7 +538,7 @@ impl TuiApp {
         let found = if intact {
             current
         } else {
-            let origin = self.search_origin(target).unwrap_or_default();
+            let origin = self.search_origin_here(target, direction);
             self.search_next_match(target, &query, origin, direction)
         };
         if let Some((current, changedtick)) = self.overlays.document_search_mut() {
@@ -1054,26 +560,15 @@ impl TuiApp {
                 .rows
                 .first()
                 .is_some_and(|display| {
-                    crate::smelt_edit::display_row_matches(display, row, query)
-                        .any(|found| found == range)
+                    smelt_edit::display_row_matches(display, row, query).any(|found| found == range)
                 })
         })
         .unwrap_or(false)
     }
 
     /// Leaves the position a search starts from in the window's jump list.
-    /// While a live search previews matches the cursor has already moved, so
-    /// `preview_origin` reads the position the search began at instead.
-    fn record_search_jump(&mut self, target: WinId, preview_origin: bool) {
-        let origin = if preview_origin {
-            self.overlays
-                .search_state()
-                .live
-                .as_ref()
-                .map(|live| live.original.origin)
-        } else {
-            self.search_origin(target)
-        };
+    fn record_search_jump(&mut self, target: WinId) {
+        let origin = self.search_cursor(target);
         if let (Some(origin), Some(win)) = (origin, self.ui.win_mut(target)) {
             win.record_jump(origin);
         }
@@ -1106,63 +601,141 @@ impl TuiApp {
         .flatten()
     }
 
-    fn search_origin(&self, win: WinId) -> Option<DocPosition> {
+    fn search_cursor(&self, win: WinId) -> Option<DocPosition> {
         let window = self.ui.win(win)?;
         window.viewer_doc_cursor(self.ui.buf(window.buf)?)
+    }
+
+    /// Where a search from the cursor starts, which a match at it counts for.
+    pub(crate) fn search_origin_here(
+        &self,
+        target: WinId,
+        direction: SearchDirection,
+    ) -> DocPosition {
+        search_origin_at(self.search_cursor(target).unwrap_or_default(), direction)
+    }
+
+    /// Moves on from the match that the search in the transcript is at, or from
+    /// the cursor.
+    fn repeat_transcript_search(&mut self, target: WinId, direction: SearchDirection) -> bool {
+        let current = self
+            .overlays
+            .search_session()
+            .and_then(SearchSession::transcript_match);
+        let theme = self.ui.theme().clone();
+        let width = self.transcript_width() as u16;
+        self.sync_transcript_renderer_generation();
+        let current = current.and_then(|current| {
+            self.transcript
+                .current_search_match(&self.lua, width, &theme, &current)
+        });
+        let start = match (current, direction) {
+            (Some(matched), SearchDirection::Forward) => TranscriptSearchStart {
+                at: matched.anchor,
+                byte_col: matched.range.end.byte_col,
+            },
+            (Some(matched), SearchDirection::Backward) => TranscriptSearchStart {
+                at: matched.anchor,
+                byte_col: matched.range.start.byte_col,
+            },
+            (None, _) => {
+                let origin = self.search_origin_here(target, direction);
+                return self.search_transcript_from(origin, direction);
+            }
+        };
+        self.search_transcript(TranscriptSearch { start, direction })
+    }
+
+    fn search_transcript_from(&mut self, at: DocPosition, direction: SearchDirection) -> bool {
+        match self.transcript_search_start(at) {
+            Some(start) => self.search_transcript(TranscriptSearch { start, direction }),
+            None => false,
+        }
+    }
+
+    /// Goes to the next match from where `search` is, now or once this UI knows
+    /// the entries that come next. Returns false without one.
+    pub(super) fn search_transcript(&mut self, search: TranscriptSearch) -> bool {
+        let Some(query) = self.overlays.search_session().map(|it| it.query.clone()) else {
+            return false;
+        };
+        let complete = !self.more_entries_come(crate::app::TRANSCRIPT_WIN, Side::Before);
+        let theme = self.ui.theme().clone();
+        let width = self.transcript_width() as u16;
+        self.sync_transcript_renderer_generation();
+        let step = self.transcript.search_step(
+            &self.lua,
+            width,
+            &theme,
+            &query,
+            &mut self.overlays.search_state_mut().texts,
+            search.start,
+            search.direction == SearchDirection::Forward,
+            complete,
+        );
+        let origin = self
+            .overlays
+            .search_state()
+            .live
+            .as_ref()
+            .map(|live| live.origin);
+        match step {
+            TranscriptSearchStep::Found(matched) => {
+                self.overlays.set_transcript_search_match(matched);
+                let view_top = origin.map(|origin| self.view_top_of(origin));
+                self.jump_to_transcript_search_match(matched, view_top);
+                true
+            }
+            TranscriptSearchStep::Earlier(start) => {
+                if let Some(origin) = origin {
+                    self.return_to(origin);
+                }
+                self.seek_in_transcript(TranscriptSeek::Search(TranscriptSearch {
+                    start,
+                    ..search
+                }));
+                true
+            }
+            TranscriptSearchStep::Missing => {
+                if let Some(origin) = origin {
+                    self.return_to(origin);
+                }
+                false
+            }
+        }
     }
 
     /// Reveal `matched`, scrolling as little as needed from the view whose
     /// top is `view_top`, or the current view without one.
     fn jump_to_transcript_search_match(
         &mut self,
-        matched: crate::app::transcript::TranscriptSearchMatch,
+        matched: TranscriptSearchMatch,
         view_top: Option<RowIndex>,
     ) {
-        let Some(target) = self.overlays.search_session().map(|session| session.target) else {
-            return;
-        };
         let window_scroll_before = self.transcript_scroll_top();
-        let transcript_width = self.transcript_width() as u16;
-        let viewport_rows = self
-            .ui
-            .win(target)
-            .and_then(|win| win.viewport)
-            .map(|viewport| viewport.rect.height)
-            .unwrap_or(1)
-            .max(1);
-        let projected_match_row = self
-            .conversation
-            .transcript_mut()
-            .projected_search_match_row(&self.lua, transcript_width, viewport_rows, matched)
-            .unwrap_or(matched.range.start.row);
-        let logical_scroll_top = view_top.unwrap_or_else(|| {
-            self.conversation
-                .transcript()
+        let row = matched.range.start.row;
+        let scroll_top = view_top.unwrap_or_else(|| {
+            self.transcript
                 .local_command_scroll_top(window_scroll_before)
         });
-        let target_screen_row = self
-            .ui
-            .win(target)
-            .map(|win| {
-                crate::app::reveal::target_screen_row_for_reveal(
-                    logical_scroll_top,
-                    win.viewport.map(|v| v.rect.height).unwrap_or(1).max(1),
-                    projected_match_row,
-                    crate::app::reveal::RevealOptions::avoid_edge_chrome(target),
-                )
-            })
-            .unwrap_or_default();
+        let viewport = self.transcript_win().viewport;
+        let target_screen_row = crate::app::reveal::target_screen_row_for_reveal(
+            scroll_top,
+            viewport.map_or(1, |viewport| viewport.rect.height).max(1),
+            row,
+            crate::app::reveal::RevealOptions::avoid_edge_chrome(crate::app::TRANSCRIPT_WIN),
+        );
         self.record_transcript_scroll_intent_for_projection(
             "search_jump",
             crate::app::transcript_scroll::TranscriptScrollIntent::SearchJump {
                 anchor: matched.anchor,
                 target_screen_row,
-                match_start_byte_col: matched.start_byte_col(),
-                match_end_byte_col: matched.end_byte_col(),
+                match_start_byte_col: matched.range.start.byte_col,
+                match_end_byte_col: matched.range.end.byte_col,
             },
             window_scroll_before,
             crate::app::transcript::TranscriptProjectionRestore::default(),
-            Some(projected_match_row.saturating_sub(target_screen_row)),
+            Some(row.saturating_sub(target_screen_row)),
         );
     }
 
@@ -1188,39 +761,19 @@ impl TuiApp {
             .focus()
             .is_some_and(|win| self.search_word_under_cursor(win, direction))
     }
-
-    pub(crate) fn preview_search(&mut self, id: u64, query: String) -> bool {
-        let Some((target, direction)) = self.search_preview_target(id) else {
-            return false;
-        };
-        self.update_live_search(target, direction, query);
-        true
-    }
-
-    pub(crate) fn finish_search_preview(&mut self, id: u64, query: Option<String>) -> bool {
-        let Some((target, direction)) = self.search_preview_target(id) else {
-            return false;
-        };
-        if let Some(query) = query {
-            self.confirm_live_search(target, direction, query);
-        } else {
-            self.cancel_live_search(true);
-        }
-        true
-    }
 }
 
 fn buffer_search_row(buf: &Buffer, local_row: usize) -> DisplayRow {
     let line = &buf.lines()[local_row];
     DisplayRow::new(
         line.clone(),
-        crate::smelt_edit::selectable_byte_ranges_for_line(line, &buf.highlights_at(local_row)),
+        smelt_edit::selectable_byte_ranges_for_line(line, &buf.highlights_at(local_row)),
     )
 }
 
 pub(super) fn projected_match_is_intact(
     buf: &Buffer,
-    rows: crate::smelt_edit::MaterializedRows,
+    rows: smelt_edit::MaterializedRows,
     range: DocRange,
     query: &str,
 ) -> bool {
@@ -1228,9 +781,9 @@ pub(super) fn projected_match_is_intact(
     if !rows.contains_abs_row(row) {
         return false;
     }
-    let local = crate::smelt_edit::row_to_usize(rows.local_row(row));
+    let local = smelt_edit::row_to_usize(rows.local_row(row));
     let display = buffer_search_row(buf, local);
-    let mut matches = crate::smelt_edit::display_row_matches(&display, row, query);
+    let mut matches = smelt_edit::display_row_matches(&display, row, query);
     matches.any(|hit| hit == range)
 }
 
@@ -1242,7 +795,7 @@ fn visible_buffer_matches(
 ) -> Vec<DocRange> {
     let needle = match query {
         RowSearch::Interactive("") => return Vec::new(),
-        RowSearch::Interactive(text) => Some(crate::smelt_edit::SearchPattern::parse(text).needle),
+        RowSearch::Interactive(text) => Some(smelt_edit::SearchPattern::parse(text).needle),
         RowSearch::Literal(_) => None,
     };
     let visible_start = win.scroll_top();
@@ -1265,15 +818,10 @@ fn visible_buffer_matches(
     matches
 }
 
-/// Origin for a backward search that must not re-find a match starting at `start`.
-/// At the very top of the document it wraps to the end.
-fn backward_origin_before(start: DocPosition) -> DocPosition {
-    if start.row == 0 && start.byte_col == 0 {
-        DocPosition {
-            row: RowIndex::MAX,
-            byte_col: usize::MAX,
-        }
-    } else {
-        previous_search_position(start)
+/// Where a search in `direction` starts that a match at `at` counts for.
+fn search_origin_at(mut at: DocPosition, direction: SearchDirection) -> DocPosition {
+    if direction == SearchDirection::Backward {
+        at.byte_col = at.byte_col.saturating_add(1);
     }
+    at
 }

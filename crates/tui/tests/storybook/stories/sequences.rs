@@ -6,8 +6,8 @@
 //! emits a `.step-N` file so the viewer shows the full sequence.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use tui::smelt_edit::layout::Constraint;
-use tui::smelt_edit::{Event, LayoutTree, WindowConfig};
+use smelt_edit::layout::Constraint;
+use smelt_edit::{Event, LayoutTree, WindowConfig};
 
 use crate::storybook::StoryCtx;
 

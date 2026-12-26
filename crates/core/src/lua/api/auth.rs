@@ -47,7 +47,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         |_, provider: String| Ok(engine::quota::scope(parse_usage_provider(&provider)?)),
     )?;
 
-    let reports = shared.session.usage.clone();
+    let reports = shared.services.usage.clone();
     auth.fn_(
         "usage_status",
         "Read this account's last managed usage without fetching. Returns `{ report?, error?, fresh, due, refreshing, redeeming }`. Use `managed_usage(provider)` to refresh when `due`; a failed refresh keeps the last report but marks it stale.",
@@ -87,7 +87,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         &["provider"],
         move |_, provider: String| -> LuaResult<u64> {
             let provider = parse_usage_provider(&provider)?;
-            let reports = usage.session.usage.clone();
+            let reports = usage.services.usage.clone();
             Ok(usage
                 .start_cancellable(async move { LuaJson::new(reports.refresh(provider).await?) }))
         },
@@ -99,7 +99,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         &["provider", "opts"],
         move |_, (provider, opts): (String, RedeemOpts)| -> LuaResult<u64> {
             let provider = parse_usage_provider(&provider)?;
-            let reports = redeem.session.usage.clone();
+            let reports = redeem.services.usage.clone();
             Ok(redeem.start_cancellable(async move {
                 reports
                     .redeem(

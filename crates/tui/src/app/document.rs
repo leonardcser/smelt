@@ -5,7 +5,8 @@ use crate::app::transcript_scroll::{
     signed_row_delta, TranscriptRevealCursor, TranscriptScrollIntent, TranscriptViewportAnchor,
 };
 use crate::app::TuiApp;
-use crate::smelt_edit::{
+use smelt_core::part::Part;
+use smelt_edit::{
     CopyOutput, DisplayDocument, DocPosition, DocumentCommand, DocumentViewExecutor,
     MaterializedRows, RowIndex, RowsCopy, SpanAction, Status, WinId, Window,
 };
@@ -34,8 +35,8 @@ impl TuiApp {
             let width = self.transcript_width() as u16;
             let theme = self.ui.theme().clone();
             return Some(
-                self.conversation
-                    .with_transcript_display_document(&self.lua, width, &theme, f),
+                self.transcript
+                    .with_display_document(&self.lua, width, &theme, f),
             );
         }
         if self.session_preview_is_attached_to(win) {
@@ -49,7 +50,7 @@ impl TuiApp {
     pub(crate) fn document_snapshot_for_win(
         &mut self,
         win: WinId,
-    ) -> Option<crate::smelt_edit::DisplaySnapshot> {
+    ) -> Option<smelt_edit::DisplaySnapshot> {
         self.with_display_document_for_win(win, |document| document.snapshot())
     }
 
@@ -80,7 +81,7 @@ impl TuiApp {
     ) -> Option<SpanAction> {
         use smelt_transcript::content::actions::text_action;
 
-        let cwd = self.workspace.cwd_path().to_owned();
+        let cwd = self.lifecycle.workspace.cwd_path().to_owned();
         self.with_display_document_for_win(win, |document| {
             document
                 .action_at(pos)
@@ -130,9 +131,6 @@ impl TuiApp {
         click_count: u8,
         now: std::time::Instant,
     ) -> (Status, Option<CopyOutput>) {
-        if win == crate::app::TRANSCRIPT_WIN {
-            self.forget_heading();
-        }
         let (buf, state, vim_mode, view, vim_enabled, cursor) = {
             let Some(win_ref) = self.ui.win(win) else {
                 return (Status::Ignored, None);
@@ -171,14 +169,17 @@ impl TuiApp {
             let (Some(win_ref), Some(buf_ref)) = (win_ref, buf_ref) else {
                 return (Status::Ignored, None);
             };
-            let (status, copied) = self.conversation.with_transcript_display_document(
-                &self.lua,
-                width,
-                &theme,
-                |document| {
-                    win_ref.handle_document_view_mouse(buf_ref, document, event, click_count, now)
-                },
-            );
+            let (status, copied) =
+                self.transcript
+                    .with_display_document(&self.lua, width, &theme, |document| {
+                        win_ref.handle_document_view_mouse(
+                            buf_ref,
+                            document,
+                            event,
+                            click_count,
+                            now,
+                        )
+                    });
             (status, copied.map(|copied| copied.text))
         } else if state.active {
             let (win_ref, buf_ref) = self.ui.win_and_buf_mut(win, buf);
@@ -203,7 +204,7 @@ impl TuiApp {
                         total_rows,
                         materialized_rows: total_rows,
                     };
-                    state.cursor = crate::smelt_edit::DocPosition {
+                    state.cursor = smelt_edit::DocPosition {
                         row: cursor.row.min(total_rows.saturating_sub(1)),
                         byte_col: cursor.byte_col,
                     };
@@ -246,11 +247,9 @@ impl TuiApp {
         viewport_cols: u16,
         row: RowIndex,
     ) -> TranscriptScrollIntent {
-        let anchor = self.conversation.transcript_mut().viewport_anchor_at_row(
-            &self.lua,
-            viewport_cols.max(1),
-            row,
-        );
+        let anchor = self
+            .transcript
+            .viewport_anchor_at_row(&self.lua, viewport_cols.max(1), row);
         if matches!(anchor, TranscriptViewportAnchor::EstimatedRow(_)) {
             TranscriptScrollIntent::ApproximateRowSeek(row)
         } else {
@@ -266,9 +265,6 @@ impl TuiApp {
         viewport_rows: u16,
         now: std::time::Instant,
     ) -> Option<CopyOutput> {
-        if win == crate::app::TRANSCRIPT_WIN {
-            self.forget_heading();
-        }
         let (
             buf,
             mut state,
@@ -299,12 +295,12 @@ impl TuiApp {
             )
         };
         if let DocumentCommand::Move {
-            motion: crate::smelt_edit::Motion::Block(motion),
+            motion: smelt_edit::Motion::Block(motion),
             count,
         } = command
         {
             if win == crate::app::TRANSCRIPT_WIN
-                && self.reveal_transcript_block_jump(motion, count.unwrap_or(1), cursor)
+                && self.reveal_transcript_block_jump(motion, count.unwrap_or(1))
             {
                 return None;
             }
@@ -322,17 +318,11 @@ impl TuiApp {
         let defer_local_transcript_scroll = local_transcript_command;
         let window_scroll_before = scroll_top;
         if defer_local_transcript_scroll {
-            scroll_top = self
-                .conversation
-                .transcript()
-                .local_command_scroll_top(scroll_top);
+            scroll_top = self.transcript.local_command_scroll_top(scroll_top);
         }
         let command_scroll_before = scroll_top;
-        let pending_local_scroll_before = defer_local_transcript_scroll
-            && self
-                .conversation
-                .transcript()
-                .has_pending_local_scroll_top();
+        let pending_local_scroll_before =
+            defer_local_transcript_scroll && self.transcript.has_pending_local_scroll_top();
         let defer_transcript_tail = win == crate::app::TRANSCRIPT_WIN
             && command.goes_to_buffer_end()
             && !selection_active_before
@@ -353,18 +343,14 @@ impl TuiApp {
             return None;
         }
         if defer_local_transcript_scroll && state.active && viewport_rows > 0 {
-            if let Some(local_scroll) = self
-                .conversation
-                .transcript()
-                .local_scroll_for_document_command(
-                    command,
-                    viewport_rows,
-                    scroll_top,
-                    state.cursor.row,
-                )
-            {
+            if let Some(local_scroll) = self.transcript.local_scroll_for_document_command(
+                command,
+                viewport_rows,
+                scroll_top,
+                state.cursor.row,
+            ) {
                 if !pending_local_scroll_before {
-                    self.conversation.transcript_mut().prime_local_scroll_base(
+                    self.transcript.prime_local_scroll_base(
                         &self.lua,
                         viewport_cols.max(1),
                         viewport_rows,
@@ -402,7 +388,7 @@ impl TuiApp {
                     total_rows,
                     materialized_rows: total_rows,
                 };
-                state.cursor = crate::smelt_edit::DocPosition {
+                state.cursor = smelt_edit::DocPosition {
                     row: cursor.row.min(total_rows.saturating_sub(1)),
                     byte_col: cursor.byte_col,
                 };
@@ -430,32 +416,15 @@ impl TuiApp {
                 } else if command.goes_to_buffer_end() {
                     self.transcript_anchor_or_approximate_row_seek(viewport_cols, scroll_top)
                 } else if command.goes_to_buffer_start() {
-                    if let Some(reveal) = self
-                        .conversation
-                        .transcript_mut()
-                        .record_block_reveal_position(
-                            &self.lua,
-                            viewport_cols.max(1),
-                            0,
-                            0,
-                            viewport_rows,
-                        )
-                    {
-                        TranscriptScrollIntent::RevealBlock {
-                            record_index: 0,
-                            block_id: reveal.block_id,
+                    match self.transcript.first_block() {
+                        Some(block_id) => TranscriptScrollIntent::RevealBlock {
+                            block_id,
                             screen_padding_top: 0,
                             cursor: Some(TranscriptRevealCursor::BlockStart {
                                 byte_col: state.cursor.byte_col,
                             }),
-                        }
-                    } else {
-                        TranscriptScrollIntent::RevealFirstRecord {
-                            screen_padding_top: 0,
-                            cursor: Some(TranscriptRevealCursor::BlockStart {
-                                byte_col: state.cursor.byte_col,
-                            }),
-                        }
+                        },
+                        None => TranscriptScrollIntent::Tail,
                     }
                 } else {
                     self.transcript_anchor_or_approximate_row_seek(viewport_cols, scroll_top)
@@ -485,7 +454,7 @@ impl TuiApp {
             || (transcript_scroll_intent.is_some() && !target_viewport_is_materialized);
         if defer_transcript_window_scroll {
             if defer_local_transcript_scroll && !pending_local_scroll_before {
-                self.conversation.transcript_mut().prime_local_scroll_base(
+                self.transcript.prime_local_scroll_base(
                     &self.lua,
                     viewport_cols.max(1),
                     viewport_rows,
@@ -530,9 +499,7 @@ impl TuiApp {
         }
         if !defer_transcript_window_scroll {
             if let Some((label, intent, before, restore)) = transcript_scroll_intent.as_ref() {
-                self.conversation
-                    .transcript_mut()
-                    .clear_pending_local_scroll_top();
+                self.transcript.clear_pending_local_scroll_top();
                 self.record_transcript_scroll_intent_for_projection(
                     *label,
                     intent.clone(),

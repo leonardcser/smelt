@@ -2,30 +2,18 @@
 //! native agent such as Claude Code runs inside its own process.
 
 use crate::actions::{Effect, Target};
-use crate::runtime::Core;
+use crate::SessionCore;
 use protocol::{BackgroundOutcome, NativeProcess, UiCommand};
 use smelt_tools::process::{BackgroundJobState, JobInfo, JobOutput, ShellSpec};
 
-impl Core {
+impl SessionCore {
     /// The shell the settings pick, with the session's environment. Commands
     /// run unconfined in it until given a sandbox.
     pub fn shell_spec(&self) -> ShellSpec {
-        let mut words = self
-            .config
-            .settings
-            .shell
-            .split_whitespace()
-            .map(String::from);
-        let mut spec = match words.next() {
-            Some(program) => ShellSpec {
-                program,
-                args: words.collect(),
-                ..Default::default()
-            },
-            None => ShellSpec::default(),
-        };
-        spec.env = self.session_control.shell_env();
-        spec
+        ShellSpec {
+            env: self.session_control.shell_env(),
+            ..self.config.settings.shell_spec()
+        }
     }
 
     /// Where background job `id` of session `session` stands: a job of

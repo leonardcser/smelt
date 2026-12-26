@@ -8,6 +8,16 @@ local TARGET = smelt.ui.declare("compact")
 local recovery_open = false
 local pending_recovery
 
+-- A new session goes on, whose model reads what it needs from the archive.
+local function archive_and_continue()
+	local goal = require("smelt.goal").status_text() or ""
+	local work = smelt.work.busy("archiving history")
+	local archived = smelt.task.external(function(id) __smelt_internal.session.__start_archive(id, goal) end)
+	work:remove()
+	if archived.err then return smelt.notify.error(archived.err) end
+	smelt.sessions.load(archived.id)
+end
+
 -- Without a UI to ask in, a failed compaction ends the turn with its error.
 local function offer_context_recovery()
 	if recovery_open or not smelt.frontend.is_interactive() then return end
@@ -32,10 +42,7 @@ local function offer_context_recovery()
 		if picked == "retry" then
 			smelt.cmd.run("compact")
 		elseif picked == "archive" then
-			local archived, err = pcall(__smelt_internal.session.__continue_archived, require("smelt.goal").status_text() or "")
-			if not archived then
-				smelt.notify.error(tostring(err))
-			end
+			archive_and_continue()
 		end
 	end)
 end

@@ -35,6 +35,10 @@ if not ok and type(value) == "table" and value.kind == "cancelled" then return e
 if not ok then error(value, 0) end
 ```
 
+A UI that goes on to another session, such as with `/clear` or `/resume`, raises
+`{ kind = "session_left" }` in tasks that wait for the one before. A task that ends with either
+error is not reported.
+
 To remove several things at once, combine them. `smelt.reg.new(fn)` turns any cleanup
 function into a `Reg`:
 
@@ -296,4 +300,4 @@ end)
 ```
 
 The [peers](bundled-plugins.md#peers) and [delegate](bundled-plugins.md#delegate) plugins are
-built on this. Other sessions need Linux or macOS.
+built on this.

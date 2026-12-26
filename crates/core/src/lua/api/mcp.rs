@@ -200,11 +200,11 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 
     m.fn_(
         "list",
-        "Snapshot every declared MCP server. Each row is `{ name, description, server_info, config, status, tool_count, tools, skipped_tools }` where `description` is the configured human summary, `server_info` is `{ name, version, instructions }?`, `status` is `{ kind = \"disabled\"|\"connecting\"|\"connected\"|\"error\", since_ms?, error?, at_ms? }`, `tools` contains `{ server, name, qualified_name, description, schema }` rows, and `skipped_tools` contains `{ name, reason }` rows for tools smelt cannot offer to a model. Lifecycle reads are sync - safe to call from a status renderer or keymap.",
+        "Snapshot every declared MCP server. Each row is `{ name, description, server_info, config, status, tool_count, tools, skipped_tools }` where `description` is the configured human summary, `server_info` is `{ name, version, instructions }?`, `status` is `{ kind = \"disabled\"|\"connecting\"|\"connected\"|\"error\", since_ms?, error?, at_ms? }`, `tools` contains `{ server, name, qualified_name, description, schema }` rows, and `skipped_tools` contains `{ name, reason }` rows for tools smelt cannot offer to a model.",
         &[],
         |lua, ()| -> LuaResult<mlua::Table> {
             let out = lua.create_table()?;
-            let rows = crate::host::try_with_core(|core| -> LuaResult<Vec<mlua::Table>> {
+            let rows = crate::host::try_with_session_core(|core| -> LuaResult<Vec<mlua::Table>> {
                 let Some(ref mgr) = core.mcp else {
                     return Ok(Vec::new());
                 };
@@ -261,7 +261,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         &["server"],
         |lua, server: Option<String>| -> LuaResult<mlua::Table> {
             let out = lua.create_table()?;
-            let rows = crate::host::try_with_core(|core| -> LuaResult<Vec<mlua::Table>> {
+            let rows = crate::host::try_with_session_core(|core| -> LuaResult<Vec<mlua::Table>> {
                 let Some(ref mgr) = core.mcp else {
                     return Ok(Vec::new());
                 };
@@ -288,16 +288,19 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
     m.fn_(
         "status",
-        "Return the lifecycle status for server `name`: `\"disabled\"`, `\"connecting\"`, `\"connected\"`, or `\"error\"`. Returns `nil` when no server with that name is declared.",
+        "Return the lifecycle status for server `name`: `\"disabled\"`, `\"connecting\"`, `\"connected\"`, or `\"error\"`. Returns `nil` when no server with that name is declared. Without a name, return the status of every server by name. Safe to call from a status renderer or keymap.",
         &["name"],
-        |_, name: String| -> LuaResult<Option<String>> {
-            Ok(crate::host::try_with_core(|core| {
-                core.mcp
-                    .as_ref()
-                    .and_then(|mgr| mgr.server(&name))
-                    .map(|s| s.status().as_str().to_string())
-            })
-            .flatten())
+        |lua, name: Option<String>| -> LuaResult<mlua::Value> {
+            let servers = crate::host::try_with_session_core(|core| core.mcp.clone()).flatten();
+            let status = |server: &smelt_mcp::McpServer| server.status().as_str();
+            match name {
+                Some(name) => servers.and_then(|mgr| mgr.server(&name).map(|s| status(&s))).into_lua(lua),
+                None => {
+                    let servers = servers.map(|mgr| mgr.servers_snapshot()).unwrap_or_default();
+                    let all = servers.iter().map(|s| (s.name.as_str(), status(s)));
+                    lua.create_table_from(all)?.into_lua(lua)
+                }
+            }
         },
     )?;
 

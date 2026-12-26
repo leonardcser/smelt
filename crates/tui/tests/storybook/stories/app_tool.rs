@@ -401,7 +401,7 @@ app_story!(edit_file_success_uses_retained_content_diff, |ctx| {
 
 app_story!(edit_notebook_tool_states, |ctx| {
     ctx.set_viewport(84, 22);
-    ctx.run_lua("require('smelt.plugins.notebook')");
+    ctx.run_config_lua("require('smelt.plugins.notebook')");
     let notebook = r#"{"cells":[]}"#;
     let path = ctx.write_fixture("analysis.ipynb", notebook);
     ctx.cache_file_read(&path, notebook);
@@ -460,7 +460,7 @@ app_story!(edit_notebook_tool_states, |ctx| {
 
 app_story!(show_ansi_renders_colors_and_plain_text, |ctx| {
     ctx.set_viewport(60, 8);
-    ctx.run_lua("require('smelt.plugins.show_ansi')");
+    ctx.run_config_lua("require('smelt.plugins.show_ansi')");
     ctx.tool_call_with_display_content(
         "show_ansi",
         &[("path", json!("out.ansi"))],
@@ -477,7 +477,7 @@ app_story!(show_ansi_renders_colors_and_plain_text, |ctx| {
 
 app_story!(plot_stacked_area_reflows_with_the_width, |ctx| {
     ctx.set_viewport(64, 18);
-    ctx.run_lua("require('smelt.plugins.plot')");
+    ctx.run_config_lua("require('smelt.plugins.plot')");
     ctx.tool_call(
         "plot",
         &[
@@ -507,7 +507,7 @@ app_story!(plot_stacked_area_reflows_with_the_width, |ctx| {
 
 app_story!(plot_heatmap_tiles_and_pixels, |ctx| {
     ctx.set_viewport(62, 36);
-    ctx.run_lua("require('smelt.plugins.plot')");
+    ctx.run_config_lua("require('smelt.plugins.plot')");
     ctx.tool_call(
         "plot",
         &[
@@ -557,7 +557,7 @@ app_story!(plot_heatmap_tiles_and_pixels, |ctx| {
 
 app_story!(plot_percent_composition, |ctx| {
     ctx.set_viewport(54, 22);
-    ctx.run_lua("require('smelt.plugins.plot')");
+    ctx.run_config_lua("require('smelt.plugins.plot')");
     for kind in ["area", "bar"] {
         ctx.tool_call(
             "plot",
@@ -580,7 +580,7 @@ app_story!(plot_percent_composition, |ctx| {
 
 app_story!(plot_scatter_shows_unconnected_points, |ctx| {
     ctx.set_viewport(52, 19);
-    ctx.run_lua("require('smelt.plugins.plot')");
+    ctx.run_config_lua("require('smelt.plugins.plot')");
     ctx.tool_call(
         "plot",
         &[
@@ -602,7 +602,7 @@ app_story!(plot_scatter_shows_unconnected_points, |ctx| {
 
 app_story!(plot_line_bar_and_histogram, |ctx| {
     ctx.set_viewport(56, 46);
-    ctx.run_lua("require('smelt.plugins.plot')");
+    ctx.run_config_lua("require('smelt.plugins.plot')");
     ctx.tool_call(
         "plot",
         &[
@@ -909,7 +909,7 @@ app_story!(mcp_tool_args_wrap_in_header, |ctx| {
 
 app_story!(lsp_tool_states, |ctx| {
     ctx.set_viewport(96, 86);
-    ctx.run_lua("require('smelt.plugins.lsp').setup({ servers = {} })");
+    ctx.run_config_lua("require('smelt.plugins.lsp').setup({ servers = {} })");
     ctx.tool_call_with_metadata(
         "outline",
         &[

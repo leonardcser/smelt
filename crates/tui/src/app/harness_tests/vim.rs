@@ -4,13 +4,13 @@ use protocol::TurnEvent;
 fn user_blocks(app: &mut TestApp) -> Vec<(String, Vec<String>)> {
     let ids = app
         .conversation_probe()
-        .transcript()
+        .records()
         .history()
-        .window()
+        .blocks()
         .to_vec();
     let inspect = |history: &smelt_transcript::transcript_model::BlockHistory| {
         history
-            .window()
+            .blocks()
             .iter()
             .filter_map(|id| history.block(*id))
             .filter_map(|block| match block {
@@ -47,7 +47,7 @@ fn vim_insert_double_esc_is_quiet_without_rewindable_turns() {
     assert_eq!(app.state().vim_mode, VimMode::Normal);
 
     app.press(KeyCode::Esc);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
 
     let state = app.state();
     assert!(state.active_modal.is_none());
@@ -72,7 +72,7 @@ fn vim_insert_double_esc_opens_rewind_dialog_when_idle() {
     );
 
     app.press(KeyCode::Esc);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
 
     assert!(
         app.state().active_modal.is_some(),
@@ -96,7 +96,7 @@ fn double_esc_can_rewind_after_cancelling_quota_pause() {
         app.press(KeyCode::Esc);
         app.press(KeyCode::Esc);
         app.wait_for_turn_dispatch();
-        drive_lua_tasks(&mut app);
+        app.drive_lua_tasks();
         assert!(
             app.state().active_modal.is_none(),
             "first Esc-Esc cancels quota recovery"
@@ -139,7 +139,7 @@ fn escape_unqueues_before_rewinding_idle_session() {
             if double {
                 app.press(KeyCode::Esc);
             }
-            drive_lua_tasks(&mut app);
+            app.drive_lua_tasks();
 
             let state = app.state();
             assert!(state.queued_inputs.is_empty());
@@ -188,7 +188,7 @@ fn escape_unqueues_before_cancelling_or_rewinding_quota_pause() {
                 if double {
                     app.press(KeyCode::Esc);
                 }
-                drive_lua_tasks(&mut app);
+                app.drive_lua_tasks();
 
                 let state = app.state();
                 assert!(state.queued_inputs.is_empty());
@@ -257,12 +257,14 @@ fn vim_insert_double_esc_rewinds_active_command_by_history_index() {
     let context = protocol::HistoryItem::note(protocol::HistoryNote::context(
         "Current working directory: /workspace.",
     ));
-    app.tui.conversation.append_history_item(context.clone());
+    app.session
+        .conversation
+        .append_history_item(context.clone());
     assert!(app.start_command_request_turn(
         "/review".into(),
         "expanded review prompt".into(),
-        crate::app::custom_commands::CommandOverrides::default(),
-        crate::app::CommandTurnStart::Fresh,
+        smelt_harness::session::custom_commands::CommandOverrides::default(),
+        smelt_harness::session::agent::CommandTurnStart::Fresh,
     ));
 
     app.press(KeyCode::Esc);
@@ -360,12 +362,9 @@ fn vim_yank_in_overlay_viewer_writes_system_clipboard() {
     app.type_char('e');
     app.type_char('y');
 
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), "alpha");
     assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
-        "alpha"
-    );
-    assert_eq!(
-        app.core_probe().clipboard.kill_ring.last_clipboard_write(),
+        app.tui.clipboard.kill_ring.last_clipboard_write(),
         Some("alpha")
     );
     assert_eq!(
@@ -408,12 +407,9 @@ fn keyboard_yank_in_readonly_viewer_preserves_grapheme_clusters() {
     app.type_char('$');
     app.type_char('y');
 
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), expected);
     assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
-        expected
-    );
-    assert_eq!(
-        app.core_probe().clipboard.kill_ring.last_clipboard_write(),
+        app.tui.clipboard.kill_ring.last_clipboard_write(),
         Some(expected)
     );
 }
@@ -790,7 +786,7 @@ fn vim_yy_yank_flash_expires_after_tick() {
     app.type_char('y');
 
     let now = app.core_probe().clock.instant_now();
-    let flash = app.core_probe().clipboard.kill_ring.yank_flash_range(now);
+    let flash = app.tui.clipboard.kill_ring.yank_flash_range(now);
     assert!(
         flash.is_some(),
         "yank flash range should be active right after yy"
@@ -800,7 +796,7 @@ fn vim_yy_yank_flash_expires_after_tick() {
     // correctly, the flash deadline now sits in the virtual past.
     app.feed_one(SourceEvent::Tick(300));
     let now = app.core_probe().clock.instant_now();
-    let flash = app.core_probe().clipboard.kill_ring.yank_flash_range(now);
+    let flash = app.tui.clipboard.kill_ring.yank_flash_range(now);
     assert!(
         flash.is_none(),
         "flash should expire after Tick past the window"
@@ -825,10 +821,7 @@ fn vim_yiw_in_viewer_flashes_and_keeps_the_cursor_at_the_word_start() {
     app.type_text("wl");
     app.type_text("yiw");
 
-    assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
-        "beta"
-    );
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), "beta");
     let win = app.ui_probe().win(leaf).expect("overlay window");
     assert_eq!(win.cpos(), 6, "yiw leaves the cursor at the word start");
     assert!(win.byte_yank_flash_until().is_some());
@@ -845,16 +838,13 @@ fn transcript_yiw_flashes_and_keeps_the_cursor_at_the_word_start() {
         .position(|line| line.contains("row 003 alpha beta"))
         .expect("row 003");
     let word_start = lines[row].find("alpha").unwrap();
-    move_transcript_cursor_to_row(&mut app, row as crate::smelt_edit::RowIndex);
+    move_transcript_cursor_to_row(&mut app, row as smelt_edit::RowIndex);
 
     app.type_text("0wwl");
     app.type_text("yiw");
     app.render_silent();
 
-    assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
-        "alpha"
-    );
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), "alpha");
     let cursor = app.transcript_window().row_cursor.unwrap();
     assert_eq!(cursor.row as usize, row);
     assert_eq!(cursor.byte_col, word_start);
@@ -949,7 +939,7 @@ fn transcript_at(rows: usize, needle: &str) -> (TestApp, usize) {
     app.type_text("gg");
     app.render_silent();
     let row = transcript_row_of(&app, needle);
-    move_transcript_cursor_to_row(&mut app, row as crate::smelt_edit::RowIndex);
+    move_transcript_cursor_to_row(&mut app, row as smelt_edit::RowIndex);
     (app, row)
 }
 
@@ -1006,21 +996,12 @@ fn transcript_find_motions_repeat_with_semicolon_and_comma() {
 fn transcript_yank_to_a_found_character() {
     let (mut app, row) = transcript_at(100, "row 003 alpha beta");
     app.type_text("0yfa");
-    assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
-        "row 003 a"
-    );
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), "row 003 a");
     assert_eq!(transcript_cursor(&app), (row, 0));
     app.type_text("yta");
-    assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
-        "row 003 "
-    );
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), "row 003 ");
     app.type_text("$yFl");
-    assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
-        "lpha bet"
-    );
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), "lpha bet");
 }
 
 #[test]
@@ -1036,7 +1017,7 @@ fn transcript_percent_jumps_between_brackets_across_rows() {
     app.type_text("gg");
     app.render_silent();
     let call = transcript_row_of(&app, "call(one");
-    move_transcript_cursor_to_row(&mut app, call as crate::smelt_edit::RowIndex);
+    move_transcript_cursor_to_row(&mut app, call as smelt_edit::RowIndex);
 
     app.type_text("0%");
     assert_eq!(transcript_cursor(&app), (call, "call(one, [two]".len()));
@@ -1044,13 +1025,10 @@ fn transcript_percent_jumps_between_brackets_across_rows() {
     assert_eq!(transcript_cursor(&app), (call, "call".len()));
 
     app.type_text("0f(y%");
-    assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
-        "(one, [two])"
-    );
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), "(one, [two])");
 
     let open = transcript_row_of(&app, "fn open");
-    move_transcript_cursor_to_row(&mut app, open as crate::smelt_edit::RowIndex);
+    move_transcript_cursor_to_row(&mut app, open as smelt_edit::RowIndex);
     app.type_text("$%");
     let close = transcript_row_of(&app, "}");
     assert_eq!(transcript_cursor(&app).0, close);
@@ -1094,7 +1072,7 @@ fn transcript_screen_motions_pick_visible_rows() {
 fn transcript_zt_and_zb_place_the_cursor_row_at_the_viewport_edges() {
     let mut app = row_document_transcript_app(100, true);
     let row = 60;
-    move_transcript_cursor_to_row(&mut app, row as crate::smelt_edit::RowIndex);
+    move_transcript_cursor_to_row(&mut app, row as smelt_edit::RowIndex);
     app.type_text("zt");
     app.render_silent();
     assert_eq!(app.transcript_window().scroll_top() as usize, row);
@@ -1199,10 +1177,7 @@ fn prompt_gv_reselects_the_last_visual_selection() {
     app.type_text("0viw");
     app.press(KeyCode::Esc);
     app.type_text("$gvy");
-    assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
-        "alpha"
-    );
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), "alpha");
     assert_eq!(app.prompt_cpos(), 0);
 }
 
@@ -1216,17 +1191,14 @@ fn transcript_gv_reselects_the_last_visual_selection() {
         .iter()
         .position(|line| line.contains("row 003 alpha beta"))
         .expect("row 003");
-    move_transcript_cursor_to_row(&mut app, row as crate::smelt_edit::RowIndex);
+    move_transcript_cursor_to_row(&mut app, row as smelt_edit::RowIndex);
 
     app.type_text("0wwviw");
     app.press(KeyCode::Esc);
     app.type_text("jgvy");
     app.render_silent();
 
-    assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
-        "alpha"
-    );
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), "alpha");
 }
 
 #[test]
@@ -1239,10 +1211,7 @@ fn viewer_gv_reselects_the_last_visual_selection() {
     app.press(KeyCode::Esc);
     app.type_text("$gvy");
 
-    assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
-        "beta"
-    );
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), "beta");
 }
 
 #[test]
@@ -1263,12 +1232,12 @@ fn transcript_visual_yank_stops_at_wrap() {
         move_transcript_cursor_to_row(&mut app, row as _);
         app.type_text("0vy");
         assert_eq!(
-            app.core_probe().clipboard.kill_ring.last_clipboard_write(),
+            app.tui.clipboard.kill_ring.last_clipboard_write(),
             Some("a")
         );
         app.type_text(keys);
         assert_eq!(
-            app.core_probe().clipboard.kill_ring.last_clipboard_write(),
+            app.tui.clipboard.kill_ring.last_clipboard_write(),
             Some(lines[row].as_str()),
             "{keys}"
         );
@@ -1301,7 +1270,7 @@ fn transcript_visual_yank_crosses_diagram_and_math_boundaries() {
             move_transcript_cursor_to_row(&mut app, from as _);
             app.type_text(&format!("V{}Gy", to + 1));
             assert_eq!(
-                app.core_probe().clipboard.kill_ring.last_clipboard_write(),
+                app.tui.clipboard.kill_ring.last_clipboard_write(),
                 Some(expected.as_str()),
                 "{source}: {from} to {to}"
             );
@@ -1320,7 +1289,7 @@ fn transcript_linewise_yank_includes_last_row() {
     app.configure_transcript_vim(true, VimMode::Normal);
     app.type_text("ggVGy");
     assert_eq!(
-        app.core_probe().clipboard.kill_ring.last_clipboard_write(),
+        app.tui.clipboard.kill_ring.last_clipboard_write(),
         Some("first\n\nlast")
     );
 }
@@ -1337,7 +1306,7 @@ fn transcript_with_code_block() -> (TestApp, usize) {
     app.type_text("gg");
     app.render_silent();
     let row = transcript_row_of(&app, "fn main");
-    move_transcript_cursor_to_row(&mut app, row as crate::smelt_edit::RowIndex);
+    move_transcript_cursor_to_row(&mut app, row as smelt_edit::RowIndex);
     (app, row)
 }
 
@@ -1346,7 +1315,7 @@ fn transcript_yank_in_code_block_copies_the_code() {
     let (mut app, _) = transcript_with_code_block();
     app.type_text("yic");
     assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
+        app.tui.clipboard.kill_ring.current().text(),
         "fn main() {}\nlet x = 1;"
     );
 }
@@ -1355,13 +1324,7 @@ fn transcript_yank_in_code_block_copies_the_code() {
 fn transcript_yank_around_code_block_copies_fenced_markdown() {
     let (mut app, _) = transcript_with_code_block();
     app.type_text("yac");
-    let copied = app
-        .core_probe()
-        .clipboard
-        .kill_ring
-        .current()
-        .text()
-        .to_string();
+    let copied = app.tui.clipboard.kill_ring.current().text().to_string();
     assert!(
         copied.starts_with("```rust\nfn main() {}\nlet x = 1;\n```"),
         "{copied:?}"
@@ -1375,7 +1338,7 @@ fn transcript_visual_code_block_selects_only_the_code() {
     assert_eq!(app.transcript_window().vim_mode, VimMode::Visual);
     app.type_text("y");
     assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
+        app.tui.clipboard.kill_ring.current().text(),
         "fn main() {}\nlet x = 1;"
     );
     assert_eq!(transcript_cursor(&app).0, row);
@@ -1385,10 +1348,10 @@ fn transcript_visual_code_block_selects_only_the_code() {
 fn transcript_code_block_object_looks_ahead_from_prose() {
     let (mut app, row) = transcript_with_code_block();
     let intro = transcript_row_of(&app, "intro");
-    move_transcript_cursor_to_row(&mut app, intro as crate::smelt_edit::RowIndex);
+    move_transcript_cursor_to_row(&mut app, intro as smelt_edit::RowIndex);
     app.type_text("yic");
     assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
+        app.tui.clipboard.kill_ring.current().text(),
         "fn main() {}\nlet x = 1;"
     );
     assert_eq!(transcript_cursor(&app).0, row);
@@ -1398,9 +1361,9 @@ fn transcript_code_block_object_looks_ahead_from_prose() {
 fn transcript_code_block_object_finds_nothing_after_the_last_block() {
     let (mut app, _) = transcript_with_code_block();
     let outro = transcript_row_of(&app, "outro");
-    move_transcript_cursor_to_row(&mut app, outro as crate::smelt_edit::RowIndex);
+    move_transcript_cursor_to_row(&mut app, outro as smelt_edit::RowIndex);
     app.type_text("yic");
-    assert_eq!(app.core_probe().clipboard.kill_ring.current().text(), "");
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), "");
 }
 
 #[test]
@@ -1416,12 +1379,9 @@ fn transcript_pair_object_looks_ahead_on_the_line() {
     app.type_text("gg");
     app.render_silent();
     let row = transcript_row_of(&app, "see the docs");
-    move_transcript_cursor_to_row(&mut app, row as crate::smelt_edit::RowIndex);
+    move_transcript_cursor_to_row(&mut app, row as smelt_edit::RowIndex);
     app.type_text("0yi(");
-    assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
-        "chapter two"
-    );
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), "chapter two");
     let cursor = transcript_cursor(&app);
     assert_eq!(cursor.0, row);
     assert!(cursor.1 > 0, "the cursor moves to the pair: {cursor:?}");
@@ -1432,18 +1392,18 @@ fn transcript_yank_into_a_named_register_keeps_the_clipboard() {
     let (mut app, _) = transcript_at(100, "row 003 alpha beta");
     app.type_text("0yiw");
     assert_eq!(
-        app.core_probe().clipboard.kill_ring.last_clipboard_write(),
+        app.tui.clipboard.kill_ring.last_clipboard_write(),
         Some("row")
     );
     app.type_text("w\"ayiw");
-    let ring = &app.core_probe().clipboard.kill_ring;
+    let ring = &app.tui.clipboard.kill_ring;
     let register = |name| ring.register(name).map(|(text, lw)| (text.text(), lw));
     assert_eq!(register('a'), Some(("003", false)));
     assert_eq!(ring.current().text(), "003");
     assert_eq!(ring.last_clipboard_write(), Some("row"));
     assert_eq!(register('0'), Some(("row", false)));
     app.type_text("w\"_yiw");
-    assert_eq!(app.core_probe().clipboard.kill_ring.current().text(), "003");
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), "003");
 }
 
 #[test]
@@ -1514,7 +1474,7 @@ fn a_change_and_the_text_typed_after_it_undo_together() {
 
 /// A focused read-only dialog window over the lines of the Lua list `lines`.
 /// The buffer is the Lua global `viewer_buf`.
-fn open_viewer(app: &mut TestApp, lines: &str) -> crate::smelt_edit::WinId {
+fn open_viewer(app: &mut TestApp, lines: &str) -> smelt_edit::WinId {
     assert!(app.run_lua(&format!(
         r#"
         viewer_buf = smelt.buf.new({{ readonly = true }})
@@ -1532,7 +1492,7 @@ fn open_viewer(app: &mut TestApp, lines: &str) -> crate::smelt_edit::WinId {
 }
 
 /// The text on screen where the cursor of viewer `win` is.
-fn viewer_cursor_row(app: &mut TestApp, win: crate::smelt_edit::WinId) -> String {
+fn viewer_cursor_row(app: &mut TestApp, win: smelt_edit::WinId) -> String {
     let frame = app.render_to_frame();
     let win = app.ui_probe().win(win).expect("viewer");
     let rect = win.viewport.expect("viewport").rect;
@@ -1623,7 +1583,7 @@ fn shift_selections_of_a_viewer_copy_what_they_highlight() {
                 }
                 app.press_mod(Char('c'), KeyModifiers::SUPER);
                 assert_eq!(
-                    app.core_probe().clipboard.kill_ring.last_clipboard_write(),
+                    app.tui.clipboard.kill_ring.last_clipboard_write(),
                     expected,
                     "{keys:?} with vim {vim} in the transcript {transcript}"
                 );

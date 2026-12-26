@@ -4,7 +4,7 @@ use mlua::{Function, Lua, ObjectLike, Table, Value};
 use protocol::{EngineEvent, ModelCatalogMetadata, ModelTarget, ReasoningEffort, UiCommand};
 
 use super::{LuaHandle, LuaShared};
-use crate::runtime::Core;
+use crate::SessionCore;
 use crate::{ActiveModel, RuntimeState};
 use smelt_session::history::ModelHistoryRead;
 
@@ -70,7 +70,11 @@ impl AskRequest {
 
 /// Sends `request` on its model: the one it names, or the auxiliary model of
 /// the active one.
-pub fn send(core: &mut Core, context: AskContext, request: AskRequest) -> Result<(), String> {
+pub fn send(
+    core: &mut SessionCore,
+    context: AskContext,
+    request: AskRequest,
+) -> Result<(), String> {
     let model = select_model(&core.config, request.model.as_deref())?;
     let api_key = match request.model {
         Some(_) => crate::credentials::lookup_api_key(&model.api_key_env, |v| std::env::var(v))
@@ -172,7 +176,7 @@ pub fn register_callbacks(
         guard,
     } = handlers;
     let id = shared
-        .session
+        .services
         .next_callback_id
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let stream = delta.is_some();

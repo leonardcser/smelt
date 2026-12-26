@@ -4,7 +4,7 @@
 
 use crate::app::{EventOutcome, TuiApp};
 use crate::keymap::Fold;
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use smelt_view::transcript_buf::{FoldAction, FoldActivation};
 use std::time::Duration;
 
@@ -16,7 +16,7 @@ fn is_fold_key(code: KeyCode) -> bool {
 }
 
 impl TuiApp {
-    pub(super) fn transcript_cursor_row(&self) -> Option<crate::smelt_edit::RowIndex> {
+    pub(super) fn transcript_cursor_row(&self) -> Option<smelt_edit::RowIndex> {
         let win = self.transcript_win();
         if let Some(pos) = win.row_cursor() {
             return Some(pos.row);
@@ -28,7 +28,7 @@ impl TuiApp {
             smelt_buffer::text::slice(&text, 0..cpos)
                 .bytes()
                 .filter(|b| *b == b'\n')
-                .count() as crate::smelt_edit::RowIndex,
+                .count() as smelt_edit::RowIndex,
         )
     }
 
@@ -89,17 +89,13 @@ impl TuiApp {
         EventOutcome::Noop
     }
 
-    pub(crate) fn handle_event_app_history(&mut self, ev: &Event) -> EventOutcome {
-        let k = match ev {
-            Event::Key(k) => *k,
-            _ => return EventOutcome::Noop,
-        };
+    pub(crate) fn handle_transcript_key(&mut self, k: KeyEvent) -> EventOutcome {
         let win_id = crate::app::TRANSCRIPT_WIN;
         if let Some(outcome) = self.handle_transcript_fold_key(k) {
             return outcome;
         }
         let status = self.dispatch_viewer_vim_key(win_id, k);
-        if matches!(status, crate::smelt_edit::Status::Consumed) {
+        if matches!(status, smelt_edit::Status::Consumed) {
             self.snap_transcript_cursor();
         }
         EventOutcome::Noop

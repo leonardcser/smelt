@@ -21,8 +21,10 @@ fn export_copies_every_message_of_a_resumed_long_session() {
     }
     app.load_session(session);
 
-    assert!(app.run_lua("smelt.clipboard.write = function(text) _G.exported = text end"));
-    assert!(app.run_lua(r#"smelt.cmd.run("export")"#));
+    assert!(app
+        .run_config_lua("smelt.clipboard.write = function(text) _G.exported = text end")
+        .is_ok());
+    assert!(app.run_config_lua(r#"smelt.cmd.run("export")"#).is_ok());
     app.wait_for_lua_dialog();
     app.press(KeyCode::Enter);
     let deadline = smelt_test_support::wait::deadline();

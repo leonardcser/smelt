@@ -6,8 +6,8 @@
 pub(crate) mod ops;
 
 use crate::keymap::TextAction;
-use crate::smelt_edit::{Buffer, Clipboard, UndoGroup, VimMode, Window};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use smelt_edit::{Buffer, Clipboard, UndoGroup, VimMode, Window};
 
 /// The buffer and window an edit works on.
 pub(crate) struct EditCtx<'a> {
@@ -88,7 +88,7 @@ pub(crate) fn yank_flash_range(
 /// Paint the selection and the yank flash of `win` into its buffer, for a
 /// buffer whose parser projects the text onto other rows.
 pub(crate) fn sync_overlays(buf: &mut Buffer, win: &Window, now: std::time::Instant) {
-    use crate::smelt_edit::RangeLayer;
+    use smelt_edit::RangeLayer;
     let layers = [
         (
             RangeLayer::Selection,
@@ -133,9 +133,9 @@ pub(crate) fn begin_undo_step(ctx: &mut EditCtx<'_>) {
 pub(crate) fn sync_display_coords(ctx: &mut EditCtx<'_>, viewport_rows: u16) {
     ctx.win.resync_display_coords(ctx.buf);
     let cursor_line = ctx.win.cursor_row();
-    let total_rows = ctx.win.layout().visual_count() as crate::smelt_edit::RowIndex;
+    let total_rows = ctx.win.layout().visual_count() as smelt_edit::RowIndex;
     if ctx.win.pending_recenter {
-        let rows = viewport_rows.max(1) as crate::smelt_edit::RowIndex;
+        let rows = viewport_rows.max(1) as smelt_edit::RowIndex;
         let max_scroll = total_rows.saturating_sub(rows);
         let s = cursor_line.saturating_sub(rows / 2);
         ctx.win.pin_scroll(s.min(max_scroll));
@@ -212,8 +212,8 @@ pub(crate) fn apply_action(
     clipboard: &mut Clipboard,
     now: std::time::Instant,
 ) -> Outcome {
-    use crate::smelt_edit::text::{self as motion, CharClass};
     use smelt_buffer::text::{next_grapheme_boundary, prev_grapheme_boundary};
+    use smelt_edit::text::{self as motion, CharClass};
     use TextAction as A;
 
     let cpos = ctx.win.cpos();
@@ -465,7 +465,7 @@ pub(crate) fn dispatch_vim(
     clipboard: &mut Clipboard,
     now: std::time::Instant,
 ) -> Option<Outcome> {
-    use crate::smelt_edit::vim::Action;
+    use smelt_edit::vim::Action;
     if !ctx.win.vim_enabled() {
         return None;
     }

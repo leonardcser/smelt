@@ -290,17 +290,6 @@ impl DocumentChanges {
     fn mark_history_dirty_from(&mut self, index: usize) {
         self.history_dirty_from = Some(self.history_dirty_from.map_or(index, |i| i.min(index)));
     }
-
-    /// The store copy at `head` is stale: the next capture rewrites the session.
-    fn rewrite_all(&mut self, head: smelt_store::StoreHead) {
-        *self = Self {
-            current: 1,
-            seq: self.seq,
-            history_dirty_from: Some(0),
-            resync: true,
-            ..Self::new(head)
-        };
-    }
 }
 
 /// One session's canonical state and its save bookkeeping.
@@ -703,10 +692,6 @@ impl<R: RecordLog> SessionDocument<R> {
                 || self.records.has_changes())
     }
 
-    pub fn records_persisted(&self) -> bool {
-        self.records.durable() && self.changes.in_flight.is_empty() && !self.changes.resync
-    }
-
     pub fn durable_head(&self) -> smelt_store::StoreHead {
         self.changes.durable_head
     }
@@ -718,12 +703,6 @@ impl<R: RecordLog> SessionDocument<R> {
     /// Advances with every change that needs saving.
     pub fn revision(&self) -> u64 {
         self.changes.current
-    }
-
-    /// The store holds nothing of this session: the next save writes all of it.
-    pub fn mark_session_unpersisted(&mut self) {
-        self.changes.rewrite_all(smelt_store::StoreHead::default());
-        self.records.require_full_rewrite();
     }
 
     fn current_state(&self) -> LoadedState {
@@ -1935,11 +1914,8 @@ mod tests {
             block_idx: 1,
             history_idx: Some(0),
             kind: "text".into(),
-            tool_call_id: None,
-            tool_name: None,
             content_hash: "0".into(),
-            estimated_text_bytes: 5,
-            indexed_text: "hello".into(),
+            first_line: "hello".into(),
             block_json: r#"{"Text":{"content":"hello"}}"#.into(),
             origin_json: Some(r#"{"History":0}"#.into()),
             tool_state_json: None,

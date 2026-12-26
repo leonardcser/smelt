@@ -272,7 +272,7 @@ function M.host(spec)
     end
     if place.mode == "overlay" then
       state.overlay = smelt.overlay.new({
-        layout = view(), modal = false, blocks_agent = false, border = "none",
+        layout = view(), modal = false, for_agent = false, border = "none",
         draggable = place.draggable, resizable = place.resizable,
         anchor = place.anchor, target = place.target, attach = place.attach,
         corner = place.corner, row = place.row, col = place.col,

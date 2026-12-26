@@ -1,8 +1,8 @@
 //! Overlay stories.
 
-use tui::smelt_edit::layout::{Border, Constraint};
-use tui::smelt_edit::{Align, Anchor, Corner};
-use tui::smelt_edit::{LayoutTree, Overlay, WindowConfig};
+use smelt_edit::layout::{Border, Constraint};
+use smelt_edit::{Align, Anchor, Corner};
+use smelt_edit::{LayoutTree, Overlay, WindowConfig};
 
 fn pane() -> WindowConfig {
     WindowConfig::default()

@@ -318,6 +318,7 @@ mod tests {
             streaming: false,
             saved: true,
             history: None,
+            waiting: false,
             block: json!({"Text": {"content": text}}),
             tool: None,
         }

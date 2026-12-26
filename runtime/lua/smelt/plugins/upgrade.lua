@@ -195,6 +195,10 @@ smelt.banner.source("upgrade", function()
   return suffix and { suffix = suffix }
 end)
 
+local function refresh_banner()
+  if smelt.frontend.shows_ui() then smelt.banner.refresh() end
+end
+
 -- The open `/upgrade status` view: `{ status, err, refresh }`.
 local status_view
 -- Timer control, defined with the timers below.
@@ -222,7 +226,6 @@ local function notify_result(snapshot)
 end
 
 local function apply_shared(snapshot, observe)
-  local previous_banner = banner_text()
   local notified = false
   session.snapshot = snapshot
   if session.check and session.check.current ~= snapshot.current then session.check = nil end
@@ -237,14 +240,13 @@ local function apply_shared(snapshot, observe)
     session.observed = nil
   end
   follow_installed()
-  if previous_banner ~= banner_text() then smelt.banner.refresh() end
+  refresh_banner()
   update_view(status)
   follow_progress()
   return notified
 end
 
 local function apply_check(report, verbose)
-  local previous_banner = banner_text()
   session.check = report
   if report.update then
     local key = report.channel .. ":" .. report.latest
@@ -258,7 +260,7 @@ local function apply_check(report, verbose)
       or (report.current .. " installed, run /restart to use it"), "upgrade")
   end
   follow_installed()
-  if previous_banner ~= banner_text() then smelt.banner.refresh() end
+  refresh_banner()
 end
 
 -- Serialize CLI requests, but keep the latest explicit command when a quiet
@@ -320,11 +322,11 @@ local function check_updates(automatic, verbose)
   check_verbose = check_verbose or verbose
   if checking then return end
   checking = true
+  session.next_check_ms = smelt.time.now_ms() + __smelt_internal.__check_delay_ms(true)
   smelt.spawn(function()
     local ok, err = pcall(function()
       local report, check_err = run_cli(verbose and { "check" } or { "check", "--policy", "auto" })
       if not report then
-        session.next_check_ms = smelt.time.now_ms() + __smelt_internal.__check_delay_ms(true)
         if check_verbose then smelt.notify.warn("upgrade check failed: " .. check_err, "upgrade") end
         return
       end
@@ -378,16 +380,15 @@ end
 smelt.signal.on("settings_autoupgrade", function()
   schedule_check()
   follow_installed()
-  smelt.banner.refresh()
+  refresh_banner()
 end)
 
 -- A channel switch drops the other channel's result and checks again now.
 smelt.signal.on("settings_autoupgrade_channel", function()
   if session.check and session.check.channel == channel() then return end
-  local previous_banner = banner_text()
   session.check = nil
   session.next_check_ms = 0
-  if previous_banner ~= banner_text() then smelt.banner.refresh() end
+  refresh_banner()
   schedule_check()
 end)
 
@@ -416,7 +417,7 @@ local function upgrade_recorded()
 end
 
 restart.on_change(function()
-  smelt.banner.refresh()
+  refresh_banner()
   if status_view then status_view.refresh() end
 end)
 

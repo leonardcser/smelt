@@ -8,8 +8,9 @@
 //! single `:remove()` method that frees the binding.
 
 use super::current_shared;
+use crate::keymap::parse_keybind;
 use crate::lua::parse::{LuaConstraint, LuaStyle};
-use crate::lua::{parse_keybind, ui_ops};
+use crate::lua::ui_ops;
 use lua_doc_derive::{LuaAlias, LuaOpts};
 use mlua::prelude::*;
 use smelt_core::lua::doc::{record_class, Tier};
@@ -24,7 +25,7 @@ use std::sync::Arc;
 /// internal `WinEvent` enum.
 #[derive(Clone, Copy, Debug, LuaAlias)]
 #[lua(name = "smelt.win.Event")]
-pub enum LuaWinEvent {
+pub(crate) enum LuaWinEvent {
     /// Window was created.
     Open,
     /// Window was closed. Runs once, after the window is gone.
@@ -85,9 +86,9 @@ pub enum LuaWinEvent {
     Resized,
 }
 
-impl From<LuaWinEvent> for crate::smelt_edit::WinEvent {
+impl From<LuaWinEvent> for smelt_edit::WinEvent {
     fn from(e: LuaWinEvent) -> Self {
-        use crate::smelt_edit::WinEvent;
+        use smelt_edit::WinEvent;
         match e {
             LuaWinEvent::Open => WinEvent::Open,
             LuaWinEvent::Close => WinEvent::Close,
@@ -113,8 +114,8 @@ impl From<LuaWinEvent> for crate::smelt_edit::WinEvent {
 
 /// Lua-side handle for a `WinId`.
 #[derive(Clone, Copy, Debug)]
-pub struct LuaWin {
-    pub(crate) id: crate::smelt_edit::WinId,
+pub(crate) struct LuaWin {
+    pub(crate) id: smelt_edit::WinId,
 }
 
 impl LuaWin {
@@ -152,14 +153,14 @@ impl FromLua for LuaWin {
 /// Built-in window ids are owned by the app shell; closing them through Lua
 /// would tear down the chrome the host depends on, so `Win:close()` no-ops
 /// for these. Plugin-owned overlay leaves close normally.
-fn is_builtin_win(id: crate::smelt_edit::WinId) -> bool {
+fn is_builtin_win(id: smelt_edit::WinId) -> bool {
     matches!(id, crate::app::TRANSCRIPT_WIN | crate::app::PROMPT_WIN)
 }
 
 /// Lua-side handle for a window-owned decoration.
 #[derive(Clone, Copy, Debug)]
-pub struct LuaDecoration {
-    pub(crate) id: crate::smelt_edit::DecorationId,
+pub(crate) struct LuaDecoration {
+    pub(crate) id: smelt_edit::DecorationId,
 }
 
 impl LuaType for LuaDecoration {
@@ -211,8 +212,8 @@ impl mlua::UserData for LuaWin {
             "resize",
             |_, this, (axis, delta): (String, i32)| -> LuaResult<bool> {
                 let axis = match axis.as_str() {
-                    "width" => crate::smelt_edit::layout::Axis::Horizontal,
-                    "height" => crate::smelt_edit::layout::Axis::Vertical,
+                    "width" => smelt_edit::layout::Axis::Horizontal,
+                    "height" => smelt_edit::layout::Axis::Vertical,
                     _ => return Err(LuaError::external("resize axis must be width or height")),
                 };
                 crate::lua::with_app(|app| app.resize_window(this.id, axis, delta))
@@ -419,9 +420,9 @@ impl mlua::UserData for LuaWin {
                 let count = |count: Option<usize>| count.map(|count| count.max(1));
                 let previous = opts.previous.unwrap_or(false);
                 let jump = match (count(opts.older), count(opts.newer), previous) {
-                    (Some(count), None, false) => crate::smelt_edit::JumpMove::Older(count),
-                    (None, Some(count), false) => crate::smelt_edit::JumpMove::Newer(count),
-                    (None, None, true) => crate::smelt_edit::JumpMove::Previous,
+                    (Some(count), None, false) => smelt_edit::JumpMove::Older(count),
+                    (None, Some(count), false) => smelt_edit::JumpMove::Newer(count),
+                    (None, None, true) => smelt_edit::JumpMove::Previous,
                     _ => {
                         return Err(mlua::Error::runtime(
                             "win:jump: pass exactly one of `older`, `newer` or `previous`",
@@ -437,7 +438,7 @@ impl mlua::UserData for LuaWin {
             |lua, this, (name, actions): (String, Option<mlua::Table>)| {
                 super::keymap::install_scope(
                     lua,
-                    crate::smelt_edit::ScopeOwner::Win(this.id),
+                    smelt_edit::ScopeOwner::Win(this.id),
                     name,
                     actions,
                 )
@@ -586,7 +587,7 @@ impl mlua::UserData for LuaWin {
              (this_ud, others): (mlua::AnyUserData, mlua::Variadic<LuaWin>)|
              -> LuaResult<mlua::AnyUserData> {
                 let this = *this_ud.borrow::<LuaWin>()?;
-                let mut ids: Vec<crate::smelt_edit::WinId> = vec![this.id];
+                let mut ids: Vec<smelt_edit::WinId> = vec![this.id];
                 for w in others {
                     ids.push(w.id);
                 }
@@ -608,9 +609,9 @@ impl mlua::UserData for LuaWin {
                         return Err(LuaError::external("set_renderer requires a live window"));
                     }
                     let handle = LuaHandle::from_func(lua, func)?;
-                    shared.win_renderers.lock().unwrap().insert(
-                        this.id.0,
-                        smelt_core::lua::RegisteredWinRenderer {
+                    shared.win_renderers().insert(
+                        this.id,
+                        crate::lua::WinRenderer {
                             handle,
                             dirty: true,
                             rendered_geometry: None,
@@ -618,7 +619,7 @@ impl mlua::UserData for LuaWin {
                     );
                     shared.request_frame();
                 } else {
-                    shared.win_renderers.lock().unwrap().remove(&this.id.0);
+                    shared.win_renderers().remove(&this.id);
                 }
                 Ok(this_ud)
             },
@@ -628,11 +629,11 @@ impl mlua::UserData for LuaWin {
             "invalidate_after",
             |lua, this, ms: u64| -> LuaResult<LuaReg> {
                 let shared = current_shared(lua)?;
-                let weak = Arc::downgrade(&shared.core);
+                let weak = Arc::downgrade(&shared);
                 let win = this.id;
                 let callback = lua.create_function(move |_, ()| {
                     if let Some(shared) = weak.upgrade() {
-                        shared.invalidate_win_renderer(win.0);
+                        shared.invalidate_win_renderer(win);
                     }
                     Ok(())
                 })?;
@@ -645,7 +646,7 @@ impl mlua::UserData for LuaWin {
             "invalidate",
             |lua, this_ud: mlua::AnyUserData| -> LuaResult<mlua::AnyUserData> {
                 let this = *this_ud.borrow::<LuaWin>()?;
-                current_shared(lua)?.invalidate_win_renderer(this.id.0);
+                current_shared(lua)?.invalidate_win_renderer(this.id);
                 Ok(this_ud)
             },
         );
@@ -654,8 +655,8 @@ impl mlua::UserData for LuaWin {
 
 /// Materialize an overscanned slice without holding a host borrow across the
 /// renderer. The buffer uses local rows; scrolling and selection stay absolute.
-fn project_rows(id: crate::smelt_edit::WinId, total: u64, draw: mlua::Function) -> LuaResult<()> {
-    use crate::smelt_edit::{clamp_scroll, materialized_row_range, MaterializedRows};
+fn project_rows(id: smelt_edit::WinId, total: u64, draw: mlua::Function) -> LuaResult<()> {
+    use smelt_edit::{clamp_scroll, materialized_row_range, MaterializedRows};
     if total == 0 || is_builtin_win(id) {
         return Err(LuaError::external(
             "project_rows requires a custom window and a positive row count",
@@ -801,10 +802,8 @@ struct RowHighlightSpec {
     width: Option<HighlightWidth>,
 }
 
-fn parse_row_highlights(
-    specs: Vec<RowHighlightSpec>,
-) -> LuaResult<Vec<crate::smelt_edit::RowHighlight>> {
-    use crate::smelt_edit::{RowHighlight, RowHighlightMode, RowHighlightWidth, RowIndex};
+fn parse_row_highlights(specs: Vec<RowHighlightSpec>) -> LuaResult<Vec<smelt_edit::RowHighlight>> {
+    use smelt_edit::{RowHighlight, RowHighlightMode, RowHighlightWidth, RowIndex};
     let mut highlights = Vec::new();
     for spec in specs {
         let style = spec.style.map_or_else(
@@ -841,8 +840,8 @@ fn parse_row_highlights(
 
 pub(super) fn register_key(
     lua: &Lua,
-    window: crate::smelt_edit::WinId,
-    key: crate::smelt_edit::KeyBind,
+    window: smelt_edit::WinId,
+    key: smelt_edit::KeyBind,
     func: mlua::Function,
 ) -> LuaResult<LuaReg> {
     crate::lua::with_app(|app| {
@@ -852,7 +851,7 @@ pub(super) fn register_key(
             app,
             window,
             key,
-            crate::smelt_edit::Callback::Lua(crate::smelt_edit::LuaHandle(id)),
+            smelt_edit::Callback::Lua(smelt_edit::LuaHandle(id)),
         );
         Ok(LuaReg::new(move || {
             crate::lua::app_ref::defer_registered_lua_operation(
@@ -870,8 +869,8 @@ pub(super) fn register_key(
 
 pub(super) fn register_event(
     lua: &Lua,
-    window: crate::smelt_edit::WinId,
-    event: crate::smelt_edit::WinEvent,
+    window: smelt_edit::WinId,
+    event: smelt_edit::WinEvent,
     func: mlua::Function,
 ) -> LuaResult<LuaReg> {
     crate::lua::try_with_app(|app| {
@@ -880,7 +879,7 @@ pub(super) fn register_event(
         app.ui.win_on_event(
             window,
             event,
-            crate::smelt_edit::Callback::Lua(crate::smelt_edit::LuaHandle(id)),
+            smelt_edit::Callback::Lua(smelt_edit::LuaHandle(id)),
         );
         Ok(LuaReg::new(move || {
             crate::lua::app_ref::defer_registered_lua_operation(
@@ -917,7 +916,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Move focus within the active modal or floating window. `next` and `prev` cycle in layout order; `up`, `down`, `left` and `right` pick the nearest focusable window on that side. Returns false if no target exists.",
         &["direction"],
         |_, direction: String| {
-            use crate::smelt_edit::FocusMove;
+            use smelt_edit::FocusMove;
             let step = match direction.as_str() {
                 "next" => FocusMove::Next,
                 "prev" => FocusMove::Prev,
@@ -1128,7 +1127,7 @@ pub(super) struct WindowOptions {
     pub(super) placeholder: Option<Placeholder>,
     pub(super) wrap: Option<bool>,
     scroll_past_end: Option<bool>,
-    pub(super) surface: Option<crate::smelt_edit::WindowSurface>,
+    pub(super) surface: Option<smelt_edit::WindowSurface>,
     cursor_line: Option<bool>,
     selection_highlight: Option<bool>,
     hide_cursor: Option<bool>,
@@ -1138,8 +1137,8 @@ pub(super) struct WindowOptions {
     pad_right: Option<u16>,
     pub(super) scrollbar: Option<bool>,
     style: Option<Option<smelt_core::theme::HlGroup>>,
-    prefix: Option<Option<crate::smelt_edit::PadPrefix>>,
-    focus: Option<Option<crate::smelt_edit::WinId>>,
+    prefix: Option<Option<smelt_edit::PadPrefix>>,
+    focus: Option<Option<smelt_edit::WinId>>,
 }
 
 impl WindowOptions {
@@ -1147,7 +1146,7 @@ impl WindowOptions {
     pub(super) fn program(name: Option<String>) -> Self {
         Self {
             name,
-            surface: Some(crate::smelt_edit::WindowSurface::readonly_text()),
+            surface: Some(smelt_edit::WindowSurface::readonly_text()),
             wrap: Some(false),
             line_numbers: Some(false),
             scrollbar: Some(false),
@@ -1196,11 +1195,11 @@ impl WindowOptions {
     /// `kind` is the built-in window kind it is declared as, if any.
     pub(super) fn open(
         &self,
-        buf: crate::smelt_edit::BufId,
+        buf: smelt_edit::BufId,
         kind: Option<ui_ops::LeafKind>,
-    ) -> Option<crate::smelt_edit::WinId> {
+    ) -> Option<smelt_edit::WinId> {
         let name = smelt_core::lua::reg::RegistrationScope::name(self.name.clone());
-        let mut declared = crate::smelt_edit::WindowConfig::lua_default();
+        let mut declared = smelt_edit::WindowConfig::lua_default();
         self.patch(&mut declared);
         let placeholder = self.placeholder.clone().flatten();
         // Bootstrap chunks may run before the frontend host is in scope.
@@ -1217,7 +1216,7 @@ impl WindowOptions {
             }
             let window = app
                 .ui
-                .win_open_split_owned(buf, declared, crate::smelt_edit::Owner::Lua);
+                .win_open_split_owned(buf, declared, smelt_edit::Owner::Lua);
             if let Some(id) = window {
                 if let Some(name) = name {
                     app.ui.name_win(name, id);
@@ -1280,12 +1279,12 @@ pub(super) fn parse_window_opts(lua: &Lua, opts: &mut LuaOptions) -> LuaResult<W
     out.placeholder = parse_placeholder(opts.get::<mlua::Value>("placeholder")?)?;
     out.surface = match opts.string("surface")?.as_deref() {
         None => None,
-        Some("editable_text") => Some(crate::smelt_edit::WindowSurface::editable_text()),
-        Some("readonly_text") => Some(crate::smelt_edit::WindowSurface::readonly_text()),
-        Some("selectable_text") => Some(crate::smelt_edit::WindowSurface::selectable_text()),
-        Some("inert") => Some(crate::smelt_edit::WindowSurface::inert()),
-        Some("list") => Some(crate::smelt_edit::WindowSurface::list(true)),
-        Some("list_inert") => Some(crate::smelt_edit::WindowSurface::list(false)),
+        Some("editable_text") => Some(smelt_edit::WindowSurface::editable_text()),
+        Some("readonly_text") => Some(smelt_edit::WindowSurface::readonly_text()),
+        Some("selectable_text") => Some(smelt_edit::WindowSurface::selectable_text()),
+        Some("inert") => Some(smelt_edit::WindowSurface::inert()),
+        Some("list") => Some(smelt_edit::WindowSurface::list(true)),
+        Some("list_inert") => Some(smelt_edit::WindowSurface::list(false)),
         Some(value) => {
             return Err(LuaError::external(format!(
                 "win.surface: unknown value '{value}'"
@@ -1319,13 +1318,13 @@ pub(super) fn parse_window_opts(lua: &Lua, opts: &mut LuaOptions) -> LuaResult<W
     out.prefix = match opts.get::<mlua::Value>("prefix")? {
         mlua::Value::Nil => None,
         mlua::Value::Boolean(false) => Some(None),
-        mlua::Value::String(first) => Some(Some(crate::smelt_edit::PadPrefix {
+        mlua::Value::String(first) => Some(Some(smelt_edit::PadPrefix {
             first: first.to_str()?.to_string(),
             ..Default::default()
         })),
         mlua::Value::Table(spec) => {
             let mut spec = LuaOptions::new(spec, "win.prefix");
-            let prefix = crate::smelt_edit::PadPrefix {
+            let prefix = smelt_edit::PadPrefix {
                 first: spec.string("first")?.unwrap_or_default(),
                 rest: spec.string("rest")?.unwrap_or_default(),
                 style: spec
@@ -1351,7 +1350,7 @@ pub(super) fn parse_window_opts(lua: &Lua, opts: &mut LuaOptions) -> LuaResult<W
 
 impl WindowOptions {
     /// Set the options present here on `config`, leaving the rest.
-    fn patch(&self, config: &mut crate::smelt_edit::WindowConfig) {
+    fn patch(&self, config: &mut smelt_edit::WindowConfig) {
         if let Some(wrap) = self.wrap {
             config.wrap = wrap;
         }
@@ -1374,7 +1373,7 @@ impl WindowOptions {
             config.vim_enabled = vim_enabled;
         }
         if let Some(line_numbers) = self.line_numbers {
-            use crate::smelt_edit::gutter::LineNumberGutter;
+            use smelt_edit::gutter::LineNumberGutter;
             config.gutter = if line_numbers {
                 Some(std::sync::Arc::new(if config.surface.is_editable_text() {
                     LineNumberGutter::every_line()

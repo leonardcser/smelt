@@ -7,24 +7,24 @@
 ---@class smelt.transcript
 local transcript = {}
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- UI only: It raises in the session, such as in a tool.
 --- Bind the block-motion key `key`, a single character, to transcript blocks with any of `roles`. With vim, `[` followed by the key jumps to the previous such block and `]` followed by it to the next, with a count. An empty `roles` removes the binding.
 ---@type fun(key: string, roles: smelt.transcript.Role[]): nil
 transcript.block_kind = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- UI only: It raises in the session, such as in a tool.
 --- Focus the transcript for reading. Keep the current view when scrolled back, or land on the last line when following output. Returns false when focus cannot move there.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): boolean
 transcript.focus = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- UI only: It raises in the session, such as in a tool.
 --- Apply a fold action (`toggle`, `peek`, `open` or `close`) to `target` and return whether anything changed. `target` is `"all"` for every render node, `{ row = n }` for the node at transcript row `n`, as `smelt.transcript.win:cursor()` counts them (add `explicit = true` to require a collapsed summary or elision row), or `{ kind = name }` for every block of that kind, such as `"thinking"`. On several nodes, `toggle` opens them all when any is folded and closes them all otherwise.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(target: any, action: string): boolean
 transcript.fold = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- UI only: It raises in the session, such as in a tool.
 --- Jump the transcript to its semantic tail and enable tail-follow mode.
 ---@type fun(): nil
 transcript.follow_tail = nil
@@ -40,7 +40,7 @@ transcript.get_tool_presentation = nil
 ---@type smelt.transcript.Header
 transcript.header = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- UI only: It raises in the session, such as in a tool.
 --- Return the image under the transcript cursor: the one behind an image
 --- label of a user message, or the one a tool call shows as its
 --- `display_content` field named `image`, else the first one it returned to
@@ -54,49 +54,42 @@ transcript.image_at_cursor = nil
 ---@type fun(): integer
 transcript.invalidate_renderer = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- UI only: It raises in the session, such as in a tool.
 --- Return `true` when the transcript history holds no blocks (user, assistant, thinking, tool, exec, code, compacted). Reads `transcript.history` directly, so unlike `loaded_blocks()` it works before the first frame projects and is the right signal for empty-state plugins (logo splash, onboarding hints).
 ---@type fun(): boolean
 transcript.is_empty = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Return the blocks of the loaded transcript window as `{ record_index,
---- block_id, role, first_row, rows, first_line, streaming }`, once the next
---- frame has loaded it. Lays out every loaded block: prefer
---- `visible_blocks()`. `record_index` is the block's position in the whole
---- transcript but not a navigation handle; use committed view targets with
---- `reveal`. Must run in a yieldable task. Returns `nil, err` when the
---- session changes first.
----@type fun(): table[]?, string?
+--- UI only: It raises in the session, such as in a tool.
+--- Return the transcript blocks that this window has as `{ block_id, role, first_row, rows, first_line, streaming }`. Lays out every one: prefer `visible_blocks()`. Use committed view targets with `reveal` to go to one.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@type fun(): table[]
 transcript.loaded_blocks = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Return the display text of the loaded transcript window, newline-joined,
---- once the next frame has loaded it. Lays out every loaded block: prefer
---- `rows(first, last)` for bounded reads. Must run in a yieldable task.
---- Returns `nil, err` when the session changes first.
----@type fun(): string?, string?
+--- UI only: It raises in the session, such as in a tool.
+--- Return the rows of every transcript entry that this window has, newline-joined. A long session sends its latest entries first and the ones before them as the view gets near. Lays out every entry: prefer `rows(first, last)` for bounded reads.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@type fun(): string
 transcript.loaded_text = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- UI only: It raises in the session, such as in a tool.
 --- Move the focused transcript cursor to the previous block, or the next with `opts.forward`, of the kind bound to `kind` by `block_kind`; vim's `[kind` and `]kind`. With no block that way the cursor stays put. Returns false when the transcript is not focused, so a keymap handler can fall through.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(kind: string, opts: smelt.transcript.MoveBlockOpts?): boolean
 transcript.move_block = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- UI only: It raises in the session, such as in a tool.
 --- Return the complete output of the block at absolute display row `row`, or of the block under the transcript cursor when `row` is nil, as `{ title, text, mode }`: a finished tool call's result (an agent's report when it has one), a shell command's output, or what a delivery brings. `mode` is the `smelt.buf.new` mode that renders `text`, `"ansi"` or `"markdown"`. Nil for blocks without output and outside the transcript. Unlike renderer metadata, `text` is the whole output, so read it only on demand.
 ---@see smelt.buf.new
 ---@type fun(row: integer?): table?
 transcript.output_at_row = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- UI only: It raises in the session, such as in a tool.
 --- Transcript-anchored bars with a built-in `label` source. Sources, view
 --- factories and press handlers receive ctx.state = { label, target?, view }.
 ---@type { top: smelt.bar.Bar, bottom: smelt.bar.Bar }
 transcript.pills = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- UI only: It raises in the session, such as in a tool.
 --- Return references from completed transcript blocks, newest blocks first.
 --- `sources` defaults to `{ 'assistant' }`; also accepts `user`, `tool_summary`,
 --- `tool_argument` (path and URL fields only), `tool_output`, `exec` and `delivery`.
@@ -118,43 +111,43 @@ transcript.register_tool = nil
 ---@type fun(part: smelt.transcript.RendererPart, block: smelt.transcript.Block, ctx: smelt.transcript.Context): smelt.layout.Node
 transcript.render_part = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- UI only: It raises in the session, such as in a tool.
 --- Reveal a semantic transcript `target` returned by a committed view. Targets are validated against their originating session and block identity before the projection changes. `opts.align` currently accepts `top`; `opts.top_padding` reserves rows above the target and defaults to the `top_inset`; `opts.move_cursor` defaults to true and puts the cursor at the start of the target's text.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(target: smelt.transcript.Target, opts: smelt.transcript.RevealOpts?): boolean
 transcript.reveal = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Return the rendered transcript rows from `first` to `last`, inclusive, laying out only what they need. Rows outside the loaded record window are returned as empty strings until a window load brings their records in.
+--- UI only: It raises in the session, such as in a tool.
+--- Return the rendered transcript rows from `first` to `last`, inclusive, laying out only what they need. Rows past the end are left out.
 ---@type fun(first: integer, last: integer): table
 transcript.rows = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- UI only: It raises in the session, such as in a tool.
 --- Create a transcript-shaped streaming renderer for `buf`. The returned object feeds deltas through the same incremental markdown parser and renderer used by the main transcript.
 ---@type fun(buf: smelt.buf.Buf, opts: smelt.transcript.StreamOpts?): smelt.transcript.Stream
 transcript.stream = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- UI only: It raises in the session, such as in a tool.
 --- Set the minimum rows above transcript navigation targets. Reserving overlays can increase this inset; overlapping reservations are not added together. Defaults to zero.
 ---@type fun(rows: integer): nil
 transcript.top_inset = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- UI only: It raises in the session, such as in a tool.
 --- Return the latest committed transcript view, or nil before the first projection. The returned snapshot remains immutable; use `watch_view` to observe later revisions.
 ---@type fun(): smelt.transcript.View?
 transcript.view = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Return transcript blocks materialized in the current visible projection as `{ record_index, block_id, role, first_row, rows, first_line, streaming, rect?, top? }` entries. `rect` is `{ x, y, width, height }`: the screen cells of the block's rows that are on screen, inside the transcript's gutter and padding. `top` is the block row shown at `rect.y`, more than 1 when the view cuts off the start of the block, so screen row `y` shows block row `top + y - rect.y`. Both are absent while the block is scrolled out of view. Called from a paint, it matches the frame being painted. Unlike `loaded_blocks()`, this does not force loaded-window block layout beyond the visible projection.
+--- UI only: It raises in the session, such as in a tool.
+--- Return transcript blocks materialized in the current visible projection as `{ block_id, role, first_row, rows, first_line, streaming, rect?, top? }` entries. `rect` is `{ x, y, width, height }`: the screen cells of the block's rows that are on screen, inside the transcript's gutter and padding. `top` is the block row shown at `rect.y`, more than 1 when the view cuts off the start of the block, so screen row `y` shows block row `top + y - rect.y`. Both are absent while the block is scrolled out of view. Called from a paint, it matches the frame being painted. Unlike `loaded_blocks()`, this lays out nothing beyond the visible projection.
 ---@type fun(): table
 transcript.visible_blocks = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- UI only: It raises in the session, such as in a tool.
 --- Observe committed transcript views after layout settles and before paint, at most once per frame. Receives an immutable View and runs again only when observable view or navigation state changes. Root layout changes requested by a watcher apply next frame. Returns a removable registration.
 ---@type fun(handler: fun(value: smelt.transcript.View)): smelt.Reg
 transcript.watch_view = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- UI only: It raises in the session, such as in a tool.
 --- The transcript window, for key bindings, events and anchoring overlays over the transcript.
 ---@type smelt.win.Win
 transcript.win = nil

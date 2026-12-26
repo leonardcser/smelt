@@ -418,8 +418,8 @@ pub struct Overlay {
     pub z: u16,
     /// When true, focus + Tab cycling stay inside this overlay; Esc/Ctrl-C fires Dismiss.
     pub modal: bool,
-    /// When true, the host pauses engine-event drain while focus is here.
-    pub blocks_agent: bool,
+    /// Whether the agent waits for the user to settle this.
+    pub for_agent: bool,
     /// When true, the overlay is a see-through layer: its rect is not cleared,
     /// so only the cells its leaves draw cover what is under it, and the mouse
     /// passes through to whatever is below.
@@ -456,7 +456,7 @@ impl Overlay {
             min_height: None,
             z: Self::DEFAULT_Z,
             modal: false,
-            blocks_agent: false,
+            for_agent: false,
             transparent: false,
             draggable: DragConfig::none(),
             resizable: ResizeConfig::none(),
@@ -504,8 +504,8 @@ impl Overlay {
         self
     }
 
-    pub fn blocks_agent(mut self, b: bool) -> Self {
-        self.blocks_agent = b;
+    pub fn for_agent(mut self, b: bool) -> Self {
+        self.for_agent = b;
         self
     }
 

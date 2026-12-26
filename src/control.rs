@@ -3,7 +3,6 @@ use crate::startup::{prepare_launch, Launch};
 use smelt_cli::{Command, Flag, Matches, Operand};
 use smelt_control::SessionError;
 use smelt_control::{self as control, Client, Decision, GuestName, Host, Role, Start};
-use smelt_session::SessionStorage;
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::time::Duration;
@@ -397,7 +396,7 @@ async fn reader_gone() {
 async fn run(name: &str, args: &Matches, exe: Option<&Path>) -> Result<(), SessionError> {
     let json = args.flag("json");
     // Only starting needs the launch flags. Others may be arguments of `run`.
-    let here = || smelt_core::sessions::host(SessionStorage::in_state_dir(), None);
+    let here = || smelt_core::sessions::here(&smelt_paths::state_dir(), None, Vec::new());
     match name {
         "control" if args.flag("stdio") => {
             let (input, output) = (tokio::io::stdin(), tokio::io::stdout());

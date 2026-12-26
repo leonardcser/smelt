@@ -4,6 +4,7 @@
 use crate::app::lua_bridge::NativeCall;
 use crate::app::{EventOutcome, TuiApp};
 use crate::keymap::{NativeAction, TextAction};
+use smelt_core::part::Part;
 
 /// A Ctrl+C this soon after the one that cleared the prompt is a repeated
 /// press: it must not also quit or cancel the turn.
@@ -34,7 +35,7 @@ impl TuiApp {
             NativeAction::View(action) => {
                 let moved = matches!(
                     self.run_viewer_action(win, action),
-                    crate::smelt_edit::Status::Consumed
+                    smelt_edit::Status::Consumed
                 );
                 if moved && win == crate::app::TRANSCRIPT_WIN {
                     self.snap_transcript_cursor();
@@ -75,7 +76,7 @@ impl TuiApp {
         let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
         let result = self
             .prompt
-            .run_text_action(&mut pctx, action, &mut self.core.clipboard, now);
+            .run_text_action(&mut pctx, action, &mut self.clipboard, now);
         self.dispatch_input_action(result)
     }
 
@@ -102,10 +103,7 @@ impl TuiApp {
             return EventOutcome::Quit;
         }
         // A paused continuation has no active work to cancel; Ctrl-C quits.
-        let cancellable = self.session_works()
-            || self.prompt_work_state().is_busy()
-                && (self.turn_input_is_active() || self.busy_stack.is_busy());
-        if cancellable {
+        if self.session_works() {
             EventOutcome::CancelAgent
         } else if self.confirm_quit() {
             EventOutcome::Quit
@@ -117,13 +115,11 @@ impl TuiApp {
     /// Whether the user's request to quit goes through, or first asks for a
     /// second one.
     pub(crate) fn confirm_quit(&mut self) -> bool {
-        let lua = self.lua.execution();
-        crate::lua::scope_app(self, || lua.confirm_quit())
+        self.with_ui_lua(|lua| lua.confirm_quit())
     }
 
     fn quit_armed(&mut self) -> bool {
-        let lua = self.lua.execution();
-        crate::lua::scope_app(self, || lua.quit_armed())
+        self.with_ui_lua(|lua| lua.quit_armed())
     }
 
     pub(crate) fn prompt_is_empty(&self) -> bool {

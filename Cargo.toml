@@ -104,7 +104,6 @@ smelt-core = { workspace = true }
 smelt-perf = { workspace = true }
 smelt-tui = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "signal", "time", "process", "io-std"] }
-crossterm = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -117,7 +116,6 @@ smelt-session.workspace = true
 smelt-harness.workspace = true
 smelt-cli.workspace = true
 smelt-control.workspace = true
-smelt-term.workspace = true
 futures-util = { workspace = true, features = ["std"] }
 chrono = "0.4.46"
 smelt-jsonrpc.workspace = true

@@ -17,8 +17,8 @@ smelt.question.ask(name: string, data: any): any
 
 Ask the user and wait for the answer. `name` picks the dialog, which each
 UI registers with `smelt.question.on`; `data` is what it shows, made of
-plain values. Returns nil when the user dismisses the question or no UI
-knows it. Call it from a task.
+plain values. Returns nil when the user dismisses the question. One that no
+UI knows waits until one does. Call it from a task.
 
 ## `smelt.question.on`
 

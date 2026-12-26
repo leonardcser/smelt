@@ -105,7 +105,7 @@ fn register_call(m: &LuaMod, shared: &Arc<LuaShared>) -> LuaResult<()> {
         &["operation", "args"],
         move |lua, (operation, args): (String, mlua::Table)| -> LuaResult<u64> {
             let args = value::table_to_json(lua, &args)?;
-            let manager = s.session.lsp.clone();
+            let manager = s.services.lsp.clone();
             Ok(s.start(async move { LuaJson::new(manager.call(&operation, args).await?) }))
         },
     )

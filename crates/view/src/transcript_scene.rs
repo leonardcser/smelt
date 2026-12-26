@@ -853,7 +853,7 @@ impl TranscriptScene {
             history_generation: history.generation(),
             history_order_generation: history.order_generation(),
             history_patch_revision: history.patch_revision(),
-            history_order_len: history.window().len(),
+            history_order_len: history.blocks().len(),
             group_generation,
             nodes,
             node_index,
@@ -876,7 +876,7 @@ impl TranscriptScene {
             return None;
         }
         let old_order_len = self.history_order_len;
-        if old_order_len > history.window().len() {
+        if old_order_len > history.blocks().len() {
             return None;
         }
         let changed_from = self.changed_from(history)?.min(old_order_len);
@@ -894,7 +894,7 @@ impl TranscriptScene {
         }
         self.history_generation = history.generation();
         self.history_order_generation = history.order_generation();
-        self.history_order_len = history.window().len();
+        self.history_order_len = history.blocks().len();
         self.group_generation = group_generation;
         self.revision = self.revision.wrapping_add(1);
         self.stable_prefix = Some(TranscriptScenePrefix {
@@ -907,7 +907,7 @@ impl TranscriptScene {
     /// The first window index the patches since the last refresh may have
     /// changed, or `None` when they reset the window.
     fn changed_from(&self, history: &BlockHistory) -> Option<usize> {
-        let mut from = history.window().len();
+        let mut from = history.blocks().len();
         for patch in history.patches_since(self.history_patch_revision)? {
             for operation in &patch.operations {
                 match operation {
@@ -920,7 +920,7 @@ impl TranscriptScene {
                     | TranscriptPatchOperation::SetSideState { id }
                     | TranscriptPatchOperation::SetAnimationState { id }
                     | TranscriptPatchOperation::Commit { id } => {
-                        if let Some(index) = history.window_position(*id) {
+                        if let Some(index) = history.position(*id) {
                             from = from.min(index);
                         }
                     }
@@ -956,12 +956,12 @@ impl TranscriptScene {
             let Some(last_kept) = start.checked_sub(1) else {
                 return Some((0, 0));
             };
-            let last_kept_id = *history.window().get(last_kept)?;
+            let last_kept_id = *history.blocks().get(last_kept)?;
             let node = self.index_for_block(last_kept_id)?;
             match self.nodes.get(node)? {
                 RenderNode::Group(group) if group.children.last()?.id != last_kept_id => {
                     let first_id = group.children.first()?.id;
-                    start = history.window()[..=last_kept]
+                    start = history.blocks()[..=last_kept]
                         .iter()
                         .rposition(|id| *id == first_id)?;
                 }
@@ -1027,14 +1027,6 @@ impl TranscriptScene {
         self.node_index
             .get(RenderNodeId::Block(id))
             .or_else(|| self.grouped_block_index_by_id.get(&id).copied())
-    }
-
-    pub fn push_block_ids_for_node(&self, index: usize, out: &mut Vec<BlockId>) -> bool {
-        let Some(node) = self.nodes.get(index) else {
-            return false;
-        };
-        out.extend(node.block_ids());
-        true
     }
 
     pub fn representative_block_id_for_node(&self, index: usize) -> Option<BlockId> {
@@ -1166,7 +1158,7 @@ fn build_nodes_from(
     start: usize,
 ) -> Vec<RenderNode> {
     if groups.is_empty() {
-        let remaining = history.window().len().saturating_sub(start);
+        let remaining = history.blocks().len().saturating_sub(start);
         let headroom = if start == 0 {
             TRANSCRIPT_APPEND_HEADROOM
         } else {
@@ -1175,7 +1167,7 @@ fn build_nodes_from(
         let mut nodes = Vec::with_capacity(remaining.saturating_add(headroom));
         nodes.extend(
             history
-                .window()
+                .blocks()
                 .iter()
                 .copied()
                 .enumerate()
@@ -1187,17 +1179,17 @@ fn build_nodes_from(
 
     let mut nodes = Vec::new();
     let mut index = start;
-    while index < history.window().len() {
+    while index < history.blocks().len() {
         let Some((spec, bucket, end)) = matching_group_run(history, groups, index) else {
             nodes.push(RenderNode::Block {
-                id: history.window()[index],
+                id: history.blocks()[index],
                 block_index: index,
             });
             index += 1;
             continue;
         };
 
-        let children = history.window()[index..end]
+        let children = history.blocks()[index..end]
             .iter()
             .copied()
             .map(|id| render_group_child(history, id))
@@ -1233,7 +1225,7 @@ fn group_append_recompute_start(
     groups: &[TranscriptGroupSpec],
     old_order_len: usize,
 ) -> usize {
-    if old_order_len == 0 || old_order_len >= history.window().len() {
+    if old_order_len == 0 || old_order_len >= history.blocks().len() {
         return old_order_len;
     }
     let mut start = old_order_len;
@@ -1271,7 +1263,7 @@ fn can_share_group_run(
 fn same_side_of_pending(history: &BlockHistory, left: usize, right: usize) -> bool {
     let pending = |index: usize| {
         history
-            .window()
+            .blocks()
             .get(index)
             .is_some_and(|id| history.is_pending(*id))
     };
@@ -1293,7 +1285,7 @@ fn matching_group_run<'a>(
         let mut matched = 1;
         let mut end = start + 1;
         let mut probe = start + 1;
-        while probe < history.window().len() && same_side_of_pending(history, start, probe) {
+        while probe < history.blocks().len() && same_side_of_pending(history, start, probe) {
             if selector_matches(history, spec, probe)
                 && group_bucket(history, spec, probe).unwrap_or_else(|| spec.name.clone()) == bucket
             {
@@ -1330,7 +1322,7 @@ fn block_matches(
     selector: &smelt_core::lua::TranscriptGroupSelector,
     block_index: usize,
 ) -> bool {
-    let Some(id) = history.window().get(block_index).copied() else {
+    let Some(id) = history.blocks().get(block_index).copied() else {
         return false;
     };
     if selector
@@ -1391,7 +1383,7 @@ fn group_bucket(
 }
 
 fn block_field(history: &BlockHistory, block_index: usize, field: &str) -> Option<String> {
-    let id = history.window().get(block_index).copied()?;
+    let id = history.blocks().get(block_index).copied()?;
     match field {
         "kind" => history.block_kind(id).map(str::to_string),
         "name" => history.tool_name(id).map(str::to_string),
@@ -1989,7 +1981,7 @@ mod tests {
         transcript.push(Block::Text {
             content: "third".into(),
         });
-        let appended = *transcript.history.window().last().unwrap();
+        let appended = *transcript.history.blocks().last().unwrap();
         transcript.history.clear_record_changes();
         let refresh = plan.refresh_for_history_with_groups(&transcript.history, &[], 0);
 
@@ -2014,7 +2006,7 @@ mod tests {
                 content: content.into(),
             });
         }
-        let removed = transcript.history.window()[1];
+        let removed = transcript.history.blocks()[1];
         let mut plan = TranscriptScene::for_history_with_groups(&transcript.history, &[], 0);
 
         transcript.push(Block::Text {
@@ -2024,7 +2016,7 @@ mod tests {
         plan.refresh_for_history_with_groups(&transcript.history, &[], 0);
 
         let node_blocks: Vec<BlockId> = plan.nodes.iter().flat_map(RenderNode::block_ids).collect();
-        assert_eq!(node_blocks, transcript.history.window());
+        assert_eq!(node_blocks, transcript.history.blocks());
         assert_eq!(plan.index_for_block(removed), None);
     }
 
@@ -2039,7 +2031,7 @@ mod tests {
         });
         let mut parser = StreamParser::new();
         parser.append_streaming_text(&mut transcript.history, "first line\n");
-        let id = *transcript.history.window().last().unwrap();
+        let id = *transcript.history.blocks().last().unwrap();
         let initial_len = match transcript.history.block(id).unwrap() {
             Block::Text { content } => content.len(),
             block => panic!("expected streaming text, got {block:?}"),
@@ -2086,7 +2078,7 @@ mod tests {
             },
             std::time::Instant::now(),
         );
-        let id = transcript.history.window()[0];
+        let id = transcript.history.blocks()[0];
         let mut scene = TranscriptScene::for_history_with_groups(&transcript.history, &[], 0);
         let scene_revision = scene.revision;
         let patch_revision = scene.history_patch_revision;
@@ -2116,7 +2108,7 @@ mod tests {
         transcript.push(Block::Text {
             content: "first".into(),
         });
-        let id = *transcript.history.window().last().unwrap();
+        let id = *transcript.history.blocks().last().unwrap();
         transcript.push(Block::Text {
             content: "second".into(),
         });
@@ -2329,7 +2321,7 @@ mod tests {
         for index in 0..4 {
             transcript.push(user_block(&format!("prompt {index}")));
         }
-        let last = *transcript.history.window().last().unwrap();
+        let last = *transcript.history.blocks().last().unwrap();
         let mut scene = TranscriptScene::for_history_with_groups(&transcript.history, &[], 0);
         let revision = scene.revision;
 
@@ -2353,7 +2345,7 @@ mod tests {
         transcript.push(Block::Text {
             content: "second".into(),
         });
-        let second = *transcript.history.window().last().unwrap();
+        let second = *transcript.history.blocks().last().unwrap();
         let spec = assistant_blocks_spec();
         let groups = std::slice::from_ref(&spec);
         let mut scene = TranscriptScene::for_history_with_groups(&transcript.history, groups, 1);

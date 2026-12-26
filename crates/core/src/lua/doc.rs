@@ -5,10 +5,7 @@
 //! LuaCATS signature is *derived* from the closure's argument-tuple
 //! and return types via [`super::lua_type::LuaType`] /
 //! [`super::lua_type::LuaTypeTuple`], so it can never drift from the
-//! actual mlua marshalling - drift becomes a compile error. The
-//! module's tier (Host vs UiHost) surfaces in the generated nav and
-//! stub headers so plugin authors can tell at a glance which APIs
-//! are headless-safe.
+//! actual mlua marshalling - drift becomes a compile error.
 //!
 //! `gen-lua-docs` reads [`snapshot`] after spinning up a
 //! [`crate::lua::LuaRuntime`] (registration is the side-effect that
@@ -24,11 +21,9 @@ use super::lua_type::{LuaAliasDecl, LuaClassDecl, LuaType, LuaTypeTuple};
 
 /// Which Lua-runtime tier a binding belongs to.
 ///
-/// `Host` bindings (`smelt.fs`, `smelt.http`, `smelt.signal`, …) live in
-/// `smelt-core` and work without a terminal UI - headless plugins can
-/// call them. `UiHost` bindings (`smelt.win`, `smelt.theme`,
-/// `smelt.confirm`, …) live in the TUI crate and return a Lua error when
-/// invoked without an active terminal UI entry.
+/// `Host` bindings (`smelt.fs`, `smelt.http`, `smelt.signal`, …) work without a
+/// terminal UI. `UiHost` bindings (`smelt.win`, `smelt.theme`, `smelt.confirm`,
+/// …) return a Lua error when invoked without an active terminal UI entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tier {
     Host,
@@ -100,26 +95,11 @@ fn require_ui_host(lua: &Lua, api: &str, mode: CallMode) -> mlua::Result<()> {
 }
 
 impl Tier {
-    pub fn label(self) -> &'static str {
-        match self {
-            Tier::Host => "Host",
-            Tier::UiHost => "UiHost",
-        }
-    }
-
     pub fn from_annotation(value: &str) -> Option<Self> {
         match value {
             "host" => Some(Self::Host),
             "ui_host" => Some(Self::UiHost),
             _ => None,
-        }
-    }
-
-    /// One-line description used in the docs index and stub header.
-    pub fn description(self) -> &'static str {
-        match self {
-            Tier::Host => "Available in every runtime, including headless mode.",
-            Tier::UiHost => "Requires a terminal UI; calling these from headless mode raises.",
         }
     }
 }
@@ -179,7 +159,6 @@ pub struct LuaFnMeta {
 pub struct LuaModuleMeta {
     pub module: &'static str,
     pub doc: &'static str,
-    pub tier: Option<Tier>,
     pub visibility: ApiVisibility,
 }
 
@@ -232,23 +211,11 @@ pub fn aliases_snapshot() -> Vec<LuaAliasDecl> {
 /// call directly only for bundled-Lua namespaces that do not have a Rust module
 /// builder. Repeated calls for the same module replace the previous entry.
 pub fn record_module_doc(module: &'static str, doc: &'static str, visibility: ApiVisibility) {
-    record_module(module, doc, None, visibility);
-}
-
-/// Like [`record_module_doc`] but also pins the module's tier so the rendered
-/// page has a label even when it contains no user-facing functions.
-pub fn record_module(
-    module: &'static str,
-    doc: &'static str,
-    tier: Option<Tier>,
-    visibility: ApiVisibility,
-) {
     if let Ok(mut v) = MODULES.lock() {
         v.retain(|m| m.module != module);
         v.push(LuaModuleMeta {
             module,
             doc,
-            tier,
             visibility,
         });
     }

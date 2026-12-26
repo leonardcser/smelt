@@ -2,7 +2,7 @@
 
 use super::LuaRuntime;
 use crate::host::{try_with_core, with_core};
-use crate::signals::{PendingCallback, PendingFire, SubscriberKind};
+use crate::signals::{PendingCallback, PendingFire};
 use std::rc::Rc;
 
 impl LuaRuntime {
@@ -55,8 +55,7 @@ impl LuaRuntime {
             let project = |v| core.signals.project_to_lua(v, lua);
             (project(&*fire.value), fire.prev.as_deref().map(project))
         })?;
-        let SubscriberKind::Lua(handle) = &callback.kind;
-        let Ok(func) = lua.registry_value::<mlua::Function>(&handle.key) else {
+        let Ok(func) = lua.registry_value::<mlua::Function>(&callback.handler.key) else {
             return Ok(());
         };
         let name = fire.name.clone();

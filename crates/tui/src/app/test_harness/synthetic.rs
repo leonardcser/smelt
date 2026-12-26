@@ -9,16 +9,19 @@ fn next_synthetic_invocation_id() -> protocol::InvocationId {
 impl TestApp {
     pub fn push_context_recalculation(&mut self, label: impl Into<String>) {
         let _token = self
-            .tui
-            .busy_stack
+            .session
+            .core
+            .busy
             .push_context_recalculation_token(label.into());
+        self.sync();
     }
 
     pub(crate) fn push_transcript_block(
         &mut self,
         block: smelt_transcript::transcript_model::Block,
     ) {
-        self.tui.push_block(block);
+        self.session.push_block(block);
+        self.sync();
     }
 
     pub(crate) fn start_tool(
@@ -30,8 +33,18 @@ impl TestApp {
     ) -> protocol::InvocationId {
         let invocation_id = next_synthetic_invocation_id();
         let called_at_ms = self.tool_called_at_ms();
-        self.tui
-            .start_tool_at(invocation_id, call_id, name, summary, args, called_at_ms);
+        let start = smelt_transcript::content::stream_parser::ToolStart {
+            invocation_id,
+            call_id,
+            name,
+            summary,
+            args,
+            preview_output: None,
+            called_at_ms,
+        };
+        let now = self.session.core.clock.instant_now();
+        self.session.conversation.start_tool(start, now);
+        self.sync();
         invocation_id
     }
 
@@ -42,42 +55,31 @@ impl TestApp {
         output: Option<smelt_transcript::transcript_model::ToolOutputRef>,
         engine_elapsed: Option<std::time::Duration>,
     ) {
-        self.tui
-            .finish_tool(invocation_id, status, output, engine_elapsed);
+        let now = self.session.core.clock.instant_now();
+        self.session
+            .conversation
+            .finish_tool(invocation_id, status, output, engine_elapsed, now);
+        self.sync();
     }
 
     pub(crate) fn dispatch_host_call(&mut self, call: engine::HostCall) {
-        self.tui.dispatch_host_call(call);
+        self.session.dispatch_host_call(call);
         self.wait_for_project_context();
+        self.sync();
     }
 
-    pub(crate) fn dispatch_confirm_request(
-        &mut self,
-        request: smelt_core::ConfirmRequest,
-        pending: &mut Vec<crate::app::PendingTool>,
-    ) -> crate::app::SessionControl {
-        let mut turn = self
-            .tui
-            .conversation
-            .clear_active()
-            .expect("test turn is active");
-        turn.pending = std::mem::take(pending);
-        let control = self.tui.dispatch_control(
-            crate::app::SessionControl::NeedsConfirm(Box::new(request)),
-            &mut turn,
-        );
-        *pending = std::mem::take(&mut turn.pending);
-        self.tui.conversation.set_active(Some(turn));
-        control
+    pub(crate) fn request_approval(&mut self, request: smelt_core::ConfirmRequest) {
+        self.session
+            .request_approval(request, smelt_core::confirms::Origin::Turn);
+        self.sync();
     }
 
     pub(crate) fn start_custom_command_turn(
         &mut self,
-        command: crate::app::custom_commands::CustomCommand,
+        command: smelt_harness::session::custom_commands::CustomCommand,
     ) -> bool {
         self.ensure_writer_ready();
-        let sent_at_ms = protocol::clock::unix_time_ms(self.tui.core.clock.as_ref());
-        self.tui.begin_custom_command_turn(command, sent_at_ms);
+        self.session.begin_custom_command_turn(command);
         self.wait_for_turn_dispatch();
         self.agent_running()
     }
@@ -86,19 +88,18 @@ impl TestApp {
         &mut self,
         display: String,
         evaluated: String,
-        overrides: crate::app::custom_commands::CommandOverrides,
-        start: crate::app::CommandTurnStart,
+        overrides: smelt_harness::session::custom_commands::CommandOverrides,
+        start: smelt_harness::session::agent::CommandTurnStart,
     ) -> bool {
         self.ensure_writer_ready();
-        self.tui.begin_command_request_turn(
+        self.session.begin_command_turn(
             display,
             evaluated,
-            crate::app::CommandScope {
+            smelt_harness::session::CommandScope {
                 name: None,
                 overrides,
             },
             start,
-            protocol::clock::unix_time_ms(self.tui.core.clock.as_ref()),
         );
         self.wait_for_turn_dispatch();
         self.agent_running()
@@ -113,10 +114,7 @@ impl TestApp {
         lines: Vec<String>,
         unselectable_prefix_len: Option<usize>,
     ) -> WinId {
-        let buf = self
-            .tui
-            .ui
-            .buf_create(crate::smelt_edit::BufCreateOpts::default());
+        let buf = self.tui.ui.buf_create(smelt_edit::BufCreateOpts::default());
         {
             let buffer = self.tui.ui.buf_mut(buf).expect("overlay buffer");
             buffer.readonly = true;
@@ -127,7 +125,7 @@ impl TestApp {
                     0,
                     end.min(u16::MAX as usize) as u16,
                     smelt_buffer::theme::intern("Normal"),
-                    crate::smelt_edit::SpanMeta::unselectable(),
+                    smelt_edit::SpanMeta::unselectable(),
                 );
             }
         }
@@ -136,17 +134,17 @@ impl TestApp {
             .ui
             .win_open_split(
                 buf,
-                crate::smelt_edit::WindowConfig {
-                    surface: crate::smelt_edit::WindowSurface::readonly_text(),
+                smelt_edit::WindowConfig {
+                    surface: smelt_edit::WindowSurface::readonly_text(),
                     vim_enabled: true,
                     ..Default::default()
                 },
             )
             .expect("overlay leaf");
         self.tui.ui.overlay_open(
-            crate::smelt_edit::Overlay::new(
-                crate::smelt_edit::LayoutTree::leaf(leaf),
-                crate::smelt_edit::Anchor::ScreenCenter,
+            smelt_edit::Overlay::new(
+                smelt_edit::LayoutTree::leaf(leaf),
+                smelt_edit::Anchor::ScreenCenter,
             )
             .with_size((40, 5))
             .modal(true),
@@ -169,7 +167,7 @@ impl TestApp {
 
     pub(crate) fn set_overlay_size_override(
         &mut self,
-        overlay: crate::smelt_edit::OverlayId,
+        overlay: smelt_edit::OverlayId,
         size: (u16, u16),
     ) {
         if let Some(overlay) = self.tui.ui.overlay_mut(overlay) {
@@ -295,7 +293,7 @@ impl TestApp {
     /// engine roundtrip.
     pub fn push_user_block(&mut self, text: &str) {
         let sent_at_ms = protocol::clock::unix_time_ms(self.clock.as_ref());
-        self.tui.stage_request_history_item(
+        self.session.stage_request_history_item(
             protocol::HistoryItem::user(protocol::Content::text(text)).with_sent_at_ms(sent_at_ms),
             Some(smelt_transcript::transcript_model::Block::User {
                 text: text.to_string(),
@@ -304,18 +302,20 @@ impl TestApp {
                 sent_at_ms: Some(sent_at_ms),
             }),
         );
+        self.sync();
     }
 
     /// Append a command-marked user block to the transcript history.
     pub fn push_command_block(&mut self, text: &str) {
         let sent_at_ms = protocol::clock::unix_time_ms(self.clock.as_ref());
-        self.tui
+        self.session
             .push_block(smelt_transcript::transcript_model::Block::User {
                 text: text.to_string(),
                 image_labels: Vec::new(),
                 command: true,
                 sent_at_ms: Some(sent_at_ms),
             });
+        self.sync();
     }
 
     /// Push a `Block::Compacted` summary block into the transcript -
@@ -329,17 +329,21 @@ impl TestApp {
     /// Push a compacted marker that repeats the entries the model still
     /// receives verbatim after the checkpoint.
     pub fn push_compacted_kept(&mut self, summary: &str, kept: Vec<smelt_core::KeptHistoryItem>) {
-        self.tui
+        self.session
             .push_block(smelt_transcript::transcript_model::Block::Compacted {
                 summary: summary.to_string(),
                 kept,
             });
+        self.sync();
     }
 
     /// Push or rewrite the transient compaction preview block shown while
     /// the compact plugin streams a checkpoint summary.
     pub fn push_compaction_preview(&mut self, summary: &str) {
-        self.tui.update_compaction_preview(summary.to_string());
+        self.session
+            .conversation
+            .update_compaction_preview(summary.to_string());
+        self.sync();
     }
 
     /// Push a delivery block without spawning the work that delivers it.
@@ -348,7 +352,8 @@ impl TestApp {
         let block = self
             .history_note_to_block(&note)
             .expect("a delivery has a transcript block");
-        self.tui.push_block(block);
+        self.session.push_block(block);
+        self.sync();
     }
 
     /// Push the note on a background agent that ended at the harness clock's
@@ -377,21 +382,23 @@ impl TestApp {
 
     /// Push a `Block::Mode` into the transcript without restoring a fixture.
     pub fn push_mode_block(&mut self, text: &str, icon: &str, hl_group: &str) {
-        self.tui
+        self.session
             .push_block(smelt_transcript::transcript_model::Block::Mode {
                 text: text.to_string(),
                 icon: icon.to_string(),
                 hl_group: hl_group.to_string(),
             });
+        self.sync();
     }
 
     /// Push a `Block::CodeLine` into the transcript.
     pub fn push_code_line(&mut self, content: &str, lang: &str) {
-        self.tui
+        self.session
             .push_block(smelt_transcript::transcript_model::Block::CodeLine {
                 content: content.to_string(),
                 lang: lang.to_string(),
             });
+        self.sync();
     }
 
     /// Open a `Block::Exec` shell-escape block in the transcript with
@@ -402,9 +409,9 @@ impl TestApp {
     /// the harness invokes the transcript hook and input-submit event
     /// directly.
     pub fn start_exec(&mut self, command: &str) {
-        self.tui.start_exec(command.to_string());
-        self.tui.publish_input_submit(format!("!{command}"));
+        self.session.begin_exec(command);
         self.tick_signals();
+        self.sync();
     }
 
     /// Stream one line into the active synthetic shell-escape block.
@@ -452,14 +459,8 @@ impl TestApp {
         elapsed_ms: Option<u64>,
     ) {
         let tool_name = self
-            .tui
-            .conversation
-            .active()
-            .and_then(|turn| {
-                turn.pending
-                    .iter()
-                    .find(|tool| tool.invocation_id == invocation_id)
-            })
+            .pending_turn_tools()
+            .find(|tool| tool.invocation_id == invocation_id)
             .map(|tool| tool.name.clone())
             .unwrap_or_default();
         self.engine_event(protocol::EngineEvent::Turn(TurnEvent::ToolFinished {
@@ -469,6 +470,7 @@ impl TestApp {
             result,
             elapsed_ms,
         }));
+        self.sync();
     }
 
     pub fn tool_rejected(
@@ -502,13 +504,14 @@ impl TestApp {
         let invocation_id = next_synthetic_invocation_id();
         let call_id = call_id.into();
         let tool_name = tool_name.into();
+        let mode = self.session.core.config.mode.clone();
         self.engine_event(EngineEvent::ToolEvaluationRequest {
             request_id: invocation_id.get(),
             invocation_id,
             call_id: call_id.clone(),
             tool_name: tool_name.clone(),
             args: args.clone(),
-            mode: self.tui.core.config.mode.clone(),
+            mode,
         });
         let access = self
             .wait_for_tool_evaluation(invocation_id.get())
@@ -532,24 +535,27 @@ impl TestApp {
     /// Cancel the active turn (or idle background tasks). Mirrors
     /// `EventOutcome::CancelAgent` → `discard_turn(true)`.
     pub fn cancel(&mut self) {
-        self.tui.discard_turn(crate::app::TurnEnd::Cancelled);
+        self.session
+            .discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled);
         self.drain_cmd();
+        self.sync();
     }
 
     /// Push text that the engine already holds as a steer of the active turn.
     pub fn steer(&mut self, text: &str) {
         if !text.is_empty() {
-            let now = protocol::clock::unix_time_ms(self.tui.core.clock.as_ref());
-            self.tui.queue_mut().try_push(
+            let now = protocol::clock::unix_time_ms(self.session.core.clock.as_ref());
+            self.session.queue_mut().try_push(
                 crate::app::QueueStage::Request,
-                crate::app::QueuedInput::request_from_text(text, text, now),
+                smelt_harness::session::QueuedInput::request_from_text(text, text, now),
             );
-            let _ = self.tui.queue_mut().steer_requests();
+            let _ = self.session.queue_mut().steer_requests();
         }
+        self.sync();
     }
 
     /// The id the app sent its steer of `text` under.
-    pub fn sent_steer_id(&self, text: &str) -> protocol::SteerId {
+    pub(crate) fn sent_steer_id(&self, text: &str) -> protocol::SteerId {
         self.actions
             .iter()
             .rev()
@@ -592,19 +598,23 @@ impl TestApp {
     /// engine's `Steered` would, without their history items.
     pub fn commit_steers(&mut self, count: usize) {
         let ids = self.queued_steer_ids();
-        self.tui.queue_mut().steered(&ids[..count.min(ids.len())]);
+        self.session
+            .queue_mut()
+            .steered(&ids[..count.min(ids.len())]);
+        self.sync();
     }
 
     /// Change the active agent mode.
     pub fn set_agent_mode(&mut self, mode: AgentMode) {
-        self.tui.core.config.mode = mode;
-        self.tui.publish_selection_signals();
+        self.session.core.config.mode = mode;
+        self.session.publish_selection_signals();
+        self.sync();
     }
 
     /// Push an `assistant` text block onto the transcript history so
     /// flows that read message history see a multi-turn conversation.
     pub fn push_assistant_text(&mut self, text: &str) {
-        self.tui
+        self.session
             .conversation
             .append_history_item(protocol::HistoryItem::Assistant(
                 protocol::AssistantStep::terminal(
@@ -613,11 +623,12 @@ impl TestApp {
                     Vec::new(),
                 ),
             ));
+        self.sync();
     }
 
     /// Saves one session to the store.
     pub fn seed_session(&self, session: &smelt_session::Session) {
-        self.tui
+        self.session
             .core
             .sessions
             .save(session)

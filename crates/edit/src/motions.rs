@@ -182,6 +182,16 @@ impl Motion {
         }
     }
 
+    /// Motions to a place that `count` gives from the start of the buffer, or
+    /// to the start itself.
+    pub fn counts_from_start(self, count: Option<usize>) -> bool {
+        match self {
+            Self::BufferStart | Self::ByteOffset => true,
+            Self::BufferEnd | Self::MatchBracket => count.is_some(),
+            _ => false,
+        }
+    }
+
     /// Motions that take the cursor somewhere far; the jump list remembers
     /// where they started.
     pub fn is_jump(self) -> bool {

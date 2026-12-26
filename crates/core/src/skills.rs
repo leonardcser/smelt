@@ -1,3 +1,4 @@
+use crate::env::RuntimeEnv;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -83,7 +84,7 @@ static BUILTIN_SKILLS: &[(&str, &str)] = &[
     ),
 ];
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SkillLoader {
     skills: HashMap<String, SkillEntry>,
     prompt_section: Option<String>,
@@ -91,44 +92,16 @@ pub struct SkillLoader {
 }
 
 impl SkillLoader {
-    /// Load skills from built-ins, global, project-local, and extra
-    /// directories. Later sources override earlier ones, so user skills
-    /// can shadow built-ins by sharing the same `name:` in frontmatter.
-    pub fn load(extra_paths: &[PathBuf]) -> Self {
-        let home = smelt_paths::home_dir();
-        let config_dir = smelt_paths::config_dir();
-        let data_dir = smelt_paths::data_dir();
-        let cwd = std::env::current_dir().ok();
-        Self::load_from_paths(
-            extra_paths,
-            &home,
-            Some(&config_dir),
-            &data_dir,
-            cwd.as_deref(),
-        )
-    }
-
-    pub fn load_for_runtime(
-        extra_paths: &[PathBuf],
-        home: &Path,
-        config_dir: Option<&Path>,
-        data_dir: &Path,
-        cwd: &Path,
-    ) -> Self {
-        Self::load_from_paths(extra_paths, home, config_dir, data_dir, Some(cwd))
-    }
-
-    fn load_from_paths(
-        extra_paths: &[PathBuf],
-        home: &Path,
-        config_dir: Option<&Path>,
-        data_dir: &Path,
-        cwd: Option<&Path>,
-    ) -> Self {
+    /// The skills that apply in `cwd`: the built-in, global and project ones.
+    /// Later sources override earlier ones, so user skills can shadow
+    /// built-ins by sharing the same `name:` in frontmatter.
+    pub fn read(env: &RuntimeEnv, cwd: &Path) -> Self {
         let mut skills = HashMap::new();
 
         for (name, body) in BUILTIN_SKILLS {
-            let location = builtin_skill_path(data_dir, name).display().to_string();
+            let location = builtin_skill_path(env.data_dir(), name)
+                .display()
+                .to_string();
             match parse_skill_text(body, None, &location, SkillSource::Builtin) {
                 Some(entry) => {
                     insert_skill(&mut skills, entry);
@@ -139,24 +112,18 @@ impl SkillLoader {
             }
         }
 
-        if let Some(config_dir) = config_dir {
+        if let Some(config_dir) = env.config_dir() {
             scan_dir(&config_dir.join("skills"), &mut skills);
             scan_command_dir(&config_dir.join("commands"), &mut skills);
         }
 
-        scan_native_dir(&home.join(".claude/skills"), &mut skills);
-        scan_dir(&home.join(".agents/skills"), &mut skills);
+        scan_native_dir(&env.home().join(".claude/skills"), &mut skills);
+        scan_dir(&env.home().join(".agents/skills"), &mut skills);
 
-        if let Some(cwd) = cwd {
-            scan_dir(&cwd.join(".smelt/skills"), &mut skills);
-            scan_command_dir(&cwd.join(".smelt/commands"), &mut skills);
-            scan_native_dir(&cwd.join(".claude/skills"), &mut skills);
-            scan_dir(&cwd.join(".agents/skills"), &mut skills);
-        }
-
-        for path in extra_paths {
-            scan_dir(path, &mut skills);
-        }
+        scan_dir(&cwd.join(".smelt/skills"), &mut skills);
+        scan_command_dir(&cwd.join(".smelt/commands"), &mut skills);
+        scan_native_dir(&cwd.join(".claude/skills"), &mut skills);
+        scan_dir(&cwd.join(".agents/skills"), &mut skills);
 
         let prompt_section = build_prompt_section(&skills, false);
         let native_prompt_section = build_prompt_section(&skills, true);
@@ -530,9 +497,28 @@ mod tests {
         }
     }
 
+    /// An environment with its directories in `root`.
+    fn env(root: &Path) -> RuntimeEnv {
+        let [home, config, state, cache, data, runtime] =
+            ["home", "config", "state", "cache", "data", "run"].map(|name| root.join(name));
+        let cores = std::num::NonZeroUsize::MIN;
+        RuntimeEnv::scripted(
+            1,
+            home,
+            config,
+            state,
+            cache,
+            data,
+            runtime,
+            root.to_path_buf(),
+            cores,
+        )
+    }
+
     #[test]
     fn builtins_have_descriptions_and_real_locations() {
-        let l = SkillLoader::load(&[]);
+        let root = tempfile::tempdir().unwrap();
+        let l = SkillLoader::read(&env(root.path()), root.path());
         let info = l.info();
         let customize = info.iter().find(|skill| skill.name == "customize").unwrap();
         assert!(customize.description.contains("Customize smelt"));
@@ -699,7 +685,6 @@ mod tests {
         let home = root.path().join("home");
         let cwd = root.path().join("project");
         let config = root.path().join("config");
-        let data = root.path().join("data");
         for (path, name, description) in [
             (
                 home.join(".claude/skills/native/SKILL.md"),
@@ -727,7 +712,7 @@ mod tests {
                 &format!("---\nname: {name}\ndescription: {description}\n---\n\nInstructions"),
             );
         }
-        let loader = SkillLoader::load_for_runtime(&[], &home, Some(&config), &data, &cwd);
+        let loader = SkillLoader::read(&env(root.path()), &cwd);
         let normal = loader.prompt_section().unwrap();
         let native = loader.native_prompt_section().unwrap();
         assert!(normal.contains("native-only"));

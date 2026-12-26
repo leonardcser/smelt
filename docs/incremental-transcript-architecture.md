@@ -2,7 +2,7 @@
 
 The transcript pipeline is incremental and retained: work is proportional to new
 data and changed visible rows, not to accumulated history, active tool output,
-group size, or sparse session state. Tool output, local command output, streamed
+or group size. Tool output, local command output, streamed
 tool arguments, persisted history, layout, and viewport projection all share one
 bounded data flow.
 
@@ -18,25 +18,26 @@ Invariants:
   transitions, errors, permissions, and user interaction stay urgent.
 - Draft parsing, ANSI decoding, line indexing, display hashing, and group
   aggregation are linear in bytes appended or children changed.
-- Sparse extent and semantic navigation queries use retained or persisted
-  metadata and never deserialize payloads to estimate rows or find a neighbor.
-- Animation-only frames reuse transcript layout, extents, navigation, and rows.
+- Animation-only frames reuse transcript layout, extents, and rows.
 - Frame preparation performs no synchronous storage opens or unbounded reads.
 
 ## Architectural principles
 
-### One source of truth
+### One writer per copy
 
 `Transcript` owns typed nodes and their content. Renderers, Lua, groups, storage,
 and the scheduler hold IDs, revisions, and bounded views, not duplicate block or
 tool snapshots.
 
-### One mutation vocabulary
+A session and each UI that shows it are processes of their own, so each has a copy. The
+session writes its own with `transcript::edit`. The copy of a UI is written only by
+`Replica`, from the updates of the [feed](session-ui-split.md#the-feed).
 
-Provider events, local exec output, draft deltas, record window loads, rewind,
-and lifecycle changes all become explicit `TranscriptMutation` values. A
-mutation is applied once and returns a compact `TranscriptChange` describing
-which stable nodes and semantic properties changed.
+### One way to change it
+
+In the session, provider events, local exec output, draft deltas, rewind, and lifecycle
+changes all go through `transcript::edit`. The history logs which nodes a change touched
+and at which revision, and the session needs a save only if a stored record differs.
 
 ### Ownership transfer instead of copying
 
@@ -46,57 +47,43 @@ cloned to add a suffix.
 
 ### Retained computation instead of repeated derivation
 
-Hashes, parser state, row checkpoints, extent summaries, group child layouts,
-and semantic neighbors are retained next to the revision that makes them valid.
+Hashes, parser state, row checkpoints, extent summaries, and group child layouts are retained next to the revision that makes them valid.
 A frame looks up retained results; it does not rediscover unchanged facts.
 
 ### Bounded synchronous work
 
 The UI thread may apply small mutations, select a viewport, and paint a row diff.
-Record window loads, large-chunk parsing, and persistence happen through bounded
+Page loads, large-chunk parsing, and persistence happen through bounded
 work queues. No Lua callback or frame phase can synchronously request an
 unbounded payload range.
 
 ### Explicit invalidation
 
 Every change identifies its semantic effects: content append, lifecycle,
-structure, presentation, extent, navigation, or animation. A spinner tick cannot
+structure, presentation, extent, or animation. A spinner tick cannot
 invalidate transcript content. Updating one group child cannot invalidate an
 unchanged sibling.
 
 ### No parallel paths
 
-There is one renderer and one model: no compatibility mirror or shadow model. A
+There is one renderer and one model, which the session and its UIs share as a library. A
 change that replaces a path removes the old one in the same commit.
 
 ## Data flow
 
-```text
-provider / local exec / draft / persistence
-                    |
-                    v
-          TranscriptMutation
-                    |
-                    v
-            apply mutation
-          |                  |
-          v                  v
- retained typed nodes   TranscriptChange
-          |                  |
-          |                  v
-          |          semantic frame scheduler
-          |                  |
-          v                  v
-      render tree <---- apply pending changes
-          |
-          v
- width-specific retained row and extent indexes
-          |
-          v
- bounded viewport row query
-          |
-          v
- terminal row diff
+```mermaid
+flowchart TB
+    subgraph session
+        I["provider, local exec, drafts"] --> M["transcript::edit"] --> H["typed nodes with revisions"]
+        H --> J["change log"]
+        H --> D[(store)]
+    end
+    J -->|"feed: what changed since a cursor"| R[Replica]
+    D -->|"pages of earlier entries"| R
+    subgraph UI
+        R --> N["typed nodes with revisions"] --> F[frame scheduler] --> T[render tree]
+        T --> X["retained row and extent indexes"] --> Q["bounded row query"] --> P["terminal row diff"]
+    end
 ```
 
 Persistence consumes the same typed node changes. It does not require the render
@@ -152,8 +139,6 @@ The mutation vocabulary should stay small and concrete. Expected operations are:
 - update lifecycle or semantic metadata;
 - update draft parser input;
 - attach or detach group children;
-- install a persisted node reference;
-- install a loaded record window or evict blocks outside it;
 - apply rewind or compaction boundaries.
 
 Mutation application returns revisions and invalidation flags. Callers do not
@@ -205,8 +190,8 @@ replay all streamed characters through a second preview path.
 ### Rust-owned structural render tree
 
 The render tree retains one node per transcript node and one lightweight
-container per group. Applying a `TranscriptChange` updates only referenced
-nodes. Nodes expose measurement and row rendering over bounded ranges.
+container per group. It reads the change log and updates only the nodes named
+there. Nodes expose measurement and row rendering over bounded ranges.
 
 The render tree owns structural correctness, source mappings, copy ranges,
 selection metadata, and row extents. Terminal drawing consumes retained rows and
@@ -276,7 +261,7 @@ A frame performs these bounded stages once:
 2. update dirty extent and row-index entries;
 3. resolve the viewport from retained extents;
 4. render dirty intersecting row ranges;
-5. update committed-view metadata from retained semantic neighbors;
+5. update committed-view metadata;
 6. paint a terminal cell diff.
 
 Every stage reports changed IDs and ranges. There is no global transcript cache
@@ -288,56 +273,34 @@ Animation state lives outside transcript content and layout revisions. A spinner
 or elapsed-time tick updates only the small visible decoration that displays it.
 If no visible animated decoration changes cells, no compositor frame is needed.
 
-## Sparse and persisted transcripts
+## Long transcripts
 
-### Payload-independent extent index
+### In the session
 
-Each transcript row stores the cumulative estimated rows of all records up to and
-including it, at six profile widths. A range extent is the difference of two
-cumulative values, so prefix and range queries read two indexed rows and never
-deserialize transcript payloads.
+A session keeps the latest megabyte of its transcript in memory, and every block that may
+still change: streaming, running, or not saved yet. Once a save is durable, older blocks
+leave memory. The store has them, and a page of earlier entries is read from there, off the
+main loop.
 
-The runtime retains one width-keyed extent view per stored head and active loaded
-range. Loaded-prefix, scrollbar-total, viewport planning, and
-scroll anchoring share that view.
+### In a UI
 
-### Semantic navigation index
+A UI starts with the latest entries. It asks for the page before them as the view gets
+near its start, or when a command needs more, such as a jump to the start or a search. The
+pages it got stay in memory. Keys that were typed while a jump waits for its pages apply once it
+arrived, since they build on where it ends up.
 
-The transcript table has indexes on role and semantic block kind. Nearest
-previous and next queries return record offsets and compact metadata in
-`O(log records)` without loading intervening records.
+The rows of an entry are estimated from its content until it is laid out. The estimate
+decides how long the scrollbar is and where a coarse seek goes. What is on screen, the
+cursor and a selection are kept by their content, so they stay in place while rows above
+them get measured or a page arrives.
 
-A committed transcript view includes bounded previous and next navigation targets
-for built-in observers. Lua view watchers cannot initiate synchronous history
-scans.
+A preview of a saved session holds one run of its records, read from the store, and reads
+the ones on either side as the view gets near them.
 
-### Record windows
+### Search
 
-Memory holds one contiguous window of whole records, plus the blocks outside it
-that may still change: streaming, running, or not yet durable. A window grows
-from the record it is built for, one record at a time, until it holds 64
-viewports of rows or its records reach a 16 MiB budget of text bytes. Each
-builder chooses how its rows split around that record: centered for a jump,
-below it for a far seek, three quarters ahead of a scroll. The budget never
-cuts a window below three viewports of rows, so the screen fills however large
-its blocks are. Rows come from the extent and bytes from the store's
-`text_bytes` column, or from the block itself before it is saved.
-
-A target keeps the active window while the window holds an eighth of its rows
-on each side of the target, so nearby jumps and scrollbar drags do not load a
-window a few records off. A window at the tail follows appends and is replaced
-by a fresh one once it grows an eighth past its rows or its byte budget.
-
-Each open session with a store owns two purpose-specific persistent readers. The
-transcript document's metadata reader answers payload-free index and extent
-queries. The record loader's reader loads windows off the UI thread; the latest
-request wins, and a landed window is complete, so it never needs a second read.
-
-Frame preparation and committed-view callbacks may request a window but cannot
-open stores or wait on unbounded reads. Once a save is durable, finished blocks
-outside the window leave memory, in live and resumed sessions alike. Changing
-the store address replaces both retained readers and invalidates the indexes
-tied to the old session.
+Transcript search runs over the entries that the UI has, with the pages before them read as
+it goes back. Search across sessions scans the text of their records in the store.
 
 ## Ownership
 
@@ -346,36 +309,14 @@ The consolidated production path has one owner for each kind of state:
 - `Transcript` owns stable typed nodes, while `TranscriptContent` owns shared
   append-only chunks, revisions, parser state, logical lines, and bounded retained
   layout caches.
-- Typed transcript operations and `TranscriptPatchOperation` form the canonical
-  write and retained-change vocabulary. Provider, auxiliary ask, local exec, draft,
-  lifecycle, persistence, rewind, and cancellation paths apply typed changes
-  instead of replacing accumulated snapshots.
+- `transcript::edit` is the only way that a session changes its transcript, and `Replica`
+  the only one for a UI. The change log names what changed at which revision, for saves
+  and for the feed.
 - The retained transcript scene owns structural layout, measurements, row identity,
   and bounded visible materialization. Lua receives compact typed metadata and
   opaque retained content references, not complete transcript payloads.
-- One indexed `TranscriptWorkQueue` owns autonomous provider, auxiliary, tool,
-  reasoning, and local-exec work in insertion order. The compositor drains it once
-  per semantic frame before projection; incremental indexes provide pending-tool
-  lookup and main-turn cancellation without repeated queue scans. Animation state
-  is independent of transcript revisions.
-- The session store owns flat history and transcript rows with cumulative
-  extent and user-ordinal columns. Extent, row, block, history-boundary, role, and
-  kind queries use indexed lookups without loading payloads or building a
-  session-sized index.
-- Transcript search scans the stored search text in pages with `instr` and
-  verifies candidates against live blocks; unsaved records are scanned in memory.
-- Each active sparse document owns one persistent metadata reader, while its
-  background record loader owns one persistent window reader and a latest-wins
-  request slot. Both share one store address and one width/head extent
-  view. Prefix
-  and row-location caches are independently capped at 256 entries, and retained
-  text tails are capped at 64 visual rows per width and ANSI mode.
-- Transcript ownership is split into focused internal modules for memory budgets,
-  store and reader caching, record window loading, extents, display adaptation,
-  resume-preview caching, and application integration. Retained layout separately
-  owns horizontal composition, cap-row selection, and style/panel chrome. The root
-  modules coordinate those owners while each extracted subsystem retains its own
-  state and invariants.
+- The session store owns flat history and transcript rows. Row, block and history
+  boundary queries use indexed lookups without loading payloads.
 
 ## Performance acceptance gates
 
@@ -390,7 +331,7 @@ outside the measured interval.
 - First output, completion, permissions, errors, and interactions remain urgent.
 - Prior history growth from 5 to 10,000 blocks changes warmed streaming frame cost
   by no more than 10 percent.
-- Spinner-only frames perform zero transcript projection, sparse planning,
+- Spinner-only frames perform zero transcript projection,
   structural Lua compilation, payload hashing, or storage reads.
 
 ### Provider and exec gates
@@ -418,19 +359,12 @@ outside the measured interval.
 - The eight-child grouped workload stays below 16.7 ms p95 and 33 ms p99 with
   less than 16 MiB transient frame allocation.
 
-### Sparse gates
+### Long session gates
 
-- After warmup, sparse autonomous frames are within 25 percent of the equivalent
-  live frame CPU and allocation totals.
-- Sparse prefix and scrollbar-total consumers share one retained extent result.
-- Extent planning performs zero transcript payload deserializations.
-- Previous/next role or kind navigation completes below 2 ms p99 and loads zero
-  intervening payload records for 10,000, 100,000, and 1,000,000-record fixtures.
-- Committed-view watcher dispatch completes below 2 ms p99 and performs no store
-  open.
-- A resumed autonomous provider turn keeps one metadata reader and one window
-  reader per immutable session store address. Neither reader's open-attempt count
-  changes with provider event count or frame count.
+- Streaming frame cost in a resumed session is within 25 percent of the same frame in a new
+  one.
+- An update costs what changed, whatever the length of the transcript and the number of UIs.
+- Frame preparation opens no store.
 
 ### Scaling gates
 
@@ -442,11 +376,7 @@ The measured implementation must demonstrate these bounds:
 - draft parsing: `O(new_argument_bytes)`;
 - grouped update: `O(changed_children)` plus changed visible rows;
 - capped rendering: `O(requested_rows + bounded_checkpoint_span)`;
-- sparse extent query: `O(log records)` plus bounded profile reads;
-- semantic navigation: `O(log records)`;
-- projected search root validation: `O(1)`, followed by work proportional to
-  manifest segments, posting cardinality, and the bounded candidate page rather
-  than canonical transcript leaves;
+- page of earlier entries: `O(entries in the page)`;
 - animation update: `O(visible_animated_decorations)`.
 
 ## Correctness gates
@@ -458,9 +388,8 @@ The measured implementation must demonstrate these bounds:
 - UTF-8 offsets use the shared `smelt_buffer::text` and attached-text APIs.
 - ANSI styles, hyperlinks, source ranges, Markdown boundaries, collapsed views,
   and copy semantics remain correct across chunk boundaries.
-- Scrolling does not jump when exact sparse extents replace estimates.
-- Rewind, compaction, window loads, and eviction cannot leave stale render nodes or
+- Scrolling does not jump when measured rows replace estimates or a page arrives.
+- Rewind, compaction, pages, and eviction cannot leave stale render nodes or
   content references.
 - Lua callbacks cannot retain invalid content handles or trigger unbounded reads.
-- Memory bounds account for chunks, checkpoints, retained rows, sparse profiles,
-  and the record window, and all caches have explicit eviction ownership.
+- Memory bounds account for chunks, checkpoints and retained rows, and all caches have explicit eviction ownership.

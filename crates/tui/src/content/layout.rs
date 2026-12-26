@@ -1,4 +1,4 @@
-pub(crate) use crate::smelt_edit::Rect;
+pub(crate) use smelt_edit::Rect;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct LayoutState {
@@ -11,23 +11,23 @@ pub(crate) struct LayoutState {
 /// retains that result until dimensions or semantic layout state change. Keeping
 /// a seed tree means anchored overlays resolve correctly during the brief window
 /// between `Ui::new` and the first Lua-driven render.
-pub(crate) fn seed_layout_tree(prompt_input_rows: u16) -> crate::smelt_edit::LayoutTree {
+pub(crate) fn seed_layout_tree(prompt_input_rows: u16) -> smelt_edit::LayoutTree {
     let rows = prompt_input_rows.max(1);
-    crate::smelt_edit::LayoutTree::vbox(vec![
+    smelt_edit::LayoutTree::vbox(vec![
         (
-            crate::smelt_edit::Constraint::Fill,
-            crate::smelt_edit::LayoutTree::leaf(crate::app::TRANSCRIPT_WIN),
+            smelt_edit::Constraint::Fill,
+            smelt_edit::LayoutTree::leaf(crate::app::TRANSCRIPT_WIN),
         ),
         (
-            crate::smelt_edit::Constraint::Length(rows),
-            crate::smelt_edit::LayoutTree::leaf(crate::app::PROMPT_WIN),
+            smelt_edit::Constraint::Length(rows),
+            smelt_edit::LayoutTree::leaf(crate::app::PROMPT_WIN),
         ),
     ])
     .with_gap(1)
 }
 
 impl LayoutState {
-    pub(crate) fn from_ui(ui: &crate::smelt_edit::Ui) -> Self {
+    pub(crate) fn from_ui(ui: &smelt_edit::Ui) -> Self {
         Self {
             transcript: ui
                 .split_rect(crate::app::TRANSCRIPT_WIN)
@@ -61,26 +61,22 @@ pub(crate) enum HitRegion {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::smelt_edit::{Gutters, WinId};
+    use smelt_edit::{Gutters, WinId};
 
-    fn open_split(ui: &mut crate::smelt_edit::Ui, win: WinId, gutters: Gutters) {
-        let buf = ui.buf_create(crate::smelt_edit::BufCreateOpts::default());
+    fn open_split(ui: &mut smelt_edit::Ui, win: WinId, gutters: Gutters) {
+        let buf = ui.buf_create(smelt_edit::BufCreateOpts::default());
         assert!(ui.win_open_split_at(
             win,
             buf,
-            crate::smelt_edit::WindowConfig {
+            smelt_edit::WindowConfig {
                 gutters,
                 ..Default::default()
             },
         ));
     }
 
-    fn set_up_layout(
-        prompt_input_rows: u16,
-        term_width: u16,
-        term_height: u16,
-    ) -> crate::smelt_edit::Ui {
-        let mut ui = crate::smelt_edit::Ui::new();
+    fn set_up_layout(prompt_input_rows: u16, term_width: u16, term_height: u16) -> smelt_edit::Ui {
+        let mut ui = smelt_edit::Ui::new();
         ui.set_terminal_size(term_width, term_height);
         open_split(&mut ui, crate::app::TRANSCRIPT_WIN, Gutters::default());
         open_split(
@@ -125,7 +121,7 @@ mod tests {
 
     #[test]
     fn seed_layout_lists_leaves_in_order() {
-        use crate::smelt_edit::PaintId;
+        use smelt_edit::PaintId;
         let tree = seed_layout_tree(1);
         let leaves: Vec<PaintId> = tree.leaves_in_order();
         assert_eq!(

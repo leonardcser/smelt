@@ -506,7 +506,12 @@ smelt.settings.autoupgrade = "off"
 smelt.settings.auto_continue = "off"
 smelt.settings.auto_reload = false
 smelt.settings.show_prediction = false
-smelt.tools.register({ name = "fixture_dialog_state", access = "read", execute = function() return smelt.dialog.current() and "open" or "closed" end })
+if smelt.frontend.shows_ui() then
+  smelt.timer.every(10, function()
+    assert(smelt.fs.write("dialog-state", smelt.dialog.current() and "open" or "closed"))
+  end)
+end
+smelt.tools.register({ name = "fixture_dialog_state", access = "read", execute = function() return smelt.fs.read("dialog-state") end })
 "#,
     )
     .unwrap();
@@ -962,21 +967,7 @@ smelt.provider.register("probe", {
     }
     let id = session.id.clone();
     let state_root = root.path().join("state/smelt");
-    let records = transcript
-        .history
-        .block_records()
-        .iter()
-        .enumerate()
-        .map(|(index, record)| {
-            smelt_transcript::transcript_model::transcript_block_row_with_block_idx(
-                index,
-                index as u64,
-                record,
-            )
-            .unwrap()
-        })
-        .collect();
-    commit_session_fixture(&state_root, &session, records);
+    commit_session_fixture(&state_root, &session, &transcript.history);
     drop(session);
     let mut command = Command::new(env!("CARGO_BIN_EXE_smelt"));
     command
@@ -1357,6 +1348,7 @@ smelt.settings.show_prediction = false
 smelt.settings.vim = false
 smelt.settings.worktree_root = ".worktrees"
 smelt.events.on("turn_end", function()
+  if not smelt.frontend.shows_ui() then return end
   local path = {}
   local text = smelt.os.cwd() .. "\n" .. smelt.prompt.text()
   if {refresh_project} then text = text .. "\n" .. (smelt.signal.get("branch") or "") end
@@ -2080,27 +2072,31 @@ smelt.settings.autoupgrade = "off"
 -- Runtime edits must not reset the quota fixture's in-flight callback state.
 smelt.settings.auto_reload = false
 smelt.settings.auto_continue = "always"
-local first_turn
-first_turn = smelt.events.on("turn_start", function()
-  first_turn:remove()
-  smelt.prompt.submit("queued follow-up")
-end)
-local started_background = false
-local completed = 0
-smelt.events.on("turn_end", function(ev)
-  if not ev.cancelled then smelt.settings.auto_continue = "off" end
-  if not ev.cancelled and not ev.error_kind then
-    completed = completed + 1
-    if completed == 2 then assert(smelt.fs.write("follow-up-ended", "ready")) end
-  end
-  if ev.error_kind == "quota" and ev.retry_at_ms then
-    assert(smelt.fs.write("quota-deadline", tostring(ev.retry_at_ms)))
-  end
-  if ev.error_kind == "quota" and not started_background then
-    started_background = true
-    smelt.spawn(function() smelt.process.spawn_bg("sleep 0.1") end)
-  end
-end)
+if smelt.frontend.shows_ui() then
+  local first_turn
+  first_turn = smelt.events.on("turn_start", function()
+    first_turn:remove()
+    smelt.prompt.submit("queued follow-up")
+  end)
+end
+if smelt.frontend.runs_session() then
+  local started_background = false
+  local completed = 0
+  smelt.events.on("turn_end", function(ev)
+    if not ev.cancelled then smelt.settings.auto_continue = "off" end
+    if not ev.cancelled and not ev.error_kind then
+      completed = completed + 1
+      if completed == 2 then assert(smelt.fs.write("follow-up-ended", "ready")) end
+    end
+    if ev.error_kind == "quota" and ev.retry_at_ms then
+      assert(smelt.fs.write("quota-deadline", tostring(ev.retry_at_ms)))
+    end
+    if ev.error_kind == "quota" and not started_background then
+      started_background = true
+      smelt.spawn(function() smelt.process.spawn_bg("sleep 0.1") end)
+    end
+  end)
+end
 smelt.provider.register("local", {{
   type = "openai-compatible",
   api_base = "{}",
@@ -2537,21 +2533,7 @@ end)
     transcript.push(smelt_core::Block::Text {
         content: transcript_marker.into(),
     });
-    let records = transcript
-        .history
-        .block_records()
-        .into_iter()
-        .enumerate()
-        .map(|(index, record)| {
-            smelt_transcript::transcript_model::transcript_block_row_with_block_idx(
-                index,
-                index as u64,
-                &record,
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .expect("build transcript fixture");
-    commit_session_fixture(&state_root, &session, records);
+    commit_session_fixture(&state_root, &session, &transcript.history);
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_smelt"));
     command
@@ -2637,20 +2619,6 @@ smelt.provider.register("local", {
     transcript.push(smelt_core::Block::Text {
         content: "resume fixture".into(),
     });
-    let records = transcript
-        .history
-        .block_records()
-        .into_iter()
-        .enumerate()
-        .map(|(index, record)| {
-            smelt_transcript::transcript_model::transcript_block_row_with_block_idx(
-                index,
-                index as u64,
-                &record,
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
     // `smelt` on `PATH` runs this binary, so the report names it plainly.
     let bin_dir = std::path::Path::new(env!("CARGO_BIN_EXE_smelt"))
         .parent()
@@ -2679,7 +2647,7 @@ smelt.provider.register("local", {
     .map(
         |(hex_digit, encoded_triplet, encoded_tail, token, signal)| {
             session.id = hex_digit.repeat(64);
-            commit_session_fixture(&state.join("smelt"), &session, records.clone());
+            commit_session_fixture(&state.join("smelt"), &session, &transcript.history);
             let mut command = Command::new(env!("CARGO_BIN_EXE_smelt"));
             command
                 .args(["--resume", &session.id])
@@ -2767,17 +2735,17 @@ smelt.provider.register("local", {
 /// Each evaluation of the config fails with its own random token, so an
 /// evaluation in a second, fresh Lua state shows as a second message.
 #[test]
-fn interactive_config_error_is_evaluated_once() {
-    const TOKEN: &str = "config-error-token-";
+fn each_part_evaluates_a_config_with_an_error_once() {
     let root = tempfile::tempdir().expect("temporary runtime root");
-    let config_dir = root.path().join("config/smelt");
+    let config_dir = root.path().join(".config/smelt");
     std::fs::create_dir_all(&config_dir).expect("create config directory");
-    for name in ["home", "state", "cache", "data"] {
+    for name in ["state", "cache", "data"] {
         std::fs::create_dir(root.path().join(name)).expect("create XDG directory");
     }
     std::fs::write(
         config_dir.join("init.lua"),
-        format!("error(\"{TOKEN}\" .. math.random(1, 1 << 40) .. '!', 0)\n"),
+        "local part = smelt.frontend.shows_ui() and 'ui' or 'session'\n\
+         error('<' .. part .. '-' .. math.random(1, 1 << 40) .. '>', 0)\n",
     )
     .expect("write init.lua");
 
@@ -2785,64 +2753,52 @@ fn interactive_config_error_is_evaluated_once() {
     command
         .arg("--ephemeral")
         .current_dir(root.path())
-        .env("HOME", root.path().join("home"))
-        .env("XDG_CONFIG_HOME", root.path().join("config"))
+        .env("HOME", root.path())
+        .env("XDG_CONFIG_HOME", root.path().join(".config"))
         .env("XDG_STATE_HOME", root.path().join("state"))
         .env("XDG_CACHE_HOME", root.path().join("cache"))
         .env("XDG_DATA_HOME", root.path().join("data"))
         .env("TERM", "xterm-256color")
         .env("NO_COLOR", "1");
     let (mut master, mut process) = spawn_in_pty(command);
+    let mut input = master.try_clone().unwrap();
     let mut captured = Vec::new();
     let mut terminal = pty_terminal();
     let deadline = smelt_test_support::wait::deadline();
-    let mut first_error_at = None;
-    let mut messages_requested = false;
-
-    let tokens = loop {
+    let mut wait_for = |shows: &dyn Fn(&str) -> bool| loop {
         let before = captured.len();
         drain_pty(&mut master, &mut captured);
         terminal.process(&captured[before..]);
         let screen = terminal.screen().contents();
-        if first_error_at.is_none() && screen.contains(TOKEN) {
-            first_error_at = Some(Instant::now());
-        }
-        // Leave time for a second evaluation, such as a reload, to report.
-        if !messages_requested
-            && first_error_at.is_some_and(|at| at.elapsed() > Duration::from_secs(1))
-        {
-            master.write_all(b"/messages\r").unwrap();
-            messages_requested = true;
-        }
-        if messages_requested && screen.contains("─ messages ") && screen.contains(TOKEN) {
-            let text: String = screen.split_whitespace().collect();
-            // Only count complete tokens, without the adjacent numeric age.
-            let tokens: std::collections::BTreeSet<String> = text
-                .split(TOKEN)
-                .skip(1)
-                .filter_map(|part| part.split_once('!'))
-                .filter(|(id, _)| id.bytes().all(|b| b.is_ascii_digit()))
-                .map(|(id, _)| id.to_owned())
-                .collect();
-            // The screen can be in the middle of a frame.
-            if !tokens.is_empty() {
-                break tokens;
-            }
+        if shows(&screen) {
+            return screen;
         }
         if let Some(status) = process.child.try_wait().expect("inspect smelt process") {
-            panic!("smelt exited before listing the config error ({status}):\n{screen}");
+            panic!("smelt exited before it showed the config error ({status}):\n{screen}");
         }
         assert!(
             Instant::now() < deadline,
-            "smelt did not list the config error:\n{screen}"
+            "smelt did not show the config error:\n{screen}"
         );
         std::thread::sleep(Duration::from_millis(10));
     };
-    assert_eq!(
-        tokens.len(),
-        1,
-        "config evaluated more than once: {tokens:?}"
-    );
+    wait_for(&|screen| screen.contains("lua launch"));
+    // Leave time for a second evaluation, such as a reload.
+    std::thread::sleep(Duration::from_secs(1));
+    input.write_all(b"/messages\r").unwrap();
+    let screen = wait_for(&|screen| {
+        screen.contains("─ messages ") && screen.contains("<ui-") && screen.contains("<session-")
+    });
+    // The rows, and the whole text of the selected one.
+    let evaluations = |part: &str| {
+        let of_part = screen.split('<').filter(|text| text.starts_with(part));
+        let texts = of_part.filter_map(|text| text.split_once('>'));
+        texts
+            .map(|(text, _)| text)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    };
+    assert_eq!((evaluations("ui"), evaluations("session")), (1, 1));
 }
 
 #[test]
@@ -5499,19 +5455,22 @@ fn headless_stream_failure_after_tool_effect_does_not_replay() {
 }
 
 #[test]
-fn headless_config_uses_host_names_and_ui_names_say_they_need_a_terminal() {
+fn headless_config_may_set_up_the_ui_that_a_running_session_lacks() {
     let output = run_headless_config(
         r#"
 assert(not smelt.frontend.is_interactive())
-local ok, err = pcall(smelt.dialog.new, {})
-assert(not ok and tostring(err):find("smelt.dialog.new", 1, true), tostring(err))
+smelt.ui.configure("diff", { width = 60 })
+smelt.events.on("ready", function()
+  local ok, err = pcall(smelt.dialog.new, {})
+  assert(not ok and tostring(err):find("smelt.dialog.new", 1, true), tostring(err))
+end)
 assert(type(smelt.build.display) == "string")
 assert(smelt.api_version == "1")
 assert(type(smelt.permissions.check) == "function")
 assert(type(smelt.engine.on_prepare_request) == "function")
 assert(type(smelt.model.list) == "function")
 assert(type(smelt.text.width) == "function")
-ok, err = pcall(smelt.engine.ask, { system = "test" })
+local ok, err = pcall(smelt.engine.ask, { system = "test" })
 assert(not ok and tostring(err):find("smelt.spawn", 1, true), tostring(err))
 "#,
     );
@@ -5922,15 +5881,16 @@ fn headless_config_errors_prevent_shell_dispatch() {
     }
 }
 
-/// Saves `session` with the given transcript rows as a fresh stored session.
+/// Saves `session` with `transcript` as a fresh stored session.
 fn commit_session_fixture(
     state_root: &std::path::Path,
     session: &smelt_session::Session,
-    records: Vec<smelt_store::StoredTranscriptBlock>,
+    transcript: &smelt_transcript::transcript_model::BlockHistory,
 ) {
     let mut commit = smelt_session::full_commit(session).expect("build session fixture");
     commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
-        0, records,
+        0,
+        transcript.stored_rows().expect("encode transcript fixture"),
     ));
     smelt_store::Store::new(state_root)
         .writer(&session.id)

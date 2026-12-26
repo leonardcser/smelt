@@ -11,7 +11,7 @@
 //! plain `#[test]` form.
 
 use smelt_core::lua::{
-    Audience, LuaRuntime, LuaShared, TaskDriveOutput, ToolCallIds, ToolEnv, ToolExecResult,
+    Audience, LuaRuntime, TaskDriveOutput, ToolCallIds, ToolEnv, ToolExecResult,
 };
 use smelt_llm::{
     CacheConfig, CancellationToken, ChatOptions, ChatProvider, ChatRequest, FunctionSchema,
@@ -19,7 +19,7 @@ use smelt_llm::{
 };
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{mpsc, Arc};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -461,26 +461,76 @@ fn wrapped_permission_check_overrides_the_default() {
 }
 
 #[test]
-fn headless_config_meets_every_ui_name_and_gets_a_clear_error_from_it() {
+fn a_ui_name_raises_a_clear_error_once_the_config_is_loaded() {
     let env =
         smelt_core::env::RuntimeEnv::snapshot().with_user_config(smelt_paths::UserConfig::Clean);
     let mut rt = LuaRuntime::new_for_runtime(&env, smelt_core::FrontendKind::Headless, None, None);
     rt.set_cli_lua(vec![r#"
-        assert(not smelt.frontend.is_interactive())
-        for api, call in pairs({
+        calls = {
             ["smelt.dialog.new"] = function() smelt.dialog.new({}) end,
             ["smelt.prompt.set_text"] = function() smelt.prompt.set_text("hi") end,
             ["smelt.ui.configure"] = function() smelt.ui.configure("diff", { width = 60 }) end,
-            ["smelt.statusline"] = function() smelt.statusline:add("clock", function() end) end,
-        }) do
+            ["smelt.statusline.add"] = function() smelt.statusline:add("clock", function() end) end,
+        }
+        for _, call in pairs(calls) do call() end
+        "#
+    .into()]);
+    let cwd = tempfile::tempdir().unwrap();
+    let error = rt.load_generation(smelt_core::lua::GenerationLoad {
+        cwd: Some(cwd.path()),
+        state: None,
+        source: smelt_core::lua::LoadSource::Config,
+    });
+    assert_eq!(error, None);
+
+    rt.activate();
+    let check = r#"
+        for api, call in pairs(calls) do
             local ok, err = pcall(call)
             assert(not ok and tostring(err):find(api .. " requires an active terminal UI", 1, true),
                 api .. ": " .. tostring(err))
         end
+    "#;
+    rt.lua.load(check).exec().unwrap();
+}
+
+#[test]
+fn a_session_loads_every_plugin_and_a_config_that_sets_up_the_ui() {
+    let env =
+        smelt_core::env::RuntimeEnv::snapshot().with_user_config(smelt_paths::UserConfig::Clean);
+    let mut rt = LuaRuntime::new_for_runtime(&env, smelt_core::FrontendKind::Session, None, None);
+    let mut snippets: Vec<String> = smelt_core::lua::runtime::OPTIONAL_PLUGINS
+        .iter()
+        .map(|plugin| format!("require('{plugin}')"))
+        .collect();
+    snippets.push(
+        r#"
+        smelt.keymap.set("n", "<leader>x", function() end)
+        smelt.statusline:add("clock", function() return {} end)
+        smelt.prompt.bottom.gap = 2
+        local win = smelt.win.new({ buf = smelt.buf.new() })
+        win:key("n", "q", function() end):remove()
+        late = function() win:close() end
         "#
-    .into()]);
+        .into(),
+    );
+    rt.set_cli_lua(snippets);
     let cwd = tempfile::tempdir().unwrap();
-    assert_eq!(rt.load_host(cwd.path()), Ok(()));
+    let error = rt.load_generation(smelt_core::lua::GenerationLoad {
+        cwd: Some(cwd.path()),
+        state: None,
+        source: smelt_core::lua::LoadSource::Config,
+    });
+    assert_eq!(error, None);
+    assert_eq!(rt.take_load_warnings(), Vec::<String>::new());
+
+    rt.activate();
+    let late: mlua::Function = rt.lua.globals().get("late").unwrap();
+    let error = late.call::<()>(()).unwrap_err().to_string();
+    assert!(
+        error.contains("smelt.win.new.close requires an active terminal UI"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1473,9 +1523,7 @@ fn evaluation_request(id: u64) -> smelt_core::lua::ToolEvaluationRequest {
 
 #[test]
 fn tool_preparation_yields_and_retains_independent_invocation_snapshots() {
-    #[allow(clippy::arc_with_non_send_sync)]
-    let shared = Arc::new(LuaShared::default());
-    let rt = LuaRuntime::with_shared(Arc::clone(&shared));
+    let rt = LuaRuntime::new();
     rt.lua
         .load(
             r#"
@@ -2150,9 +2198,12 @@ fn runtime_constructor_defers_bootstrap_until_explicit_load() {
         root.path().join("workspace"),
         std::num::NonZeroUsize::new(1).unwrap(),
     );
-    #[allow(clippy::arc_with_non_send_sync)]
-    let shared = Arc::new(LuaShared::default());
-    let mut rt = LuaRuntime::with_shared_for_runtime(shared, &env, Some(runtime_dir), None);
+    let mut rt = LuaRuntime::new_for_runtime(
+        &env,
+        smelt_core::FrontendKind::Headless,
+        Some(runtime_dir),
+        None,
+    );
 
     assert_eq!(
         rt.lua
@@ -2184,9 +2235,7 @@ async fn process_run_uses_runtime_cwd_without_core_host() {
         cwd.clone(),
         std::num::NonZeroUsize::new(1).unwrap(),
     );
-    #[allow(clippy::arc_with_non_send_sync)]
-    let shared = Arc::new(LuaShared::default());
-    let mut rt = LuaRuntime::with_shared_for_runtime(shared, &env, None, None);
+    let mut rt = LuaRuntime::new_for_runtime(&env, smelt_core::FrontendKind::Headless, None, None);
     rt.load_host_bootstrap();
     rt.lua
         .load(

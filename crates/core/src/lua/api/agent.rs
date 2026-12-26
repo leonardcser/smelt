@@ -52,19 +52,19 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 
     m.fn_(
         "runs",
-        "List observed agents for a parent session. Records expose owner, parent_agent_id, typed status, supported controls, `elapsed_ms` while running and the child transcript session_id. Sessions that a plugin started are not among them.",
+        "List observed agents for a parent session. Records expose owner, parent_agent_id, typed status, supported controls, `started_at_ms` and `elapsed_ms` while running and the child transcript session_id. Sessions that a plugin started are not among them.",
         &["parent_id"],
         |lua, parent_id: String| -> LuaResult<mlua::Value> {
-            let records = crate::host::try_with_core(|core| {
-                core.agents.restore(&core.sessions, &parent_id)?;
-                let now = core.clock.instant_now();
+            let records = crate::host::try_with_session_core(|core| {
+                let sessions = core.sessions.clone();
+                core.agents.restore(&sessions, &parent_id)?;
+                let now = protocol::clock::unix_time_ms(core.clock.as_ref());
                 Ok::<_, String>(core.agents.runs(&parent_id).map(|agent| {
                     let mut record = serde_json::to_value(core.agent_view(agent)).expect("agent record serializes");
                     record["session_id"] = serde_json::json!(agent.session.id);
-                    record["elapsed_ms"] = serde_json::json!(agent
-                        .started_at
-                        .filter(|_| core.agent_runs(agent))
-                        .map(|at| now.saturating_duration_since(at).as_millis() as u64));
+                    let started = agent.started_at_ms.filter(|_| core.agent_runs(agent));
+                    record["started_at_ms"] = serde_json::json!(started);
+                    record["elapsed_ms"] = serde_json::json!(started.map(|at| now.saturating_sub(at)));
                     record["persistence_error"] = serde_json::json!(core.agents.archive_error(&parent_id, &agent.info.id));
                     record
                 }).collect::<Vec<_>>())
@@ -78,7 +78,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "Return the last `limit` tool calls of a running agent, oldest first, as `{ name, summary }` records. `agent` is the `session_id` of its run, or the ID of the tool call that launched it. `summary` is the first line of what the call does, as plain text. Returns nil when no such agent runs.",
         &["agent", "limit"],
         move |lua, (agent, limit): (String, usize)| -> LuaResult<Option<Vec<mlua::Table>>> {
-            let calls = crate::host::try_with_core(|core| {
+            let calls = crate::host::try_with_session_core(|core| {
                 core.agents.running(&agent).map(|agent| agent.recent_calls(limit))
             })
             .flatten();
@@ -103,7 +103,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "Request cancellation from an observed agent's execution owner. `runs` shows the agent cancelled at once; it runs again, with an error notification, when the owner refuses or does not answer. Returns false for unknown, terminal or unsupported agents; never interrupts the parent as a fallback.",
         &["parent_id", "id"],
         |_, (parent_id, id): (String, String)| -> LuaResult<bool> {
-            Ok(crate::host::try_with_core(|core| core.stop_agent(&parent_id, &id)).unwrap_or(false))
+            Ok(crate::host::try_with_session_core(|core| core.stop_agent(&parent_id, &id)).unwrap_or(false))
         },
     )?;
     Ok(())

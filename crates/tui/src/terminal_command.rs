@@ -9,7 +9,7 @@ use std::process::{ChildStderr, Command, Stdio};
 const KEPT_ERROR_BYTES: usize = 64 * 1024;
 
 /// A command that takes over the terminal until it exits.
-pub struct TerminalCommand {
+pub(crate) struct TerminalCommand {
     pub argv: Vec<String>,
     pub cwd: PathBuf,
     /// Also return the end of what it prints to stderr.

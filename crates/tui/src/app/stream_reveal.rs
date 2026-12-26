@@ -7,7 +7,7 @@
 //! typing, and the typing costs a present per step rather than a document edit,
 //! a layout and a compose.
 
-use crate::smelt_edit::{row_to_usize, Cell, ComposedFrame, Grid, PaintedWindow, RowIndex, Style};
+use smelt_edit::{row_to_usize, Cell, ComposedFrame, Grid, PaintedWindow, RowIndex, Style};
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::time::{Duration, Instant};
@@ -206,11 +206,6 @@ impl<K: Hash + Eq> StreamReveal<K> {
     /// Whether stream `key` is tracked.
     pub(crate) fn tracks(&self, key: &K) -> bool {
         self.streams.contains_key(key)
-    }
-
-    /// Show everything stream `key` holds and stop tracking it.
-    pub(crate) fn finish(&mut self, key: &K) {
-        self.streams.remove(key);
     }
 
     /// Show every stream and stop tracking them.
@@ -583,9 +578,9 @@ mod tests {
 
     fn painted(height: u16, scroll_top: RowIndex) -> PaintedWindow {
         PaintedWindow {
-            win: crate::smelt_edit::WinId(7),
-            buf: crate::smelt_edit::BufId(7),
-            text: crate::smelt_edit::Rect::new(0, 0, 8, height),
+            win: smelt_edit::WinId(7),
+            buf: smelt_edit::BufId(7),
+            text: smelt_edit::Rect::new(0, 0, 8, height),
             scroll_top,
         }
     }
@@ -623,7 +618,7 @@ mod tests {
             4,
             "a new segment types out what it holds"
         );
-        reveal.finish(&());
+        reveal.finish_all();
 
         reveal.track((), 1, Baseline::Current);
         measure(&mut reveal, &["abcde"]);
@@ -727,9 +722,9 @@ mod tests {
     ) -> (ComposedFrame, PaintedWindow) {
         let window = painted(4, scroll_top);
         let overlay = PaintedWindow {
-            win: crate::smelt_edit::WinId(8),
-            buf: crate::smelt_edit::BufId(8),
-            text: crate::smelt_edit::Rect::new(0, covered.start, 8, covered.len() as u16),
+            win: smelt_edit::WinId(8),
+            buf: smelt_edit::BufId(8),
+            text: smelt_edit::Rect::new(0, covered.start, 8, covered.len() as u16),
             scroll_top: 0,
         };
         let mut grid = Grid::new(8, 4);

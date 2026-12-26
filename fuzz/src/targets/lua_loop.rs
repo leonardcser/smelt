@@ -946,7 +946,7 @@ end))
 "#,
         ),
         1 => out.push_str(
-            r#"assert(pcall(function()
+            r#"smelt.spawn(function()
   smelt.permissions.allow({ tool = "bash" }, "write")
   smelt.permissions.allowed({ path = "fuzz/target" }, "read")
   smelt.permissions.check({
@@ -956,7 +956,7 @@ end))
   smelt.sandbox.status()
   smelt.permissions.allow({ path = "fuzz/target" }, "write")
   smelt.permissions.clear()
-end))
+end)
 "#,
         ),
         2 => out.push_str(

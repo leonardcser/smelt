@@ -1,4 +1,4 @@
-//! Layout and resume benchmarks for the transcript projection.
+//! Layout benchmarks for the transcript projection.
 #![allow(clippy::all)]
 
 use smelt_edit::*;
@@ -144,7 +144,7 @@ fn large_mixed_markdown_payload(i: usize) -> String {
 
 fn approx_history_bytes(history: &BlockHistory) -> usize {
     let mut bytes = 0usize;
-    for id in history.window() {
+    for id in history.blocks() {
         if let Some(block) = history.block(*id) {
             bytes += block.raw_text().map_or(0, |text| text.len());
             if let Block::ToolCall { .. } = block {
@@ -427,77 +427,6 @@ fn find_selectable_copy_range(
     None
 }
 
-fn perf_value_max(snapshot: &smelt_perf::perf::Snapshot, label: &str) -> u64 {
-    snapshot
-        .values
-        .iter()
-        .find(|row| row.label == label)
-        .map(|row| row.max)
-        .unwrap_or(0)
-}
-
-fn assert_resume_tail_perf_gates(snapshot: &smelt_perf::perf::Snapshot, history_items: usize) {
-    for label in [
-        "store:history:read_all",
-        "store:history:read_all_rows",
-        "store:session:load_full_snapshot",
-        "store:session:full_snapshot_rows_read",
-        "store:transcript:read_records_full",
-        "store:transcript:records_full_loaded",
-        "transcript:build_from_session:history_items",
-    ] {
-        let value = perf_value_max(snapshot, label);
-        assert_eq!(
-            value, 0,
-            "display-only resume recorded {label}={value}, expected no full-session work"
-        );
-    }
-    let loaded = perf_value_max(snapshot, "store:transcript:records_loaded");
-    assert!(
-        loaded <= 256,
-        "display-only resume loaded {loaded} records from {history_items} history items"
-    );
-    let record_total = perf_value_max(snapshot, "transcript:sqlite:record_total");
-    assert!(
-            record_total >= history_items as u64 / 2,
-            "display-only resume did not observe total record count: {record_total} for {history_items} history items"
-        );
-}
-
-fn resume_perf_metric(label: &str) -> bool {
-    [
-        "transcript:resume_tail",
-        "transcript:record_window",
-        "store:db",
-        "store:transcript",
-    ]
-    .iter()
-    .any(|prefix| label.starts_with(prefix))
-}
-
-fn print_resume_perf_snapshot(snapshot: &smelt_perf::perf::Snapshot) {
-    for row in snapshot
-        .durations
-        .iter()
-        .filter(|row| resume_perf_metric(row.label))
-    {
-        eprintln!(
-                "TRANSCRIPT_RESUME_PERF_DURATION metric={} count={} last_us={} total_us={} p95_us={} max_us={}",
-                row.label, row.count, row.last_us, row.total_us, row.p95_us, row.max_us
-            );
-    }
-    for row in snapshot
-        .values
-        .iter()
-        .filter(|row| resume_perf_metric(row.label))
-    {
-        eprintln!(
-            "TRANSCRIPT_RESUME_PERF_VALUE metric={} count={} last={} total={} p95={} max={}",
-            row.label, row.count, row.last, row.total, row.p95, row.max
-        );
-    }
-}
-
 fn print_layout_alloc_snapshot(workload: &str, snapshot: &smelt_perf::perf::Snapshot) {
     for row in snapshot
         .allocs
@@ -551,162 +480,6 @@ fn transcript_bench_workloads() -> Vec<TranscriptBenchWorkload> {
         .collect()
 }
 
-const RESUME_RECORD_BLOCK_TEXT_BYTES: usize = 4 * 1024;
-const RESUME_RECORD_WRITE_CHUNK: usize = 2048;
-
-fn resume_record_content(block_idx: usize) -> String {
-    let mut content = format!("# Resume benchmark response {block_idx}\n\n");
-    let paragraph = "This record-backed resume fixture stores full transcript text in session storage without building a full in-memory transcript first. It keeps enough markdown and wrapping pressure to exercise the tail window load and rendering.\n";
-    while content.len() < RESUME_RECORD_BLOCK_TEXT_BYTES {
-        content.push_str(paragraph);
-    }
-    smelt_buffer::text::grapheme_prefix(&content, RESUME_RECORD_BLOCK_TEXT_BYTES).to_string()
-}
-
-fn resume_block_record(block_idx: usize, content: String) -> smelt_store::StoredTranscriptBlock {
-    let record = smelt_core::Block::Text {
-        content: content.clone().into(),
-    };
-    let content_hash = record.content_hash();
-    let indexed_text = format!("resume benchmark block {block_idx}");
-    smelt_store::StoredTranscriptBlock {
-        block_idx: block_idx as u64,
-        history_idx: None,
-        kind: record.kind().to_string(),
-        tool_call_id: None,
-        tool_name: None,
-        content_hash: content_hash.to_string(),
-        estimated_text_bytes: content.len() as u64,
-        indexed_text,
-        block_json: serde_json::to_string(&record).expect("serialize resume record"),
-        origin_json: None,
-        tool_state_json: None,
-        tool_render_revision: 0,
-    }
-}
-
-fn write_record_backed_resume_fixture(
-    sessions: &smelt_session::SessionStorage,
-    session: &smelt_session::Session,
-    target_bytes: usize,
-) -> usize {
-    let mut writer = sessions
-        .store()
-        .writer(&session.id)
-        .expect("open record resume fixture writer");
-    let identity = smelt_session::store_identity(session);
-    let commit = smelt_session::full_commit(session).expect("prepare record resume fixture state");
-    let mut head = writer
-        .commit(&identity, &commit)
-        .expect("initialize record resume fixture state");
-    let target_bytes = target_bytes.max(RESUME_RECORD_BLOCK_TEXT_BYTES);
-    let mut generated_bytes = 0usize;
-    let mut record_count = 0usize;
-    while generated_bytes < target_bytes {
-        let mut records = Vec::with_capacity(RESUME_RECORD_WRITE_CHUNK);
-        while generated_bytes < target_bytes && records.len() < RESUME_RECORD_WRITE_CHUNK {
-            let content = resume_record_content(record_count);
-            generated_bytes = generated_bytes.saturating_add(content.len());
-            records.push(resume_block_record(record_count, content));
-            record_count += 1;
-        }
-        let chunk = smelt_store::SessionCommit {
-            metadata: commit.metadata.clone(),
-            transcript: Some(smelt_store::TranscriptRecordChanges::replace_from(
-                head.transcript_record_count.get(),
-                records,
-            )),
-            ..Default::default()
-        };
-        head = writer
-            .commit(&identity, &chunk)
-            .expect("write record resume fixture chunk");
-    }
-    record_count
-}
-
-fn run_true_resume_bench_sample(target_bytes: usize) {
-    smelt_perf::perf::clear();
-    smelt_perf::perf::set_enabled(true);
-    let lua = crate::lua::LuaRuntime::new();
-    let theme = Theme::default();
-    let session = smelt_session::Session::new(
-        std::process::id(),
-        std::env::current_dir().unwrap_or_default(),
-    );
-    let session_id = session.id.clone();
-    let storage_dir = tempfile::tempdir().expect("resume benchmark storage");
-    let sessions = smelt_session::SessionStorage::new(storage_dir.path().join("smelt"));
-    let record_count = write_record_backed_resume_fixture(&sessions, &session, target_bytes);
-
-    smelt_perf::perf::clear();
-    let tail_alloc_before = smelt_perf::alloc::snapshot();
-    let tail_load_start = std::time::Instant::now();
-    let tail_resumed = crate::app::transcript::LoadedTranscript::stored_tail(
-        sessions.address(session_id.clone()),
-        100,
-        40,
-    )
-    .expect("tail-load benchmark transcript records");
-    let mut tail_document =
-        crate::app::transcript::TranscriptDocument::from_loaded_transcript(tail_resumed);
-    let tail_load_ms = elapsed_ms(tail_load_start.elapsed());
-    let mut tail_buf = Buffer::new(smelt_edit::BufId(94), Default::default());
-    let tail_render_start = std::time::Instant::now();
-    // The first frame may wait on a window load, which the app's load worker
-    // would deliver.
-    let tail_plan = loop {
-        match tail_document.plan_viewport_projection_measured(
-            &lua,
-            100,
-            crate::app::transcript::TranscriptViewportProjectionInput {
-                fallback_scroll_top: 0,
-                follow_tail: true,
-                width_changed: false,
-                previous_width: None,
-            },
-            40,
-        ) {
-            Ok(plan) => break plan,
-            Err(error) => assert!(
-                tail_document.service_pending_window_load_for_test(),
-                "resume benchmark projection window load: {error:?}"
-            ),
-        }
-    };
-    let tail_rows = tail_document
-        .project_applied_viewport(&lua, &mut tail_buf, &theme, tail_plan)
-        .materialized_rows;
-    let tail_render_ms = elapsed_ms(tail_render_start.elapsed());
-    let tail_alloc_after = smelt_perf::alloc::snapshot();
-    let tail_alloc = smelt_perf::alloc::delta(tail_alloc_before, tail_alloc_after);
-    let tail_retained_bytes =
-        tail_alloc_after.current_bytes as i64 - tail_alloc_before.current_bytes as i64;
-    assert!(tail_rows.total_rows > 0);
-    let tail_snapshot = smelt_perf::perf::snapshot();
-    print_resume_perf_snapshot(&tail_snapshot);
-    assert_resume_tail_perf_gates(&tail_snapshot, record_count);
-    assert_eq!(
-        perf_value_max(&tail_snapshot, "transcript:sqlite:record_total"),
-        record_count as u64,
-        "display-only resume did not observe the record-backed fixture size"
-    );
-
-    drop(tail_document);
-    sessions
-        .delete(&session_id)
-        .expect("delete resume benchmark session");
-    smelt_perf::perf::set_enabled(false);
-    let case = format!("{}mib", target_bytes >> 20);
-    for (metric, unit, value) in [
-        ("tail_load", "ms", tail_load_ms),
-        ("tail_render", "ms", tail_render_ms),
-        ("allocated", "bytes", tail_alloc.bytes_allocated as f64),
-        ("retained", "bytes", tail_retained_bytes as f64),
-    ] {
-        smelt_test_support::bench::record("resume", &case, metric, unit, &[value]);
-    }
-}
 fn assert_projection_bench_gates(
     counters: TranscriptProjectionCounters,
     label: &str,
@@ -733,7 +506,7 @@ fn run_transcript_bench_sample(workload: TranscriptBenchWorkload) -> TranscriptB
     let mut transcript = Transcript::new();
     let generated_bytes = (workload.build)(&mut transcript, workload.target_bytes);
     let input_bytes = approx_history_bytes(&transcript.history);
-    let blocks = transcript.history.window().len();
+    let blocks = transcript.history.blocks().len();
     let theme = Theme::default();
 
     let mut cold = TranscriptProjection::new();
@@ -1032,7 +805,7 @@ fn print_transcript_bench_summary(
         );
 }
 
-pub fn run_layout_benchmark() {
+pub(crate) fn run_layout_benchmark() {
     let runs = transcript_bench_runs();
     let workloads = transcript_bench_workloads();
     assert!(!workloads.is_empty(), "no benchmark workloads selected");
@@ -1070,12 +843,4 @@ pub fn run_layout_benchmark() {
         }
         print_transcript_bench_summary(workload, &samples);
     }
-}
-
-pub fn run_true_resume_benchmark() {
-    let target_bytes = std::env::var("SMELT_TRANSCRIPT_RESUME_BENCH_BYTES")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(10 * 1024 * 1024);
-    run_true_resume_bench_sample(target_bytes);
 }

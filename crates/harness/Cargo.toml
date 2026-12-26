@@ -11,25 +11,43 @@ name = "smelt_harness"
 [dependencies]
 futures-util = { workspace = true, features = ["std"] }
 mlua.workspace = true
+notify.workspace = true
+reqwest.workspace = true
 ring = "0.17.14"
+scoped-tls-hkt = "0.1.5"
+semver = { version = "1.0.28", features = ["serde"] }
 serde.workspace = true
 serde_json.workspace = true
+smelt-buffer.workspace = true
 smelt-control.workspace = true
 smelt-core.workspace = true
 smelt-engine.workspace = true
 smelt-jsonrpc.workspace = true
 smelt-kernel.workspace = true
 smelt-llm.workspace = true
+smelt-lua-doc-derive.workspace = true
 smelt-mcp.workspace = true
+smelt-paths.workspace = true
 smelt-perf.workspace = true
 smelt-protocol.workspace = true
 smelt-session.workspace = true
+smelt-store.workspace = true
 smelt-text.workspace = true
 smelt-tools.workspace = true
+smelt-transcript.workspace = true
 smelt-worktree.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "io-util", "io-std"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "io-util", "io-std", "signal"] }
 tokio-util.workspace = true
 
+[features]
+# Link a UI to a session without a connection, for tests.
+harness = ["smelt-session/harness"]
+
+[target."cfg(unix)".dependencies]
+libc.workspace = true
+
 [dev-dependencies]
+smelt-session = { workspace = true, features = ["harness"] }
 smelt-test-support.workspace = true
-tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }

@@ -223,8 +223,8 @@ function smelt.sessions.current() return smelt.sessions.get(smelt.session.id()) 
 --- outlives this process, and anything that knows its ID can use it. Its mode
 --- and directory may not exceed the access of this session, or of the tool call
 --- that starts it. On another machine only the mode counts, and the config there
---- says what it allows. Unix only. Must run in a yieldable task. Raises in a command
---- that another process runs.
+--- says what it allows. Must run in a yieldable task. Raises in a command that
+--- another process runs.
 ---@tier host
 ---@type fun(opts?: smelt.sessions.StartOpts): smelt.sessions.Session?, smelt.sessions.Receipt|string|nil
 function smelt.sessions.start(opts)
@@ -254,8 +254,7 @@ end
 ---@class smelt.sessions.HostOpts
 ---@field host? string Look on this machine instead, by the name `ssh` knows it by.
 
---- List the running sessions, including this one. Unix only. Must run in a
---- yieldable task.
+--- List the running sessions, including this one. Must run in a yieldable task.
 ---@tier host
 ---@type fun(opts?: smelt.sessions.HostOpts): smelt.sessions.LiveSession[]?, string?
 function smelt.sessions.live(opts)

@@ -7,12 +7,11 @@
 ---@class smelt
 local smelt = {}
 
---- Close this UI and keep the session running in the background. `smelt --resume <id>` shows it again, in any terminal. From then on, closing its UI leaves the session running too. With `session`, the ID of another one, the UI shows that session next, started if it is not running. Raises an error if the session runs in this terminal's own process, as with `--ephemeral` and on Windows, and in a Lua subcommand.
+--- Close this UI and keep the session running in the background. `smelt --resume <id>` shows it again, in any terminal. From then on, closing its UI leaves the session running too. With `session`, the ID of another one, the UI shows that session next, started if it is not running. Raises an error in a Lua subcommand.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(session: string?): nil
 smelt.detach = nil
 
---- Tier: Host - Available in every runtime, including headless mode.
 --- Wrap or replace what smelt does at `point`. `fn` gets `next`, the behavior
 --- it covers, and the arguments of the point. Call `next` with them to keep that
 --- behavior, or return without calling it to replace it. Later extensions run
@@ -38,11 +37,11 @@ smelt.detach = nil
 ---@type fun(point: smelt.ExtensionPoint, name: string, fn: fun(next: function, ...: any): any): smelt.Reg
 smelt.extend = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Return which top-level pane currently has focus: `"transcript"` or `"prompt"`.
 ---@type fun(): string
 smelt.focus = nil
 
---- Tier: Host - Available in every runtime, including headless mode.
 --- Return a guard whose `:alive()` turns false once any of `scopes` changes,
 --- so a late async callback can skip its effect. `scopes` is one name or a
 --- list of names. `"turn"` dies when the active turn ends or is
@@ -57,13 +56,13 @@ smelt.focus = nil
 ---@type fun(scopes: string|string[]?): smelt.Guard
 smelt.guard = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- The strip above the transcript, a `smelt.bar.Bar`. It takes rows only
 --- while some source shows an item.
 ---@see smelt.bar.Bar
 ---@type smelt.bar.Bar
 smelt.headerline = nil
 
---- Tier: Host - Available in every runtime, including headless mode.
 --- The API of the machine this UI runs on. It equals `smelt` unless the UI
 --- shows a session of another machine, where `smelt.fs`, `smelt.process`, `smelt.git`
 --- and other functions act on the session's machine. Functions that keep
@@ -74,12 +73,11 @@ smelt.headerline = nil
 ---@type table
 smelt.here = nil
 
---- Tier: Host - Available in every runtime, including headless mode.
+--- UI only: It raises in the session, such as in a tool.
 --- Look up or allocate a stable namespace id for `name`. Namespaces scope `buf:mark` / `buf:clear_ns` calls so plugins can repaint their region without disturbing others.
 ---@type fun(name: string): integer
 smelt.ns = nil
 
---- Tier: Host - Available in every runtime, including headless mode.
 --- Return the boot phase: `"early"` while `early.lua` runs, `"init"` while plugins and `init.lua` load, then `"running"`. Use it to branch or to check that a call comes early enough.
 ---@type fun(): string
 smelt.phase = nil
@@ -113,19 +111,18 @@ smelt.reload = nil
 ---@type fun(opts: smelt.RestartOpts?): smelt.Reg
 smelt.restart = nil
 
---- Tier: Host - Available in every runtime, including headless mode.
 --- Sleep for `ms` milliseconds. Must be called from inside `smelt.spawn(fn)`
 --- or a `tool.execute`. Raises `{ kind = "cancelled" }` if the task is
 --- cancelled while parked.
 ---@type fun(ms: integer): any
 smelt.sleep = nil
 
---- Tier: Host - Available in every runtime, including headless mode.
 --- Run `handler` as a coroutine on the Lua task runtime. The handler may yield; its result is discarded. Returns a `Reg` whose `:remove()` cancels the task. Any in-flight `smelt.sleep` / `smelt.task.external` raises `{ kind = "cancelled" }` and the coroutine unwinds. Spawns inherit the current task lifecycle; top-level spawns are app-scoped and survive agent-turn interrupts. Switching sessions cancels all tasks. A cancelled task cannot spawn: the call starts nothing and returns an inert `Reg`.
 ---@see smelt.task.external
 ---@type fun(handler: fun()): smelt.Reg
 smelt.spawn = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Bottom bar. Sources in display order: `slug` (worktree or session),
 --- `vim_mode`, `mode`, `tps`, `procs`, `agents`, `permission`, `keymap`,
 --- `vim_pending`, `perf` (frame timing), `notice`, `hints` and `cursor`.

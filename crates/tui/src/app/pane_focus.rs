@@ -5,7 +5,7 @@ use crate::app::TuiApp;
 impl TuiApp {
     /// Focus a window and keep the logical app pane in sync when the target is
     /// one of the two primary panes.
-    pub(crate) fn focus_window(&mut self, win: crate::smelt_edit::WinId) -> bool {
+    pub(crate) fn focus_window(&mut self, win: smelt_edit::WinId) -> bool {
         if !self.ui.set_focus(win) {
             return false;
         }
@@ -45,8 +45,8 @@ impl TuiApp {
             let now = self.core.clock.instant_now();
             self.execute_document_view_command_for_win(
                 win_id,
-                crate::smelt_edit::DocumentCommand::Move {
-                    motion: crate::smelt_edit::Motion::BufferEnd,
+                smelt_edit::DocumentCommand::Move {
+                    motion: smelt_edit::Motion::BufferEnd,
                     count: None,
                 },
                 viewport,
@@ -57,7 +57,7 @@ impl TuiApp {
 
     /// [`Self::focus_window`] for Lua, which can focus a window before the layout
     /// that shows it is mounted: the focus then follows once it is.
-    pub(crate) fn focus_window_once_mounted(&mut self, id: crate::smelt_edit::WinId) {
+    pub(crate) fn focus_window_once_mounted(&mut self, id: smelt_edit::WinId) {
         let focused = self.focus_window(id);
         let owner = self.lua_owner();
         // A source can request focus while its first layout is being built,
@@ -81,8 +81,8 @@ impl TuiApp {
 
     pub(crate) fn resize_window(
         &mut self,
-        id: crate::smelt_edit::WinId,
-        axis: crate::smelt_edit::layout::Axis,
+        id: smelt_edit::WinId,
+        axis: smelt_edit::layout::Axis,
         delta: i32,
     ) -> bool {
         let resized = self.ui.resize_window(id, axis, delta);
@@ -111,7 +111,7 @@ mod tests {
         let mut app = TestApp::builder().build();
         app.toggle_pane_focus();
         assert_eq!(app.tui.app_focus, AppFocus::Prompt);
-        app.tui.push_block(smelt_core::Block::Text {
+        app.session.push_block(smelt_core::Block::Text {
             content: "content".into(),
         });
         app.toggle_pane_focus();
@@ -122,7 +122,7 @@ mod tests {
     #[test]
     fn pane_chord_leaves_a_floating_window_for_the_pane_under_it() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
-        app.tui.push_block(smelt_core::Block::Text {
+        app.session.push_block(smelt_core::Block::Text {
             content: "content".into(),
         });
         app.run_lua_result(

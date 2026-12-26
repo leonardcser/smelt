@@ -76,9 +76,6 @@ end
 
 smelt.transcript.register_tool("edit_file", {
   denied = "not written",
-  draft_error = function(block)
-    return transcript_defaults.unread_file_error(block, "file_path", "file")
-  end,
   draft = function(block)
     local old = argument_field(block, "old_string")
     local new = argument_field(block, "new_string")
@@ -127,6 +124,9 @@ smelt.transcript.register_tool("edit_file", {
 local def = __smelt_internal.tools.native("edit_file")
 def.summary = function(args, ctx)
   return smelt.tools.path_summary(args.file_path or "", ctx)
+end
+def.draft_error = function(args)
+  return args.file_path and __smelt_internal.fs.__staleness_error(args.file_path, "file")
 end
 def.preview = planned_diff
 def.preview_output = planned_output

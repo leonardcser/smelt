@@ -79,6 +79,7 @@ nav = [
       { "`smelt.model`" = "reference/api/model.md" },
       { "`smelt.permissions`" = "reference/api/permissions.md" },
       { "`smelt.provider`" = "reference/api/provider.md" },
+      { "`smelt.question`" = "reference/api/question.md" },
       { "`smelt.reasoning`" = "reference/api/reasoning.md" },
       { "`smelt.sandbox`" = "reference/api/sandbox.md" },
       { "`smelt.session`" = "reference/api/session.md" },
@@ -143,9 +144,6 @@ nav = [
       { "`smelt.perf`" = "reference/api/perf.md" },
       { "`smelt.text`" = "reference/api/text.md" },
       { "`smelt.time`" = "reference/api/time.md" },
-    ]},
-    { "Other" = [
-      { "`smelt.question`" = "reference/api/question.md" },
     ]},
     { "Shared types" = "reference/api/types.md" },
     # <<< LUA API NAV

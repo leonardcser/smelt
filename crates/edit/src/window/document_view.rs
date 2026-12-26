@@ -116,7 +116,7 @@ impl DocumentCommand {
         )
     }
 
-    /// `gg` or `1gg`, which a transcript reveals from its first record.
+    /// `gg` or `1gg`, which a transcript reveals from its first block.
     pub fn goes_to_buffer_start(self) -> bool {
         matches!(
             self,

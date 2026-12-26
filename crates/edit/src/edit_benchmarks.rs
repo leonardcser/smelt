@@ -137,7 +137,7 @@ impl VimBench {
             attachments: Vec::new(),
             cpos,
             history: UndoHistory::new(100),
-            clipboard: Clipboard::null(),
+            clipboard: Clipboard::internal(),
             mode: VimMode::Normal,
             curswant: None,
             state: VimWindowState::default(),

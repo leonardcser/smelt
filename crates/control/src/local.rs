@@ -148,9 +148,9 @@ pub(crate) async fn exchange(envelope: Envelope) -> Result<(Value, Connection), 
         }
     }
     let pid = owner?;
-    let path = crate::socket::path(pid)?;
+    let address = crate::transport::address(pid).map_err(|error| error.to_string())?;
     let waits = envelope.operation.waits_for_completion();
-    crate::socket::exchange(&path, &json!(envelope), waits).await
+    crate::socket::exchange(&address, &json!(envelope), waits).await
 }
 
 /// Returns once no process that ran the session `id` is still on its way out.

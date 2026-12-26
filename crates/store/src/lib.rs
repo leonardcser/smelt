@@ -32,13 +32,7 @@ pub use db::{create_private_dir_all, SCHEMA_VERSION};
 pub use error::{Result, StoreError};
 pub use history::is_user_turn;
 pub use reader::{SessionReader, StorageStats};
-pub use transcript::{
-    transcript_role, transcript_text_extent_profile, StoredTranscriptBlock,
-    TranscriptExtentProfile, TranscriptNavigationRecord, TranscriptRecordHeader,
-    TranscriptRecordOffset, TranscriptRecordProfile, TranscriptRecordRange, TranscriptRecordSlice,
-    TranscriptSearchCandidate, TranscriptSearchDirection, TranscriptVersion,
-    TRANSCRIPT_EXTENT_PROFILE_WIDTHS,
-};
+pub use transcript::StoredTranscriptBlock;
 pub use types::{
     HistoryLen, HistorySuffix, SessionCommit, SessionIdentity, SessionMetadata, SessionState,
     SideRows, StoreHead, TranscriptRecordChanges, TranscriptRecordCount, TranscriptRecordOp,

@@ -76,7 +76,7 @@ smelt --resume <SESSION_ID>
 - If you resume another session from a detached one, both keep running.
 
 `smelt session list` shows the running sessions. To start one in the background, use
-[`smelt session start`](control.md#in-the-background). This needs Linux or macOS.
+[`smelt session start`](control.md#in-the-background).
 
 ### Use a session on another machine
 
@@ -120,7 +120,7 @@ smelt --preview --resume <SESSION_ID>
 - `/fork` copies the conversation into a new session, so you can try another
   approach without losing the first.
 - `/session` shows its id, paths, model, context and costs. Press `c` to copy the id.
-- `smelt --ephemeral` starts a session that is not saved.
+- `smelt --ephemeral` starts a session that is not saved. It is gone once it ends.
 - [`smelt session`](../reference/cli.md#smelt-session) checks and backs up all sessions.
 
 ## Rewind to an earlier turn

@@ -478,7 +478,7 @@ impl McpServer {
     }
 }
 
-/// Owns the set of `McpServer`s. Held by both `Core` (for Lua
+/// Owns the set of `McpServer`s. Held by both the session (for its Lua
 /// introspection) and `McpTools` (for tool calls) via `Arc`.
 /// The server map sits behind a `std::sync::RwLock` so Lua callers can
 /// snapshot it without entering the tokio runtime; reconcile mutates

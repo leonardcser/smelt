@@ -5,7 +5,7 @@
 --                                                    or a page above the statusline
 --   box     ┌─ title ─────────── context ─┐         a floating box
 --
--- Edges are gray; a request the turn waits on (`blocks_agent`) carries the
+-- Edges are gray; a request the turn waits on (`for_agent`) carries the
 -- accent, because it needs you. An edge the mouse drags lights up.
 
 local glyphs = require("smelt.chrome.glyphs")
@@ -110,7 +110,7 @@ end
 local function rule_header(spec, shown)
   return M.paint(function(slice, ctx)
     local w = slice:width()
-    local edge = edge_style(ctx, spec.blocks_agent and { fg = "SmeltAccent" } or EDGE, "top")
+    local edge = edge_style(ctx, spec.for_agent and { fg = "SmeltAccent" } or EDGE, "top")
     local left, context = header_spans(spec, shown, { { text = string.rep(glyphs.h, LEAD), style = edge } }, edge)
     local right = {}
     if #context > 0 then

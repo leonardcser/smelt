@@ -111,14 +111,11 @@ end
 
 local hint = slot.new()
 
-local function clear()
+local function update()
   hint:cancel()
   local buf = prompt_buf()
-  if buf then buf:clear_ns(ns) end
-end
-
-local function update()
-  clear()
+  if not buf then return end
+  buf:clear_ns(ns)
   local text = __smelt_internal.prompt.__command_text()
   local cmd = text and find_cmd(text, smelt.prompt.cursor())
   if not cmd then return end
@@ -129,4 +126,3 @@ local win = smelt.prompt.win
 win:on("text_changed", update)
 win:on("resized", update)
 smelt.signal.on("model", update)
-smelt.events.on("cmd_pre", clear)

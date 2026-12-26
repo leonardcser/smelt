@@ -388,7 +388,7 @@ fn usage_command_observes_an_external_refresh_without_refetching() {
     lua.load(r#"
       smelt.__fetch = function() return { limits = { { label = 'external', used = 42, limit = 100 } } } end
       smelt.auth.managed_usage('codex')
-      smelt.spawn = function() error('unexpected refresh') end
+      smelt.__fetch = function() error('unexpected refresh') end
       smelt.__tick()
       assert(smelt.__text():find('42%%'), smelt.__text())
     "#).exec().unwrap();
@@ -549,15 +549,16 @@ fn usage_command_refreshes_visible_reports_and_stops_on_close() {
     lua.load(
         r#"
       local jobs, calls = {}, 0
-      smelt.spawn = function(fn) jobs[#jobs + 1] = fn end
+      smelt.spawn = function(fn) jobs[#jobs + 1] = coroutine.wrap(fn) end
       smelt.__fetch = function()
         calls = calls + 1
+        coroutine.yield()
         return { reset_credits = { count = 0 }, limits = {} }
       end
       smelt.__expire()
       assert(smelt.__tick, "visible usage has no freshness check")()
+      jobs[1]()
       assert(not smelt.__offers('redeem'), "stale credits can still be spent")
-      assert(#jobs == 1)
       smelt.__tick()
       assert(#jobs == 1, "visible refresh was not deduplicated")
       jobs[1]()
@@ -623,10 +624,10 @@ fn usage_command_rebinds_scope_during_deferred_fetch() {
       smelt.__view.actions.refresh()
       assert(coroutine.resume(jobs[1]))
       smelt.auth.usage_scope = function() return "new-account" end
-      smelt.__tick()
-      assert(#jobs == 2)
-      assert(coroutine.resume(jobs[2]))
       assert(coroutine.resume(jobs[1]))
+      assert(not smelt.__text():find("-account", 1, true), smelt.__text())
+      smelt.__tick()
+      assert(coroutine.resume(jobs[2]))
       local text = smelt.__text()
       assert(text:find("new-account", 1, true), text)
       assert(not text:find("wrong-account", 1, true) and not text:find("old-account", 1, true), text)
@@ -660,17 +661,18 @@ fn usage_redemption_unwinds_cancellation_after_origin_dialog_closes() {
       modal.on_submit("redeem")
       assert(coroutine.resume(jobs[1]))
       smelt.__command()
+      assert(coroutine.resume(jobs[2]))
       assert(not smelt.__offers('refresh') and not smelt.__offers('redeem'), "second dialog ignored in-flight redemption")
       close_origin()
       assert(coroutine.resume(jobs[1]))
-      assert(smelt.__offers('refresh') and #jobs == 1, "closed origin restarted work or left account locked")
+      assert(smelt.__offers('refresh') and #jobs == 2, "closed origin restarted work or left account locked")
       smelt.__view.actions.refresh()
-      assert(coroutine.resume(jobs[2]))
+      assert(coroutine.resume(jobs[3]))
       smelt.__view.actions.redeem()
       modal.on_submit("redeem")
-      assert(coroutine.resume(jobs[3]))
-      assert(#ids == 2 and ids[1] == ids[2], "uncertain outcome lost its id across dialogs")
       assert(coroutine.resume(jobs[4]))
+      assert(#ids == 2 and ids[1] == ids[2], "uncertain outcome lost its id across dialogs")
+      assert(coroutine.resume(jobs[5]))
     "#).exec().expect("unwind deferred cancellation and share retry state across dialogs");
 }
 

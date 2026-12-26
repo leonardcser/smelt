@@ -102,7 +102,9 @@ fn generate(turns: usize, words: usize, title: Option<String>) -> Result<(), Box
 }
 
 fn save_session_with_transcript_records(session: &Session) -> Result<usize, Box<dyn Error>> {
-    let records = tui::project_session_transcript_records(session)?;
+    let lua = smelt_core::lua::LuaRuntime::new();
+    let transcript = smelt_core::history_blocks::build_transcript_from_session(&lua, session);
+    let records = transcript.history.stored_rows()?;
     let record_count = records.len();
     let mut commit = smelt_session::full_commit(session)?;
     commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(

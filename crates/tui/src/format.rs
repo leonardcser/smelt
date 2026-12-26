@@ -5,7 +5,7 @@
 //! Callers must call `Buffer::ensure_rendered_at` with the content width
 //! (after borders, padding, and scrollbar) before sampling for display.
 
-use crate::smelt_edit::{Buffer, BufferParser};
+use smelt_edit::{Buffer, BufferParser};
 use std::sync::Arc;
 
 use smelt_core::theme::Theme;
@@ -122,7 +122,7 @@ fn emit_wrapped_line<F>(out: &mut LineBuilder, line: &str, width: usize, mut emi
 where
     F: FnMut(&mut LineBuilder, &str),
 {
-    let wrapped = crate::smelt_edit::text::wrap_line(line, width);
+    let wrapped = smelt_edit::text::wrap_line(line, width);
     for segment in wrapped_segments(&wrapped) {
         segment.emit_with_source(out, line, |out, segment, _| emit(out, segment));
         out.newline();
@@ -132,9 +132,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::smelt_edit::BufId;
-    use crate::smelt_edit::{BufCreateOpts, Buffer};
     use smelt_core::style::{Color, Style};
+    use smelt_edit::BufId;
+    use smelt_edit::{BufCreateOpts, Buffer};
 
     fn new_buf() -> Buffer {
         Buffer::new(BufId(1), BufCreateOpts::default())

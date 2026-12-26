@@ -1,5 +1,5 @@
-//! Where resident blocks sit: runs of blocks in transcript order, and the
-//! blocks pinned at a record outside them.
+//! Where resident blocks sit: a run of blocks in transcript order, and the
+//! blocks pinned at a record before it.
 
 use super::BlockId;
 use std::cell::OnceCell;
@@ -122,46 +122,6 @@ impl BlockRun {
             })
     }
 
-    /// The records of the run, its first record being `first`, after
-    /// `record` ascending when `forward`, else before it descending.
-    pub(super) fn records_toward(
-        &self,
-        first: usize,
-        record: usize,
-        forward: bool,
-    ) -> Box<dyn Iterator<Item = (usize, BlockId)> + '_> {
-        let blocks = self.ids.iter().copied().zip(self.persisted.iter().copied());
-        if forward {
-            let nth = (record + 1).saturating_sub(first);
-            let Some(start) = self.position_of_record(nth) else {
-                return Box::new(std::iter::empty());
-            };
-            Box::new(
-                blocks
-                    .skip(start)
-                    .filter(|(_, persisted)| *persisted)
-                    .enumerate()
-                    .map(move |(offset, (id, _))| (first + nth + offset, id)),
-            )
-        } else {
-            let before = record.saturating_sub(first).min(self.records);
-            let Some(end) = before
-                .checked_sub(1)
-                .and_then(|nth| self.position_of_record(nth))
-            else {
-                return Box::new(std::iter::empty());
-            };
-            Box::new(
-                blocks
-                    .take(end + 1)
-                    .rev()
-                    .filter(|(_, persisted)| *persisted)
-                    .enumerate()
-                    .map(move |(offset, (id, _))| (first + before - 1 - offset, id)),
-            )
-        }
-    }
-
     /// Puts `id` at `index`, a record when `persisted`. Appending keeps the
     /// index.
     pub(super) fn insert(&mut self, index: usize, id: BlockId, persisted: bool) {
@@ -268,8 +228,8 @@ impl BlockRun {
     }
 }
 
-/// Resident blocks outside the runs, each at its record, found by record or
-/// by block.
+/// Resident blocks before the run, each at its record, found by record or by
+/// block.
 #[derive(Debug, Default)]
 pub(super) struct PinnedBlocks {
     by_record: BTreeMap<usize, BlockId>,
@@ -293,25 +253,6 @@ impl PinnedBlocks {
     /// Pinned blocks by record, ascending.
     pub(super) fn iter(&self) -> impl Iterator<Item = (usize, BlockId)> + '_ {
         self.by_record.iter().map(|(record, id)| (*record, *id))
-    }
-
-    /// Pinned blocks after `record` ascending when `forward`, else before
-    /// it descending.
-    pub(super) fn toward(
-        &self,
-        record: usize,
-        forward: bool,
-    ) -> Box<dyn Iterator<Item = (usize, BlockId)> + '_> {
-        let pin = |(record, id): (&usize, &BlockId)| (*record, *id);
-        if forward {
-            Box::new(self.by_record.range(record + 1..).map(pin))
-        } else {
-            Box::new(self.by_record.range(..record).rev().map(pin))
-        }
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.by_record.len()
     }
 
     /// Whether the two maps hold the same pins.
@@ -338,6 +279,12 @@ impl PinnedBlocks {
         let id = self.by_record.remove(&record)?;
         self.records.remove(&id);
         Some(id)
+    }
+
+    /// Keeps the pinned blocks that `stays` says.
+    pub(super) fn retain(&mut self, mut stays: impl FnMut(BlockId) -> bool) {
+        self.records.retain(|id, _| stays(*id));
+        self.by_record.retain(|_, id| self.records.contains_key(id));
     }
 
     pub(super) fn clear(&mut self) {
@@ -416,14 +363,6 @@ mod tests {
         assert_eq!(run.records_before(3), 2);
         assert_eq!(run.position_of_record(1), Some(2));
         assert_eq!(run.position_of_record(3), None);
-        assert_eq!(
-            run.records_toward(10, 10, true).collect::<Vec<_>>(),
-            [(11, BlockId(2)), (12, BlockId(4))]
-        );
-        assert_eq!(
-            run.records_toward(10, 12, false).collect::<Vec<_>>(),
-            [(11, BlockId(2)), (10, BlockId(0))]
-        );
 
         run.push(BlockId(5), false);
         assert_eq!(run.position(BlockId(5)), Some(5));
@@ -457,6 +396,6 @@ mod tests {
         assert_eq!(pinned.record_of(BlockId(10)), None);
         assert_eq!(pinned.get(5), Some(BlockId(11)));
         assert_eq!(pinned.split_off(5), vec![BlockId(11)]);
-        assert_eq!(pinned.len(), 0);
+        assert_eq!(pinned.iter().count(), 0);
     }
 }

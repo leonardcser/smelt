@@ -1,6 +1,7 @@
 //! `smelt.input` - first-class single-line input handle. UiHost-only.
 
-use crate::lua::{parse_keybind, LuaShared};
+use crate::keymap::parse_keybind;
+use crate::lua::LuaShared;
 use lua_doc_derive::LuaAlias;
 use mlua::prelude::*;
 use smelt_core::lua::doc::{record_class, Tier};
@@ -10,8 +11,8 @@ use smelt_core::lua::reg::LuaReg;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug)]
-pub struct LuaInput {
-    pub(crate) win: crate::smelt_edit::WinId,
+pub(crate) struct LuaInput {
+    pub(crate) win: smelt_edit::WinId,
 }
 
 impl LuaType for LuaInput {
@@ -22,7 +23,7 @@ impl LuaType for LuaInput {
 
 #[derive(Clone, Copy, Debug, LuaAlias)]
 #[lua(name = "smelt.input.Event")]
-pub enum LuaInputEvent {
+pub(crate) enum LuaInputEvent {
     /// Text changed; callback payload carries `text`.
     #[lua(rename = "change")]
     Change,
@@ -33,11 +34,11 @@ pub enum LuaInputEvent {
 }
 
 impl LuaInputEvent {
-    fn win_event(self) -> crate::smelt_edit::WinEvent {
+    fn win_event(self) -> smelt_edit::WinEvent {
         match self {
-            LuaInputEvent::Change => crate::smelt_edit::WinEvent::TextChanged,
-            LuaInputEvent::Submit => crate::smelt_edit::WinEvent::Submit,
-            LuaInputEvent::Cancel => crate::smelt_edit::WinEvent::Dismiss,
+            LuaInputEvent::Change => smelt_edit::WinEvent::TextChanged,
+            LuaInputEvent::Submit => smelt_edit::WinEvent::Submit,
+            LuaInputEvent::Cancel => smelt_edit::WinEvent::Dismiss,
         }
     }
 }
@@ -152,7 +153,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             window_opts.check_input()?;
             window_opts
                 .surface
-                .get_or_insert_with(crate::smelt_edit::WindowSurface::editable_text);
+                .get_or_insert_with(smelt_edit::WindowSurface::editable_text);
             window_opts.wrap.get_or_insert(false);
             window_opts.scrollbar.get_or_insert(false);
             opts.finish()?;
@@ -181,7 +182,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     Ok(())
 }
 
-fn input_text(win: crate::smelt_edit::WinId) -> Option<String> {
+fn input_text(win: smelt_edit::WinId) -> Option<String> {
     crate::lua::try_with_app(|app| {
         let ui = &mut app.ui;
         let buffer = ui.win(win)?.buf;

@@ -239,7 +239,7 @@ fn tool_image_opens_full_screen_named_after_its_file() {
     );
     app.render_silent();
     app.focus_transcript();
-    app.configure_transcript_vim(true, crate::smelt_edit::VimMode::Normal);
+    app.configure_transcript_vim(true, smelt_edit::VimMode::Normal);
     for open in ["enter", "gf", "ctrl+click"] {
         let frame = app.render_to_frame().text();
         let row = frame.lines().position(|line| line.contains('▀')).unwrap();
@@ -316,7 +316,7 @@ fn full_output_opens_for_one_call_of_an_unfolded_group() {
     }
     app.render_silent();
     app.focus_transcript();
-    app.configure_transcript_vim(true, crate::smelt_edit::VimMode::Normal);
+    app.configure_transcript_vim(true, smelt_edit::VimMode::Normal);
     move_transcript_cursor_to_row(&mut app, 0);
     app.press(KeyCode::Enter);
     app.render_silent();
@@ -418,7 +418,7 @@ fn image_viewer_shows_detail_the_inline_picture_lacks() {
     assert!(frame.text().contains("· 1600% ─"), "{}", frame.text());
     let greys: Vec<u8> = (10..70)
         .filter_map(|column| match frame.style_at(column, 15)?.fg? {
-            crate::smelt_edit::Color::Rgb { r, .. } => Some(r),
+            smelt_edit::Color::Rgb { r, .. } => Some(r),
             _ => None,
         })
         .collect();
@@ -532,7 +532,7 @@ fn sent_image_opens_from_its_label_in_the_transcript() {
     app.press(KeyCode::Enter);
     app.render_silent();
     app.focus_transcript();
-    app.configure_transcript_vim(true, crate::smelt_edit::VimMode::Normal);
+    app.configure_transcript_vim(true, smelt_edit::VimMode::Normal);
     let text = app.render_to_frame().text();
     let (row, line) = text
         .lines()
@@ -556,12 +556,12 @@ fn sent_image_opens_from_its_label_in_the_transcript() {
             })));
         }
     };
-    let red = crate::smelt_edit::Color::Rgb {
+    let red = smelt_edit::Color::Rgb {
         r: 200,
         g: 30,
         b: 30,
     };
-    let blue = crate::smelt_edit::Color::Rgb {
+    let blue = smelt_edit::Color::Rgb {
         r: 30,
         g: 30,
         b: 200,
@@ -649,7 +649,7 @@ fn plot_stacks_series_only_on_a_shared_axis() {
         (json!([1, 4]), "stacked series must share x-values"),
     ] {
         let mut app = TestApp::builder().build();
-        assert!(app.run_lua("require('smelt.plugins.plot')"));
+        assert!(app.run_session_lua("require('smelt.plugins.plot')").is_ok());
         let (_, content) = run_display_tool(
             app,
             "plot",
@@ -675,7 +675,7 @@ fn plot_rejects_misleading_area_and_unrenderable_scales() {
         ("line", json!([-1e308, 1e308]), "rescale"),
     ] {
         let mut app = TestApp::builder().build();
-        assert!(app.run_lua("require('smelt.plugins.plot')"));
+        assert!(app.run_session_lua("require('smelt.plugins.plot')").is_ok());
         let (_, content) = run_display_tool(
             app,
             "plot",
@@ -689,7 +689,7 @@ fn plot_rejects_misleading_area_and_unrenderable_scales() {
 fn plot_histogram_keeps_right_endpoint_in_narrow_pane() {
     use serde_json::json;
     let mut app = TestApp::builder().build();
-    assert!(app.run_lua("require('smelt.plugins.plot')"));
+    assert!(app.run_config_lua("require('smelt.plugins.plot')").is_ok());
     let (mut app, content) = run_display_tool(
         app,
         "plot",
@@ -713,7 +713,8 @@ fn plot_histogram_keeps_right_endpoint_in_narrow_pane() {
 
 fn run_show_ansi(args: &[(&str, serde_json::Value)]) -> (TestApp, String) {
     let mut app = TestApp::builder().build();
-    assert!(app.run_lua("require('smelt.plugins.show_ansi')"));
+    app.run_config_lua("require('smelt.plugins.show_ansi')")
+        .unwrap();
     run_display_tool(app, "show_ansi", args)
 }
 

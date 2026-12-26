@@ -1,23 +1,14 @@
-//! Launching an agent: resolving its configuration and starting the services
-//! its sessions run with.
-//!
-//! A headless agent is built from these steps:
-//!
-//! 1. Load Lua with [`smelt_core::lua::LuaRuntime::load_host`].
-//! 2. Resolve its configuration with [`resolve`].
-//! 3. Load prompt inputs with [`smelt_core::prompt_inputs::PromptInputs::load`].
-//! 4. Start the MCP servers and engine with [`Services::start`].
-//! 5. Build a [`smelt_core::Core`], run a [`crate::session::Session`] on it,
-//!    and serve that with [`crate::headless::HeadlessClient`] or
-//!    [`crate::acp::serve`].
+//! What a process needs before its part of smelt runs: its provisional
+//! configuration, and the services of a session.
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::managed_models::ManagedModels;
 use protocol::AgentMode;
 use smelt_core::config::Config;
-use smelt_core::{ManagedModels, RuntimeSelections, RuntimeState, StartupOverrides};
+use smelt_core::{RuntimeSelections, RuntimeState, StartupOverrides};
 use smelt_mcp::{McpManager, McpServerConfig};
 
 /// What a launch chose before normal Lua configuration runs: overrides from
@@ -36,36 +27,10 @@ pub struct ResolvedStartup {
     pub managed_models: ManagedModels,
 }
 
-/// Resolves configuration for an agent with no user to ask. Fails when no
-/// model is available or the active model's credentials are missing.
+/// Resolves what a process starts with before its Lua configuration runs.
+/// Model, endpoint, mode and reasoning choices wait until the configuration
+/// that declares them is loaded; the result keeps them for that pass.
 pub fn resolve(
-    inputs: StartupInputs,
-    config: Config,
-    registered_modes: &[AgentMode],
-) -> Result<ResolvedStartup, String> {
-    let resolved = resolve_inputs(inputs, config, registered_modes)?;
-    if resolved.runtime.active_model().is_none() {
-        return Err(
-            "no model is available from static configuration or managed-provider cache".into(),
-        );
-    }
-    let mut runtime = resolved.runtime;
-    if let Some(error) =
-        smelt_core::credentials::mark_missing_credentials(&mut runtime, &resolved.managed_models)
-    {
-        return Err(error);
-    }
-    Ok(ResolvedStartup {
-        runtime,
-        ..resolved
-    })
-}
-
-/// Resolves a safe interactive shell before normal Lua configuration runs.
-/// Model, endpoint, mode and reasoning choices wait until the frontend has
-/// loaded the configuration that declares them; the result keeps them for that
-/// pass.
-pub fn resolve_provisional(
     inputs: &StartupInputs,
     config: Config,
     registered_modes: &[AgentMode],
@@ -140,14 +105,6 @@ impl Services {
         let engine = engine::start(engine::EngineConfig::new(cwd.to_path_buf(), clock), tools);
         Self { mcp, engine }
     }
-
-    /// No MCP servers and no engine, for a process that runs no agent.
-    pub fn idle(cwd: &Path) -> Self {
-        Self {
-            mcp: McpManager::start_detached(&HashMap::new(), cwd),
-            engine: engine::EngineHandle::idle(),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -188,7 +145,7 @@ mod tests {
             selections: RuntimeSelections::default(),
         };
 
-        let resolved = resolve_provisional(&inputs, placeholder_config(), &[]).unwrap();
+        let resolved = resolve(&inputs, placeholder_config(), &[]).unwrap();
 
         assert_eq!(resolved.runtime.reasoning_effort, ReasoningEffort::Off);
         let active = resolved.runtime.active_model().unwrap();

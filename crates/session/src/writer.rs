@@ -14,7 +14,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_PERSISTENCE_DEADLINE: Duration = Duration::from_secs(5);
-pub const INTERACTIVE_PERSISTENCE_DEADLINE: Duration = Duration::from_millis(500);
 
 /// Request audits held while the session has no stored row yet.
 const MAX_PENDING_AUDITS: usize = 256;
@@ -76,15 +75,6 @@ impl std::fmt::Display for PersistenceCause {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message)
     }
-}
-
-/// What closing a session does with changes the store does not hold.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ClosePolicy {
-    /// Refuses to close.
-    RequireDurable,
-    /// Drops them, such as when a fork holds them.
-    AllowUnsaved,
 }
 
 /// One captured change to the session.
@@ -189,7 +179,6 @@ impl Drop for AfterSaves {
 enum Command {
     Save(Box<SessionSave>),
     Audit(Box<QueuedAudit>),
-    Prompt(String),
     AfterSaves(AfterSaves),
     #[cfg(any(test, feature = "harness"))]
     Pause(Receiver<()>),
@@ -264,12 +253,6 @@ impl Shared {
     }
 }
 
-/// A close that has been requested and is waiting for the writer to finish.
-pub struct PendingPersistenceClose {
-    target: u64,
-    deadline: Instant,
-}
-
 /// Handle to the session's writer thread.
 pub struct SessionSaver {
     tx: Sender<Command>,
@@ -319,14 +302,6 @@ impl SessionSaver {
             .map_err(|_| self.shared.stopped_cause())?;
         self.submitted = self.submitted.max(seq);
         Ok(())
-    }
-
-    pub(crate) fn record_prompt(&mut self, text: &str) -> bool {
-        if self.tx.send(Command::Prompt(text.to_owned())).is_err() {
-            return false;
-        }
-        self.ledger_submitted += 1;
-        true
     }
 
     /// Runs `job` once every submitted save is handled, on the writer thread
@@ -389,36 +364,9 @@ impl SessionSaver {
             .flatten()
     }
 
-    /// Asks the writer to finish; poll with [`Self::poll_close`].
-    pub fn begin_close(&self, deadline: Instant) -> PendingPersistenceClose {
-        let _ = self.tx.send(Command::Close);
-        PendingPersistenceClose {
-            target: self.submitted,
-            deadline,
-        }
-    }
-
-    /// The close result once the writer finished or the deadline passed at `now`.
-    pub fn poll_close(
-        &mut self,
-        pending: &PendingPersistenceClose,
-        now: Instant,
-    ) -> Option<PersistenceFlushOutcome> {
-        if self.is_finished() {
-            self.join();
-            let status = self.status();
-            return Some(
-                status
-                    .outcome(pending.target)
-                    .unwrap_or(PersistenceFlushOutcome::Deadline),
-            );
-        }
-        (now >= pending.deadline).then_some(PersistenceFlushOutcome::Deadline)
-    }
-
     /// Finishes the writer, waiting until `deadline` for pending saves.
     pub fn close(&mut self, deadline: Instant) -> PersistenceFlushOutcome {
-        let pending = self.begin_close(deadline);
+        let _ = self.tx.send(Command::Close);
         let finished = self
             .shared
             .wait_until(deadline, |status| status.finished.then_some(()))
@@ -428,7 +376,7 @@ impl SessionSaver {
         }
         self.join();
         self.status()
-            .outcome(pending.target)
+            .outcome(self.submitted)
             .unwrap_or(PersistenceFlushOutcome::Deadline)
     }
 
@@ -495,10 +443,6 @@ fn run(
         match command {
             Command::Save(save) => actor.save(*save),
             Command::Audit(audit) => actor.audit(*audit),
-            Command::Prompt(text) => {
-                let _ = store.push_prompt(&text);
-                shared.update(|status| status.ledger_handled += 1);
-            }
             Command::AfterSaves(job) => job.run(actor.saved()),
             #[cfg(any(test, feature = "harness"))]
             Command::Pause(resume) => {
@@ -654,16 +598,14 @@ mod tests {
 
         let resume = persistence.pause();
         persistence.after_saves(report("open"));
-        let pending = persistence.begin_close(deadline());
+        let _ = persistence.tx.send(Command::Close);
         persistence.after_saves(report("closing"));
         resume.send(()).unwrap();
         let next = || rx.recv_timeout(smelt_test_support::wait::WATCHDOG).unwrap();
         assert_eq!(next(), ("open", true));
         assert_eq!(next(), ("closing", false));
 
-        while persistence.poll_close(&pending, Instant::now()).is_none() {
-            std::thread::yield_now();
-        }
+        persistence.close(deadline());
         persistence.after_saves(report("closed"));
         assert_eq!(next(), ("closed", false));
     }

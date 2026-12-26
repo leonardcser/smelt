@@ -1,15 +1,13 @@
 //! A bounded snapshot of completed source blocks, independent of display rows.
 use super::{extract, Format, Reference};
-use crate::transcript_model::{
-    tool_summary_text, Block, BlockHistory, BlockOrigin, Status, ToolState, TranscriptBlockRecord,
-    REFERENCE_ARGUMENTS,
-};
-use smelt_store::TranscriptVersion;
+use crate::transcript_model::{Block, BlockHistory, BlockId, BlockOrigin, Status, ToolState};
 use std::collections::{HashMap, HashSet};
 
 const RECORDS: usize = 32;
 const PART_BYTES: usize = 12_000;
 const PART_MATCHES: usize = 128;
+/// Tool arguments that name a file or a page.
+const REFERENCE_ARGUMENTS: [&str; 4] = ["file_path", "path", "notebook_path", "url"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Source {
@@ -42,24 +40,25 @@ enum Content {
     Parsed(Vec<Reference>),
 }
 
+/// A block as it was when its references were read.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Version {
+    block: BlockId,
+    content_hash: u64,
+    tool_revision: u64,
+}
+
 #[derive(Default)]
 pub struct Cache {
     session: String,
     sources: Option<Vec<Source>>,
-    blocks: HashMap<TranscriptVersion, Vec<Part>>,
+    blocks: HashMap<Version, Vec<Part>>,
 }
 
-// Only unloaded records may fall back to storage, never a live stream.
-enum Slot {
-    Unloaded,
-    Streaming,
-    Ready(TranscriptVersion, Vec<Part>),
-}
-
+/// The latest finished records.
 pub struct Window {
     query: Query,
-    start: usize,
-    slots: Vec<Slot>,
+    records: Vec<(Version, Vec<Part>)>,
     cache: Cache,
 }
 
@@ -70,65 +69,31 @@ impl Window {
             cache.session = session.to_owned();
             cache.sources = query.sources.clone();
         }
-        let end = history.record_count();
-        let start = end.saturating_sub(RECORDS);
-        let mut slots = Vec::with_capacity(end - start);
-        for index in start..end {
-            let Some(id) = history.block_at_record(index) else {
-                slots.push(Slot::Unloaded);
-                continue;
-            };
-            if history.status(id) != Some(Status::Done) {
-                slots.push(Slot::Streaming);
-                continue;
-            }
-            let version = TranscriptVersion {
-                block_idx: id.get(),
-                content_hash: history.content_hash(id),
-                tool_revision: history.sidecar_hash(id),
-            };
-            let parts = cache.blocks.remove(&version).unwrap_or_else(|| {
-                query.parts(
-                    history.block(id).expect("resident block"),
-                    history.tool_state(id),
-                    history.block_origin(id),
-                )
-            });
-            slots.push(Slot::Ready(version, parts));
-        }
+        let records = history
+            .blocks()
+            .iter()
+            .rev()
+            .copied()
+            .filter(|id| history.is_persisted(*id))
+            .take(RECORDS)
+            .filter(|id| history.status(*id) == Some(Status::Done))
+            .filter_map(|id| {
+                let version = Version {
+                    block: id,
+                    content_hash: history.content_hash(id),
+                    tool_revision: history.sidecar_hash(id),
+                };
+                let parts = cache.blocks.remove(&version);
+                let block = history.block(id)?;
+                let read = || query.parts(block, history.tool_state(id), history.block_origin(id));
+                Some((version, parts.unwrap_or_else(read)))
+            })
+            .collect();
         Self {
             query,
-            start,
-            slots,
+            records,
             cache,
         }
-    }
-
-    pub fn needs_storage(&self) -> bool {
-        self.slots.iter().any(|s| matches!(s, Slot::Unloaded))
-    }
-
-    pub fn fill(&mut self, reader: &smelt_store::SessionReader) -> Result<(), String> {
-        let mut budget = 1024 * 1024;
-        reader
-            .visit_transcript_tail(self.start..self.start + self.slots.len(), |header, read| {
-                let slot = &mut self.slots[header.index - self.start];
-                if !matches!(slot, Slot::Unloaded) || header.text_bytes > budget {
-                    return Ok(());
-                }
-                budget -= header.text_bytes;
-                let parts = match self.cache.blocks.remove(&header.version) {
-                    Some(parts) => parts,
-                    None => {
-                        let record = TranscriptBlockRecord::try_from(read()?)?;
-                        self.query
-                            .parts(&record.block, record.tool_state.as_ref(), record.origin)
-                    }
-                };
-                *slot = Slot::Ready(header.version, parts);
-                Ok(())
-            })
-            .map_err(|e| e.to_string())
     }
 }
 
@@ -173,15 +138,12 @@ impl Query {
                 push(Assistant, Format::Markdown, content.source_tail(PART_BYTES))
             }
             Block::User { text, .. } if wants(User) => push(User, Format::Plain, tail(text)),
-            Block::ToolCall { args, .. } => {
-                if let Some(summary) = wants(ToolSummary)
-                    .then(|| tool_summary_text(block))
-                    .flatten()
-                {
-                    push(ToolSummary, Format::Plain, tail(&summary));
+            Block::ToolCall { summary, args, .. } => {
+                if wants(ToolSummary) && !summary.is_empty() {
+                    push(ToolSummary, Format::Plain, tail(&summary.as_plain_text()));
                 }
                 if wants(ToolArgument) {
-                    for &key in REFERENCE_ARGUMENTS {
+                    for key in REFERENCE_ARGUMENTS {
                         let Some(field) = args.string_field(key) else {
                             continue;
                         };
@@ -233,10 +195,7 @@ impl Window {
         let mut cache = self.cache;
         cache.blocks.clear();
         let limit = self.query.limit.unwrap_or(256).min(1024);
-        for slot in self.slots.into_iter().rev() {
-            let Slot::Ready(version, mut parts) = slot else {
-                continue;
-            };
+        for (version, mut parts) in self.records {
             if results.len() >= limit {
                 break;
             }
@@ -246,7 +205,7 @@ impl Window {
                     Some(BlockOrigin::History(i)) if part.source == Source::Assistant => {
                         (true, i as u64)
                     }
-                    _ => (false, version.block_idx),
+                    _ => (false, version.block.get()),
                 };
                 let seen = groups.entry(part.source).or_default();
                 seen.insert(group);
@@ -297,7 +256,7 @@ mod tests {
 
     #[test]
     fn cached_references_follow_rewrites_and_keep_unchanged_blocks() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let text = |s: &str| Block::Text { content: s.into() };
         let id = history.push(text("old.rs"));
         history.push(text("keep.rs"));
@@ -306,9 +265,7 @@ mod tests {
         history.rewrite(id, text("changed.rs"));
         history.push(text("new.rs"));
         let window = Window::capture(&history, "s", Query::default(), cache);
-        assert!(
-            matches!(&window.slots[1], Slot::Ready(_, parts) if matches!(parts[0].content, Content::Parsed(_)))
-        );
+        assert!(matches!(window.records[1].1[0].content, Content::Parsed(_)));
         let (hits, _) = window.lookup();
         assert_eq!(
             hits.iter()

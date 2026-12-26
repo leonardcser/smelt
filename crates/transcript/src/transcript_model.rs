@@ -1,6 +1,6 @@
 //! Transcript domain model: content-addressed block store, layout cache,
 //! and mutable sidecar state (tool output, exec output). Held inside
-//! `app::transcript::Transcript`, which adds streaming and paint orchestration.
+//! `content::transcript::Transcript`, which adds streaming.
 
 use crate::content::tool_draft::{ToolArguments, ToolDraft, ToolDraftAppend};
 use crate::image_label::ImageLabel;
@@ -569,6 +569,15 @@ impl Block {
         }
     }
 
+    /// The first nonblank line, as navigation lists show it: a tool call is
+    /// named after its tool.
+    pub fn first_line(&self) -> String {
+        match self.row_estimate_text() {
+            Some(text) => text.first_source_line(),
+            None => self.tool_name().unwrap_or_default().to_owned(),
+        }
+    }
+
     /// Stable content hash of this block. Two blocks with the same
     /// content hash produce identical `LayoutIr` for the same
     /// `LayoutKey` and `ToolState`. For `ToolCall`, `ToolState` (status
@@ -629,40 +638,6 @@ impl Block {
             }
             Block::CodeLine { content, .. } => Some(content.clone()),
             Block::Exec { command, output } => Some(format!("$ {command}\n{}", output.snapshot())),
-            Block::ToolDraft(_) | Block::ToolCall { .. } => None,
-        }
-    }
-
-    pub fn raw_text_len(&self) -> Option<usize> {
-        match self {
-            Block::User { text, .. }
-            | Block::Compacted { summary: text, .. }
-            | Block::CompactionPreview { summary: text }
-            | Block::CodeLine { content: text, .. } => Some(text.len()),
-            Block::Delivery {
-                text, body: output, ..
-            } => Some(
-                text.len()
-                    .saturating_add(output.as_ref().map_or(0, |output| 1 + output.len())),
-            ),
-            Block::Mode { text, icon, .. } => Some(icon.len().saturating_add(text.len())),
-            Block::Text { content } => Some(content.len()),
-            Block::Thinking {
-                title,
-                summary_titles,
-                content,
-                ..
-            } => Some(thinking_markdown_source_len(
-                title.as_deref(),
-                summary_titles,
-                content.len(),
-            )),
-            Block::Exec { command, output } => Some(
-                2usize
-                    .saturating_add(command.len())
-                    .saturating_add(1)
-                    .saturating_add(output.len()),
-            ),
             Block::ToolDraft(_) | Block::ToolCall { .. } => None,
         }
     }
@@ -752,27 +727,6 @@ pub(crate) fn thinking_markdown_source(
         sections.push(content.to_string());
     }
     sections.join("\n")
-}
-
-fn thinking_markdown_source_len(
-    title: Option<&str>,
-    summary_titles: &[String],
-    content_len: usize,
-) -> usize {
-    let (title_bytes, title_count) = if summary_titles.is_empty() {
-        title.map_or((0, 0), |title| (title.len().saturating_add(4), 1))
-    } else {
-        (
-            summary_titles.iter().fold(0usize, |total, title| {
-                total.saturating_add(title.len().saturating_add(4))
-            }),
-            summary_titles.len(),
-        )
-    };
-    let section_count = title_count.saturating_add(usize::from(content_len > 0));
-    title_bytes
-        .saturating_add(content_len)
-        .saturating_add(section_count.saturating_sub(1))
 }
 
 /// Stable monotonic per-session handle. Mutating a block in place preserves its
@@ -1251,576 +1205,38 @@ impl TryFrom<smelt_store::StoredTranscriptBlock> for TranscriptBlockRecordWithId
     }
 }
 
-const TRANSCRIPT_INDEXED_TEXT_MAX_BYTES: usize = 128 * 1024;
-const TOOL_ARG_INDEXED_TEXT_MAX_BYTES: usize = 4 * 1024;
+/// How much of a block's first line is stored.
+const FIRST_LINE_MAX_BYTES: usize = 512;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TranscriptIndexedText {
-    pub indexed_text: String,
-    pub estimated_text_bytes: u64,
-}
-
-struct BoundedIndexedText {
-    max_bytes: usize,
-    total_bytes: usize,
-    head: String,
-    tail: String,
-    tail_offset: usize,
-    last_byte: Option<u8>,
-}
-
-impl BoundedIndexedText {
-    fn new(max_bytes: usize) -> Self {
-        // A zero budget counts bytes and separators without building search text.
-        Self {
-            max_bytes,
-            total_bytes: 0,
-            head: String::new(),
-            tail: String::new(),
-            tail_offset: 0,
-            last_byte: None,
-        }
+impl TranscriptBlockRecordWithId {
+    /// The record as a store row.
+    pub fn to_stored(&self) -> serde_json::Result<smelt_store::StoredTranscriptBlock> {
+        let record = &self.record;
+        let mut first_line = record.block.first_line();
+        first_line.truncate(smelt_buffer::text::snap(&first_line, FIRST_LINE_MAX_BYTES));
+        Ok(smelt_store::StoredTranscriptBlock {
+            block_idx: self.block_id.get(),
+            history_idx: match record.origin {
+                Some(BlockOrigin::History(idx)) => Some(idx as u64),
+                _ => None,
+            },
+            kind: record.block.kind().to_owned(),
+            first_line,
+            content_hash: record.content_hash.to_string(),
+            block_json: serde_json::to_string(&record.block)?,
+            origin_json: record
+                .origin
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?,
+            tool_state_json: record
+                .tool_state
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?,
+            tool_render_revision: record.tool_render_revision,
+        })
     }
-
-    fn append_line(&mut self, text: Option<&str>) {
-        let Some(text) = text.filter(|text| !text.is_empty()) else {
-            return;
-        };
-        self.ensure_line_separator();
-        self.append(text);
-    }
-
-    fn ensure_line_separator(&mut self) {
-        if self.total_bytes != 0 && self.last_byte != Some(b'\n') {
-            self.append("\n");
-        }
-    }
-
-    fn append(&mut self, text: &str) {
-        if text.is_empty() {
-            return;
-        }
-
-        let previous_total = self.total_bytes;
-        self.total_bytes = previous_total.saturating_add(text.len());
-        self.last_byte = text.as_bytes().last().copied();
-        if self.max_bytes == 0 {
-            return;
-        }
-        if previous_total < self.max_bytes {
-            let remaining = self.max_bytes - previous_total;
-            let end = if text.len() <= remaining {
-                text.len()
-            } else {
-                smelt_buffer::text::snap(text, remaining)
-            };
-            self.head.push_str(smelt_buffer::text::slice(text, 0..end));
-        }
-
-        if text.len() >= self.max_bytes {
-            let minimum = text.len() - self.max_bytes;
-            let start = next_char_boundary_at_or_after(text, minimum);
-            self.tail.clear();
-            self.tail
-                .push_str(smelt_buffer::text::slice(text, start..text.len()));
-            self.tail_offset = previous_total.saturating_add(start);
-        } else {
-            self.tail.push_str(text);
-            if self.tail.len() > self.max_bytes {
-                let minimum = self.tail.len() - self.max_bytes;
-                let start = next_char_boundary_at_or_after(&self.tail, minimum);
-                smelt_buffer::text::replace_range(&mut self.tail, 0..start, "");
-                self.tail_offset = self.tail_offset.saturating_add(start);
-            }
-        }
-    }
-
-    fn finish(self) -> TranscriptIndexedText {
-        let estimated_text_bytes = self.total_bytes as u64;
-        if self.total_bytes <= self.max_bytes {
-            return TranscriptIndexedText {
-                indexed_text: self.head,
-                estimated_text_bytes,
-            };
-        }
-
-        let head_end = smelt_buffer::text::snap(&self.head, self.max_bytes / 2);
-        let tail_minimum = self
-            .total_bytes
-            .saturating_sub(self.max_bytes.saturating_sub(head_end));
-        let local_minimum = tail_minimum.saturating_sub(self.tail_offset);
-        let local_start = next_char_boundary_at_or_after(&self.tail, local_minimum);
-        let tail_start = self.tail_offset.saturating_add(local_start);
-        let omitted_bytes = tail_start.saturating_sub(head_end);
-        let marker = format!("\n… {omitted_bytes} bytes omitted from persistent search index …\n");
-        let mut indexed_text = String::with_capacity(
-            head_end
-                .saturating_add(marker.len())
-                .saturating_add(self.tail.len().saturating_sub(local_start)),
-        );
-        indexed_text.push_str(smelt_buffer::text::slice(&self.head, 0..head_end));
-        indexed_text.push_str(&marker);
-        indexed_text.push_str(smelt_buffer::text::slice(
-            &self.tail,
-            local_start..self.tail.len(),
-        ));
-        TranscriptIndexedText {
-            indexed_text,
-            estimated_text_bytes,
-        }
-    }
-}
-
-fn next_char_boundary_at_or_after(text: &str, minimum: usize) -> usize {
-    let snapped = smelt_buffer::text::snap(text, minimum);
-    if snapped == minimum {
-        snapped
-    } else {
-        smelt_buffer::text::next_char_boundary(text, minimum)
-    }
-}
-
-pub fn transcript_indexed_text(
-    block: &Block,
-    tool_state: Option<&ToolState>,
-) -> TranscriptIndexedText {
-    index_block(block, tool_state, TRANSCRIPT_INDEXED_TEXT_MAX_BYTES).finish()
-}
-
-fn index_block(block: &Block, tool_state: Option<&ToolState>, budget: usize) -> BoundedIndexedText {
-    let mut text = BoundedIndexedText::new(budget);
-    if block.tool_name().is_some() {
-        append_tool_indexed_text(&mut text, block, tool_state);
-    } else {
-        append_block_raw_indexed_text(&mut text, block);
-        text.append_line(thinking_summary(block).as_deref());
-        text.append_line(compacted_label(block));
-        text.append_line(compacted_separator(block));
-    }
-    text
-}
-
-fn append_block_raw_indexed_text(text: &mut BoundedIndexedText, block: &Block) {
-    match block {
-        Block::User { text: source, .. }
-        | Block::Compacted {
-            summary: source, ..
-        }
-        | Block::CompactionPreview { summary: source }
-        | Block::CodeLine {
-            content: source, ..
-        } => text.append(source),
-        Block::Mode {
-            text: source, icon, ..
-        } => {
-            text.append(icon);
-            text.append(source);
-        }
-        Block::Delivery {
-            text: source,
-            body: output,
-            ..
-        } => {
-            text.append(source);
-            if let Some(output) = output {
-                text.append("\n");
-                append_raw_indexed_content(text, output);
-            }
-        }
-        Block::Text { content } => append_raw_indexed_content(text, content),
-        Block::Thinking {
-            title,
-            summary_titles,
-            content,
-            ..
-        } => append_thinking_indexed_text(text, title.as_deref(), summary_titles, content),
-        Block::Exec { command, output } => {
-            text.append("$ ");
-            text.append(command);
-            text.append("\n");
-            append_raw_indexed_content(text, output);
-        }
-        Block::ToolDraft(_) | Block::ToolCall { .. } => {}
-    }
-}
-
-fn append_thinking_indexed_text(
-    text: &mut BoundedIndexedText,
-    title: Option<&str>,
-    summary_titles: &[String],
-    content: &TranscriptContent,
-) {
-    let mut has_section = false;
-    if summary_titles.is_empty() {
-        if let Some(title) = title {
-            append_thinking_title(text, title, has_section);
-            has_section = true;
-        }
-    } else {
-        for title in summary_titles {
-            append_thinking_title(text, title, has_section);
-            has_section = true;
-        }
-    }
-    if !content.is_empty() {
-        if has_section {
-            text.append("\n");
-        }
-        append_raw_indexed_content(text, content);
-    }
-}
-
-fn append_thinking_title(text: &mut BoundedIndexedText, title: &str, separate: bool) {
-    if separate {
-        text.append("\n");
-    }
-    text.append("**");
-    text.append(title);
-    text.append("**");
-}
-
-fn append_tool_indexed_text(
-    text: &mut BoundedIndexedText,
-    block: &Block,
-    tool_state: Option<&ToolState>,
-) {
-    text.append_line(block.tool_name());
-    text.append_line(tool_state.map(|state| state.status.label()));
-    text.append_line(tool_summary_text(block).as_deref());
-    text.append_line(tool_arg_indexed_text(block).as_deref());
-    text.append_line(tool_state.and_then(|state| state.user_message.as_deref()));
-    if let Some(output) = tool_state.and_then(|state| state.preview_output.as_ref()) {
-        append_indexed_content(text, Some(&output.content));
-    }
-    if let Some(output) = tool_state.and_then(|state| state.output.as_ref()) {
-        append_indexed_content(text, Some(&output.content));
-    }
-    append_edit_file_indexed_text(text, block, tool_state);
-    if let Some(display_count) = tool_state.and_then(display_count_indexed_text) {
-        text.append_line(Some(&display_count));
-    }
-}
-
-pub(crate) fn tool_summary_text(block: &Block) -> Option<String> {
-    match block {
-        Block::ToolDraft(draft) => Some(draft.summary.as_plain_text()),
-        Block::ToolCall { summary, .. } => Some(summary.as_plain_text()),
-        _ => None,
-    }
-    .filter(|summary| !summary.is_empty())
-}
-
-fn tool_arg_indexed_text(block: &Block) -> Option<String> {
-    let (tool_name, args) = match block {
-        Block::ToolDraft(draft) => (draft.name.as_str(), draft.arguments.preview()),
-        Block::ToolCall { name, args, .. } => (name.as_str(), args.preview()),
-        _ => return None,
-    };
-    if tool_name == "edit_file" {
-        return None;
-    }
-
-    let mut fields = args.iter().collect::<Vec<_>>();
-    fields.sort_by_key(|(key, _)| *key);
-    let mut text = String::new();
-    for (key, value) in fields {
-        if !searchable_tool_arg_key(key) || bulky_tool_arg_key(key) {
-            continue;
-        }
-        let Some(value) = tool_arg_value_text(value) else {
-            continue;
-        };
-        if value.len() > TOOL_ARG_INDEXED_TEXT_MAX_BYTES {
-            continue;
-        }
-        append_indexed_line(&mut text, Some(&format!("{key}: {value}")));
-    }
-    (!text.is_empty()).then_some(text)
-}
-
-pub(crate) const REFERENCE_ARGUMENTS: &[&str] = &["file_path", "path", "notebook_path", "url"];
-
-fn searchable_tool_arg_key(key: &str) -> bool {
-    REFERENCE_ARGUMENTS.contains(&key)
-        || matches!(
-            key,
-            "base"
-                | "cell_number"
-                | "cell_type"
-                | "command"
-                | "description"
-                | "edit_mode"
-                | "format"
-                | "glob"
-                | "name"
-                | "output_mode"
-                | "pattern"
-                | "prompt"
-                | "query"
-                | "type"
-        )
-}
-
-fn bulky_tool_arg_key(key: &str) -> bool {
-    matches!(
-        key,
-        "content"
-            | "new_content"
-            | "new_source"
-            | "new_string"
-            | "old_content"
-            | "old_string"
-            | "source"
-    )
-}
-
-fn tool_arg_value_text(value: &serde_json::Value) -> Option<String> {
-    match value {
-        serde_json::Value::String(text) => Some(text.clone()),
-        serde_json::Value::Number(number) => Some(number.to_string()),
-        serde_json::Value::Bool(value) => Some(value.to_string()),
-        serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
-            serde_json::to_string(value).ok()
-        }
-        serde_json::Value::Null => None,
-    }
-}
-
-fn append_indexed_line(out: &mut String, text: Option<&str>) {
-    let Some(text) = text.filter(|text| !text.is_empty()) else {
-        return;
-    };
-    if !out.is_empty() && !out.ends_with('\n') {
-        out.push('\n');
-    }
-    out.push_str(text);
-}
-
-fn append_indexed_content(out: &mut BoundedIndexedText, content: Option<&TranscriptContent>) {
-    let Some(content) = content else {
-        return;
-    };
-    let read = content.read();
-    if read.is_empty() {
-        return;
-    }
-    out.ensure_line_separator();
-    for chunk in read.chunks() {
-        out.append(chunk);
-    }
-}
-
-fn append_raw_indexed_content(out: &mut BoundedIndexedText, content: &TranscriptContent) {
-    let read = content.read();
-    for chunk in read.chunks() {
-        out.append(chunk);
-    }
-}
-
-fn thinking_summary(block: &Block) -> Option<String> {
-    let Block::Thinking { title, content, .. } = block else {
-        return None;
-    };
-    let (inferred_label, line_count) = thinking_summary_label(content);
-    let label = title.as_deref().unwrap_or(&inferred_label);
-    let collapsed_lines = if title.is_some() || inferred_label == "thinking" {
-        line_count
-    } else {
-        line_count.saturating_sub(1)
-    };
-    Some(format!(
-        "{label}\n… {} …",
-        pluralize(collapsed_lines, "line collapsed", "lines collapsed")
-    ))
-}
-
-fn thinking_summary_label(content: &TranscriptContent) -> (String, usize) {
-    let read = content.read();
-    let mut label = None;
-    let mut lines = 0usize;
-    for line_index in 0..read.logical_line_count() {
-        let Some(line) = read.line(line_index) else {
-            continue;
-        };
-        let trimmed = smelt_buffer::text::trim_whitespace(&line);
-        if trimmed.is_empty() {
-            continue;
-        }
-        lines += 1;
-        if label.is_none()
-            && trimmed.starts_with("**")
-            && trimmed.ends_with("**")
-            && trimmed.len() > 4
-        {
-            label = trimmed
-                .strip_prefix("**")
-                .and_then(|inner| inner.strip_suffix("**"))
-                .map(smelt_buffer::text::trim_whitespace)
-                .filter(|inner| !inner.is_empty())
-                .map(str::to_string);
-        }
-    }
-    (label.unwrap_or_else(|| "thinking".to_string()), lines)
-}
-
-fn pluralize(count: usize, singular: &str, plural: &str) -> String {
-    if count == 1 {
-        format!("1 {singular}")
-    } else {
-        format!("{count} {plural}")
-    }
-}
-
-fn compacted_label(block: &Block) -> Option<&'static str> {
-    matches!(block, Block::Compacted { .. }).then_some("compacted")
-}
-
-fn compacted_separator(block: &Block) -> Option<&'static str> {
-    matches!(block, Block::Compacted { .. }).then_some("─")
-}
-
-fn append_edit_file_indexed_text(
-    text: &mut BoundedIndexedText,
-    block: &Block,
-    tool_state: Option<&ToolState>,
-) {
-    let Some(args) = edit_file_args(block) else {
-        return;
-    };
-    let old_string = string_field(args, "old_string").unwrap_or_default();
-    let new_string = string_field(args, "new_string").unwrap_or_default();
-    text.append_line(Some(&replacement_line_detail(old_string, new_string)));
-    text.append_line(string_field(args, "file_path"));
-
-    let output = tool_state.and_then(|state| state.output.as_deref());
-    let old_content = output.and_then(|output| output.content_field("old_content"));
-    let new_content = output.and_then(|output| output.content_field("new_content"));
-    append_indexed_content(text, old_content);
-    append_indexed_content(text, new_content);
-    if old_content.is_none() && new_content.is_none() {
-        text.append_line(Some(old_string));
-        text.append_line(Some(new_string));
-    }
-}
-
-fn edit_file_args(block: &Block) -> Option<&std::collections::HashMap<String, serde_json::Value>> {
-    match block {
-        Block::ToolDraft(draft) if draft.name == "edit_file" => Some(draft.arguments.preview()),
-        Block::ToolCall { name, args, .. } if name == "edit_file" => Some(args.preview()),
-        _ => None,
-    }
-}
-
-fn string_field<'a>(
-    fields: &'a std::collections::HashMap<String, serde_json::Value>,
-    key: &str,
-) -> Option<&'a str> {
-    fields.get(key).and_then(serde_json::Value::as_str)
-}
-
-fn replacement_line_detail(old_text: &str, new_text: &str) -> String {
-    format!(
-        "{}, {}",
-        line_label(line_count(old_text), "old line"),
-        line_label(line_count(new_text), "new line")
-    )
-}
-
-fn line_count(text: &str) -> usize {
-    text.lines().count()
-}
-
-fn line_label(count: usize, label: &str) -> String {
-    format!("{} {}{}", count, label, if count == 1 { "" } else { "s" })
-}
-
-fn display_count_indexed_text(state: &ToolState) -> Option<String> {
-    let metadata = state.output.as_ref()?.metadata.as_ref()?;
-    let display_count = metadata.get("display_count")?.as_object()?;
-    let (count, count_text) = display_count_count_text(display_count.get("value"));
-    let unit = display_count
-        .get("unit")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("item");
-    let plural = display_count
-        .get("plural")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            if unit == "match" {
-                "matches".to_string()
-            } else {
-                format!("{unit}s")
-            }
-        });
-    let label = if count == 1.0 { unit } else { &plural };
-    Some(format!("{count_text} {label}"))
-}
-
-fn display_count_count_text(value: Option<&serde_json::Value>) -> (f64, String) {
-    let count = value.and_then(display_count_count).unwrap_or(0.0);
-    (count, format_lua_number(count))
-}
-
-fn display_count_count(value: &serde_json::Value) -> Option<f64> {
-    match value {
-        serde_json::Value::Number(number) => number.as_f64(),
-        serde_json::Value::String(text) => text.parse::<f64>().ok(),
-        _ => None,
-    }
-    .filter(|value| value.is_finite())
-}
-
-fn format_lua_number(value: f64) -> String {
-    if value.fract() == 0.0 {
-        (value as i64).to_string()
-    } else {
-        value.to_string()
-    }
-}
-
-pub fn transcript_block_row(
-    record_idx: usize,
-    record: &TranscriptBlockRecord,
-) -> Result<smelt_store::StoredTranscriptBlock, smelt_store::StoreError> {
-    transcript_block_row_with_block_idx(record_idx, record_idx as u64, record)
-}
-
-pub fn transcript_block_row_with_block_idx(
-    _record_idx: usize,
-    block_idx: u64,
-    record: &TranscriptBlockRecord,
-) -> Result<smelt_store::StoredTranscriptBlock, smelt_store::StoreError> {
-    let indexed_text = transcript_indexed_text(&record.block, record.tool_state.as_ref());
-    let block_json = serde_json::to_string(&record.block)?;
-    let origin_json = record
-        .origin
-        .as_ref()
-        .map(serde_json::to_string)
-        .transpose()?;
-    let tool_state_json = record
-        .tool_state
-        .as_ref()
-        .map(serde_json::to_string)
-        .transpose()?;
-    let history_idx = match record.origin {
-        Some(BlockOrigin::History(idx)) => Some(idx as u64),
-        _ => None,
-    };
-    Ok(smelt_store::StoredTranscriptBlock {
-        block_idx,
-        history_idx,
-        kind: record.block.kind().to_string(),
-        tool_call_id: record.block.tool_call_id().map(str::to_string),
-        tool_name: record.block.tool_name().map(str::to_string),
-        content_hash: record.content_hash.to_string(),
-        estimated_text_bytes: indexed_text.estimated_text_bytes,
-        indexed_text: indexed_text.indexed_text,
-        block_json,
-        origin_json,
-        tool_state_json,
-        tool_render_revision: record.tool_render_revision,
-    })
 }
 
 const SELECTOR_VALUE_MAX_BYTES: usize = 512;
@@ -2098,18 +1514,6 @@ impl Block {
     }
 }
 
-/// The first nonblank line of `block`, as navigation lists show it.
-pub fn block_first_line(block: &Block, tool_state: Option<&ToolState>) -> String {
-    // Tool calls have no raw text; their indexed text leads with the call.
-    let text = block
-        .raw_text()
-        .unwrap_or_else(|| transcript_indexed_text(block, tool_state).indexed_text);
-    text.lines()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("")
-        .to_string()
-}
-
 pub fn block_retained_bytes(block: &Block) -> usize {
     block.retained_bytes()
 }
@@ -2172,13 +1576,7 @@ impl BlockEntry {
     }
 
     fn navigation_signature(&self) -> (&'static str, String) {
-        (
-            self.block.kind(),
-            self.block
-                .row_estimate_text()
-                .map(BlockText::first_source_line)
-                .unwrap_or_default(),
-        )
+        (self.block.kind(), self.block.first_line())
     }
 
     fn bump_live_revision(&mut self) {
@@ -2193,49 +1591,25 @@ impl BlockEntry {
 mod change_log;
 mod record_journal;
 mod residence;
+mod search_text;
 
 pub(crate) use change_log::Change;
 use change_log::ChangeLog;
 use record_journal::RecordJournal;
 pub use record_journal::{CapturedRecordChanges, RecordShift};
 use residence::{BlockRun, PinnedBlocks};
+pub use search_text::{search_text_may_show, transcript_search_text};
 
-/// Where a resident block sits among the transcript records.
+/// Where a resident block sits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Residence {
-    /// In the window at this order index.
-    Window(usize),
-    /// In the tail at this index.
-    Tail(usize),
+    /// In the run, at this position.
+    Run(usize),
     /// Pinned at this record index.
     Pinned(usize),
 }
 
 const TRANSCRIPT_PATCH_LOG_BUDGET_BYTES: usize = 64 * 1024;
-
-/// `a` and `b`, each sorted by `key` ascending, or descending when not
-/// `ascending`, as one run sorted the same way. On equal keys `a` goes first.
-fn merge_by<T, K: Ord>(
-    a: impl Iterator<Item = T>,
-    b: impl Iterator<Item = T>,
-    key: impl Fn(&T) -> K,
-    ascending: bool,
-) -> impl Iterator<Item = T> {
-    let (mut a, mut b) = (a.peekable(), b.peekable());
-    std::iter::from_fn(move || match (a.peek(), b.peek()) {
-        (Some(x), Some(y)) => {
-            let (x, y) = (key(x), key(y));
-            let a_first = if ascending { x <= y } else { x >= y };
-            if a_first {
-                a.next()
-            } else {
-                b.next()
-            }
-        }
-        (Some(_), None) => a.next(),
-        (None, _) => b.next(),
-    })
-}
 
 /// Whether the block of `id` in `entries` is a record.
 fn persisted_in(entries: &HashMap<BlockId, BlockEntry>) -> impl Fn(BlockId) -> bool + Copy + '_ {
@@ -2244,21 +1618,21 @@ fn persisted_in(entries: &HashMap<BlockId, BlockEntry>) -> impl Fn(BlockId) -> b
 
 /// The resident blocks of a transcript.
 ///
-/// A record is a persisted block, stored or not saved yet. The window
-/// (`window`) is one contiguous run of records, plus the blocks that are never
-/// saved (drafts, previews, accepted input) where they sit; only it displays.
-/// The tail holds resident blocks after the window up to the end, and pinned
-/// blocks are other resident ones outside it that may still change. Every
-/// resident block is complete. Records outside are read from the store.
+/// A record is a persisted block, stored or not saved yet. The run holds the
+/// blocks up to the end of the transcript, with the ones that are never saved
+/// (drafts, previews, accepted input) where they sit; only it displays. Pinned
+/// blocks come before the run and stay because they may still change. Every
+/// resident block is complete. The other records are in the store.
+#[derive(Default)]
 pub struct BlockHistory {
-    window: BlockRun,
+    run: BlockRun,
     entries: HashMap<BlockId, BlockEntry>,
     content_store: ContentStore,
     pub(crate) next_id: u64,
     tool_states: HashMap<BlockId, ToolStateEntry>,
-    /// Blocks that transitioned `Streaming` → `Done` since last drain;
-    /// drained by the app loop to emit `block_done` autocmds.
-    pub finished_blocks: Vec<BlockId>,
+    /// How many blocks stopped streaming since the last
+    /// [`Self::take_finished_blocks`].
+    finished_blocks: usize,
     /// Bumped on every mutation; used by `TranscriptSnapshot` to detect staleness.
     generation: u64,
     /// High-water mark for payload-independent tool presentation revisions.
@@ -2268,11 +1642,7 @@ pub struct BlockHistory {
     order_generation: u64,
     /// Bumped when semantic navigation coordinates, roles, or labels may change.
     navigation_generation: u64,
-    /// Record index of the first persisted block in `window`.
-    window_start: usize,
-    /// Resident blocks after the window. They run to the end of the transcript.
-    tail: BlockRun,
-    /// Other resident blocks outside the window, by record index.
+    /// Resident blocks before the run, by record index.
     pinned: PinnedBlocks,
     /// Records of the transcript, stored or not.
     record_count: usize,
@@ -2288,32 +1658,6 @@ pub struct BlockHistory {
 }
 
 impl BlockHistory {
-    pub(crate) fn new() -> Self {
-        Self {
-            window: BlockRun::default(),
-            entries: HashMap::new(),
-            content_store: ContentStore::default(),
-            next_id: 0,
-            tool_states: HashMap::new(),
-            finished_blocks: Vec::new(),
-            generation: 0,
-            tool_render_revision_clock: 0,
-            order_generation: 0,
-            navigation_generation: 0,
-            window_start: 0,
-            tail: BlockRun::default(),
-            pinned: PinnedBlocks::default(),
-            record_count: 0,
-            journal: RecordJournal::default(),
-            changes: ChangeLog::default(),
-            patch_floor_revision: 0,
-            patch_revision: 0,
-            patch_retained_bytes: 0,
-            patches: VecDeque::new(),
-            running_background: HashSet::new(),
-        }
-    }
-
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -2341,7 +1685,7 @@ impl BlockHistory {
         )
     }
 
-    /// Counts every change to the transcript, in the window or not.
+    /// Counts every change to the transcript.
     pub fn change_revision(&self) -> u64 {
         self.changes.revision()
     }
@@ -2351,7 +1695,7 @@ impl BlockHistory {
         self.changes.since(revision)
     }
 
-    /// Records a change to the transcript, and its patch of the window.
+    /// Records a change to the transcript, and its patch of what displays.
     fn record_patch(
         &mut self,
         operations: Vec<TranscriptPatchOperation>,
@@ -2362,7 +1706,7 @@ impl BlockHistory {
         for change in operations.iter().filter_map(Change::of) {
             self.changes.push(change);
         }
-        self.record_window_patch(
+        self.push_patch(
             operations,
             navigation_changed,
             search_changed,
@@ -2370,9 +1714,9 @@ impl BlockHistory {
         );
     }
 
-    /// Records a patch of the window. Changes to blocks outside it are not
-    /// displayed, so they record nothing.
-    fn record_window_patch(
+    /// Records a patch of what displays. Pinned blocks don't, so changes to them
+    /// record nothing.
+    fn push_patch(
         &mut self,
         operations: Vec<TranscriptPatchOperation>,
         navigation_changed: bool,
@@ -2385,7 +1729,7 @@ impl BlockHistory {
                 operation.is_structural()
                     || operation
                         .block_id()
-                        .is_none_or(|id| self.window_position(id).is_some())
+                        .is_none_or(|id| self.position(id).is_some())
             })
             .collect::<Vec<_>>();
         if operations.is_empty() {
@@ -2444,21 +1788,6 @@ impl BlockHistory {
         self.install_patches(compacted);
     }
 
-    /// Resident block `id` started or stopped being a record where it sits.
-    fn persistence_flipped(&mut self, id: BlockId) {
-        let persisted = self.is_persisted(id);
-        self.window.set_persisted(id, persisted);
-        self.tail.set_persisted(id, persisted);
-    }
-
-    fn insert_order_id(&mut self, index: usize, id: BlockId) {
-        self.window.insert(index, id, self.is_persisted(id));
-    }
-
-    fn remove_order_index(&mut self, index: usize) -> BlockId {
-        self.window.remove(index)
-    }
-
     pub(crate) fn bump_generation(&mut self) {
         self.generation = self.generation.wrapping_add(1);
     }
@@ -2481,7 +1810,8 @@ impl BlockHistory {
         self.navigation_generation = self.navigation_generation.wrapping_add(1);
     }
 
-    fn is_persisted(&self, id: BlockId) -> bool {
+    /// Whether resident block `id` is a record of the session.
+    pub fn is_persisted(&self, id: BlockId) -> bool {
         self.entries
             .get(&id)
             .is_some_and(BlockEntry::is_persisted_block)
@@ -2510,68 +1840,42 @@ impl BlockHistory {
         Some(entry)
     }
 
-    /// Records in the window.
-    pub fn persisted_block_count(&self) -> usize {
-        self.window.records()
-    }
-
     pub fn record_count(&self) -> usize {
         self.record_count
     }
 
-    /// Record index of the first persisted block in the window.
-    pub fn window_start(&self) -> usize {
-        self.window_start
+    /// Index of the first record in the run, or the record count when it has
+    /// none.
+    pub fn first_record(&self) -> usize {
+        self.record_count - self.run.records()
     }
 
-    /// Record index after the last persisted block in the window.
-    pub fn window_end(&self) -> usize {
-        self.window_start + self.persisted_block_count()
+    pub fn is_empty(&self) -> bool {
+        self.record_count == 0 && self.run.is_empty()
     }
 
-    /// Whether the window reaches the end of the transcript.
-    pub fn window_at_end(&self) -> bool {
-        self.tail.is_empty() && self.window_end() == self.record_count
-    }
-
-    fn tail_start(&self) -> usize {
-        self.record_count - self.tail.records()
-    }
-
-    /// Whether the record counts and lookup indexes of the window, the tail
-    /// and the pins match the blocks they hold. A check for tests: it
-    /// recounts every resident block.
+    /// Whether the record counts and lookup indexes of the run and the pins
+    /// match the blocks they hold. A check for tests: it recounts every
+    /// resident block.
     pub fn residence_is_consistent(&self) -> bool {
-        let persisted = persisted_in(&self.entries);
-        self.window.is_consistent(persisted)
-            && self.tail.is_consistent(persisted)
-            && self.pinned.is_consistent()
+        self.run.is_consistent(persisted_in(&self.entries)) && self.pinned.is_consistent()
     }
 
-    /// Order index of block `id` in the window.
-    pub fn window_position(&self, id: BlockId) -> Option<usize> {
-        self.window.position(id)
+    /// Position of block `id` in [`Self::blocks`].
+    pub fn position(&self, id: BlockId) -> Option<usize> {
+        self.run.position(id)
     }
 
     fn residence(&self, id: BlockId) -> Option<Residence> {
-        if !self.entries.contains_key(&id) {
-            return None;
-        }
-        if let Some(index) = self.window_position(id) {
-            return Some(Residence::Window(index));
-        }
-        if let Some(index) = self.tail.position(id) {
-            return Some(Residence::Tail(index));
-        }
-        self.pinned.record_of(id).map(Residence::Pinned)
+        let run = self.position(id).map(Residence::Run);
+        run.or_else(|| self.pinned.record_of(id).map(Residence::Pinned))
     }
 
     /// Persisted records before resident block `id`. For a persisted block,
     /// its record index.
     fn records_before(&self, id: BlockId) -> Option<usize> {
         Some(match self.residence(id)? {
-            Residence::Window(index) => self.record_index_for_order_index(index),
-            Residence::Tail(index) => self.tail_start() + self.tail.records_before(index),
+            Residence::Run(position) => self.record_at(position),
             Residence::Pinned(record) => record,
         })
     }
@@ -2585,43 +1889,10 @@ impl BlockHistory {
     }
 
     /// Every resident block in transcript order, with the records before it
-    /// and whether it is a record. The window, the tail and the pins each
-    /// run in that order already, so merging them is linear.
+    /// and whether it is a record.
     pub(crate) fn resident_blocks(&self) -> impl Iterator<Item = (usize, BlockId, bool)> + '_ {
-        // A block that is never saved sits before the record it precedes.
-        let order = |(record, _, persisted): &(usize, BlockId, bool)| (*record, *persisted);
-        merge_by(
-            merge_by(
-                self.window.sequence(self.window_start),
-                self.tail.sequence(self.tail_start()),
-                order,
-                true,
-            ),
-            self.pinned.iter().map(|(record, id)| (record, id, true)),
-            order,
-            true,
-        )
-    }
-
-    /// Persisted resident blocks after record `record` when `forward`, else
-    /// before it, nearest first. Lazy: a search that stops early reads only
-    /// the blocks up to its match.
-    pub fn resident_records_from(
-        &self,
-        record: usize,
-        forward: bool,
-    ) -> impl Iterator<Item = (usize, BlockId)> + '_ {
-        let window = self
-            .window
-            .records_toward(self.window_start, record, forward);
-        let tail = self.tail.records_toward(self.tail_start(), record, forward);
-        let by_record = |(record, _): &(usize, BlockId)| *record;
-        merge_by(
-            merge_by(window, tail, by_record, forward),
-            self.pinned.toward(record, forward),
-            by_record,
-            forward,
-        )
+        let pinned = self.pinned.iter().map(|(record, id)| (record, id, true));
+        pinned.chain(self.run.sequence(self.first_record()))
     }
 
     /// Record index of resident block `id`, when it is persisted.
@@ -2631,44 +1902,27 @@ impl BlockHistory {
             .flatten()
     }
 
-    /// Record index of the block at window order index `index`, or of the
-    /// record after the window when `index` is the window length.
-    pub fn record_index_for_order_index(&self, index: usize) -> usize {
-        if index >= self.window.len() {
-            return self.window_end();
-        }
-        self.window_start + self.window.records_before(index)
+    /// Index of the record at `position` of [`Self::blocks`], or of the next one
+    /// when a block that is never saved is there.
+    pub fn record_at(&self, position: usize) -> usize {
+        self.first_record() + self.run.records_before(position)
     }
 
     /// Whether every record of `range` has its block in memory.
-    pub fn records_resident(&self, range: std::ops::Range<usize>) -> bool {
-        let tail_start = self.tail_start();
-        range.clone().all(|record| {
-            (self.window_start..self.window_end()).contains(&record)
-                || (tail_start..self.record_count).contains(&record)
-                || self.pinned.contains_record(record)
-        })
+    fn records_resident(&self, mut range: std::ops::Range<usize>) -> bool {
+        let first = self.first_record();
+        range.all(|record| record >= first || self.pinned.contains_record(record))
     }
 
-    /// The resident block of record `idx`.
-    pub fn block_at_record(&self, idx: usize) -> Option<BlockId> {
-        if let Some(id) = self.pinned.get(idx) {
-            return Some(id);
+    /// The resident block of record `record`.
+    pub fn block_at_record(&self, record: usize) -> Option<BlockId> {
+        match record.checked_sub(self.first_record()) {
+            Some(nth) => self
+                .run
+                .position_of_record(nth)
+                .map(|position| self.run[position]),
+            None => self.pinned.get(record),
         }
-        if (self.window_start..self.window_end()).contains(&idx) {
-            return Some(self.window[self.window_index_of_record(idx)]);
-        }
-        if !self.tail.is_empty() && idx >= self.tail_start() {
-            return self.tail_index_of_record(idx).map(|index| self.tail[index]);
-        }
-        None
-    }
-
-    /// Every resident block in transcript order, with the records before it.
-    fn resident_sequence(&self) -> Vec<(usize, BlockId)> {
-        self.resident_blocks()
-            .map(|(record, id, _)| (record, id))
-            .collect()
     }
 
     fn mark_record_dirty(&mut self, id: BlockId) {
@@ -2685,27 +1939,11 @@ impl BlockHistory {
         self.journal.stored_layout()
     }
 
-    /// The first record whose index moved since the last call: records were
-    /// inserted, removed or truncated there. What was learned about the
-    /// records from there on by index no longer applies.
-    pub fn take_records_moved_from(&mut self) -> Option<usize> {
-        self.journal.take_records_moved_from()
-    }
-
-    /// Whether records moved since the last [`Self::take_records_moved_from`].
-    pub fn records_moved_pending(&self) -> bool {
-        self.journal.records_moved_pending()
-    }
-
     /// A record now sits at `idx`; the records from `idx` on moved one later.
     /// `id` is its resident block, already placed, or the block whose capture
     /// the save writes when it is not resident.
     fn note_record_insert(&mut self, idx: usize, id: BlockId) {
         self.record_count += 1;
-        let in_window = self.window_position(id).is_some();
-        if idx < self.window_start || (idx == self.window_start && !in_window) {
-            self.window_start += 1;
-        }
         self.pinned.record_inserted(idx, id);
         let record = self.journal.insert_shifts_records(idx).then(|| {
             self.capture_block_record_with_id(id)
@@ -2718,125 +1956,8 @@ impl BlockHistory {
     /// block, if resident, already left.
     fn note_record_remove(&mut self, idx: usize, id: Option<BlockId>) {
         self.record_count -= 1;
-        if idx < self.window_start {
-            self.window_start -= 1;
-        }
         self.pinned.record_removed(idx);
         self.journal.record_removed(idx, id);
-    }
-
-    /// Makes the records of `range` the window, from the resident blocks and
-    /// from `records`, read for the records from `range.start` on. Resident
-    /// blocks win over the records read for them. Blocks that are never saved
-    /// stay in the window or the tail, which keeps them, so the window grows
-    /// back over the resident records before one of them. `above` is the
-    /// record before `range.start`; it stays resident outside the window, for
-    /// the gap above the window's first block.
-    pub fn install_window(
-        &mut self,
-        range: std::ops::Range<usize>,
-        records: Vec<TranscriptBlockRecordWithId>,
-        above: Option<TranscriptBlockRecordWithId>,
-    ) {
-        let above_record = range.start.checked_sub(1);
-        let start = range.start;
-        let end = range.end.min(self.record_count);
-        let mut loaded = records
-            .into_iter()
-            .enumerate()
-            .map(|(offset, record)| (start + offset, record))
-            .collect::<HashMap<_, _>>();
-        let sequence = self.resident_sequence();
-        let start = sequence
-            .iter()
-            .filter(|(_, id)| !self.is_persisted(*id))
-            .map(|(record, _)| *record)
-            .fold(start.min(end), usize::min);
-        let unsaved = sequence
-            .iter()
-            .filter(|(_, id)| !self.is_persisted(*id))
-            .copied()
-            .collect::<Vec<_>>();
-        let mut unsaved = unsaved.into_iter().peekable();
-        let mut order = Vec::with_capacity(end - start);
-        for record in start..end {
-            while let Some((_, id)) = unsaved.next_if(|(before, _)| *before <= record) {
-                order.push(id);
-            }
-            if let Some(id) = self.block_at_record(record) {
-                order.push(id);
-            } else if let Some(loaded) = loaded.remove(&record) {
-                order.push(self.install_record(loaded));
-            } else {
-                break;
-            }
-        }
-        let end = start + order.iter().filter(|id| self.is_persisted(**id)).count();
-        if end == self.record_count {
-            order.extend(unsaved.map(|(_, id)| id));
-        }
-        self.replace_window(start, order, sequence);
-        if let Some((record, above)) = above_record
-            .filter(|record| Some(*record) == self.window_above_record())
-            .zip(above)
-            .filter(|(record, _)| self.block_at_record(*record).is_none())
-        {
-            let id = self.install_record(above);
-            self.pinned.insert(record, id);
-        }
-    }
-
-    /// The record before the window. Its block stays resident while it is
-    /// there: it decides the gap above the window's first block.
-    fn window_above_record(&self) -> Option<usize> {
-        self.window_start.checked_sub(1)
-    }
-
-    /// Makes `order`, a run of resident blocks from record `start`, the window,
-    /// and files the other resident blocks of `sequence`, every resident block
-    /// in transcript order, into the tail or the pinned set.
-    fn replace_window(
-        &mut self,
-        start: usize,
-        order: Vec<BlockId>,
-        sequence: Vec<(usize, BlockId)>,
-    ) {
-        let in_window = order.iter().copied().collect::<HashSet<_>>();
-        let outside = sequence
-            .into_iter()
-            .filter(|(_, id)| !in_window.contains(id))
-            .collect::<Vec<_>>();
-        let end = start + order.iter().filter(|id| self.is_persisted(**id)).count();
-        // The tail is the run of resident records that reaches the end.
-        let mut tail_start = self.record_count;
-        for (record, id) in outside.iter().rev() {
-            if *record < end || (*record + usize::from(self.is_persisted(*id)) < tail_start) {
-                break;
-            }
-            tail_start = *record;
-        }
-        let mut tail = Vec::new();
-        let mut pinned = PinnedBlocks::default();
-        for (record, id) in outside {
-            if record >= tail_start && record >= end {
-                tail.push(id);
-            } else {
-                debug_assert!(
-                    self.is_persisted(id),
-                    "a block that is never saved stays in the window or the tail"
-                );
-                pinned.insert(record, id);
-            }
-        }
-        let patches = window_patches(&self.window, &order);
-        self.window_start = start;
-        self.window = BlockRun::new(order, persisted_in(&self.entries));
-        self.tail = BlockRun::new(tail, persisted_in(&self.entries));
-        self.pinned = pinned;
-        if !patches.is_empty() {
-            self.bump_order_generation();
-            self.record_window_patch(patches, true, true, false);
-        }
     }
 
     /// Adds a stored record as a resident block and returns its id.
@@ -2863,22 +1984,15 @@ impl BlockHistory {
         id
     }
 
-    /// Whether block `id` may leave memory: the store holds it whole,
-    /// nothing will change it, and no window needs it.
-    fn is_evictable(&self, id: BlockId, keep: &std::ops::Range<usize>) -> bool {
-        let Some(entry) = self.entries.get(&id) else {
-            return false;
-        };
-        entry.is_persisted_block()
-            && entry.metadata.status == Status::Done
-            && !self.is_unsaved(id)
+    /// Whether block `id` may leave memory: the store holds it whole and
+    /// nothing will change it.
+    fn is_evictable(&self, id: BlockId) -> bool {
+        self.entries.get(&id).is_some_and(|entry| {
+            entry.is_persisted_block() && entry.metadata.status == Status::Done
+        }) && !self.is_unsaved(id)
             && !self.running_background.contains(&id)
             && self.tool_state(id).is_none_or(|state| {
                 !matches!(state.status, ToolStatus::Pending | ToolStatus::Confirm)
-            })
-            && self.last_transcript_block_id() != Some(id)
-            && self.record_index(id).is_none_or(|record| {
-                !keep.contains(&record) && Some(record) != self.window_above_record()
             })
     }
 
@@ -2887,62 +2001,40 @@ impl BlockHistory {
         self.journal.is_unsaved(id)
     }
 
-    /// Whether every record is resident and unsaved, so memory holds the
-    /// only copy of each.
-    pub fn every_record_unsaved(&self) -> bool {
-        self.entries
-            .keys()
-            .filter(|id| self.is_persisted(**id) && self.is_unsaved(**id))
-            .count()
-            == self.record_count
-    }
-
-    /// Resident persisted blocks whose record the store may lack or hold an
-    /// older version of, in record order.
-    pub fn unsaved_block_ids(&self) -> Vec<BlockId> {
-        self.resident_records()
-            .map(|(_, id)| id)
-            .filter(|id| self.is_unsaved(*id))
-            .collect()
-    }
-
-    /// Drops the resident blocks outside the window that may leave memory.
-    /// Records in `keep` stay: a store read of them may be in flight.
-    pub fn evict_outside_window(&mut self, keep: std::ops::Range<usize>) {
-        let evicted = self
-            .pinned
-            .iter()
-            .filter(|(_, id)| self.is_evictable(*id, &keep))
-            .map(|(record, _)| record)
-            .collect::<Vec<_>>();
-        for record in evicted {
-            let id = self.pinned.remove(record).expect("an evicted pinned block");
-            self.drop_resident(id);
-        }
-        // A block that is never saved has to reach the tail when the window
-        // leaves it, so nothing behind it may go.
-        if self.window.records() < self.window.len() {
+    /// Lets the durable blocks before the latest `bytes` leave memory, once
+    /// the transcript holds twice as much.
+    pub fn keep_latest(&mut self, bytes: usize) {
+        if self.resident_retained_bytes() < bytes.saturating_mul(2) {
             return;
         }
-        // The tail must stay a run to the end, so it loses blocks from its
-        // front. A front block that must stay is pinned instead.
-        let mut cut = 0;
-        let mut dropped = Vec::new();
-        let mut pins = Vec::new();
-        for (index, (record, id, persisted)) in self.tail.sequence(self.tail_start()).enumerate() {
-            if self.is_evictable(id, &keep) {
-                dropped.push(id);
-            } else if persisted && index + 1 < self.tail.len() {
-                pins.push((record, id));
-            } else {
-                break;
+        let mut kept = 0_usize;
+        let older = self.run.iter().rposition(|id| {
+            let enough = kept >= bytes;
+            kept = kept.saturating_add(self.retained_bytes(*id));
+            enough
+        });
+        // Only records can be pinned or read back, and the last block stays.
+        let last = self.last_transcript_block_id();
+        let mut run = self.run.iter();
+        let bound = run.position(|id| !self.is_persisted(*id) || last == Some(*id));
+        let start = older
+            .map_or(0, |older| older + 1)
+            .min(bound.unwrap_or(self.run.len()));
+        let first = self.first_record();
+        self.pinned
+            .extend((first..).zip(self.run.drain_front(start)));
+        let mut pinned = std::mem::take(&mut self.pinned);
+        pinned.retain(|id| {
+            let stays = !self.is_evictable(id);
+            if !stays {
+                self.drop_resident(id);
             }
-            cut = index + 1;
-        }
-        self.tail.drain_front(cut);
-        self.pinned.extend(pins);
-        for id in dropped {
-            self.drop_resident(id);
+            stays
+        });
+        self.pinned = pinned;
+        if start > 0 {
+            self.bump_order_generation();
+            self.push_patch(vec![TranscriptPatchOperation::Reset], true, true, false);
         }
     }
 
@@ -2953,31 +2045,12 @@ impl BlockHistory {
 
     /// Bytes the resident blocks and their tool states hold.
     pub fn resident_retained_bytes(&self) -> usize {
-        let blocks: usize = self
-            .entries
-            .values()
-            .map(|entry| block_retained_bytes(&entry.block))
-            .sum();
-        let tool_states: usize = self
-            .tool_states
-            .values()
-            .map(|entry| tool_state_retained_bytes(&entry.state))
-            .sum();
-        blocks + tool_states
+        self.entries.keys().map(|id| self.retained_bytes(*id)).sum()
     }
 
-    /// Text bytes of resident block `id` as its saved record counts them,
-    /// tool output included.
-    pub fn record_text_bytes(&self, id: BlockId) -> usize {
-        self.block(id).map_or(0, |block| match block {
-            Block::Text { content } => content.len(),
-            _ => index_block(block, self.tool_state(id), 0).total_bytes,
-        })
-    }
-
-    /// Resident blocks outside the window.
-    pub fn offstage_block_count(&self) -> usize {
-        self.tail.len() + self.pinned.len()
+    fn retained_bytes(&self, id: BlockId) -> usize {
+        self.block(id).map_or(0, block_retained_bytes)
+            + self.tool_state(id).map_or(0, tool_state_retained_bytes)
     }
 
     /// Whether some change is not captured into a save yet.
@@ -2988,12 +2061,6 @@ impl BlockHistory {
     /// Whether every record change is durable.
     pub fn records_durable(&self) -> bool {
         self.journal.durable()
-    }
-
-    /// Whether a structural change is not durable yet. Until it is, record
-    /// indices in the store differ from the ones in memory.
-    pub fn record_shifts_pending(&self) -> bool {
-        self.journal.shifts_pending()
     }
 
     pub fn record_change_generation(&self) -> u64 {
@@ -3093,15 +2160,10 @@ impl BlockHistory {
     /// none of them. Every record must be resident.
     pub fn require_full_record_rewrite(&mut self) {
         debug_assert!(
-            self.window_start == 0 && self.offstage_block_count() == 0,
+            self.records_resident(0..self.record_count),
             "a full rewrite needs every record in memory"
         );
-        let records = self
-            .window
-            .iter()
-            .copied()
-            .filter(|id| self.is_persisted(*id))
-            .collect();
+        let records = self.resident_records().map(|(_, id)| id).collect();
         self.journal.require_full_rewrite(records);
     }
 
@@ -3121,7 +2183,7 @@ impl BlockHistory {
         self.journal.clear_changes(self.record_count);
     }
 
-    pub fn drain_finished_blocks(&mut self) -> Vec<BlockId> {
+    pub fn take_finished_blocks(&mut self) -> usize {
         std::mem::take(&mut self.finished_blocks)
     }
 
@@ -3277,14 +2339,12 @@ impl BlockHistory {
             .map(|(id, entry)| (*id, &entry.state))
     }
 
-    /// The blocks the window displays, in transcript order. Blocks after the
-    /// window and pinned blocks are resident but not here, so the window's
-    /// end is not the transcript's end.
-    pub fn window(&self) -> &[BlockId] {
-        &self.window
+    /// The blocks that display, in transcript order, up to its end.
+    pub fn blocks(&self) -> &[BlockId] {
+        &self.run
     }
 
-    /// The resident block `id`, in the window or outside it.
+    /// The resident block `id`.
     pub fn block(&self, id: BlockId) -> Option<&Block> {
         self.entries.get(&id).map(|entry| &entry.block)
     }
@@ -3292,11 +2352,6 @@ impl BlockHistory {
     /// Whether block `id` is resident.
     pub fn contains(&self, id: BlockId) -> bool {
         self.entries.contains_key(&id)
-    }
-
-    /// Whether block `id` is in the window.
-    pub fn in_window(&self, id: BlockId) -> bool {
-        self.window_position(id).is_some()
     }
 
     pub fn group_child_metadata(&self, id: BlockId) -> Option<TranscriptGroupChildMetadata> {
@@ -3311,18 +2366,12 @@ impl BlockHistory {
         self.block(id).and_then(Block::row_estimate_text)
     }
 
-    pub fn estimated_text_bytes(&self, id: BlockId) -> u64 {
-        self.block(id)
-            .and_then(Block::raw_text_len)
-            .unwrap_or_default() as u64
-    }
-
     pub fn raw_text(&self, id: BlockId) -> Option<String> {
         self.block(id).and_then(Block::raw_text)
     }
 
     pub fn first_line(&self, id: BlockId) -> Option<String> {
-        Some(block_first_line(self.block(id)?, self.tool_state(id)))
+        Some(self.block(id)?.first_line())
     }
 
     pub fn is_stable_scroll_anchor(&self, id: BlockId) -> bool {
@@ -3343,10 +2392,6 @@ impl BlockHistory {
 
     pub fn is_tool_draft(&self, id: BlockId) -> bool {
         matches!(self.block(id), Some(Block::ToolDraft(_)))
-    }
-
-    pub fn is_persisted_block(&self, id: BlockId) -> bool {
-        self.is_persisted(id)
     }
 
     /// What delivery block `id` delivers.
@@ -3406,27 +2451,18 @@ impl BlockHistory {
         self.block(id)?.arg_field(arg)
     }
 
-    pub fn block_records(&self) -> Vec<TranscriptBlockRecord> {
-        self.block_records_from(0)
-    }
-
+    /// The records of [`Self::blocks`].
     pub fn block_records_with_ids(&self) -> Vec<TranscriptBlockRecordWithId> {
-        self.block_records_with_ids_from(0)
-    }
-
-    pub fn block_records_from(&self, start: usize) -> Vec<TranscriptBlockRecord> {
-        self.block_records_with_ids_from(start)
-            .into_iter()
-            .map(|record| record.record)
+        self.run
+            .iter()
+            .filter_map(|id| self.block_record_with_id(*id))
             .collect()
     }
 
-    /// The records of the window from order index `start` on.
-    pub fn block_records_with_ids_from(&self, start: usize) -> Vec<TranscriptBlockRecordWithId> {
-        self.window
-            .iter()
-            .skip(start.min(self.window.len()))
-            .filter_map(|id| self.block_record_with_id(*id))
+    pub fn block_records(&self) -> Vec<TranscriptBlockRecord> {
+        self.block_records_with_ids()
+            .into_iter()
+            .map(|record| record.record)
             .collect()
     }
 
@@ -3480,50 +2516,52 @@ impl BlockHistory {
     pub fn following(&self) -> Self {
         Self {
             next_id: self.next_id,
-            ..Self::new()
+            ..Self::default()
         }
     }
 
-    /// The records of the window as store rows.
-    pub fn stored_rows(
-        &self,
-    ) -> Result<Vec<smelt_store::StoredTranscriptBlock>, smelt_store::StoreError> {
-        self.block_records_with_ids()
+    /// The records as store rows.
+    pub fn stored_rows(&self) -> serde_json::Result<Vec<smelt_store::StoredTranscriptBlock>> {
+        let records = self.block_records_with_ids();
+        records
             .iter()
-            .enumerate()
-            .map(|(index, row)| {
-                transcript_block_row_with_block_idx(index, row.block_id.get(), &row.record)
-            })
+            .map(TranscriptBlockRecordWithId::to_stored)
             .collect()
     }
 
     /// A transcript of `records`, all resident and durable.
     pub fn from_block_records_with_ids(records: Vec<TranscriptBlockRecordWithId>) -> Self {
-        let mut history = Self::new();
-        history.record_count = records.len();
-        history.install_window(0..records.len(), records, None);
+        Self::from_latest(records.len(), records)
+    }
+
+    /// A transcript of `count` durable records, of which `latest` are resident.
+    fn from_latest(count: usize, latest: Vec<TranscriptBlockRecordWithId>) -> Self {
+        let mut history = Self {
+            record_count: count,
+            ..Self::default()
+        };
+        for record in latest {
+            let id = history.install_record(record);
+            history.run.push(id, true);
+        }
         history.clear_record_changes();
         history
     }
 
-    /// A transcript of `record_count` stored records with `records` resident
-    /// as its window from `start`, and `above` as the record before it.
-    pub fn from_record_window(
-        record_count: usize,
-        start: usize,
-        records: Vec<TranscriptBlockRecordWithId>,
-        above: Option<TranscriptBlockRecordWithId>,
-    ) -> Self {
-        let mut history = Self::new();
-        history.record_count = record_count;
-        history.window_start = start;
-        history.install_window(start..start + records.len(), records, above);
-        history.clear_record_changes();
-        history
+    /// A transcript of `count` stored records, of which `latest` are resident.
+    pub fn from_stored(
+        count: usize,
+        latest: Vec<smelt_store::StoredTranscriptBlock>,
+    ) -> Result<Self, smelt_store::StoreError> {
+        let records = latest
+            .into_iter()
+            .map(TranscriptBlockRecordWithId::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self::from_latest(count.max(records.len()), records))
     }
 
     pub fn block_id_at(&self, i: usize) -> Option<BlockId> {
-        self.window.get(i).copied()
+        self.run.get(i).copied()
     }
 
     pub fn block_at(&self, i: usize) -> Option<&Block> {
@@ -3537,7 +2575,7 @@ impl BlockHistory {
     }
 
     /// The resident blocks created since `first`, a `next_block_id`, oldest
-    /// first. Where the window is does not matter.
+    /// first.
     pub fn blocks_created_since(&self, first: BlockId) -> impl Iterator<Item = BlockId> + '_ {
         (first.0..self.next_id)
             .map(BlockId)
@@ -3547,41 +2585,21 @@ impl BlockHistory {
     /// Whether resident block `a` comes before resident block `b` in the
     /// transcript.
     pub fn is_before(&self, a: BlockId, b: BlockId) -> bool {
-        match (self.position_key(a), self.position_key(b)) {
-            (Some(a), Some(b)) => a < b,
+        match (self.residence(a), self.residence(b)) {
+            (Some(Residence::Run(a)), Some(Residence::Run(b)))
+            | (Some(Residence::Pinned(a)), Some(Residence::Pinned(b))) => a < b,
+            (Some(Residence::Pinned(_)), Some(Residence::Run(_))) => true,
             _ => false,
         }
-    }
-
-    /// Orders resident blocks as the transcript does: by the records before
-    /// them, then the window before the tail, then their index.
-    fn position_key(&self, id: BlockId) -> Option<(usize, u8, usize)> {
-        let records = self.records_before(id)?;
-        Some(match self.residence(id)? {
-            Residence::Pinned(_) => (records, 0, 0),
-            Residence::Window(index) => (records, 1, index),
-            Residence::Tail(index) => (records, 2, index),
-        })
     }
 
     /// The block right after resident block `id` in the transcript, when it
     /// is resident too.
     pub fn block_after(&self, id: BlockId) -> Option<BlockId> {
-        let first_outside_window = |record| {
-            let tail = self.tail.first().filter(|_| self.tail_start() == record);
-            tail.copied().or_else(|| self.pinned.get(record))
-        };
         match self.residence(id)? {
-            Residence::Window(index) => {
-                let next = self.window.get(index + 1).copied();
-                next.or_else(|| first_outside_window(self.window_end()))
-            }
-            Residence::Tail(index) => self.tail.get(index + 1).copied(),
-            Residence::Pinned(record) => {
-                let window = self.window.first();
-                let window = window.filter(|_| self.window_start == record + 1);
-                window.copied().or_else(|| first_outside_window(record + 1))
-            }
+            Residence::Run(position) => self.block_id_at(position + 1),
+            Residence::Pinned(record) if record + 1 == self.first_record() => self.block_id_at(0),
+            Residence::Pinned(record) => self.pinned.get(record + 1),
         }
     }
 
@@ -3589,70 +2607,30 @@ impl BlockHistory {
     /// resident. It stays resident until a removal or truncation drops the
     /// blocks after it.
     pub fn last_transcript_block_id(&self) -> Option<BlockId> {
-        let window = (self.window_end() == self.tail_start()).then_some(&self.window);
-        self.tail
-            .iter()
-            .rev()
-            .chain(window.into_iter().flat_map(|window| window.iter().rev()))
-            .copied()
-            .find(|id| !self.is_pending(*id))
+        self.run.iter().rfind(|id| !self.is_pending(**id)).copied()
     }
 
-    /// The blocks in memory from the end of the transcript back to the first
-    /// one that is not.
-    pub(crate) fn latest_blocks(&self) -> impl Iterator<Item = BlockId> + '_ {
-        let window: &[BlockId] = if self.tail_start() == self.window_end() {
-            &self.window
-        } else {
-            &[]
-        };
-        self.tail.iter().rev().chain(window.iter().rev()).copied()
-    }
-
-    /// Where block `id` sits among the blocks in the window and after it, in
-    /// transcript order, and the block before it: `Some(None)` for the first
-    /// of the transcript, `None` when the one before is not in memory.
+    /// Position of block `id` in [`Self::blocks`], and the block before it:
+    /// `Some(None)` for the first of the transcript, `None` when the one before
+    /// is not in memory.
     pub(crate) fn placement(&self, id: BlockId) -> Option<(usize, Option<BlockId>)> {
-        let window = self.window.len();
-        let (order, run_start, previous) = match self.residence(id)? {
-            Residence::Window(index) => {
-                let previous = index.checked_sub(1).map(|index| self.window[index]);
-                (index, self.window_start, previous)
-            }
-            Residence::Tail(index) => {
-                let previous = index.checked_sub(1).map(|index| self.tail[index]);
-                let previous = previous.or_else(|| {
-                    let joined = self.tail_start() == self.window_end();
-                    self.window.last().copied().filter(|_| joined)
-                });
-                (window + index, self.tail_start(), previous)
-            }
-            Residence::Pinned(_) => return None,
+        let position = self.position(id)?;
+        let previous = match position.checked_sub(1) {
+            Some(previous) => self.block_id_at(previous),
+            None => match self.first_record().checked_sub(1) {
+                Some(record) => Some(self.block_at_record(record)?),
+                None => None,
+            },
         };
-        if previous.is_some() {
-            return Some((order, previous));
-        }
-        match run_start.checked_sub(1) {
-            None => Some((order, None)),
-            Some(above) => Some((order, Some(self.block_at_record(above)?))),
-        }
+        Some((position, previous))
     }
 
     /// The blocks that wait to join history, in transcript order. They end
     /// the transcript.
     pub fn pending_ids(&self) -> &[BlockId] {
-        let run: &[BlockId] = if !self.tail.is_empty() {
-            &self.tail
-        } else if self.window_at_end() {
-            &self.window
-        } else {
-            &[]
-        };
-        let start = run
-            .iter()
-            .rposition(|id| !self.is_pending(*id))
-            .map_or(0, |last| last + 1);
-        &run[start..]
+        let mut run = self.run.iter();
+        let start = run.rposition(|id| !self.is_pending(*id));
+        &self.run[start.map_or(0, |last| last + 1)..]
     }
 
     pub fn is_pending(&self, id: BlockId) -> bool {
@@ -3676,14 +2654,14 @@ impl BlockHistory {
     }
 
     pub fn block_origin_at(&self, i: usize) -> Option<BlockOrigin> {
-        self.window.get(i).and_then(|id| self.block_origin(*id))
+        self.block_origin(self.block_id_at(i)?)
     }
 
     pub fn first_block_index_for_history_origin_at_or_after(
         &self,
         before_history_index: usize,
     ) -> Option<usize> {
-        self.window.iter().position(|id| {
+        self.run.iter().position(|id| {
             matches!(
                 self.block_origin(*id),
                 Some(BlockOrigin::History(history_index)) if history_index >= before_history_index
@@ -3708,7 +2686,7 @@ impl BlockHistory {
             entry.metadata.live_revision = 0;
         }
         if committed {
-            self.finished_blocks.push(id);
+            self.finished_blocks += 1;
         }
         self.bump_generation();
         let mut operations = vec![TranscriptPatchOperation::SetStatus { id }];
@@ -3735,13 +2713,13 @@ impl BlockHistory {
         let pending = origin == Some(BlockOrigin::Pending);
         self.next_id = self.next_id.max(id.0 + 1);
         self.insert_entry(id, entry);
-        let placed = self.place_block(id, at, persisted, pending);
+        let (placed, record) = self.place_block(id, at, persisted, pending);
         if persisted {
-            self.note_record_insert(placed.record, id);
+            self.note_record_insert(record, id);
         }
         self.changes.push(Change::Inserted(id));
-        match placed.residence {
-            Residence::Window(index) => {
+        match placed {
+            Residence::Run(index) => {
                 self.bump_order_generation();
                 self.record_patch(
                     vec![TranscriptPatchOperation::Insert { id, index }],
@@ -3754,7 +2732,6 @@ impl BlockHistory {
                 self.pinned.insert(record, id);
                 self.bump_generation();
             }
-            Residence::Tail(_) => self.bump_generation(),
         }
         if let Some((job, outcome, ended_at_ms)) = ended_job {
             self.end_background_job_named(&job, outcome, ended_at_ms);
@@ -3762,116 +2739,45 @@ impl BlockHistory {
         id
     }
 
-    /// Puts new block `id` where `at` says, in the window or the tail. A
-    /// block for a record outside both is pinned once its record is counted,
-    /// so its placement only names the record. The end of the transcript is
-    /// before the pending blocks, unless `id` is one of them.
+    /// Puts new block `id` where `at` says, and returns where that is and how
+    /// many records come before. A block for a record before the run is pinned
+    /// once its record is counted. The end of the transcript is before the
+    /// pending blocks, unless `id` is one of them.
     fn place_block(
         &mut self,
         id: BlockId,
         at: Insertion,
         persisted: bool,
         pending: bool,
-    ) -> Placement {
+    ) -> (Residence, usize) {
         let at = match at {
-            Insertion::Before(before) => {
-                if !persisted {
-                    self.show_pinned(before);
-                }
-                self.insertion_before(before, persisted)
-            }
-            Insertion::Record(record) if record >= self.record_count => Insertion::End,
-            Insertion::Record(record)
-                if (self.window_start..self.window_end()).contains(&record) =>
+            Insertion::Before(before) => match self.residence(before) {
+                Some(Residence::Run(position)) => Insertion::Position(position),
+                Some(Residence::Pinned(record)) if persisted => Insertion::Record(record),
+                _ => Insertion::End,
+            },
+            Insertion::Record(record) => match record
+                .checked_sub(self.first_record())
+                .map(|nth| self.run.position_of_record(nth))
             {
-                Insertion::WindowIndex(self.window_index_of_record(record))
-            }
-            Insertion::Record(record) if !self.tail.is_empty() && record >= self.tail_start() => {
-                Insertion::TailIndex(
-                    self.tail_index_of_record(record)
-                        .expect("a tail record has a block"),
-                )
-            }
+                Some(Some(position)) => Insertion::Position(position),
+                Some(None) => Insertion::End,
+                None => at,
+            },
             at => at,
         };
-        let at = match (at, self.pending_ids().first()) {
-            (Insertion::End, Some(&first)) if !pending => self.insertion_before(first, persisted),
-            (at, _) => at,
-        };
-        match at {
-            Insertion::End if self.window_at_end() => {
-                let index = self.window.len();
-                self.place_in_window(id, index)
-            }
-            Insertion::End => {
-                let record = self.record_count;
-                self.tail.push(id, persisted);
-                Placement {
-                    residence: Residence::Tail(self.tail.len() - 1),
-                    record,
-                }
-            }
-            Insertion::WindowIndex(index) => self.place_in_window(id, index),
-            Insertion::TailIndex(index) => {
-                let record = self.tail_start() + self.tail.records_before(index);
-                self.tail.insert(index, id, persisted);
-                Placement {
-                    residence: Residence::Tail(index),
-                    record,
-                }
-            }
+        let position = match at {
+            Insertion::Position(position) => position,
             Insertion::Record(record) => {
                 debug_assert!(persisted, "only a record is placed by its index");
-                Placement {
-                    residence: Residence::Pinned(record),
-                    record,
-                }
+                return (Residence::Pinned(record), record);
             }
-            Insertion::Before(_) => unreachable!("resolved above"),
-        }
-    }
-
-    /// Grows the window to block `id` if that is pinned and memory has every
-    /// record in between. A block that is never saved can go next to it then.
-    fn show_pinned(&mut self, id: BlockId) {
-        let Some(Residence::Pinned(record)) = self.residence(id) else {
-            return;
+            _ if pending => self.run.len(),
+            _ => self.run.len() - self.pending_ids().len(),
         };
-        let range = self.window_start.min(record)..self.window_end().max(record + 1);
-        if self.records_resident(range.clone()) {
-            self.install_window(range, Vec::new(), None);
-        }
-    }
-
-    fn insertion_before(&self, before: BlockId, persisted: bool) -> Insertion {
-        match self.residence(before) {
-            Some(Residence::Window(index)) => Insertion::WindowIndex(index),
-            Some(Residence::Tail(index)) => Insertion::TailIndex(index),
-            Some(Residence::Pinned(record)) if persisted => Insertion::Record(record),
-            _ => Insertion::End,
-        }
-    }
-
-    fn place_in_window(&mut self, id: BlockId, index: usize) -> Placement {
-        let record = self.record_index_for_order_index(index);
-        self.insert_order_id(index, id);
-        Placement {
-            residence: Residence::Window(index),
-            record,
-        }
-    }
-
-    /// Window order index of the block of `record`, a window record.
-    fn window_index_of_record(&self, record: usize) -> usize {
-        self.window
-            .position_of_record(record - self.window_start)
-            .expect("a window record has a block")
-    }
-
-    /// Tail index of the block of `record`, when it is a tail record.
-    fn tail_index_of_record(&self, record: usize) -> Option<usize> {
-        let nth = record.checked_sub(self.tail_start())?;
-        self.tail.position_of_record(nth)
+        let record = self.record_at(position);
+        self.run.insert(position, id, persisted);
+        (Residence::Run(position), record)
     }
 
     pub(crate) fn push(&mut self, block: Block) -> BlockId {
@@ -3902,6 +2808,28 @@ impl BlockHistory {
         };
         let at = before.map_or(Insertion::End, Insertion::Before);
         self.add_entry(id, at, block, origin);
+    }
+
+    /// Adds `records`, read from where this history was copied from, after
+    /// block `after`, or before every block.
+    pub fn insert_records(
+        &mut self,
+        mut after: Option<BlockId>,
+        records: Vec<TranscriptBlockRecordWithId>,
+    ) {
+        for TranscriptBlockRecordWithId { block_id, record } in records {
+            let TranscriptBlockRecord {
+                block,
+                origin,
+                tool_state,
+                ..
+            } = record;
+            self.insert_copy(block_id, after, block.clone(), origin);
+            if tool_state.is_some() {
+                self.replace_copy(block_id, block, origin, tool_state);
+            }
+            after = Some(block_id);
+        }
     }
 
     /// Makes block `id` what it is in the history it was copied from.
@@ -3941,7 +2869,7 @@ impl BlockHistory {
         let record = self
             .records_before(id)
             .expect("an accepted block is resident");
-        self.persistence_flipped(id);
+        self.run.set_persisted(id, self.is_persisted(id));
         self.note_record_insert(record, id);
         self.bump_generation();
         self.bump_navigation_generation();
@@ -3973,7 +2901,7 @@ impl BlockHistory {
         true
     }
 
-    /// Inserts a checkpoint marker before the first window block from
+    /// Inserts a checkpoint marker before the first block from
     /// history item `before_history_index` on, or at the end.
     pub(crate) fn insert_checkpoint_marker(
         &mut self,
@@ -3982,7 +2910,7 @@ impl BlockHistory {
     ) -> BlockId {
         let at = self
             .first_block_index_for_history_origin_at_or_after(before_history_index)
-            .map_or(Insertion::End, Insertion::WindowIndex);
+            .map_or(Insertion::End, Insertion::Position);
         self.add_block(
             at,
             block,
@@ -4035,6 +2963,16 @@ impl BlockHistory {
             },
         );
         id
+    }
+
+    /// Shows how long the call `id` runs by now, in steps of a tenth of a
+    /// second.
+    pub fn sync_elapsed(&mut self, id: BlockId, elapsed: Duration) {
+        let step = |elapsed: Duration| elapsed.as_millis() / 100;
+        let known = self.tool_state(id).filter(|state| state.elapsed_active);
+        if known.is_some_and(|state| state.elapsed.map(step) != Some(step(elapsed))) {
+            self.apply_tool_state_mutation(id, ToolStateMutation::SyncElapsed(elapsed));
+        }
     }
 
     pub fn apply_tool_state_mutation(&mut self, id: BlockId, mutation: ToolStateMutation) -> bool {
@@ -4188,19 +3126,23 @@ impl BlockHistory {
         operations
     }
 
-    pub(crate) fn set_tool_draft_summary(
+    /// Says what the call that the model still writes does, and why smelt will
+    /// reject it.
+    pub fn describe_tool_draft(
         &mut self,
         id: BlockId,
         summary: protocol::StyledLines,
+        error: Option<String>,
     ) -> bool {
         let Some(Block::ToolDraft(draft)) = self.entries.get_mut(&id).map(|entry| &mut entry.block)
         else {
             return false;
         };
-        if draft.summary == summary {
+        if draft.summary == summary && draft.error == error {
             return false;
         }
         draft.summary = summary;
+        draft.error = error;
         self.bump_generation();
         self.record_patch(
             vec![TranscriptPatchOperation::Replace { id }],
@@ -4417,7 +3359,7 @@ impl BlockHistory {
         let record = self
             .records_before(id)
             .expect("a changed block is resident");
-        self.persistence_flipped(id);
+        self.run.set_persisted(id, self.is_persisted(id));
         if persisted {
             self.note_record_insert(record, id);
         } else {
@@ -4454,11 +3396,8 @@ impl BlockHistory {
         };
         let record = self.record_index(id);
         match residence {
-            Residence::Window(index) => {
-                self.remove_order_index(index);
-            }
-            Residence::Tail(index) => {
-                self.tail.remove(index);
+            Residence::Run(position) => {
+                self.run.remove(position);
             }
             Residence::Pinned(record) => {
                 self.pinned.remove(record);
@@ -4470,7 +3409,7 @@ impl BlockHistory {
         if let Some(record) = record {
             self.note_record_remove(record, Some(id));
         }
-        if let Residence::Window(index) = residence {
+        if let Residence::Run(index) = residence {
             self.bump_order_generation();
             self.record_patch(
                 vec![TranscriptPatchOperation::Remove { id, index }],
@@ -4485,12 +3424,10 @@ impl BlockHistory {
     }
 
     pub fn clear(&mut self) {
-        let had_blocks = !self.window.is_empty();
-        self.window.clear();
+        let had_blocks = !self.run.is_empty();
+        self.run.clear();
         self.entries.clear();
         self.content_store.clear();
-        self.window_start = 0;
-        self.tail.clear();
         self.pinned.clear();
         self.next_id = 0;
         self.tool_states.clear();
@@ -4506,22 +3443,12 @@ impl BlockHistory {
         }
     }
 
-    /// Blank rows above the block at order index `i`. Above the window's
-    /// first block sits the record before the window.
+    /// Blank rows above the block at position `i`.
     pub fn block_gap(&self, i: usize) -> u16 {
-        let above = match i.checked_sub(1) {
-            Some(above) => self.window.get(above).copied(),
-            None => self
-                .window_above_record()
-                .and_then(|record| self.block_at_record(record)),
-        };
-        let Some(above) = above.and_then(|id| self.block(id)) else {
-            return 0;
-        };
-        let Some(below) = self.window.get(i).and_then(|id| self.block(*id)) else {
-            return 0;
-        };
-        gap_between(above, below)
+        let above = i.checked_sub(1).and_then(|above| self.block_at(above));
+        above
+            .zip(self.block_at(i))
+            .map_or(0, |(above, below)| gap_between(above, below))
     }
 
     pub fn sidecar_hash(&self, id: BlockId) -> u64 {
@@ -4553,40 +3480,22 @@ impl BlockHistory {
         }
     }
 
-    /// Removes the records from `len` on, and the blocks never saved after
-    /// the last one kept. Keeping every record changes nothing.
+    /// Removes the records from `len` on, and the blocks that are never saved
+    /// after them. Keeping every record changes nothing.
     pub(crate) fn truncate_records(&mut self, len: usize) {
         if len >= self.record_count {
             return;
         }
-        let tail_start = self.tail_start();
-        let (idx, tail_keep) = if !self.tail.is_empty() && len > tail_start {
-            (
-                self.window.len(),
-                self.tail_index_of_record(len - 1)
-                    .expect("a tail record has a block")
-                    + 1,
-            )
-        } else if len < self.window_start {
-            (0, 0)
-        } else if len >= self.window_end() {
-            let kept = self
-                .window
-                .iter()
-                .rposition(|id| self.is_persisted(*id))
-                .map_or(0, |last| last + 1);
-            (kept, 0)
-        } else {
-            (self.window_index_of_record(len), 0)
-        };
-        let removed = self.window.truncate(idx);
-        let operations = removed
+        let nth = len.checked_sub(self.first_record());
+        let index = nth.map_or(0, |nth| {
+            let position = self.run.position_of_record(nth);
+            position.expect("a record of the run has a block")
+        });
+        let mut dropped = self.run.truncate(index);
+        let operations = dropped
             .iter()
-            .copied()
-            .map(|id| TranscriptPatchOperation::Remove { id, index: idx })
+            .map(|id| TranscriptPatchOperation::Remove { id: *id, index })
             .collect::<Vec<_>>();
-        let mut dropped = removed;
-        dropped.extend(self.tail.truncate(tail_keep));
         dropped.extend(self.pinned.split_off(len));
         let resident = dropped.iter().filter(|id| self.is_persisted(**id)).count();
         if resident == self.record_count - len {
@@ -4600,9 +3509,6 @@ impl BlockHistory {
         for id in dropped {
             self.journal.forget(id);
             self.remove_entry(id);
-        }
-        if len < self.window_start {
-            self.window_start = len;
         }
         self.journal.records_truncated(len, self.record_count);
         self.record_count = len;
@@ -4632,73 +3538,10 @@ enum Insertion {
     End,
     /// Before a resident block.
     Before(BlockId),
-    /// As record `idx`, before the record there now.
+    /// As this record, before the one there now.
     Record(usize),
-    WindowIndex(usize),
-    TailIndex(usize),
-}
-
-struct Placement {
-    residence: Residence,
-    /// Records before the new block.
-    record: usize,
-}
-
-/// The patch that turns window `old` into `new`: removals and insertions at
-/// its edges when the two share one run of blocks, else a reset.
-fn window_patches(old: &[BlockId], new: &[BlockId]) -> Vec<TranscriptPatchOperation> {
-    if old == new {
-        return Vec::new();
-    }
-    // The shared run starts the new window (blocks left before it) or the old
-    // one (blocks came before it).
-    let first_of = |ids: &[BlockId], id: Option<&BlockId>| {
-        id.and_then(|id| ids.iter().position(|candidate| candidate == id))
-    };
-    let (old_start, new_start) = match (first_of(old, new.first()), first_of(new, old.first())) {
-        (Some(old_start), _) => (old_start, 0),
-        (None, Some(new_start)) => (0, new_start),
-        (None, None) => return vec![TranscriptPatchOperation::Reset],
-    };
-    let len = old[old_start..]
-        .iter()
-        .zip(&new[new_start..])
-        .take_while(|(a, b)| a == b)
-        .count();
-    let run = old[old_start..old_start + len]
-        .iter()
-        .collect::<HashSet<_>>();
-    let old_ids = old.iter().collect::<HashSet<_>>();
-    let new_ids = new.iter().collect::<HashSet<_>>();
-    let moved = old
-        .iter()
-        .any(|id| !run.contains(id) && new_ids.contains(id))
-        || new
-            .iter()
-            .any(|id| !run.contains(id) && old_ids.contains(id));
-    if moved {
-        return vec![TranscriptPatchOperation::Reset];
-    }
-    let mut operations = Vec::new();
-    // Removing from the back first keeps every lower index current.
-    for index in (old_start + len..old.len()).rev() {
-        operations.push(TranscriptPatchOperation::Remove {
-            id: old[index],
-            index,
-        });
-    }
-    for index in (0..old_start).rev() {
-        operations.push(TranscriptPatchOperation::Remove {
-            id: old[index],
-            index,
-        });
-    }
-    for (index, id) in new.iter().enumerate() {
-        if index < new_start || index >= new_start + len {
-            operations.push(TranscriptPatchOperation::Insert { id: *id, index });
-        }
-    }
-    operations
+    /// At this position of the run.
+    Position(usize),
 }
 
 /// Blank row gap before `below` given the preceding block. Most block
@@ -4775,7 +3618,7 @@ mod tests {
 
     #[test]
     fn persisted_block_identity_excludes_transient_blocks() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let persisted = history.push(Block::Text {
             content: "persisted".into(),
         });
@@ -4788,40 +3631,17 @@ mod tests {
             "read_file".into(),
         )));
 
-        assert!(history.is_persisted_block(persisted));
-        assert!(!history.is_persisted_block(preview));
-        assert!(!history.is_persisted_block(tool_draft));
-        assert!(!history.is_persisted_block(BlockId::new(u64::MAX)));
-    }
-
-    fn indexed_tool_state_with_content(content: &str, metadata: serde_json::Value) -> ToolState {
-        ToolState {
-            status: ToolStatus::Ok,
-            elapsed: None,
-            called_at_ms: None,
-            elapsed_active: false,
-            output: Some(Box::new(ToolOutput {
-                content: content.to_string().into(),
-                is_error: false,
-                metadata: Some(metadata),
-                content_fields: Vec::new(),
-            })),
-            user_message: None,
-            preview_output: None,
-            in_background: false,
-            background_outcome: None,
-        }
-    }
-
-    fn indexed_tool_state(metadata: serde_json::Value) -> ToolState {
-        indexed_tool_state_with_content("output", metadata)
+        assert!(history.is_persisted(persisted));
+        assert!(!history.is_persisted(preview));
+        assert!(!history.is_persisted(tool_draft));
+        assert!(!history.is_persisted(BlockId::new(u64::MAX)));
     }
 
     #[test]
     fn content_store_follows_block_and_tool_lifecycles() {
         let block_content: TranscriptContent = "assistant".into();
         let block_content_id = block_content.id();
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let block_id = history.push(Block::Text {
             content: block_content,
         });
@@ -5010,7 +3830,7 @@ mod tests {
         );
         let old_id = output.content_field("old_content").unwrap().id();
         let new_id = output.content_field("new_content").unwrap().id();
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let block_id = history.push_with_state(
             Block::ToolCall {
                 call_id: "edit-1".into(),
@@ -5048,40 +3868,6 @@ mod tests {
         assert!(history.content_by_id(new_id).is_none());
     }
 
-    fn edit_file_block(old_string: &str, new_string: &str) -> Block {
-        let mut args = std::collections::HashMap::new();
-        args.insert(
-            "file_path".to_string(),
-            serde_json::Value::String("/tmp/example.rs".to_string()),
-        );
-        args.insert(
-            "old_string".to_string(),
-            serde_json::Value::String(old_string.to_string()),
-        );
-        args.insert(
-            "new_string".to_string(),
-            serde_json::Value::String(new_string.to_string()),
-        );
-        Block::ToolCall {
-            call_id: "call-1".to_string(),
-            name: "edit_file".to_string(),
-            summary: protocol::StyledLines::from_plain("example.rs"),
-            args: args.into(),
-        }
-    }
-
-    #[test]
-    fn indexed_text_preserves_full_size_for_extent_estimation() {
-        let block = Block::Text {
-            content: "alpha λ".to_string().into(),
-        };
-
-        let indexed = transcript_indexed_text(&block, None);
-
-        assert_eq!(indexed.indexed_text, "alpha λ");
-        assert_eq!(indexed.estimated_text_bytes, "alpha λ".len() as u64);
-    }
-
     #[test]
     fn delivery_body_is_registered_copyable_and_searchable() {
         let block = Block::Delivery {
@@ -5095,281 +3881,13 @@ mod tests {
         );
         let output = block.content(ContentChannel::Primary).unwrap();
         assert_eq!(block.registered_contents(), vec![output]);
-        let indexed = transcript_indexed_text(&block, None);
-        assert!(indexed.indexed_text.contains("stdout\nstderr"));
-    }
-
-    #[test]
-    fn raw_text_length_does_not_materialize_retained_content() {
-        for block in [
-            Block::Text {
-                content: "assistant".into(),
-            },
-            Block::Thinking {
-                title: Some("Reasoning".into()),
-                summary_titles: Vec::new(),
-                content: "details".into(),
-                kind: protocol::ReasoningKind::default(),
-            },
-            Block::Thinking {
-                title: None,
-                summary_titles: vec!["First".into(), "Second".into()],
-                content: "details".into(),
-                kind: protocol::ReasoningKind::default(),
-            },
-            Block::Exec {
-                command: "printf hi".into(),
-                output: "hi".into(),
-            },
-            Block::Delivery {
-                text: "finished".into(),
-                event: protocol::DeliveryEvent::Notice,
-                body: Some("stdout\nstderr".into()),
-            },
-            Block::Delivery {
-                text: "finished".into(),
-                event: protocol::DeliveryEvent::Notice,
-                body: None,
-            },
-        ] {
-            assert_eq!(
-                block.raw_text_len(),
-                block.raw_text().map(|text| text.len()),
-                "raw text length differs for {block:?}"
-            );
-        }
-    }
-
-    fn cap_indexed_text_reference(text: &str, max_bytes: usize) -> String {
-        if text.len() <= max_bytes {
-            return text.to_string();
-        }
-        let head_end = smelt_buffer::text::snap(text, max_bytes / 2);
-        let tail_min = text.len().saturating_sub(max_bytes - head_end);
-        let tail_start = next_char_boundary_at_or_after(text, tail_min);
-        let omitted_bytes = tail_start.saturating_sub(head_end);
-        format!(
-            "{}\n… {omitted_bytes} bytes omitted from persistent search index …\n{}",
-            smelt_buffer::text::slice(text, 0..head_end),
-            smelt_buffer::text::slice(text, tail_start..text.len())
-        )
-    }
-
-    #[test]
-    fn bounded_indexed_text_matches_contiguous_utf8_cap() {
-        let cases = [
-            vec!["short"],
-            vec!["α", "日", "本", "語", "ω"],
-            vec!["head", "α日本語", "middle", "λ", "tail"],
-            vec!["α日本語middleλtail"],
-        ];
-        for parts in cases {
-            let full = parts.concat();
-            for max_bytes in [5, 8, 11, 17] {
-                let mut bounded = BoundedIndexedText::new(max_bytes);
-                for part in &parts {
-                    bounded.append(part);
-                }
-                assert_eq!(
-                    bounded.finish().indexed_text,
-                    cap_indexed_text_reference(&full, max_bytes),
-                    "parts={parts:?}, max_bytes={max_bytes}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn indexed_text_cap_is_utf8_safe_across_retained_chunks() {
-        let content = TranscriptContent::new();
-        content.append_owned(format!(
-            "α{}",
-            "a".repeat(TRANSCRIPT_INDEXED_TEXT_MAX_BYTES)
-        ));
-        content.append_owned("日".repeat(TRANSCRIPT_INDEXED_TEXT_MAX_BYTES));
-        content.append_owned(format!(
-            "{}ω",
-            "b".repeat(TRANSCRIPT_INDEXED_TEXT_MAX_BYTES)
-        ));
-        let source = content.snapshot();
-        let block = Block::Text { content };
-
-        let indexed = transcript_indexed_text(&block, None);
-
-        assert_eq!(
-            indexed.indexed_text,
-            cap_indexed_text_reference(&source, TRANSCRIPT_INDEXED_TEXT_MAX_BYTES)
-        );
-        assert_eq!(indexed.estimated_text_bytes, source.len() as u64);
-        assert!(indexed.indexed_text.starts_with("α"));
-        assert!(indexed.indexed_text.ends_with("ω"));
-        assert!(indexed.indexed_text.contains("bytes omitted"));
-    }
-
-    #[test]
-    fn block_row_computes_indexed_text_from_record() {
-        let record = TranscriptBlockRecord {
-            block: Block::ToolCall {
-                call_id: "call-1".to_string(),
-                name: "bash".to_string(),
-                summary: protocol::StyledLines::from_plain("bash"),
-                args: std::collections::HashMap::new().into(),
-            },
-            content_hash: 42,
-            origin: None,
-            tool_state: Some(indexed_tool_state_with_content(
-                "alpha λ",
-                serde_json::json!({}),
-            )),
-            tool_render_revision: 17,
-        };
-
-        let row = transcript_block_row(7, &record).expect("block row");
-
-        assert_eq!(row.block_idx, 7);
-        let expected = "bash\nok\nbash\nalpha λ";
-        assert_eq!(row.indexed_text, expected);
-        assert_eq!(row.estimated_text_bytes, expected.len() as u64);
-    }
-
-    /// Saved sessions keep these bytes. A change here needs a store schema
-    /// version bump, or existing summaries stop decoding.
-
-    #[test]
-    fn indexed_text_includes_tool_identity_args_and_bounded_output() {
-        let mut args = std::collections::HashMap::new();
-        args.insert(
-            "command".to_string(),
-            serde_json::Value::String("printf needle".to_string()),
-        );
-        args.insert(
-            "api_key".to_string(),
-            serde_json::Value::String("secret needle".to_string()),
-        );
-        let block = Block::ToolCall {
-            call_id: "call-1".to_string(),
-            name: "bash".to_string(),
-            summary: protocol::StyledLines::from_plain("printf needle"),
-            args: args.into(),
-        };
-        let output = format!(
-            "visible head\n{}\nhidden needle\n{}\nvisible tail",
-            "a".repeat(TRANSCRIPT_INDEXED_TEXT_MAX_BYTES * 2),
-            "b".repeat(TRANSCRIPT_INDEXED_TEXT_MAX_BYTES * 2)
-        );
-        let state = indexed_tool_state_with_content(&output, serde_json::json!({}));
-
-        let indexed = transcript_indexed_text(&block, Some(&state));
-
-        assert!(indexed.indexed_text.contains("bash"));
-        assert!(indexed.indexed_text.contains("command: printf needle"));
-        assert!(!indexed.indexed_text.contains("secret needle"));
-        assert!(indexed.indexed_text.contains("visible head"));
-        assert!(indexed.indexed_text.contains("visible tail"));
-        assert!(indexed.indexed_text.contains("bytes omitted"));
-        assert!(!indexed.indexed_text.contains("hidden needle"));
-        assert!((indexed.indexed_text.len() as u64) < indexed.estimated_text_bytes);
-        let counted = index_block(&block, Some(&state), 0);
-        assert_eq!(counted.total_bytes as u64, indexed.estimated_text_bytes);
-        assert_eq!(counted.head.capacity() + counted.tail.capacity(), 0);
-    }
-
-    #[test]
-    fn display_count_indexed_text_matches_default_lua_plural_rules() {
-        let state = indexed_tool_state(serde_json::json!({
-            "display_count": { "value": 2, "unit": "match" }
-        }));
-        assert_eq!(
-            display_count_indexed_text(&state).as_deref(),
-            Some("2 matches")
-        );
-
-        let state = indexed_tool_state(serde_json::json!({
-            "display_count": { "value": 1, "unit": "file", "plural": "files" }
-        }));
-        assert_eq!(
-            display_count_indexed_text(&state).as_deref(),
-            Some("1 file")
-        );
-    }
-
-    #[test]
-    fn indexed_text_includes_thinking_summary_chrome() {
-        let block = Block::Thinking {
-            title: Some("Analyzing the bug".to_string()),
-            summary_titles: vec![
-                "Inspecting the report".to_string(),
-                "Analyzing the bug".to_string(),
-            ],
-            content: "Checking files\nReviewing output".to_string().into(),
-            kind: protocol::ReasoningKind::Summary,
-        };
-        assert_eq!(
-            transcript_indexed_text(&block, None).indexed_text,
-            "**Inspecting the report**\n**Analyzing the bug**\nChecking files\nReviewing output\nAnalyzing the bug\n… 2 lines collapsed …"
-        );
-
-        let block = Block::Thinking {
-            title: None,
-            summary_titles: Vec::new(),
-            content: "Checking files\nReviewing output".to_string().into(),
-            kind: protocol::ReasoningKind::Raw,
-        };
-        assert_eq!(
-            transcript_indexed_text(&block, None).indexed_text,
-            "Checking files\nReviewing output\nthinking\n… 2 lines collapsed …"
-        );
-    }
-
-    #[test]
-    fn indexed_text_includes_default_compacted_chrome() {
-        let block = Block::Compacted {
-            summary: "archived".to_string(),
-            kept: Vec::new(),
-        };
-        assert_eq!(
-            transcript_indexed_text(&block, None).indexed_text,
-            "archived\ncompacted\n─"
-        );
-    }
-
-    #[test]
-    fn indexed_text_includes_retained_edit_file_content() {
-        let block = edit_file_block("old needle", "new needle");
-        let mut state = indexed_tool_state_with_content(
-            "edited example.rs",
-            serde_json::json!({ "path": "/tmp/example.rs" }),
-        );
-        state.output.as_mut().unwrap().content_fields = vec![
-            ToolOutputContentField {
-                name: "old_content".into(),
-                content: "fn old_retained() {}\n".into(),
-            },
-            ToolOutputContentField {
-                name: "new_content".into(),
-                content: "fn new_retained() {}\n".into(),
-            },
-        ];
-
-        assert_eq!(
-            transcript_indexed_text(&block, Some(&state)).indexed_text,
-            "edit_file\nok\nexample.rs\nedited example.rs\n1 old line, 1 new line\n/tmp/example.rs\nfn old_retained() {}\nfn new_retained() {}\n"
-        );
-    }
-
-    #[test]
-    fn indexed_text_includes_edit_file_planned_strings_without_retained_content() {
-        let block = edit_file_block("alpha\nbeta", "gamma");
-
-        assert_eq!(
-            transcript_indexed_text(&block, None).indexed_text,
-            "edit_file\nexample.rs\n2 old lines, 1 new line\n/tmp/example.rs\nalpha\nbeta\ngamma"
-        );
+        let text = transcript_search_text(&block, None).unwrap();
+        assert!(text.contains("stdout\nstderr"));
     }
 
     #[test]
     fn rewrite_preserves_id_and_bumps_generation() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let id = history.push(Block::Text {
             content: "hello".into(),
         });
@@ -5386,7 +3904,7 @@ mod tests {
         let h1 = history.content_hash(id);
         assert_ne!(h0, h1, "content hash must update on rewrite");
         assert_eq!(
-            history.window().to_vec(),
+            history.blocks().to_vec(),
             vec![id],
             "rewrite must not change order"
         );
@@ -5397,7 +3915,7 @@ mod tests {
     fn record_projection_of_unchanged_live_content_has_body_independent_allocations() {
         smelt_perf::alloc::enable();
         for body_bytes in [128, 32_768, 1_048_576] {
-            let mut history = BlockHistory::new();
+            let mut history = BlockHistory::default();
             let id = history.push(Block::Text {
                 content: "x".repeat(body_bytes).into(),
             });
@@ -5471,7 +3989,7 @@ mod tests {
     fn streaming_record_capture_is_body_independent_and_freezes_content_for_hashing() {
         smelt_perf::alloc::enable();
         for body_bytes in [128, 32_768, 1_048_576] {
-            let mut history = BlockHistory::new();
+            let mut history = BlockHistory::default();
             let id = history.push(Block::Text {
                 content: "start".into(),
             });
@@ -5504,7 +4022,7 @@ mod tests {
 
     #[test]
     fn append_live_text_emits_precise_patch_and_hashes_on_commit() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let id = history.push(Block::Text {
             content: "hello".into(),
         });
@@ -5584,7 +4102,7 @@ mod tests {
 
     #[test]
     fn tool_output_append_changes_structure_only_when_attaching_the_channel() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let id = history.push_with_state(
             Block::ToolCall {
                 call_id: "call-1".to_string(),
@@ -5657,7 +4175,7 @@ mod tests {
 
     #[test]
     fn final_tool_output_replaces_a_large_streamed_preview() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let id = history.push_with_state(
             Block::ToolCall {
                 call_id: "call-1".to_string(),
@@ -5710,7 +4228,7 @@ mod tests {
 
     #[test]
     fn exec_output_appends_owned_utf8_lines_to_the_stable_content_channel() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let id = history.push(Block::Exec {
             command: "printf".to_string(),
             output: TranscriptContent::new(),
@@ -5766,21 +4284,21 @@ mod tests {
     }
 
     #[test]
-    fn window_lookups_follow_inserts_promotions_removes_and_truncates() {
+    fn lookups_follow_inserts_promotions_removes_and_truncates() {
         let text = |content: &str| Block::Text {
             content: content.into(),
         };
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let a = history.push(text("a"));
         let accepted = history.push_with_origin(text("accepted"), BlockOrigin::Accepted);
         let c = history.push(text("c"));
-        let b = history.add_block(Insertion::WindowIndex(1), text("b"), None);
+        let b = history.add_block(Insertion::Position(1), text("b"), None);
         let records = |history: &BlockHistory| {
             (0..history.record_count())
                 .map(|record| history.block_at_record(record))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(history.window(), vec![a, b, accepted, c]);
+        assert_eq!(history.blocks(), vec![a, b, accepted, c]);
         assert_eq!(records(&history), vec![Some(a), Some(b), Some(c)]);
         assert_eq!(history.record_index(c), Some(2));
         assert_eq!(history.record_index(accepted), None);
@@ -5794,17 +4312,17 @@ mod tests {
 
         history.remove_block(b);
         assert_eq!(records(&history), vec![Some(a), Some(accepted), Some(c)]);
-        assert_eq!(history.record_index_for_order_index(2), 2);
+        assert_eq!(history.record_at(2), 2);
 
         history.truncate_records(1);
-        assert_eq!(history.window(), vec![a]);
+        assert_eq!(history.blocks(), vec![a]);
         assert_eq!(records(&history), vec![Some(a)]);
         assert_eq!(history.record_index(a), Some(0));
     }
 
     #[test]
     fn a_full_rewrite_moves_the_stored_layout() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         history.push(Block::Text {
             content: "a".into(),
         });
@@ -5819,28 +4337,6 @@ mod tests {
 
         let after = history.stored_layout().expect("every save is durable");
         assert_ne!(after, before);
-    }
-
-    #[test]
-    fn records_moved_from_reports_the_first_record_that_moved() {
-        let text = |content: &str| Block::Text {
-            content: content.into(),
-        };
-        let mut history = BlockHistory::new();
-        let a = history.push(text("a"));
-        let accepted = history.push_with_origin(text("accepted"), BlockOrigin::Accepted);
-        history.push(text("c"));
-        history.push(text("d"));
-        history.take_records_moved_from();
-        assert!(!history.records_moved_pending());
-
-        assert!(history.promote_accepted(accepted, 0));
-        assert_eq!(history.take_records_moved_from(), Some(1));
-
-        history.truncate_records(3);
-        history.remove_block(a);
-        assert_eq!(history.take_records_moved_from(), Some(0));
-        assert_eq!(history.take_records_moved_from(), None);
     }
 
     #[test]
@@ -5912,9 +4408,9 @@ mod tests {
                         | TranscriptPatchOperation::SetAnimationState { .. }
                         | TranscriptPatchOperation::Commit { .. } => {}
                         TranscriptPatchOperation::Reset => {
-                            replica.order.clone_from(&source.window().to_vec());
+                            replica.order.clone_from(&source.blocks().to_vec());
                             replica.blocks = source
-                                .window
+                                .blocks()
                                 .iter()
                                 .filter_map(|id| {
                                     source.block(*id).map(|block| (*id, detached_block(block)))
@@ -5927,7 +4423,7 @@ mod tests {
             }
         }
 
-        let mut source = BlockHistory::new();
+        let mut source = BlockHistory::default();
         let mut replica = Replica::default();
         let mut revision = 0;
         let first = source.push(Block::Text {
@@ -5952,7 +4448,7 @@ mod tests {
         source.remove_block(first);
         apply_since(&source, &mut revision, &mut replica);
 
-        assert_eq!(replica.order, source.window());
+        assert_eq!(replica.order, source.blocks());
         assert_eq!(replica.order, vec![second]);
         assert_eq!(replica.blocks.get(&second), source.block(second));
         assert_eq!(revision, source.patch_revision());
@@ -5960,7 +4456,7 @@ mod tests {
 
     #[test]
     fn transcript_patch_compaction_preserves_streaming_suffix_after_structural_prefix() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let id = history.push(Block::Text {
             content: String::new().into(),
         });
@@ -6081,7 +4577,7 @@ mod tests {
 
     #[test]
     fn status_changes_do_not_change_records() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let id = history.push(Block::Text {
             content: "hello".into(),
         });
@@ -6100,7 +4596,7 @@ mod tests {
     fn identical_blocks_get_distinct_ids() {
         // Each push mints a fresh monotonic `BlockId`. Identical content
         // at two positions no longer shares a slot in `blocks`.
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let a = history.push(Block::Text {
             content: "same".into(),
         });
@@ -6108,14 +4604,14 @@ mod tests {
             content: "same".into(),
         });
         assert_ne!(a, b);
-        assert_eq!(history.window().len(), 2);
+        assert_eq!(history.blocks().len(), 2);
         assert_eq!(history.entries.len(), 2);
         assert_eq!(history.content_hash(a), history.content_hash(b));
     }
 
     #[test]
     fn block_records_skip_transient_tool_drafts() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         history.push(Block::Text {
             content: "before".into(),
         });
@@ -6139,7 +4635,7 @@ mod tests {
 
     #[test]
     fn block_records_skip_compaction_previews() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         history.push(Block::Text {
             content: "before".into(),
         });
@@ -6162,7 +4658,7 @@ mod tests {
 
     #[test]
     fn block_record_index_counts_only_persisted_prefix() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         history.push(Block::Text {
             content: "before".into(),
         });
@@ -6181,17 +4677,12 @@ mod tests {
             content: "tail".into(),
         });
 
-        assert_eq!(history.record_index_for_order_index(0), 0);
-        assert_eq!(history.record_index_for_order_index(1), 1);
-        assert_eq!(history.record_index_for_order_index(2), 1);
-        assert_eq!(history.record_index_for_order_index(3), 1);
-        assert_eq!(history.record_index_for_order_index(4), 2);
-        assert_eq!(history.record_index_for_order_index(5), 3);
-
-        let records = history.block_records_from(3);
-        assert_eq!(records.len(), 2);
-        assert_eq!(records[0].block.raw_text().as_deref(), Some("after"));
-        assert_eq!(records[1].block.raw_text().as_deref(), Some("tail"));
+        assert_eq!(history.record_at(0), 0);
+        assert_eq!(history.record_at(1), 1);
+        assert_eq!(history.record_at(2), 1);
+        assert_eq!(history.record_at(3), 1);
+        assert_eq!(history.record_at(4), 2);
+        assert_eq!(history.record_at(5), 3);
 
         history.rewrite(
             draft,
@@ -6199,16 +4690,16 @@ mod tests {
                 content: "finished tool".into(),
             },
         );
-        assert_eq!(history.record_index_for_order_index(5), 4);
+        assert_eq!(history.record_at(5), 4);
         history.remove_block(draft);
-        assert_eq!(history.record_index_for_order_index(4), 3);
+        assert_eq!(history.record_at(4), 3);
         history.truncate_records(3);
-        assert_eq!(history.record_index_for_order_index(3), 2);
+        assert_eq!(history.record_at(3), 2);
     }
 
     #[test]
     fn record_changes_follow_block_history_mutations() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         assert!(!history.has_record_changes());
 
         let first = history.push(Block::Text {
@@ -6244,7 +4735,7 @@ mod tests {
 
     #[test]
     fn structural_changes_shift_saved_records_and_append_unsaved_ones() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let text = |text: &str| Block::Text {
             content: text.into(),
         };
@@ -6256,7 +4747,7 @@ mod tests {
         let marker = history.insert_checkpoint_marker_at_record(1, 0, text("marker"));
         // After the saved records: written with the unsaved ones.
         let late = history.insert_checkpoint_marker_at_record(3, 0, text("late"));
-        assert_eq!(history.window(), [a, marker, b, late, c]);
+        assert_eq!(history.blocks(), [a, marker, b, late, c]);
         let changes = history.capture_records(None);
         assert!(matches!(
             changes.shifts.as_slice(),
@@ -6275,7 +4766,7 @@ mod tests {
             ]
         );
         assert!(changes.puts.is_empty());
-        assert_eq!(history.window(), [marker, b, c]);
+        assert_eq!(history.blocks(), [marker, b, c]);
         assert_eq!(history.record_count(), 3);
     }
 
@@ -6301,208 +4792,73 @@ mod tests {
     }
 
     #[test]
-    fn resident_records_from_walks_window_tail_and_pins_nearest_first() {
-        let mut records = text_records(0..20);
-        let window = records.split_off(10);
-        let mut history = BlockHistory::from_record_window(20, 10, window, None);
-        let above = records.remove(3);
-        history.install_window(4..8, records.split_off(3), Some(above));
-        assert_eq!(history.window(), ids(4..8));
-        assert!(history.offstage_block_count() > 1);
+    fn older_blocks_stay_in_memory_while_they_may_change() {
+        let mut history = BlockHistory::from_latest(8, text_records(2..8));
+        let edited = BlockId::new(3);
+        history.rewrite(edited, text("edited"));
+        let streaming = history.push(text("streaming"));
+        history.set_status(streaming, Status::Streaming);
+        let last = history.push(text("last"));
+
+        history.keep_latest(1);
+        assert_eq!(history.blocks(), [last]);
+        assert_eq!(
+            history.resident_records().collect::<Vec<_>>(),
+            [(3, edited), (8, streaming), (9, last)]
+        );
+        assert_eq!(history.block_at_record(4), None);
+        assert_eq!(history.block_after(streaming), Some(last));
+        assert_eq!(history.placement(last), Some((0, Some(streaming))));
+        assert!(history.is_before(edited, streaming) && history.is_before(streaming, last));
+
+        history.set_status(streaming, Status::Done);
+        let changes = history.capture_records(None);
+        assert_eq!(written(&changes), [(3, edited), (8, streaming), (9, last)]);
+        history.acknowledge_records(changes.generation);
+        history.keep_latest(1);
+        assert_eq!(history.resident_records().collect::<Vec<_>>(), [(9, last)]);
         assert!(history.residence_is_consistent());
 
-        let mut resident = history.resident_records().collect::<Vec<_>>();
-        resident.sort_unstable();
-        for record in 0..=20 {
-            let after = resident
-                .iter()
-                .copied()
-                .filter(|(at, _)| *at > record)
-                .collect::<Vec<_>>();
-            let before = resident
-                .iter()
-                .rev()
-                .copied()
-                .filter(|(at, _)| *at < record)
-                .collect::<Vec<_>>();
-            assert_eq!(
-                history
-                    .resident_records_from(record, true)
-                    .collect::<Vec<_>>(),
-                after
-            );
-            assert_eq!(
-                history
-                    .resident_records_from(record, false)
-                    .collect::<Vec<_>>(),
-                before
-            );
-        }
+        history.truncate_records(5);
+        assert!(history.blocks().is_empty());
+        let pushed = history.push(text("pushed"));
+        assert_eq!(history.record_index(pushed), Some(5));
     }
 
     #[test]
     fn pending_blocks_end_the_transcript_until_replaced() {
-        let mut history = BlockHistory::from_record_window(4, 2, text_records(2..4), None);
+        let mut history = BlockHistory::from_latest(4, text_records(2..4));
         history.set_pending([text("pending a"), text("pending b")]);
         let pending = history.pending_ids().to_vec();
-        assert_eq!(history.window(), [ids(2..4), pending.clone()].concat());
+        assert_eq!(history.blocks(), [ids(2..4), pending.clone()].concat());
 
         let pushed = history.push(text("pushed"));
         assert_eq!(
-            history.window(),
+            history.blocks(),
             [ids(2..4), vec![pushed], pending.clone()].concat()
         );
         assert_eq!(history.pending_ids(), pending);
         assert_eq!(history.last_transcript_block_id(), Some(pushed));
         assert_eq!(history.record_count(), 5);
-        assert!(pending.iter().all(|id| !history.is_persisted_block(*id)));
+        assert!(pending.iter().all(|id| !history.is_persisted(*id)));
 
-        // Away from the end, the pending blocks wait in the tail and new
-        // blocks still go before them.
-        history.install_window(2..4, Vec::new(), None);
-        let tail_push = history.push(text("tail push"));
-        assert_eq!(history.window(), ids(2..4));
-        assert_eq!(history.pending_ids(), pending);
-        assert_eq!(history.last_transcript_block_id(), Some(tail_push));
-        history.install_window(2..6, Vec::new(), None);
-        assert_eq!(
-            history.window(),
-            [ids(2..4), vec![pushed, tail_push], pending].concat()
-        );
         assert!(history.residence_is_consistent());
 
         history.set_pending([text("pending c")]);
         let replaced = history.pending_ids().to_vec();
         assert_eq!(replaced.len(), 1);
         assert_eq!(
-            history.window(),
-            [ids(2..4), vec![pushed, tail_push], replaced].concat()
+            history.blocks(),
+            [ids(2..4), vec![pushed], replaced].concat()
         );
         history.set_pending([]);
         assert!(history.pending_ids().is_empty());
-        assert_eq!(history.last_transcript_block_id(), Some(tail_push));
-    }
-
-    #[test]
-    fn an_unsaved_block_goes_before_a_block_that_the_window_left() {
-        let mut history = BlockHistory::from_record_window(6, 0, text_records(0..6), None);
-        history.install_window(3..5, Vec::new(), None);
-        let (first, second) = (BlockId::new(0), BlockId::new(1));
-        let id = BlockId::new(9);
-        let accepted = Some(BlockOrigin::Accepted);
-        history.insert_copy(id, Some(first), text("accepted"), accepted);
-
-        let order: Vec<_> = history.resident_blocks().map(|(_, id, _)| id).collect();
-        assert_eq!(order[..3], [first, id, second]);
-        assert!(history.residence_is_consistent());
-    }
-
-    #[test]
-    fn installing_a_resident_range_without_records_narrows_the_window() {
-        let mut history = BlockHistory::from_record_window(10, 2, text_records(2..10), None);
-
-        history.install_window(6..10, Vec::new(), None);
-
-        assert_eq!(history.window_start(), 6);
-        assert_eq!(history.window(), ids(6..10));
-        history.evict_outside_window(0..0);
-        // The record above the window stays for the window's first gap.
-        assert_eq!(history.offstage_block_count(), 1);
-        assert!(history.contains(BlockId::new(5)));
-        assert!(!history.contains(BlockId::new(4)));
-    }
-
-    #[test]
-    fn the_first_window_block_gets_its_gap_from_the_record_above() {
-        let mut records = text_records(0..4);
-        let above = records.remove(1);
-        let window = records.split_off(1);
-        let history = BlockHistory::from_record_window(4, 2, window, Some(above));
-
-        assert_eq!(history.window(), ids(2..4));
-        assert_eq!(history.block_gap(0), 1);
-        assert_eq!(history.offstage_block_count(), 1);
-
-        let at_start = BlockHistory::from_record_window(4, 0, text_records(0..2), None);
-        assert_eq!(at_start.block_gap(0), 0);
-    }
-
-    #[test]
-    fn blocks_outside_the_window_stay_only_while_they_may_change() {
-        let mut history = BlockHistory::from_record_window(10, 5, text_records(5..10), None);
-        assert!(history.window_at_end());
-        let streaming = history.push(Block::Text {
-            content: "streaming".into(),
-        });
-        history.set_status(streaming, Status::Streaming);
-        assert_eq!(history.record_index(streaming), Some(10));
-
-        history.install_window(0..3, text_records(0..3), None);
-        assert_eq!(history.window(), ids(0..3));
-        assert!(!history.window_at_end());
-        history.evict_outside_window(0..0);
-        // The durable records left; the streaming block is not saved yet.
-        assert_eq!(*history.tail, [streaming]);
-        assert_eq!(history.record_index(streaming), Some(10));
-        let late = history.push(Block::Text {
-            content: "late".into(),
-        });
-        assert_eq!(*history.tail, [streaming, late]);
-        assert!(history.window().iter().all(|id| *id != late));
-
-        history.set_status(streaming, Status::Done);
-        let changes = history.capture_records(None);
-        assert_eq!(written(&changes), [(10, streaming), (11, late)]);
-        history.acknowledge_records(changes.generation);
-        history.evict_outside_window(0..0);
-        // The last block of the transcript always stays.
-        assert_eq!(*history.tail, [late]);
-
-        history.install_window(9..12, text_records(9..12), None);
-        assert_eq!(history.window(), [BlockId::new(9), streaming, late]);
-        assert!(history.window_at_end());
-        assert!(history.tail.is_empty());
-    }
-
-    #[test]
-    fn window_moves_patch_its_edges() {
-        let mut history = BlockHistory::from_record_window(10, 2, text_records(2..5), None);
-        let revision = history.patch_revision();
-        history.install_window(0..4, text_records(0..4), None);
-        let operations = history
-            .patches_since(revision)
-            .unwrap()
-            .flat_map(|patch| patch.operations.clone())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            operations,
-            [
-                TranscriptPatchOperation::Remove {
-                    id: BlockId::new(4),
-                    index: 2,
-                },
-                TranscriptPatchOperation::Insert {
-                    id: BlockId::new(0),
-                    index: 0,
-                },
-                TranscriptPatchOperation::Insert {
-                    id: BlockId::new(1),
-                    index: 1,
-                },
-            ]
-        );
-        assert_eq!(history.window(), ids(0..4));
-        // A running background call far back stays pinned at its record.
-        history.install_window(6..8, text_records(6..8), None);
-        history.evict_outside_window(0..0);
-        assert_eq!(history.offstage_block_count(), 0);
-        assert_eq!(history.block_at_record(6), Some(BlockId::new(6)));
-        assert_eq!(history.block_at_record(1), None);
+        assert_eq!(history.last_transcript_block_id(), Some(pushed));
     }
 
     #[test]
     fn failed_captures_write_their_records_again() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let a = history.push(Block::Text {
             content: "a".into(),
         });
@@ -6514,7 +4870,7 @@ mod tests {
 
     #[test]
     fn an_abandoned_capture_returns_its_changes_and_keeps_earlier_ones_in_flight() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let a = history.push(Block::Text {
             content: "a".into(),
         });
@@ -6550,7 +4906,7 @@ mod tests {
                 })
                 .collect(),
         );
-        let b = history.window()[1];
+        let b = history.blocks()[1];
         let x = history.insert_before(b, text("x")).unwrap();
         let first = history.capture_records(None);
         assert!(matches!(
@@ -6669,7 +5025,7 @@ mod tests {
             metadata: Some(serde_json::json!({ "payload": "metadata".repeat(4_096) })),
             content_fields: Vec::new(),
         }));
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let id = history.push_with_state(
             Block::ToolCall {
                 call_id: "call-1".into(),
@@ -6699,13 +5055,10 @@ mod tests {
 
         let record = history
             .block_record_with_id(id)
-            .expect("persisted tool record")
-            .record;
-        assert_eq!(record.tool_render_revision, updated_revision);
-        let row = transcript_block_row_with_block_idx(0, id.get(), &record).unwrap();
-        let loaded = TranscriptBlockRecordWithId::try_from(row).unwrap();
-        assert_eq!(loaded.record.tool_render_revision, updated_revision);
-        assert_eq!(loaded.record.tool_state, record.tool_state);
+            .expect("persisted tool record");
+        assert_eq!(record.record.tool_render_revision, updated_revision);
+        let loaded = TranscriptBlockRecordWithId::try_from(record.to_stored().unwrap()).unwrap();
+        assert_eq!(loaded, record);
 
         let mut restored = BlockHistory::from_block_records_with_ids(vec![loaded]);
         assert_eq!(restored.sidecar_hash(id), updated_revision);
@@ -6718,7 +5071,7 @@ mod tests {
 
     #[test]
     fn background_call_runs_until_a_note_reports_how_its_job_ended() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let id = history.push_with_state(
             Block::ToolCall {
                 call_id: "call-1".into(),
@@ -6786,7 +5139,7 @@ mod tests {
 
     #[test]
     fn tool_presentation_revision_tracks_structural_state_not_payload_appends() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let id = history.push_with_state(
             Block::ToolCall {
                 call_id: "call-1".into(),
@@ -6891,7 +5244,7 @@ mod tests {
 
     #[test]
     fn block_history_normalizes_thinking_title_spacing() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let id = history.push(Block::Thinking {
             title: None,
             summary_titles: Vec::new(),
@@ -6912,7 +5265,7 @@ mod tests {
 
     #[test]
     fn content_hash_returns_zero_for_unknown_id() {
-        let history = BlockHistory::new();
+        let history = BlockHistory::default();
         assert_eq!(history.content_hash(BlockId(9999)), 0);
         assert_eq!(history.status(BlockId(9999)), None);
     }
@@ -6920,13 +5273,13 @@ mod tests {
     #[test]
     #[should_panic(expected = "status can only change on a resident transcript block")]
     fn set_status_rejects_missing_blocks() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         history.set_status(BlockId(9999), Status::Streaming);
     }
 
     #[test]
-    fn set_status_streaming_then_done_pushes_finished_block() {
-        let mut history = BlockHistory::new();
+    fn a_block_that_stops_streaming_counts_as_finished() {
+        let mut history = BlockHistory::default();
         let id = history.push(Block::Text {
             content: "x".into(),
         });
@@ -6934,22 +5287,22 @@ mod tests {
         assert_eq!(history.status(id), Some(Status::Streaming));
         history.set_status(id, Status::Done);
         assert_eq!(history.status(id), Some(Status::Done));
-        assert!(history.finished_blocks.contains(&id));
+        assert_eq!(history.take_finished_blocks(), 1);
     }
 
     #[test]
-    fn set_status_done_without_prior_streaming_does_not_push_finished() {
-        let mut history = BlockHistory::new();
+    fn a_block_that_never_streamed_does_not_count_as_finished() {
+        let mut history = BlockHistory::default();
         let id = history.push(Block::Text {
             content: "x".into(),
         });
         history.set_status(id, Status::Done);
-        assert!(!history.finished_blocks.contains(&id));
+        assert_eq!(history.take_finished_blocks(), 0);
     }
 
     #[test]
     fn metadata_updates_preserve_other_block_metadata() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let id = history.push_with_origin(
             Block::Text {
                 content: "before".into(),
@@ -6977,7 +5330,7 @@ mod tests {
 
     #[test]
     fn rewrite_with_same_hash_skips_generation_bump() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let id = history.push(Block::Text {
             content: "same".into(),
         });
@@ -6993,7 +5346,7 @@ mod tests {
 
     #[test]
     fn rewrite_unknown_id_is_noop() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let g = history.generation();
         history.rewrite(
             BlockId(9999),
@@ -7006,7 +5359,7 @@ mod tests {
 
     #[test]
     fn clear_resets_everything() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let id = history.push(Block::Text {
             content: "a".into(),
         });
@@ -7016,7 +5369,7 @@ mod tests {
         history.set_status(id, Status::Streaming);
         let g = history.generation();
         history.clear();
-        assert!(history.window().is_empty());
+        assert!(history.blocks().is_empty());
         assert_eq!(history.next_id, 0);
         assert!(history.entries.is_empty());
         assert!(history.tool_states.is_empty());
@@ -7025,7 +5378,7 @@ mod tests {
 
     #[test]
     fn truncate_drops_tail_and_gcs_tool_states() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         history.push(Block::Text {
             content: "a".into(),
         });
@@ -7041,17 +5394,17 @@ mod tests {
         history.push(Block::Text {
             content: "c".into(),
         });
-        assert_eq!(history.window().len(), 3);
+        assert_eq!(history.blocks().len(), 3);
         assert!(history.tool_states.contains_key(&tool_id));
         // Truncate to before the ToolCall - the tool_state entry should be GC'd.
         history.truncate_records(1);
-        assert_eq!(history.window().len(), 1);
+        assert_eq!(history.blocks().len(), 1);
         assert!(!history.tool_states.contains_key(&tool_id));
     }
 
     #[test]
     fn truncate_user_tail_invalidates_navigation() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         history.push(Block::Text {
             content: "assistant".into(),
         });
@@ -7070,7 +5423,7 @@ mod tests {
 
     #[test]
     fn non_user_navigation_changes_invalidate_snapshots() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let first = history.push(Block::Text {
             content: "first assistant".into(),
         });
@@ -7106,7 +5459,7 @@ mod tests {
 
     #[test]
     fn accepted_display_promotion_and_removal_preserve_persistence_bookkeeping() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let accepted = history.push_with_origin(
             Block::User {
                 text: "accepted input".into(),
@@ -7119,25 +5472,25 @@ mod tests {
         let callback = history.push(Block::Text {
             content: "callback display".into(),
         });
-        assert_eq!(history.persisted_block_count(), 1);
-        assert!(!history.is_persisted_block(accepted));
+        assert_eq!(history.record_count(), 1);
+        assert!(!history.is_persisted(accepted));
         assert_eq!(history.block_records().len(), 1);
         let generation = history.generation();
         let navigation = history.navigation_generation();
         assert!(history.promote_accepted(accepted, 3));
         assert_ne!(history.generation(), generation);
         assert_ne!(history.navigation_generation(), navigation);
-        assert_eq!(history.window(), vec![accepted, callback]);
-        assert_eq!(history.persisted_block_count(), 2);
-        assert!(history.is_persisted_block(accepted));
+        assert_eq!(history.blocks(), vec![accepted, callback]);
+        assert_eq!(history.record_count(), 2);
+        assert!(history.is_persisted(accepted));
         assert_eq!(history.block_records().len(), 2);
         assert!(!history.promote_accepted(accepted, 4));
         assert!(!history.remove_accepted(accepted));
         assert!(!history.remove_submitted_user(accepted, 4));
         assert!(!history.remove_submitted_user(callback, 3));
         assert!(history.remove_submitted_user(accepted, 3));
-        assert_eq!(history.window(), vec![callback]);
-        assert_eq!(history.persisted_block_count(), 1);
+        assert_eq!(history.blocks(), vec![callback]);
+        assert_eq!(history.record_count(), 1);
         assert_eq!(history.block_records().len(), 1);
     }
 
@@ -7146,7 +5499,7 @@ mod tests {
         let text = |text: &str| Block::Text {
             content: text.into(),
         };
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let dropped = history.push(text("dropped"));
         history.push(text("kept"));
         history.remove_block(dropped);
@@ -7161,7 +5514,7 @@ mod tests {
 
     #[test]
     fn remove_block_gcs_tool_state() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let tool_id = history.push_with_state(
             Block::ToolCall {
                 call_id: "tc1".into(),
@@ -7174,25 +5527,25 @@ mod tests {
         assert!(history.tool_states.contains_key(&tool_id));
 
         history.remove_block(tool_id);
-        assert!(history.window().is_empty());
+        assert!(history.blocks().is_empty());
         assert!(!history.tool_states.contains_key(&tool_id));
     }
 
     #[test]
     fn truncate_past_end_is_noop() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         history.push(Block::Text {
             content: "a".into(),
         });
         let g = history.generation();
         history.truncate_records(99);
-        assert_eq!(history.window().len(), 1);
+        assert_eq!(history.blocks().len(), 1);
         assert_eq!(history.generation(), g);
     }
 
     #[test]
     fn block_gap_is_zero_for_first_block() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         history.push(Block::Text {
             content: "a".into(),
         });
@@ -7201,7 +5554,7 @@ mod tests {
 
     #[test]
     fn block_gap_consults_gap_between_for_subsequent_blocks() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         history.push(Block::Text {
             content: "a".into(),
         });
@@ -7217,7 +5570,7 @@ mod tests {
 
     #[test]
     fn resolve_key_substitutes_content_and_sidecar_hashes() {
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         let id = history.push(Block::Text {
             content: "x".into(),
         });

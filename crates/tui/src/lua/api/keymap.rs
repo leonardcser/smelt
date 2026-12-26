@@ -2,40 +2,31 @@
 //! actions, and the layered help index. Chords and modes are canonicalized at
 //! registration; unknown values raise immediately.
 
-use crate::lua::LuaHandle;
+use crate::keymap::{
+    canonicalize_chord_sequence, canonicalize_leader, chord_tokens, display_chord_sequence,
+    label_chord_sequence, mode_char, ActionSpec, Binding, DefaultKey, Effective, Frame, ScopeSpec,
+    Target,
+};
+use crate::lua::keymaps::KeymapResult;
+use crate::lua::{LuaHandle, LuaShared};
 use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
 use smelt_core::lua::doc::Tier;
-use smelt_core::lua::keymaps::{ActionSpec, Binding, DefaultKey, Effective, ScopeSpec, Target};
 use smelt_core::lua::lua_type::LuaCallback;
 use smelt_core::lua::module::LuaMod;
 use smelt_core::lua::reg::LuaReg;
-use smelt_core::lua::LuaShared;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 const MODES: &str = "\"n\"|\"i\"|\"v\"|\"\" or \"normal\"|\"insert\"|\"visual\"";
 
-fn default_leader() -> String {
-    "\\".to_string()
-}
-
-fn current_leader(shared: &Arc<LuaShared>) -> String {
-    shared
-        .keymap_leader
-        .lock()
-        .map(|leader| leader.clone())
-        .unwrap_or_else(|_| default_leader())
-}
-
 fn canonical_chord(shared: &Arc<LuaShared>, api_name: &str, chord: &str) -> LuaResult<String> {
-    let leader = current_leader(shared);
-    crate::lua::canonicalize_chord_sequence_with_leader(chord, Some(&leader))
+    canonicalize_chord_sequence(chord, Some(shared.keymaps().leader()))
         .ok_or_else(|| LuaError::RuntimeError(format!("{api_name}: unknown chord `{chord}`")))
 }
 
 fn canonical_mode(api_name: &str, mode: &str) -> LuaResult<String> {
-    crate::lua::normalize_mode(mode).ok_or_else(|| {
+    mode_char(mode).map(str::to_string).ok_or_else(|| {
         LuaError::RuntimeError(format!(
             "{api_name}: unknown mode `{mode}` (expected {MODES})"
         ))
@@ -120,13 +111,6 @@ fn scope_or_global(api_name: &str, scope: Option<String>) -> LuaResult<String> {
     }
 }
 
-fn keymaps_mut<R>(
-    shared: &Arc<LuaShared>,
-    f: impl FnOnce(&mut smelt_core::lua::keymaps::Keymaps) -> R,
-) -> Option<R> {
-    shared.keymaps.lock().ok().map(|mut map| f(&mut map))
-}
-
 /// The chain of scopes around focus, or only the global scope outside an app.
 fn focus_chain() -> Option<crate::app::lua_bridge::KeymapChain> {
     crate::lua::try_with_app(|app| app.keymap_chain())
@@ -142,7 +126,7 @@ pub(in crate::lua) fn run_action(
         return Ok(false);
     };
     let mut native = None;
-    let result = smelt_core::lua::keymaps::run_action(
+    let result = crate::lua::keymaps::run_action(
         lua,
         shared,
         &chain.frames(),
@@ -153,17 +137,14 @@ pub(in crate::lua) fn run_action(
     if let Some(call) = native {
         crate::lua::with_app(|app| app.run_native_action_now(call))?;
     }
-    Ok(result == smelt_core::lua::runtime::KeymapResult::Consumed)
+    Ok(result == KeymapResult::Consumed)
 }
 
 fn row_table(lua: &Lua, scope: &str, row: &Effective<'_>) -> LuaResult<mlua::Table> {
     let t = lua.create_table()?;
     t.set("scope", scope)?;
     t.set("mode", row.mode)?;
-    t.set(
-        "chord",
-        smelt_core::keymap::display_chord_sequence(row.chord),
-    )?;
+    t.set("chord", display_chord_sequence(row.chord))?;
     if let Some(action) = row.action {
         t.set("action", action)?;
     }
@@ -189,7 +170,7 @@ fn parse_scope_spec(
     let extends = spec.extends;
     let inherited: Vec<String> = extends
         .as_deref()
-        .and_then(|parent| keymaps_mut(shared, |map| map.actions(parent)))
+        .map(|parent| shared.keymaps().actions(parent))
         .unwrap_or_default();
     let mut keys = Vec::new();
     for LuaScopeKey(mode, chord, action) in spec.keys {
@@ -246,7 +227,7 @@ impl ScopeBinding {
         })
     }
 
-    pub(super) fn install(self, lua: &Lua, owner: crate::smelt_edit::ScopeOwner) -> LuaResult<()> {
+    pub(super) fn install(self, lua: &Lua, owner: smelt_edit::ScopeOwner) -> LuaResult<()> {
         let shared = super::current_shared(lua)?;
         crate::lua::with_app(|app| {
             let mut ids = HashMap::with_capacity(self.actions.len());
@@ -264,25 +245,21 @@ impl ScopeBinding {
 
 pub(crate) fn install_scope(
     lua: &Lua,
-    owner: crate::smelt_edit::ScopeOwner,
+    owner: smelt_edit::ScopeOwner,
     name: String,
     actions: Option<mlua::Table>,
 ) -> LuaResult<()> {
     ScopeBinding::parse(name, actions)?.install(lua, owner)
 }
 
-pub(super) fn register(
-    lua: &Lua,
-    smelt_keymap: &mlua::Table,
-    shared: &Arc<LuaShared>,
-) -> LuaResult<()> {
-    let m = LuaMod::own(
+pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
+    let m = LuaMod::public(
         lua,
-        smelt_keymap.clone(),
-        "smelt.keymap",
+        smelt,
+        "keymap",
         "Key bindings, global or per keymap scope. A scope names a part of the UI, such as `\"diff\"` or `\"resume\"`: windows, dialogs and overlays declare the scope they belong to and implement its actions, and `keymap.scope` declares each scope's actions and default keys. Keys look up the scopes around focus innermost first, then global bindings. User bindings override a scope's defaults whatever the load order. Chords and modes are canonicalized at registration; unknown values raise immediately.",
         Tier::Host,
-    );
+    )?;
     {
         let s = shared.clone();
         m.fn_(
@@ -290,7 +267,7 @@ pub(super) fn register(
             "Return the current `<leader>` expansion used when registering keymaps. Defaults to a single backslash (`\\`).",
             &[],
             move |_, ()| -> LuaResult<String> {
-                Ok(smelt_core::keymap::display_chord_sequence(&current_leader(&s)))
+                Ok(display_chord_sequence(s.keymaps().leader()))
             },
         )?;
     }
@@ -301,14 +278,12 @@ pub(super) fn register(
             "Set the `<leader>` expansion for subsequent keymap registrations. `leader` must be one canonicalizable key token, e.g. `<space>` or a single backslash (`\\`). Existing keymaps keep the expansion they were registered with.",
             &["leader"],
             move |_, leader: String| -> LuaResult<()> {
-                let canonical = crate::lua::canonicalize_leader(&leader).ok_or_else(|| {
+                let canonical = canonicalize_leader(&leader).ok_or_else(|| {
                     LuaError::RuntimeError(format!(
                         "keymap.set_leader: unknown leader `{leader}`"
                     ))
                 })?;
-                if let Ok(mut current) = s.keymap_leader.lock() {
-                    *current = canonical;
-                }
+                s.keymaps().set_leader(canonical);
                 Ok(())
             },
         )?;
@@ -322,14 +297,12 @@ pub(super) fn register(
             &["key", "ms"],
             move |_, (key, ms): (String, u32)| -> LuaResult<LuaReg> {
                 let key = canonical_chord(&s, "keymap.timeout", &key)?;
-                if smelt_core::keymap::chord_tokens(&key).count() != 1 || ms == 0 {
+                if chord_tokens(&key).count() != 1 || ms == 0 {
                     return Err(LuaError::external("keymap.timeout expects a single key and a positive duration"));
                 }
-                let serial = keymaps_mut(&s, |map| map.set_prefix_timeout(key.clone(), ms));
+                let serial = s.keymaps().set_prefix_timeout(key.clone(), ms);
                 let shared = s.clone();
-                Ok(LuaReg::new(move || {
-                    serial.is_some_and(|id| keymaps_mut(&shared, |map| map.remove_prefix_timeout(&key, id)).unwrap_or(false))
-                }))
+                Ok(LuaReg::new(move || shared.keymaps().remove_prefix_timeout(&key, serial)))
             },
         )?;
     }
@@ -342,8 +315,8 @@ pub(super) fn register(
             move |_, (name, spec): (String, LuaScopeSpec)| -> LuaResult<()> {
                 valid_scope("keymap.scope", &name)?;
                 let spec = parse_scope_spec(&s, &name, spec)?;
-                keymaps_mut(&s, |map| map.declare(&name, spec))
-                    .unwrap_or(Ok(()))
+                s.keymaps()
+                    .declare(&name, spec)
                     .map_err(|error| LuaError::RuntimeError(format!("keymap.scope: {error}")))
             },
         )?;
@@ -362,12 +335,9 @@ pub(super) fn register(
                 }
                 let fallback = opts.and_then(|opts| opts.fallback).unwrap_or(false);
                 let handle = LuaHandle::from_func(lua, handler.into_inner())?;
-                let serial = keymaps_mut(&s, |map| map.on_action(&scope, &action, handle, fallback))
-                    .ok_or_else(|| LuaError::runtime("keymap lock poisoned"))?;
+                let serial = s.keymaps().on_action(&scope, &action, handle, fallback);
                 let shared = s.clone();
-                Ok(LuaReg::new(move || {
-                    keymaps_mut(&shared, |map| map.remove_action_handler(&scope, serial)).unwrap_or(false)
-                }))
+                Ok(LuaReg::new(move || shared.keymaps().remove_action_handler(&scope, serial)))
             },
         )?;
     }
@@ -413,15 +383,11 @@ pub(super) fn register(
                         )))
                     }
                 };
-                let serial = keymaps_mut(&s, |map| {
-                    map.set(&scope, &mode, &chord, Binding { target, description })
-                });
-                let s_for_reg = s.clone();
+                let binding = Binding { target, description };
+                let serial = s.keymaps().set(&scope, &mode, &chord, binding);
+                let shared = s.clone();
                 Ok(LuaReg::new(move || {
-                    serial.is_some_and(|serial| {
-                        keymaps_mut(&s_for_reg, |map| map.remove_set(&scope, &mode, &chord, serial))
-                            .unwrap_or(false)
-                    })
+                    shared.keymaps().remove_set(&scope, &mode, &chord, serial)
                 }))
             },
         )?;
@@ -437,26 +403,20 @@ pub(super) fn register(
                 let mode = canonical_mode(api, &mode)?;
                 let chord = canonical_chord(&s, api, &chord)?;
                 let scope = scope_or_global(api, opts.unwrap_or_default().scope)?;
-                Ok(keymaps_mut(&s, |map| {
-                    if scope.is_empty() {
-                        return map.remove(&scope, &mode, &chord);
-                    }
-                    let bound = map
-                        .effective(&scope)
-                        .iter()
-                        .any(|row| row.chord == chord && (row.mode == mode || row.mode.is_empty()));
-                    map.set(
-                        &scope,
-                        &mode,
-                        &chord,
-                        Binding {
-                            target: Target::Disabled,
-                            description: None,
-                        },
-                    );
-                    bound
-                })
-                .unwrap_or(false))
+                let mut keymaps = s.keymaps();
+                if scope.is_empty() {
+                    return Ok(keymaps.remove(&scope, &mode, &chord));
+                }
+                let bound = keymaps
+                    .effective(&scope)
+                    .iter()
+                    .any(|row| row.chord == chord && (row.mode == mode || row.mode.is_empty()));
+                let hidden = Binding {
+                    target: Target::Disabled,
+                    description: None,
+                };
+                keymaps.set(&scope, &mode, &chord, hidden);
+                Ok(bound)
             },
         )?;
     }
@@ -469,18 +429,16 @@ pub(super) fn register(
             move |lua, opts: Option<ScopeOpts>| -> LuaResult<mlua::Table> {
                 let only = opts.and_then(|opts| opts.scope);
                 let out = lua.create_table()?;
-                let Ok(map) = s.keymaps.lock() else {
-                    return Ok(out);
-                };
+                let keymaps = s.keymaps();
                 let mut scopes: Vec<String> = std::iter::once(String::new())
-                    .chain(map.scopes().map(|(name, _)| name.to_string()))
+                    .chain(keymaps.scopes().map(|(name, _)| name.to_string()))
                     .collect();
-                scopes.extend(map.user_scopes());
+                scopes.extend(keymaps.user_scopes());
                 scopes.sort();
                 scopes.dedup();
                 let mut index = 0;
                 for scope in scopes.iter().filter(|scope| only.as_ref().is_none_or(|only| only == *scope)) {
-                    for row in map.effective(scope) {
+                    for row in keymaps.effective(scope) {
                         index += 1;
                         out.set(index, row_table(lua, scope, &row)?)?;
                     }
@@ -497,11 +455,9 @@ pub(super) fn register(
             &[],
             move |lua, ()| -> LuaResult<mlua::Table> {
                 let out = lua.create_table()?;
-                let Ok(map) = s.keymaps.lock() else {
-                    return Ok(out);
-                };
-                for (i, (name, spec)) in map.scopes().enumerate() {
-                    let effective = map.effective(name);
+                let keymaps = s.keymaps();
+                for (i, (name, spec)) in keymaps.scopes().enumerate() {
+                    let effective = keymaps.effective(name);
                     let row = lua.create_table()?;
                     row.set("name", name)?;
                     row.set("description", spec.description.as_deref())?;
@@ -517,7 +473,7 @@ pub(super) fn register(
                             .filter(|row| row.action == Some(action.name.as_str()))
                             .enumerate()
                         {
-                            keys.set(k + 1, smelt_core::keymap::display_chord_sequence(key.chord))?;
+                            keys.set(k + 1, display_chord_sequence(key.chord))?;
                         }
                         entry.set("keys", keys)?;
                         actions.set(j + 1, entry)?;
@@ -537,10 +493,9 @@ pub(super) fn register(
             &["scope", "action", "mode"],
             move |_, (scope, action, mode): (String, String, Option<String>)| -> LuaResult<Option<String>> {
                 let mode = canonical_mode("keymap.key_for", mode.as_deref().unwrap_or("n"))?;
-                Ok(s.keymaps.lock().ok().and_then(|map| {
-                    map.key_for(&scope, &action, &mode)
-                        .map(smelt_core::keymap::display_chord_sequence)
-                }))
+                Ok(s.keymaps()
+                    .key_for(&scope, &action, &mode)
+                    .map(display_chord_sequence))
             },
         )?;
     }
@@ -552,9 +507,9 @@ pub(super) fn register(
             &["scope", "action", "mode"],
             move |_, (scope, action, mode): (String, String, Option<String>)| -> LuaResult<Vec<String>> {
                 let mode = canonical_mode("keymap.keys_for", mode.as_deref().unwrap_or("n"))?;
-                let map = s.keymaps.lock().map_err(|_| LuaError::runtime("keymap lock poisoned"))?;
-                Ok(map.keys_for(&scope, &action, &mode)
-                    .map(|row| smelt_core::keymap::display_chord_sequence(row.chord)).collect())
+                Ok(s.keymaps()
+                    .keys_for(&scope, &action, &mode)
+                    .map(|row| display_chord_sequence(row.chord)).collect())
             },
         )?;
     }
@@ -567,7 +522,7 @@ pub(super) fn register(
             move |_, chord: Option<String>| -> LuaResult<Option<String>> {
                 let Some(chord) = chord else { return Ok(None) };
                 let canonical = canonical_chord(&s, "keymap.label", &chord)?;
-                Ok(Some(crate::lua::label_chord_sequence(&canonical)))
+                Ok(Some(label_chord_sequence(&canonical)))
             },
         )?;
     }
@@ -620,32 +575,26 @@ pub(super) fn register(
                                 frame.mode = mode;
                             }
                         }
-                        s.keymaps
-                            .lock()
-                            .map(|map| map.prefixes(&frames, &pending))
-                            .unwrap_or_default()
+                        s.keymaps().prefixes(&frames, &pending)
                     }
                     None => {
-                        let frames = [smelt_core::lua::keymaps::Frame {
+                        let frames = [Frame {
                             scope: "",
                             mode: mode.as_deref().unwrap_or("n"),
                         }];
-                        s.keymaps
-                            .lock()
-                            .map(|map| map.prefixes(&frames, &pending))
-                            .unwrap_or_default()
+                        s.keymaps().prefixes(&frames, &pending)
                     }
                 };
                 let out = lua.create_table()?;
                 for (i, row) in rows.into_iter().enumerate() {
                     let t = lua.create_table()?;
                     t.set("mode", row.mode)?;
-                    t.set("chord", smelt_core::keymap::display_chord_sequence(&row.chord))?;
-                    t.set("suffix", smelt_core::keymap::display_chord_sequence(&row.suffix))?;
-                    let key = smelt_core::keymap::chord_tokens(&row.suffix)
+                    t.set("chord", display_chord_sequence(&row.chord))?;
+                    t.set("suffix", display_chord_sequence(&row.suffix))?;
+                    let key = chord_tokens(&row.suffix)
                         .next()
                         .unwrap_or_default();
-                    t.set("key", smelt_core::keymap::display_chord_sequence(key))?;
+                    t.set("key", display_chord_sequence(key))?;
                     if let Some(desc) = row.description {
                         t.set("description", desc)?;
                     }

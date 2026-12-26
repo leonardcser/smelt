@@ -1,4 +1,4 @@
-//! Scroll geometry of resumed sparse transcripts whose rendered heights differ
+//! Scroll geometry of long transcripts whose rendered heights differ
 //! a lot from the store's estimates (diffs render taller, collapsed exec output
 //! renders shorter).
 
@@ -190,20 +190,8 @@ fn mixed_records(count: usize) -> Vec<smelt_core::TranscriptBlockRecord> {
         .collect()
 }
 
-fn resumed(records: Vec<smelt_core::TranscriptBlockRecord>) -> (TestApp, tempfile::TempDir) {
-    let count = records.len();
-    let (app, dir) =
-        super::transcript_scroll::resumed_transcript_app_from_records(records, 120, 20);
-    let loaded = app
-        .conversation_probe()
-        .transcript()
-        .history()
-        .persisted_block_count();
-    assert!(
-        loaded < count,
-        "expected a sparse window, loaded all {count} records"
-    );
-    (app, dir)
+fn resumed(records: Vec<smelt_core::TranscriptBlockRecord>) -> TestApp {
+    super::transcript_scroll::transcript_app_of(records, 120, 20)
 }
 
 /// Drag the thumb from the top of the track to past its bottom, returning the
@@ -252,7 +240,7 @@ fn click_track(app: &mut TestApp, rel_row: u16) {
 
 fn assert_drag_sweeps_the_transcript(records: Vec<smelt_core::TranscriptBlockRecord>) {
     let count = records.len();
-    let (mut app, _dir) = resumed(records);
+    let mut app = resumed(records);
     let views = drag_thumb_down(&mut app);
 
     let firsts: Vec<usize> = views.iter().filter_map(|view| view.first_record).collect();
@@ -299,7 +287,7 @@ fn thumb_drag_sweeps_overestimated_exec_transcripts() {
 
 #[test]
 fn track_clicks_near_the_end_fill_the_viewport() {
-    let (mut app, _dir) = resumed(diff_records(322));
+    let mut app = resumed(diff_records(322));
     let height = app
         .transcript_window()
         .viewport
@@ -321,17 +309,11 @@ fn track_clicks_near_the_end_fill_the_viewport() {
     }
 }
 
-fn wheel_across_window(app: &mut TestApp, kind: MouseEventKind) {
-    let window_start = |app: &TestApp| {
-        app.conversation_probe()
-            .transcript()
-            .history()
-            .window_start()
-    };
-    let start = window_start(app);
+fn wheel_steadily(app: &mut TestApp, kind: MouseEventKind) {
     let mut previous = first_visible_record_index(app).expect("initial record");
-    for _ in 0..1024 {
-        // A sustained flick must cross a sparse window without skipping records.
+    let start = previous;
+    for _ in 0..200 {
+        // A sustained flick must cross many records without skipping records.
         app.feed_one(SourceEvent::Tick(20));
         wheel_transcript(app, kind);
         app.render_silent();
@@ -347,22 +329,42 @@ fn wheel_across_window(app: &mut TestApp, kind: MouseEventKind) {
             !reversed && first.abs_diff(previous) <= 6,
             "{kind:?}: {previous} -> {first}"
         );
-        if window_start(app) != start {
-            return;
-        }
         previous = first;
     }
-    panic!("{kind:?} never crossed the window starting at {start}, last record {previous}");
+    assert!(
+        previous.abs_diff(start) > 10,
+        "{kind:?} moved only from record {start} to {previous}"
+    );
 }
 
 #[test]
 fn wheel_scrolling_moves_steadily_through_mixed_transcripts() {
-    let (mut app, _dir) = resumed(mixed_records(320));
-    wheel_across_window(&mut app, MouseEventKind::ScrollUp);
+    let mut app = resumed(mixed_records(320));
+    wheel_steadily(&mut app, MouseEventKind::ScrollUp);
     click_track(&mut app, 0);
-    wheel_across_window(&mut app, MouseEventKind::ScrollDown);
+    wheel_steadily(&mut app, MouseEventKind::ScrollDown);
     let vp = app.transcript_window().viewport.expect("viewport");
     click_track(&mut app, vp.rect.height / 2);
-    wheel_across_window(&mut app, MouseEventKind::ScrollDown);
-    wheel_across_window(&mut app, MouseEventKind::ScrollUp);
+    wheel_steadily(&mut app, MouseEventKind::ScrollDown);
+    wheel_steadily(&mut app, MouseEventKind::ScrollUp);
+}
+
+#[test]
+fn pressing_the_scrollbar_above_the_known_entries_shows_what_is_there() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(120, 20);
+    app.resume_saved(&diff_records(2_000));
+    app.follow_transcript_tail();
+    app.render_silent();
+    let known = |app: &TestApp| app.tui.transcript.history().record_count();
+    assert!(known(&app) < 1_000);
+
+    click_track(&mut app, 5);
+
+    assert!(known(&app) < 2_000, "only what the scrollbar needs");
+    let first = first_visible_record_index(&app).expect("a record");
+    assert!(
+        (600..800).contains(&first),
+        "a third of the way down: {first}"
+    );
 }

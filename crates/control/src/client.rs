@@ -8,6 +8,7 @@ use crate::follow::Follow;
 use crate::host::Place;
 use crate::local::{self, exchange, HANDOVER};
 use crate::stream::{Next, Stream};
+use crate::wire::Following;
 use crate::{ControlError, Host, SessionChange, SessionError, Viewer, Watch};
 use protocol::feed::Cursor;
 use serde::{Deserialize, Serialize};
@@ -147,14 +148,6 @@ impl Client {
         &self.session
     }
 
-    /// The session `session` of the same host, for the same caller.
-    pub(crate) fn in_session(&self, session: &str) -> Self {
-        Self {
-            session: session.to_owned(),
-            ..self.clone()
-        }
-    }
-
     /// The session as the host this client came from names it.
     pub fn address(&self) -> String {
         self.host.address(&self.session)
@@ -221,7 +214,11 @@ impl Client {
     /// Everything the session shows, and then each change to it. With the
     /// cursor of an earlier update, only what came after it.
     pub async fn follow(&self, since: Option<Cursor>) -> Result<Follow, SessionError> {
-        Follow::open(self.clone(), since, None, None).await
+        let at = Following {
+            since,
+            ..Following::default()
+        };
+        Follow::open(self.clone(), at, None).await
     }
 
     /// The same for the UI `viewer`, which the session counts on until this
@@ -232,17 +229,10 @@ impl Client {
 
     pub(crate) async fn updates(
         &self,
-        since: Option<&Cursor>,
-        before: Option<u64>,
-        viewer: Option<&Viewer>,
+        at: Following,
+        viewer: Option<Viewer>,
     ) -> Result<Stream, SessionError> {
-        self.stream(Operation::Follow {
-            since: since.cloned(),
-            before,
-            through: None,
-            viewer: viewer.cloned(),
-        })
-        .await
+        self.stream(at.next(viewer)).await
     }
 
     pub async fn events(&self) -> Result<EventStream, SessionError> {

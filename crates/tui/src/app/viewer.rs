@@ -5,85 +5,81 @@
 //! session runs.
 
 mod asks;
+mod line;
 mod session;
 mod status;
+mod typing;
 
+pub use line::Opening;
+#[cfg(any(test, feature = "harness"))]
+pub(crate) use line::Show;
+pub(crate) use line::Wanted;
 pub(crate) use session::ViewerAccess;
 
-use super::queue::{QueueStage, QueuedRow};
+use super::session_preview::SessionPreview;
 use super::transcript::TranscriptNavigationDirection;
-use super::{remote_input, NotificationOperation, TuiApp};
-use crate::input::{PromptCut, PromptSubmission};
-use crate::smelt_edit::RowIndex;
+use super::{NotificationOperation, QueueStage, Role, TuiApp};
+use crate::commands::CommandSource;
+use crate::input::PromptCut;
+use line::Line;
 use protocol::ask::Ask;
-use protocol::feed::{Earlier, Ended, Event, Moved, Update};
+use protocol::feed::{AgentUpdate, Desync, Earlier, Ended, Event, Moved, Update};
+use protocol::{AgentMode, ReasoningEffort};
 use smelt_control::wire::Operation;
 use smelt_control::{
-    Acted, Action, Afterwards, Client, Follow, FollowHandle, Followed, ModelInfo, Prompt, Queued,
-    SessionChange, SessionError, Snapshot, Start, Work,
+    Acted, Action, Afterwards, Client, ControlError, Followed, ModelInfo, Prompt, Queued,
+    SessionChange, SessionError, Snapshot, Work,
 };
 use smelt_core::host::{EngineState, SessionInfo, SessionStatus};
 use smelt_core::messages::{MessageKind, Notice};
+use smelt_core::part::Part;
 use smelt_core::projects::SavedProjects;
 use smelt_core::{ActiveModel, ModelAvailability};
+use smelt_edit::{AttachedText, RowIndex};
+use smelt_harness::lifecycle::exit::{ExitKind, ExitStatus};
+use smelt_harness::session::typed;
 use smelt_transcript::feed::Replica;
-use smelt_transcript::transcript_model::BlockId;
+use smelt_transcript::transcript_model::{BlockHistory, BlockId};
 use std::collections::HashMap;
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, watch};
-use tokio::time::timeout;
+use tokio::sync::mpsc;
 
 /// How many screens of the transcript are left above the viewport when the
 /// viewer asks for the entries before them.
-const FETCH_AHEAD: u64 = 10;
+pub(super) const FETCH_AHEAD: u64 = 10;
 
-/// How long the session may take to end or to go on alone.
-const LEAVE: Duration = Duration::from_secs(5);
-
-/// How long another session may take to hear that this UI left it.
-const LEAVE_BEHIND: Duration = Duration::from_secs(1);
+/// How often the session hears that the user is still active here.
+const PRESENT_AGAIN: Duration = Duration::from_secs(1);
 
 /// A session that crashed runs again, but not if it did so this recently.
 const CRASH_LOOP: Duration = Duration::from_secs(10);
 
-/// The session to show, which its host runs.
-#[derive(Clone, Debug)]
-pub struct Shows {
-    pub client: Client,
-    pub opening: Opening,
-    /// Shows it beside others.
-    pub preview: bool,
+/// The launch flags for the sessions that a UI starts.
+#[derive(Clone, Default)]
+pub struct SessionFlags {
+    pub all: Vec<OsString>,
+    /// Only for new ones. A saved one knows itself what these choose.
+    pub new: Vec<OsString>,
 }
 
-/// What it takes until the session runs. The UI is there from the start, and
-/// the session gets what its user did meanwhile.
-#[derive(Clone, Debug)]
-pub enum Opening {
-    /// Nothing, as it runs already.
-    Runs,
-    /// To launch it on its machine with these flags, unless it runs.
-    Launch(Vec<OsString>),
-    /// To start it on its machine like this.
-    Start(Box<Start>),
-    /// To wait until someone else has started it.
-    Await,
+impl SessionFlags {
+    pub fn for_new(&self) -> Vec<OsString> {
+        [&self.all[..], &self.new[..]].concat()
+    }
 }
 
-/// Which session the task that follows one shows from now on.
-struct Show {
-    client: Client,
-    opening: Opening,
-    /// The user left the one before, which goes on without them.
-    leaves: bool,
-}
-
-/// News from a task that talks to the session.
+/// News about the session, or from it.
 #[derive(Debug)]
 pub(crate) enum News {
     Followed(Followed),
-    /// Nobody runs the session any more, or it cannot be followed.
-    Ended(Option<SessionError>),
+    /// Nobody runs the session any more, or it cannot be shown. If it never
+    /// was, the user came from the one of `before`.
+    Gone {
+        error: Option<SessionError>,
+        before: Option<Client>,
+    },
     /// The session did what the user asked for.
     Acted {
         key: String,
@@ -103,145 +99,139 @@ pub(crate) enum News {
     },
     /// The answer to a request of the session did not arrive.
     Unanswered {
+        key: String,
         request: String,
         error: SessionError,
     },
 }
 
-impl News {
-    /// Whether nothing follows.
-    fn ends(&self) -> bool {
-        match self {
-            Self::Followed(followed) => matches!(followed, Followed::Ended(_) | Followed::Moved(_)),
-            Self::Ended(_) => true,
-            _ => false,
-        }
-    }
+/// What the user takes along from the session before into a new one.
+struct Carried {
+    cwd: String,
+    status: SessionStatus,
 }
 
-/// A block that the user goes to once its entry arrives.
-#[derive(Clone, Copy)]
-pub(super) struct Heading {
-    pub(super) block_id: BlockId,
-    pub(super) top_padding: RowIndex,
-    pub(super) move_cursor: bool,
-}
-
-pub(crate) struct Viewer {
+/// The session that this UI shows.
+pub struct Viewer {
     client: Client,
-    /// Takes what the user does.
-    session: FollowHandle,
-    /// Whether the session runs and is connected.
-    runs: watch::Receiver<bool>,
-    shows: mpsc::UnboundedSender<Show>,
-    /// The first session shown, and the launch flags that only it gets.
-    first: (String, Vec<OsString>),
-    /// This UI, as the session knows it.
-    ui: smelt_control::Viewer,
+    line: Line,
+    flags: SessionFlags,
+    known: Known,
+    /// The session that Lua knows of.
+    announced: Option<String>,
+    /// The projects that this UI took from the session.
+    projects: Vec<String>,
+    /// Changes with what waits in the session.
+    queue_revision: u64,
+}
+
+/// What the UI knows of the session it shows, and asked it for. Another session
+/// starts without any of it.
+#[derive(Default)]
+struct Known {
+    /// How a new session starts, until it says so itself.
+    carried: Option<Carried>,
+    /// When the session last heard what the user does here.
+    presented: Option<Instant>,
     /// When the session last crashed.
     crashed: Option<Instant>,
     /// The session restarts, and this UI after it.
     restarts: bool,
-    /// The session ended, or went on without this UI.
-    left: bool,
     replica: Replica,
+    /// The agent whose transcript this UI shows too.
+    agent: Option<(String, Replica)>,
     status: status::Status,
     info: Option<SessionInfo>,
     turn: EngineState,
     work: Work,
     /// When `work` arrived.
-    work_at: Instant,
-    /// The page of earlier entries that was asked for, by the entry after it.
-    fetching: Option<u64>,
-    heading: Option<Heading>,
-    /// The session that Lua knows of.
-    announced: Option<String>,
+    work_at: Option<Instant>,
+    /// The entry that the entries before were asked for last.
+    asked_before: Option<u64>,
+    /// The entry whose entries before it the session can't read now.
+    unread_before: Option<u64>,
     /// The directory that this UI took from the session.
     cwd: Option<String>,
-    /// The projects that this UI took from the session.
-    projects: Vec<String>,
     /// The commands that the session runs for its UIs.
     commands: serde_json::Value,
     /// The requests of the session, by ID.
     asked: HashMap<String, asks::Shown>,
     /// What waits in the session, which starts it itself.
     queued: Vec<Queued>,
-    queue_revision: u64,
-    news: mpsc::Receiver<News>,
-    /// For the tasks that send requests.
-    reports: mpsc::Sender<News>,
 }
 
 impl Viewer {
-    /// Follows the session until the viewer is dropped.
-    pub(crate) fn new(shown: Shows, now: Instant) -> Self {
-        let Shows {
-            client,
-            opening,
-            preview,
-        } = shown;
-        let client = client.as_user();
-        // The session merges what a slow viewer has not taken yet.
-        let (reports, news) = mpsc::channel(1);
-        let ui = smelt_control::Viewer {
-            focused: !preview,
-            preview,
-            ..smelt_control::Viewer::of(&client)
-        };
-        let flags = match &opening {
-            Opening::Launch(flags) => flags.clone(),
-            _ => Vec::new(),
-        };
-        let first = (client.session().to_owned(), flags);
-        let (shows, wanted) = mpsc::unbounded_channel();
-        let (running, runs) = watch::channel(false);
-        let followed = client.show(ui.clone());
-        let session = followed.handle();
-        tokio::spawn(follow(
-            followed,
-            ui.id.clone(),
-            wanted,
-            running,
-            reports.clone(),
-        ));
-        let viewer = Self {
-            client: client.clone(),
-            session,
-            runs,
-            shows,
-            first,
-            ui,
-            crashed: None,
-            restarts: false,
-            left: false,
-            replica: Replica::default(),
-            status: status::Status::default(),
-            info: None,
-            turn: EngineState::default(),
-            work: Work::default(),
-            work_at: now,
-            fetching: None,
-            heading: None,
-            announced: None,
-            cwd: None,
-            projects: Vec::new(),
-            commands: serde_json::Value::Null,
-            asked: HashMap::new(),
-            queued: Vec::new(),
-            queue_revision: 0,
-            news,
-            reports,
-        };
-        viewer.show(client, opening, false);
+    /// The first entry in `history`, while entries from before it can be read.
+    pub(super) fn earliest(&self, history: &BlockHistory) -> Option<u64> {
+        let first = self.known.replica.earliest(history)?;
+        (self.known.unread_before != Some(first)).then_some(first)
+    }
+
+    /// The last message of the user before the known entries, if it is known.
+    pub(super) fn prompt(&self) -> Option<&protocol::feed::Prompt> {
+        self.known.replica.prompt()
+    }
+
+    /// Asks the session for the entries before `wanted.before`.
+    pub(super) fn ask_before(&mut self, wanted: Earlier) {
+        self.known.asked_before = Some(wanted.before);
+        self.line.session.fetch_earlier(wanted);
+    }
+
+    /// Shows the session of `client`, beside others if it is a `preview`. The
+    /// sessions that this UI starts get `flags`.
+    pub fn new(client: Client, opening: Opening, flags: SessionFlags, preview: bool) -> Self {
+        let (viewer, wants) = Self::showing(client, opening, flags, preview);
+        tokio::spawn(line::follow(viewer.line.ui.id.clone(), wants));
         viewer
     }
 
-    fn show(&self, client: Client, opening: Opening, leaves: bool) {
-        let _ = self.shows.send(Show {
+    /// The same without anyone who shows it, until a test does.
+    #[cfg(any(test, feature = "harness"))]
+    pub(crate) fn linked(client: Client) -> (Self, mpsc::UnboundedReceiver<Wanted>) {
+        Self::showing(client, Opening::Runs, SessionFlags::default(), false)
+    }
+
+    fn showing(
+        client: Client,
+        opening: Opening,
+        flags: SessionFlags,
+        preview: bool,
+    ) -> (Self, mpsc::UnboundedReceiver<Wanted>) {
+        let client = client.as_user();
+        let (line, wants) = Line::new(&client, opening, preview);
+        let viewer = Self {
             client,
-            opening,
-            leaves,
-        });
+            line,
+            flags,
+            known: Known::default(),
+            announced: None,
+            projects: Vec::new(),
+            queue_revision: 0,
+        };
+        (viewer, wants)
+    }
+
+    /// News that the viewer has now.
+    #[cfg(any(test, feature = "harness"))]
+    pub(crate) fn take_news(&mut self) -> Option<News> {
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
+        let mut context = Context::from_waker(Waker::noop());
+        let news = std::pin::pin!(tokio::task::unconstrained(self.news()));
+        match news.poll(&mut context) {
+            Poll::Ready(news) => Some(news),
+            Poll::Pending => None,
+        }
+    }
+
+    /// Shows the session of `client` from now on, which this UI knows nothing
+    /// of yet. What was sent before still gets its answer.
+    fn move_to(&mut self, client: Client, opening: Opening, leaves: Option<Afterwards>) {
+        self.client = client.as_user();
+        self.line.show(&self.client, opening, leaves);
+        self.known = Known::default();
+        self.queue_revision += 1;
     }
 
     /// The address of `session`, as the shown one names it, if that is on
@@ -251,82 +241,119 @@ impl Viewer {
         (next.host().name() != self.host()).then(|| next.address())
     }
 
-    /// Another session of the same machine is shown from now on.
-    fn move_to(&mut self, session: &str) {
-        self.client = self.client.host().session(session).as_user();
-        self.session = self.session.in_session(session);
-        self.fetching = None;
-        self.heading = None;
-        self.restarts = false;
+    /// What the session is like without what waits for it, once anything tells.
+    fn known_status(&self) -> Option<SessionStatus> {
+        match self.status() {
+            Some(status) => Some(status_of(status)),
+            None => Some(self.known.carried.as_ref()?.status.clone()),
+        }
     }
 
-    /// Runs the shown session if it does not yet, and follows it.
-    fn open(&self, leaves: bool) {
-        let flags = match &self.first {
-            (first, flags) if first == self.client.session() => flags.clone(),
-            _ => Vec::new(),
-        };
-        self.show(self.client.clone(), Opening::Launch(flags), leaves);
-    }
-
-    /// Runs the session again after its process was lost. Returns whether that
-    /// makes sense.
+    /// Runs the session again after its process was lost, or ended while this UI
+    /// could not reach it. Returns whether that makes sense, which it does not
+    /// if nothing of it is saved.
     fn revive(&mut self, now: Instant) -> bool {
-        let here = self.is_here();
-        let before = self.crashed.replace(now);
+        let before = self.known.crashed.replace(now);
         let loops = before.is_some_and(|at| now.saturating_duration_since(at) < CRASH_LOOP);
-        if !here || loops || self.previews() {
+        if !self.is_saved() || loops || self.previews() {
             return false;
         }
-        self.fetching = None;
-        self.restarts = false;
-        self.open(false);
+        self.known.agent = None;
+        self.known.restarts = false;
+        let opening = Opening::Saved {
+            flags: self.flags.all.clone(),
+        };
+        self.line.show(&self.client, opening, None);
         true
-    }
-
-    /// Whether this UI shows the session beside others.
-    pub(super) fn previews(&self) -> bool {
-        self.ui.preview
     }
 
     pub(super) fn client(&self) -> &Client {
         &self.client
     }
 
+    /// Whether this UI shows the session beside others.
+    pub(super) fn previews(&self) -> bool {
+        self.line.ui.preview
+    }
+
+    /// Cancel safe.
     pub(super) async fn news(&mut self) -> News {
-        match self.news.recv().await {
-            Some(news) => news,
-            // It holds a sender itself.
-            None => std::future::pending().await,
+        self.line.news().await
+    }
+
+    /// Has the session do `action`, and tells what `news` makes of the answer.
+    fn ask(
+        &mut self,
+        action: Action,
+        news: impl FnOnce(String, Result<Acted, SessionError>) -> News + Send + 'static,
+    ) {
+        let what = status::What::of(&action);
+        let (key, acted) = self.line.session.act_named(action);
+        self.change_status(|status| status.sent(key.clone(), what));
+        self.line.expect(async { Some(news(key, acted.await)) });
+    }
+
+    /// Has `change` change the status, which knows some of what is queued.
+    fn change_status<T>(&mut self, change: impl FnOnce(&mut status::Status) -> T) -> T {
+        let status = &mut self.known.status;
+        let early = status.early().count();
+        let changed = change(status);
+        if status.early().count() != early {
+            self.queue_revision += 1;
+        }
+        changed
+    }
+
+    /// The ID of the session.
+    pub(crate) fn session_id(&self) -> &str {
+        match self.status() {
+            Some(status) => &status.report.session.id,
+            None => self.client.session(),
         }
     }
 
-    pub(super) fn status(&self) -> Option<&Snapshot> {
-        self.status.get()
+    /// The address that shows the session from this machine.
+    pub(super) fn address(&self) -> String {
+        self.client.address()
     }
 
-    pub(super) fn has_queued(&self) -> bool {
-        !self.queued.is_empty()
+    /// The directory that the session works in, on its machine.
+    pub(super) fn cwd(&self) -> Option<&str> {
+        match self.status() {
+            Some(status) => Some(&status.report.workspace.cwd),
+            None => Some(&self.known.carried.as_ref()?.cwd),
+        }
+    }
+
+    /// Whether the session can be shown again once it ended.
+    pub(super) fn is_saved(&self) -> bool {
+        self.known.info.as_ref().is_none_or(|info| !info.ephemeral)
+    }
+
+    pub(super) fn status(&self) -> Option<&Snapshot> {
+        self.known.status.said()
+    }
+
+    /// What the user changed and no update shows yet.
+    pub(super) fn changes(&self) -> Vec<SessionChange> {
+        self.known.status.changes().cloned().collect()
     }
 
     pub(super) fn queue_revision(&self) -> u64 {
         self.queue_revision
     }
 
-    pub(super) fn queued_rows(&self) -> Vec<QueuedRow> {
-        let rows = self.queued.iter().map(|input| QueuedRow {
-            stage: match input.stage.as_str() {
-                "request" => QueueStage::Request,
-                _ => QueueStage::Turn,
-            },
-            text: input.text.clone(),
-        });
-        rows.chain(self.status.early().cloned()).collect()
+    pub(crate) fn queued(&self) -> Vec<Queued> {
+        let early = self.known.status.early();
+        self.known.queued.iter().chain(early).cloned().collect()
     }
 
     pub(super) fn work(&self, now: Instant) -> Work {
-        let mut work = self.work.clone();
-        let passed = now.saturating_duration_since(self.work_at).as_millis() as u64;
+        let mut work = self.known.work.clone();
+        let passed = self
+            .known
+            .work_at
+            .map_or(0, |at| now.saturating_duration_since(at).as_millis() as u64);
         if work.running {
             work.elapsed_ms += passed;
         }
@@ -340,7 +367,7 @@ impl Viewer {
     }
 
     /// Whether the session runs on this machine.
-    fn is_here(&self) -> bool {
+    pub(super) fn is_here(&self) -> bool {
         self.client().host().is_here()
     }
 
@@ -351,157 +378,46 @@ impl Viewer {
 
     pub(super) fn engine_state(&self) -> EngineState {
         EngineState {
-            turn_active: self.turn.turn_active || self.status.has_message(),
-            ..self.turn.clone()
+            turn_active: self.known.turn.turn_active || self.known.status.has_message(),
+            ..self.known.turn.clone()
         }
-    }
-
-    /// The session did not do it, or gave it back.
-    fn undone(&mut self, key: &str) {
-        self.status.undone(key);
-        self.queue_revision += 1;
     }
 
     /// Asks the session to do `action`, which reads as `name` in an error.
     /// `prompt` returns to the user if it does not.
-    fn act(&mut self, name: &'static str, action: Action, prompt: Option<Prompt>) {
-        let what = status::What::of(&action);
-        let early = match &action {
-            Action::Submit { prompt, steer } => Some(QueuedRow {
-                stage: match steer {
-                    true => QueueStage::Request,
-                    false => QueueStage::Turn,
-                },
-                text: prompt.text.clone(),
-            }),
-            _ => None,
-        };
-        let (key, acted) = self.session.act_named(action);
-        self.status.sent(key.clone(), what);
-        if let Some(row) = early {
-            self.status.show_early(row);
-            self.queue_revision += 1;
-        }
-        let reports = self.reports.clone();
-        tokio::spawn(async move {
-            let news = match acted.await {
-                Ok(acted) => News::Acted { key, acted },
-                Err(error) => News::Failed {
-                    key,
-                    action: name,
-                    error,
-                    prompt,
-                },
-            };
-            let _ = reports.send(news).await;
+    pub(super) fn act(&mut self, name: &'static str, action: Action, prompt: Option<Prompt>) {
+        self.ask(action, move |key, acted| match acted {
+            Ok(acted) => News::Acted { key, acted },
+            Err(error) => News::Failed {
+                key,
+                action: name,
+                error,
+                prompt,
+            },
         });
     }
 }
 
-/// Runs the session of `show` if it does not yet. `Err` ends the task, and
-/// another session may be wanted first.
-async fn open(show: &Show, shows: &mut mpsc::UnboundedReceiver<Show>) -> Opened {
-    let host = show.client.host();
-    let opens = async {
-        match &show.opening {
-            Opening::Runs | Opening::Await => Ok(()),
-            Opening::Launch(flags) => host.show(show.client.session(), flags, None).await,
-            Opening::Start(start) => host.start(*start.clone()).await.map(drop),
-        }
-    };
-    tokio::select! {
-        opened = opens => match opened {
-            Ok(()) => Opened::Runs,
-            Err(error) => Opened::Failed(error),
-        },
-        // Nobody waits for the session any more.
-        next = shows.recv() => Opened::Unwanted(next),
-    }
-}
-
-enum Opened {
-    Runs,
-    Failed(SessionError),
-    Unwanted(Option<Show>),
-}
-
-/// Tells the session that the UI `viewer` goes on to another one, after all that
-/// its user did there.
-async fn leave(follow: &mut Follow, viewer: String) {
-    let then = Afterwards::Keep;
-    let left = follow.handle().act(Action::Leave { viewer, then });
-    let read = async { while let Ok(Some(_)) = follow.next().await {} };
-    let left = async {
-        tokio::select! {
-            _ = left => {}
-            _ = read => {}
-        }
-    };
-    let _ = timeout(LEAVE_BEHIND, left).await;
-}
-
-/// Follows the sessions that `shows` names, one after the other.
-async fn follow(
-    mut follow: Follow,
-    viewer: String,
-    mut shows: mpsc::UnboundedReceiver<Show>,
-    running: watch::Sender<bool>,
-    news: mpsc::Sender<News>,
-) {
-    let mut next = shows.recv().await;
-    while let Some(show) = next {
-        running.send_replace(false);
-        if show.leaves {
-            leave(&mut follow, viewer.clone()).await;
-        }
-        follow.go_to(show.client.clone());
-        if matches!(show.opening, Opening::Await) {
-            follow.await_start();
-        }
-        next = match open(&show, &mut shows).await {
-            Opened::Runs => follow_one(&mut follow, &mut shows, &running, &news).await,
-            Opened::Unwanted(next) => next,
-            Opened::Failed(error) => {
-                let _ = news.send(News::Ended(Some(error))).await;
-                shows.recv().await
-            }
-        };
-    }
-}
-
-/// Follows one session until another is wanted, or none.
-async fn follow_one(
-    follow: &mut Follow,
-    shows: &mut mpsc::UnboundedReceiver<Show>,
-    running: &watch::Sender<bool>,
-    news: &mpsc::Sender<News>,
-) -> Option<Show> {
-    loop {
-        let next = tokio::select! {
-            biased;
-            show = shows.recv() => return show,
-            next = follow.next() => next,
-        };
-        let (runs, last) = match &next {
-            Ok(Some(Followed::Update(_))) => (true, false),
-            Ok(Some(Followed::Lost)) => (false, false),
-            Ok(Some(Followed::Ended(ended))) => (false, !ended.restarts),
-            Ok(Some(Followed::Moved(moved))) => (!moved.elsewhere, moved.elsewhere),
-            Ok(None) | Err(_) => (false, true),
-        };
-        running.send_replace(runs);
-        let next = match next {
-            Ok(Some(followed)) => News::Followed(followed),
-            Ok(None) => News::Ended(None),
-            Err(error) => News::Ended(Some(error)),
-        };
-        if news.send(next).await.is_err() {
-            return None;
-        }
-        if last {
-            return shows.recv().await;
-        }
-    }
+/// The changes that make a session work as `status` says.
+fn choices(status: &SessionStatus) -> Vec<SessionChange> {
+    let model = status.active_model.as_ref();
+    let supports_fast_mode = model.is_some_and(ActiveModel::fast_mode_supported);
+    let model = model.map(|model| SessionChange::SetModel {
+        model: model.key.clone(),
+    });
+    let mode = AgentMode::parse(&status.mode);
+    let effort = ReasoningEffort::parse(&status.reasoning);
+    let enabled = status.fast_mode;
+    [
+        // What a model supports decides about the others.
+        model,
+        mode.map(|mode| SessionChange::SetMode { mode }),
+        effort.map(|effort| SessionChange::SetReasoning { effort }),
+        (supports_fast_mode || !enabled).then_some(SessionChange::SetFastMode { enabled }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// The model of a session elsewhere, as far as showing it needs.
@@ -530,7 +446,7 @@ fn shown_model(model: &ModelInfo) -> ActiveModel {
     }
 }
 
-pub(super) fn session_status(snapshot: &Snapshot) -> SessionStatus {
+fn status_of(snapshot: &Snapshot) -> SessionStatus {
     SessionStatus {
         active_model: snapshot.model.as_ref().map(shown_model),
         cost: snapshot.cost_usd,
@@ -538,6 +454,8 @@ pub(super) fn session_status(snapshot: &Snapshot) -> SessionStatus {
         mode_pending: snapshot.mode_pending,
         reasoning: snapshot.reasoning.clone(),
         reasoning_pending: snapshot.reasoning_pending,
+        reasoning_cycle: snapshot.reasoning_cycle.clone(),
+        fast_mode: snapshot.fast_mode,
         context_recalculating: snapshot.context.recalculating,
         context_tokens: snapshot.context.tokens,
         context_window: snapshot.context.window,
@@ -556,36 +474,65 @@ impl TuiApp {
         self.viewer().is_some_and(Viewer::previews)
     }
 
-    /// Tells the session what the user does in this UI.
+    /// What the user has open here and would lose with the UI.
+    fn holds(&self) -> Option<&'static str> {
+        if self.ui.active_modal().is_some() {
+            Some("a dialog is open")
+        } else if !self.prompt_is_empty() {
+            Some("the prompt has unsent text")
+        } else {
+            None
+        }
+    }
+
+    /// Tells the session what the user does in this UI, and now and then that
+    /// they still do.
     pub(super) fn present_to_session(&mut self) {
         let holds = self.holds().map(str::to_owned);
         let focused = self.core.signals.get("terminal_focused") != Some(false);
-        if let Some(viewer) = self.viewer_mut() {
-            if viewer.ui.focused != focused || viewer.ui.holds != holds {
-                viewer.ui.focused = focused;
-                viewer.ui.holds = holds;
-                viewer.session.present(viewer.ui.clone());
-            }
+        let (now, last_input) = (self.core.clock.instant_now(), self.timers.last_input);
+        let Some(viewer) = self.viewer_mut() else {
+            return;
+        };
+        let used = viewer
+            .known
+            .presented
+            .is_none_or(|presented| last_input > presented + PRESENT_AGAIN);
+        if used || viewer.line.ui.focused != focused || viewer.line.ui.holds != holds {
+            viewer.line.ui.focused = focused;
+            viewer.line.ui.holds = holds;
+            viewer.known.presented = Some(now);
+            viewer.line.session.present(viewer.line.ui.clone());
         }
     }
 
     pub(super) fn handle_news(&mut self, news: News) {
         match news {
-            News::Followed(Followed::Update(update)) => self.show_update(&update),
-            News::Followed(Followed::Moved(Moved { session, elsewhere })) => {
-                self.follow_session(&session, elsewhere.then_some(false));
+            News::Followed(Followed::Update(mut update)) => {
+                let agent = update.agent.take();
+                self.show_update(&update);
+                if let Some(agent) = agent {
+                    self.show_agent_update(agent);
+                }
+            }
+            // Whoever asked hears it now that the UI shows what it did.
+            News::Followed(Followed::Answered(_)) => return,
+            News::Followed(Followed::Moved(Moved { session })) => {
+                self.show_saved_session(&session, None);
             }
             News::Followed(Followed::Ended(ended)) => self.session_ended(ended),
             News::Followed(Followed::Lost) => self.notify_operation_error_sticky(
                 NotificationOperation::SessionConnection,
                 "connection to the session lost; reconnecting".into(),
             ),
-            News::Ended(error) => self.session_lost(error),
+            News::Gone { error, before } => self.session_lost(error, before),
             News::Acted { key, acted } => {
                 if let Some(viewer) = self.viewer_mut() {
                     match acted.prompt {
-                        Some(_) => viewer.undone(&key),
-                        None => viewer.status.done(&key),
+                        Some(_) => {
+                            viewer.change_status(|status| status.undone(&key));
+                        }
+                        None => viewer.known.status.done(&key),
                     }
                 }
                 if let Some(prompt) = acted.prompt {
@@ -598,9 +545,13 @@ impl TuiApp {
                 error,
                 prompt,
             } => {
-                self.notify_error(format!("cannot {action}: {error}"));
-                if let Some(viewer) = self.viewer_mut() {
-                    viewer.undone(&key);
+                let known = self
+                    .viewer_mut()
+                    .is_some_and(|viewer| viewer.change_status(|status| status.undone(&key)));
+                // The user knows already that a session they left is gone.
+                let gone = matches!(error, SessionError::Control(ControlError::Disconnected));
+                if known || !gone {
+                    self.notify_error(format!("cannot {action}: {error}"));
                 }
                 self.show_status();
                 if let Some(prompt) = prompt {
@@ -612,40 +563,80 @@ impl TuiApp {
                     self.core.reset_projects(projects);
                 }
             }
-            News::Unanswered { request, error } => {
+            News::Unanswered {
+                key,
+                request,
+                error,
+            } => {
                 self.notify_error(format!("cannot send the answer: {error}"));
                 if let Some(viewer) = self.viewer_mut() {
-                    viewer.asked.remove(&request);
-                    viewer.session.start_over();
+                    viewer.change_status(|status| status.undone(&key));
+                    viewer.known.asked.remove(&request);
+                    viewer.line.session.start_over();
                 }
             }
         }
         self.request_continuation_render();
     }
 
-    /// Shows `session` from now on. The connection goes along if the same
-    /// process runs it. Otherwise `opens` tells whether the user leaves the one
-    /// shown now.
-    fn follow_session(&mut self, session: &str, opens: Option<bool>) {
+    /// Shows the saved or running `session` from now on. `leaves` tells what
+    /// becomes of the one shown now, if the user leaves it.
+    pub(crate) fn show_saved_session(&mut self, session: &str, leaves: Option<Afterwards>) {
         let Some(viewer) = self.viewer_mut() else {
             return;
         };
-        if let Some(address) = viewer.on_other_machine(session) {
-            self.restart_on(address);
+        if viewer.client.session() == session {
             return;
         }
-        viewer.move_to(session);
-        if let Some(leaves) = opens {
-            viewer.open(leaves);
+        if let Some(address) = viewer.on_other_machine(session) {
+            self.restart_on(address, leaves);
+            return;
         }
-        let client = viewer.client().clone();
-        self.conversation.show_elsewhere(&client);
-        self.show_asks(Vec::new());
+        let client = viewer.client.host().session(session);
+        let flags = viewer.flags.all.clone();
+        self.show_session_of(client, Opening::Saved { flags }, leaves);
     }
 
-    /// Shows `session` and leaves the one shown now running.
-    pub(super) fn show_other_session(&mut self, session: String) {
-        self.follow_session(&session, Some(true));
+    /// Ends the session shown now and shows a new one, with what its user chose
+    /// for this one.
+    pub(crate) fn show_new_session(&mut self) -> Result<(), String> {
+        let now = protocol::clock::unix_time_ms(self.core.clock.as_ref());
+        let key = smelt_session::new_session_id(now, self.core.env.pid());
+        let status = self.session_status();
+        let viewer = self.viewer_mut().ok_or("no UI shows this session")?;
+        let choices = match viewer.known_status() {
+            Some(_) => choices(&status),
+            None => viewer.changes(),
+        };
+        let cwd = viewer.cwd().map(str::to_owned);
+        let client = viewer.client.host().new_session(&key);
+        let opening = Opening::New {
+            key,
+            flags: viewer.flags.for_new(),
+            cwd: cwd.as_ref().map(PathBuf::from),
+        };
+        self.show_session_of(client, opening, Some(Afterwards::End));
+        if let Some((viewer, cwd)) = self.viewer_mut().zip(cwd) {
+            let status = status.starts_over();
+            viewer.known.carried = Some(Carried { cwd, status });
+        }
+        // It has nothing to show.
+        self.clear_transcript();
+        self.transcript_win_mut().follow_tail();
+        self.app_focus = super::AppFocus::Prompt;
+        for change in choices {
+            self.change_session(change);
+        }
+        Ok(())
+    }
+
+    fn show_session_of(&mut self, client: Client, opening: Opening, leaves: Option<Afterwards>) {
+        self.show_asks(Vec::new());
+        self.cancel_live_search(false);
+        if let Some(viewer) = self.viewer_mut() {
+            viewer.move_to(client, opening, leaves);
+        }
+        self.invalidate_notices(super::NoticeInvalidation::Session);
     }
 
     fn session_ended(&mut self, ended: Ended) {
@@ -653,155 +644,206 @@ impl TuiApp {
             return;
         };
         if ended.restarts {
-            viewer.restarts = true;
+            viewer.known.restarts = true;
             return;
         }
-        viewer.left = true;
-        self.request_quit(Some(super::QuitExit {
+        self.request_quit(Some(ExitStatus {
             code: ended.code,
             message: ended.message,
         }));
     }
 
-    /// Nobody runs the session any more, though it did not say that it ends.
-    fn session_lost(&mut self, error: Option<SessionError>) {
+    /// Nobody runs the session any more, though it did not say that it ends. If
+    /// it was never shown, its user came from the one of `before`.
+    fn session_lost(&mut self, error: Option<SessionError>, before: Option<Client>) {
         let now = self.core.clock.instant_now();
         let Some(viewer) = self.viewer_mut() else {
             return;
         };
-        if error.is_none() && viewer.revive(now) {
-            self.notify_warn("the session stopped unexpectedly and starts again".into());
+        if let Some(before) = before {
+            let flags = viewer.flags.all.clone();
+            self.show_session_of(before, Opening::Saved { flags }, None);
+            let error = error.map(|error| error.to_string());
+            let error = error.unwrap_or_else(|| "it stopped unexpectedly".into());
+            let error = format!("cannot open the session: {error}");
+            self.notify_operation_error_sticky(NotificationOperation::SessionLoad, error);
             return;
         }
-        viewer.left = true;
+        if error.is_none() && viewer.revive(now) {
+            self.notify_warn("the session had stopped and starts again".into());
+            return;
+        }
         let error = match error {
             Some(error) => error.to_string(),
             None if viewer.status().is_none() => "the session does not run".into(),
             None => "the session stopped unexpectedly".into(),
         };
-        self.request_quit(Some(super::QuitExit {
-            code: 1,
-            message: Some(format!("error: {error}")),
-        }));
+        self.request_quit(Some(ExitStatus::failure(format!("error: {error}"))));
     }
 
     /// Tells the session that this UI is gone, and waits until it ended if the
     /// user wants that.
     pub(super) async fn leave_session(&mut self) {
-        use super::exit::ExitKind;
-        let then = match self.exit_kind() {
-            ExitKind::Restart if self.moves_on() => Afterwards::Keep,
-            // The next process of this UI shows it again.
-            ExitKind::Restart => return,
-            // Whoever shows it beside others closed it, not the user.
-            ExitKind::Terminated | ExitKind::Closed if self.previews() => return,
-            ExitKind::Quit | ExitKind::Terminated => Afterwards::End,
-            ExitKind::Closed => Afterwards::Finish,
-            ExitKind::Detach => Afterwards::Keep,
-        };
-        let Some(viewer) = self.viewer_mut().filter(|viewer| !viewer.left) else {
-            return;
-        };
-        // A session that did not start yet ends with the task that starts it.
-        if !*viewer.runs.borrow() {
-            return;
+        let then = self.leaves_session_to();
+        if let Some(viewer) = self.viewer_mut() {
+            viewer.line.leave(then).await;
         }
-        let left = viewer.session.act(Action::Leave {
-            viewer: viewer.ui.id.clone(),
-            then,
+    }
+
+    /// Lets the time pass that the session does not tell.
+    pub(super) fn pass_time(&mut self) {
+        let now = self.core.clock.instant_now();
+        if let Role::Viewer(viewer) = &mut self.role {
+            let history = self.transcript.history_mut();
+            viewer.known.replica.pass_time(history, now);
+        }
+        self.change_agent_preview(|replica, history| {
+            let before = history.change_revision();
+            replica.pass_time(history, now);
+            Ok(history.change_revision() != before)
         });
-        let ends = async {
-            tokio::pin!(left);
-            let mut ended = false;
-            // The answer comes among the updates.
-            let ends = loop {
-                tokio::select! {
-                    left = &mut left => break left.is_ok_and(|acted| acted.value == true),
-                    news = viewer.news() => ended |= news.ends(),
-                }
-            };
-            // It says so once everything is saved.
-            while ends && then == Afterwards::End && !ended {
-                ended = viewer.news().await.ends();
-            }
+    }
+
+    /// Has the session send the transcript of `agent` too, and of no other.
+    pub(super) fn watch_agent(&mut self, agent: Option<&str>) {
+        let Some(viewer) = self.viewer_mut() else {
+            return;
         };
-        let _ = timeout(LEAVE, ends).await;
+        let watched = viewer
+            .known
+            .agent
+            .as_ref()
+            .map(|(session, _)| session.as_str());
+        if watched != agent {
+            viewer.known.agent = agent.map(|session| (session.to_owned(), Replica::default()));
+            let agent = agent.map(str::to_owned);
+            viewer.line.session.watch_agent(agent);
+        }
+    }
+
+    fn show_agent_update(&mut self, update: AgentUpdate) {
+        let now = self.core.clock.instant_now();
+        let watched = self.viewer().and_then(|viewer| viewer.known.agent.as_ref());
+        if watched.is_some_and(|(session, _)| *session == update.session) {
+            let previews = &mut self.transcript.previews;
+            if update.reset && previews.get(&update.session).is_none() {
+                let empty = SessionPreview::whole(BlockHistory::default());
+                previews.store(update.session.clone(), empty);
+            }
+            let update = update.into();
+            self.change_agent_preview(|replica, history| {
+                replica.apply(history, &update, now)?;
+                Ok(true)
+            });
+        }
+    }
+
+    /// Has `change` change what this UI has of the transcript of the agent that
+    /// it watches, and shows that again if `change` says so.
+    fn change_agent_preview(
+        &mut self,
+        change: impl FnOnce(&mut Replica, &mut BlockHistory) -> Result<bool, Desync>,
+    ) {
+        let Role::Viewer(viewer) = &mut self.role else {
+            return;
+        };
+        let Some((session, replica)) = &mut viewer.known.agent else {
+            return;
+        };
+        let Some(preview) = self.transcript.previews.get_mut(session) else {
+            return;
+        };
+        match change(replica, preview.document.history_mut()) {
+            Ok(true) => {
+                let session = session.clone();
+                self.refresh_agent_preview(&session);
+            }
+            Ok(false) => {}
+            Err(_) => {
+                let session = session.clone();
+                viewer.line.session.watch_agent(Some(session));
+            }
+        }
+    }
+
+    fn clear_transcript(&mut self) {
+        self.transcript.clear();
+        self.reveal.finish_all();
     }
 
     fn show_update(&mut self, update: &Update) {
         self.dismiss_operation_notification(NotificationOperation::SessionConnection);
         let now = self.core.clock.instant_now();
-        let super::Role::Viewer(viewer) = &mut self.role else {
+        if update.reset {
+            self.clear_transcript();
+        }
+        let Role::Viewer(viewer) = &mut self.role else {
             return;
         };
-        let transcript = self.conversation.transcript_mut();
         if update.reset {
-            transcript.clear();
+            (viewer.known.asked_before, viewer.known.unread_before) = (None, None);
         }
-        if update.reset {
-            viewer.fetching = None;
-            viewer.heading = None;
+        if update.unread {
+            viewer.known.unread_before = viewer.known.asked_before;
         }
         if viewer
+            .known
             .replica
-            .apply(transcript.history_mut(), update)
+            .apply(self.transcript.history_mut(), update, now)
             .is_err()
         {
-            viewer.session.start_over();
+            viewer.line.session.start_over();
             return;
         }
-        let brings_page = update.earlier.is_some();
+        if let Some(growth) = update.transcript.as_ref().filter(|_| !update.reset) {
+            self.show_growth(growth);
+        }
+        let Role::Viewer(viewer) = &mut self.role else {
+            return;
+        };
         if let Some(work) = part(update, "work") {
-            viewer.work = work;
-            viewer.work_at = now;
+            viewer.known.work = work;
+            viewer.known.work_at = Some(now);
         }
         if let Some(turn) = part(update, "turn") {
-            viewer.turn = turn;
+            viewer.known.turn = turn;
         }
-        if let Some(info) = part(update, "info") {
-            viewer.info = Some(info);
+        if let Some(info) = part::<SessionInfo>(update, "info") {
+            viewer.known.info = Some(info);
         }
         if let Some(queued) = part(update, "queue") {
-            viewer.queued = queued;
+            viewer.known.queued = queued;
             viewer.queue_revision += 1;
         }
         let said = part(update, "status");
-        let early = viewer.status.early().count();
-        let differs = viewer.status.update(update.changed.as_deref(), said);
-        if viewer.status.early().count() != early {
-            viewer.queue_revision += 1;
-        }
-        if differs {
+        let changed = update.changed.as_deref();
+        if viewer.change_status(|status| status.update(changed, said)) {
             self.show_status();
         }
         if let Some(commands) = update.parts.get("commands") {
             if let Some(viewer) = self.viewer_mut() {
-                viewer.commands = commands.clone();
+                viewer.known.commands = commands.clone();
             }
             self.offer_session_commands();
         }
         if let Some(states) = part(update, "signals") {
             self.core.signals.show_session_states(states);
         }
+        // What `bootstrap/remote.lua` knows is named after the function that
+        // returns it.
+        let known = update.parts.iter().filter(|(name, _)| name.contains('.'));
+        let known = known.map(|(name, value)| (name.clone(), value.clone()));
+        self.core.signals.show_session_states(known.collect());
         if let Some(asks) = part::<Vec<Ask>>(update, "requests") {
             self.show_asks(asks);
         }
         for event in &update.events {
             self.relay_event(event);
         }
-        if brings_page {
-            let heading = self.viewer_mut().and_then(|viewer| viewer.heading.take());
-            if let Some(Heading {
-                block_id,
-                top_padding,
-                move_cursor,
-            }) = heading
-            {
-                self.reveal_transcript_target_at_top(block_id, top_padding, move_cursor);
-            }
+        if update.earlier.is_some() || update.unread {
+            self.resume_transcript_seek();
         }
         if update.reset {
-            self.finish_transcript_turn();
             self.transcript_win_mut().follow_tail();
             self.restart_after_session();
         }
@@ -812,69 +854,54 @@ impl TuiApp {
     fn restart_after_session(&mut self) {
         let restarted = self
             .viewer_mut()
-            .is_some_and(|viewer| std::mem::take(&mut viewer.restarts));
-        let here = self.viewer().is_some_and(Viewer::is_here);
-        if !(restarted && here) || self.ui.active_modal().is_some() {
+            .is_some_and(|viewer| std::mem::take(&mut viewer.known.restarts));
+        if !(restarted && self.session_is_here())
+            || self.ui.active_modal().is_some()
+            || !self.running_programs().is_empty()
+        {
             return;
         }
-        let unsaved = {
-            let lua = self.lua.execution();
-            crate::lua::scope_app(self, || crate::lua::unsaved_reason(&lua.lua))
-        };
-        if matches!(unsaved, Ok(None)) && self.conversation.reopen_argv().is_some() {
-            self.exit_as(super::exit::ExitKind::Restart);
+        if self.with_ui_lua(|lua| lua.unsaved_reason()).is_none() {
+            self.exit_as(ExitKind::Restart);
         }
     }
 
-    /// Copies the status of the session to where the UI and its Lua read it.
-    fn show_status(&mut self) {
-        let super::Role::Viewer(viewer) = &self.role else {
-            return;
+    /// What the session is like, as far as this UI knows. Until the session said
+    /// something, the config tells how it starts.
+    pub(crate) fn session_status(&self) -> SessionStatus {
+        let configured = || SessionStatus::configured(&self.core.config);
+        let Some(viewer) = self.viewer() else {
+            return configured();
         };
-        let Some(snapshot) = viewer.status() else {
-            // The session said nothing yet, so the config tells how it starts.
-            let config = &mut self.core.config;
-            for change in viewer.status.changes() {
-                match change {
-                    SessionChange::SetMode { mode } => config.mode = mode.clone(),
-                    SessionChange::SetReasoning { effort } => {
-                        config.reasoning_effort = effort.clone();
-                    }
-                    _ => {}
+        let mut status = viewer.known_status().unwrap_or_else(configured);
+        // What a running session did not confirm is pending.
+        let runs = viewer.status().is_some();
+        for change in viewer.known.status.changes() {
+            match change {
+                SessionChange::SetMode { mode } => {
+                    mode.as_str().clone_into(&mut status.mode);
+                    status.mode_pending = runs;
                 }
+                SessionChange::SetReasoning { effort } => {
+                    effort.label().clone_into(&mut status.reasoning);
+                    status.reasoning_pending = runs;
+                }
+                SessionChange::SetFastMode { enabled } => status.fast_mode = *enabled,
+                // Another machine has models of its own.
+                SessionChange::SetModel { model } if viewer.is_here() => {
+                    if let Ok(model) = self.core.resolve_model(model) {
+                        status.active_model = Some(model);
+                    }
+                }
+                _ => {}
             }
-            self.publish_selection_signals();
-            return;
-        };
-        let status = session_status(snapshot);
-        let reasoning_cycle = snapshot.reasoning_cycle.clone();
-        let session = snapshot.report.session.clone();
-        let cwd = snapshot.report.workspace.cwd.clone();
-        let (tokens, fast_mode) = (snapshot.tokens.clone(), snapshot.fast_mode);
-        self.conversation.show_session(|shown| {
-            shown.id = session.id;
-            shown.title = session.title;
-            shown.slug = session.slug;
-            shown.parent_id = session.parent_id;
-            shown.started_by = session.started_by;
-            shown.created_at_ms = session.created_at_ms;
-            shown.cwd = Some(cwd);
-            shown.session_cost_usd = status.cost;
-            shown.session_usage = tokens;
-            shown.display_context_tokens = status.context_tokens;
-            shown.fast_mode = Some(fast_mode);
-        });
-        let config = &mut self.core.config;
-        if let Some(mode) = protocol::AgentMode::parse(&status.mode) {
-            config.mode = mode;
         }
-        if let Some(effort) = protocol::ReasoningEffort::parse(&status.reasoning) {
-            config.reasoning_effort = effort;
-        }
-        config.reasoning_cycle = reasoning_cycle;
-        config.context_window = status.context_window;
-        config.model_selection.active = status.active_model;
-        self.publish_selection_signals();
+        status
+    }
+
+    /// Follows what the session is like now.
+    fn show_status(&mut self) {
+        self.publish_status_signals();
         self.announce_session();
         self.follow_session_cwd();
         self.follow_session_projects();
@@ -882,10 +909,10 @@ impl TuiApp {
 
     /// Tells Lua which session this UI shows, once per session.
     fn announce_session(&mut self) {
-        let shown = self.conversation.session().id.clone();
-        let Some(viewer) = self.viewer_mut() else {
+        let Some(viewer) = self.viewer_mut().filter(|viewer| viewer.status().is_some()) else {
             return;
         };
+        let shown = viewer.session_id().to_owned();
         if viewer.announced.as_ref() == Some(&shown) {
             return;
         }
@@ -905,16 +932,16 @@ impl TuiApp {
         let Some(viewer) = self.viewer_mut() else {
             return;
         };
-        let Some(status) = viewer.status.get() else {
+        let Some(status) = viewer.status() else {
             return;
         };
         let cwd = &status.report.workspace.cwd;
-        if !viewer.is_here() || viewer.cwd.as_ref() == Some(cwd) {
+        if !viewer.is_here() || viewer.known.cwd.as_ref() == Some(cwd) {
             return;
         }
         let cwd = cwd.clone();
-        viewer.cwd = Some(cwd.clone());
-        self.restore_session_cwd(Some(&cwd));
+        viewer.known.cwd = Some(cwd.clone());
+        self.follow_cwd(&cwd);
     }
 
     /// Searches the projects that a session on this machine has.
@@ -922,26 +949,25 @@ impl TuiApp {
         let Some(viewer) = self.viewer_mut().filter(|viewer| viewer.is_here()) else {
             return;
         };
-        let Some(status) = viewer.status.get() else {
+        let Some(status) = viewer.status() else {
             return;
         };
         if status.projects == viewer.projects {
             return;
         }
-        viewer.projects.clone_from(&status.projects);
-        let (roots, reports) = (viewer.projects.clone(), viewer.reports.clone());
-        tokio::spawn(async move {
+        let roots = status.projects.clone();
+        viewer.projects.clone_from(&roots);
+        viewer.line.expect(async {
             let find = move || (SavedProjects::find(&roots), roots);
-            if let Ok((projects, roots)) = tokio::task::spawn_blocking(find).await {
-                let _ = reports.send(News::Projects { roots, projects }).await;
-            }
+            let (projects, roots) = tokio::task::spawn_blocking(find).await.ok()?;
+            Some(News::Projects { roots, projects })
         });
     }
 
     /// Registers the commands that only the session has, so they can be typed
     /// and completed here.
     pub(super) fn offer_session_commands(&mut self) {
-        let Some(commands) = self.viewer().map(|viewer| viewer.commands.clone()) else {
+        let Some(commands) = self.viewer().map(|viewer| viewer.known.commands.clone()) else {
             return;
         };
         self.with_lua(move |lua| lua.offer_commands(&commands));
@@ -950,36 +976,34 @@ impl TuiApp {
     fn relay_event(&mut self, event: &Event) {
         if event.name == "notice" {
             let text = |field: &str| event.payload[field].as_str().unwrap_or_default().to_owned();
-            self.lua.core_shared().log_notice(&Notice {
+            self.lua.shared().log_notice(&Notice {
                 kind: MessageKind::parse(&text("kind")).unwrap_or(MessageKind::Info),
                 source: text("source"),
                 body: text("body"),
             });
         }
         // The session reads the same config on its machine.
-        if event.name == "reload" && self.viewer().is_some_and(Viewer::is_here) {
-            self.schedule_lua_reload(false);
+        if event.name == "reload" && self.session_is_here() {
+            self.reload_here();
         }
         self.core
             .signals
             .relay_event(&event.name, event.payload.clone());
     }
 
-    /// Rows of the entries before the first known one, if they are as tall as
-    /// the known ones.
-    pub(super) fn estimated_rows_above_transcript(&self) -> RowIndex {
-        let Some(viewer) = self.viewer() else {
+    /// Rows of the entries that come before the known ones, which take
+    /// `known_rows`, if both are as tall.
+    pub(super) fn rows_above_transcript(&self, known_rows: RowIndex) -> RowIndex {
+        let history = self.transcript.history();
+        let Some(viewer) = self
+            .viewer()
+            .filter(|viewer| viewer.earliest(history).is_some())
+        else {
             return 0;
         };
-        let history = self.conversation.transcript().history();
-        let known = history.record_count() as u128;
-        let rows = self
-            .transcript_win()
-            .viewport
-            .map_or(0, |viewport| viewport.total_rows);
-        let earlier = u128::from(viewer.replica.earlier(history));
-        (earlier * u128::from(rows))
-            .checked_div(known)
+        let earlier = u128::from(viewer.known.replica.earlier(history));
+        (earlier * u128::from(known_rows))
+            .checked_div(history.record_count() as u128)
             .map_or(0, |rows| rows as RowIndex)
     }
 
@@ -991,47 +1015,33 @@ impl TuiApp {
         direction: TranscriptNavigationDirection,
     ) -> Option<&protocol::feed::Prompt> {
         let found = roles == ["user"] && direction == TranscriptNavigationDirection::Previous;
-        self.viewer().filter(|_| found)?.replica.prompt()
-    }
-
-    /// Goes to the message above the entries that this UI has once it arrives.
-    /// Returns whether `heading` is that message.
-    pub(super) fn head_for(&mut self, heading: Heading) -> bool {
-        let Some(viewer) = self.viewer_mut() else {
-            return false;
-        };
-        let above = viewer.replica.prompt();
-        let found = above.is_some_and(|prompt| prompt.id == heading.block_id.get());
-        viewer.heading = found.then_some(heading);
-        found
-    }
-
-    /// The user moved the cursor or the view of the transcript meanwhile.
-    pub(super) fn forget_heading(&mut self) {
-        if let Some(viewer) = self.viewer_mut() {
-            viewer.heading = None;
-        }
+        self.viewer().filter(|_| found)?.prompt()
     }
 
     /// Asks for the entries before the first known one once the user comes
-    /// near them or is headed there, or to learn which message is above.
+    /// near them or seeks something there, or to learn which message is above.
     pub(super) fn fetch_earlier_entries(&mut self) {
+        let Some(viewer) = self.viewer() else {
+            return;
+        };
+        let transcript = &self.transcript;
+        let first = viewer.earliest(transcript.history());
+        let Some(first) = first.filter(|first| viewer.known.asked_before != Some(*first)) else {
+            return;
+        };
         let screen = u64::from(self.layout.viewport_rows());
         let near = self.transcript_scroll_top() <= screen * FETCH_AHEAD;
-        let super::Role::Viewer(viewer) = &mut self.role else {
-            return;
-        };
-        if !near && viewer.heading.is_none() && viewer.replica.prompt_known() {
+        if !near
+            && transcript.seek.side_in(super::TRANSCRIPT_WIN).is_none()
+            && viewer.known.replica.prompt_known()
+        {
             return;
         }
-        let history = self.conversation.transcript().history();
-        let Some(first) = viewer.replica.earliest(history) else {
-            return;
-        };
-        if viewer.fetching.replace(first) != Some(first) {
-            viewer.session.fetch_earlier(Earlier {
+        let through = transcript.seek.message_above();
+        if let Some(viewer) = self.viewer_mut() {
+            viewer.ask_before(Earlier {
                 before: first,
-                through: viewer.heading.map(|heading| heading.block_id.get()),
+                through: through.map(BlockId::get),
             });
         }
     }
@@ -1039,38 +1049,33 @@ impl TuiApp {
     /// Sends the prompt to the session, which decides when it runs.
     pub(super) fn submit_to_session(
         &mut self,
-        submission: PromptSubmission,
+        text: AttachedText,
         cut: PromptCut,
         stage: QueueStage,
     ) {
         self.clear_prompt_prediction();
-        let text = submission.content.text_content().into_owned();
-        if submission.content.image_count() == 0 {
-            if let Some(line) = self.prompt_command(&text) {
+        // Images are not part of what the history recalls.
+        let typed = text.plain_text().into_owned();
+        if text.attachments().is_empty() {
+            if let Some(line) = self.prompt_command(&typed) {
+                let line = line.to_owned();
                 self.commit_prompt_submission(cut);
-                let sent_at_ms = protocol::clock::unix_time_ms(self.core.clock.as_ref());
-                self.run_prompt_command_at(line, stage, sent_at_ms);
-                self.remember_prompt(text);
+                self.run_command_line(&line, CommandSource::Prompt(stage));
+                if !self.quit_is_pending() {
+                    self.prompt.history.push(typed);
+                }
                 return;
             }
         }
-        if submission.content.is_empty() {
+        if text.is_empty() {
             return;
         }
-        let prompt = match submission.replay {
-            Some(replay) => remote_input::prompt(
-                &replay.into_attached(),
-                self.prompt.input.skip_shell_escape(),
-            ),
-            None => Prompt {
-                text: submission.display,
-                images: Vec::new(),
-                pasted: self.prompt.input.skip_shell_escape(),
-            },
-        };
-        self.send_prompt(prompt, stage);
+        self.send_prompt(
+            typed::prompt(&text, self.prompt.input.skip_shell_escape()),
+            stage,
+        );
         self.commit_prompt_submission(cut);
-        self.remember_prompt(text);
+        self.prompt.history.push(typed);
         self.emit_prompt_submit(self.session_works().then_some(stage));
     }
 
@@ -1082,34 +1087,37 @@ impl TuiApp {
     fn send_prompt(&mut self, prompt: Prompt, stage: QueueStage) {
         let back = prompt.clone();
         let steer = stage == QueueStage::Request;
-        self.act_in_session(
-            "send the message",
-            Action::Submit { prompt, steer },
-            Some(back),
-        );
+        if let Some(viewer) = self.viewer_mut() {
+            let action = Action::Submit { prompt, steer };
+            viewer.act("send the message", action, Some(back));
+        }
     }
 
-    /// Whether another process runs the session, which now does `action`.
-    pub(super) fn act_elsewhere(&mut self, name: &'static str, action: Action) -> bool {
-        self.act_in_session(name, action, None)
-    }
-
-    fn act_in_session(
-        &mut self,
-        name: &'static str,
-        action: Action,
-        prompt: Option<Prompt>,
-    ) -> bool {
+    /// Has the session do `action`, which reads as `name` in an error. Returns
+    /// whether there is a session.
+    pub(crate) fn act_in_session(&mut self, name: &'static str, action: Action) -> bool {
         let Some(viewer) = self.viewer_mut() else {
             return false;
         };
-        viewer.act(name, action, prompt);
+        viewer.act(name, action, None);
         true
+    }
+
+    /// Stops what the session works on, or takes back what waits there first.
+    pub(crate) fn cancel_work(&mut self) {
+        self.act_in_session("cancel the turn", Action::Cancel);
+    }
+
+    /// Takes back what waits in the session. Returns whether anything does.
+    pub(crate) fn unqueue(&mut self) -> bool {
+        self.viewer()
+            .is_some_and(|viewer| !viewer.known.queued.is_empty())
+            && self.act_in_session("take the queue back", Action::Unqueue)
     }
 
     fn take_back(&mut self, prompt: Prompt) {
         let pasted = prompt.pasted;
-        self.put_back(remote_input::attached(prompt));
+        self.put_back(typed::attached(prompt));
         self.prompt.input.set_pasted(pasted);
     }
 
@@ -1124,11 +1132,25 @@ impl TuiApp {
 
     /// Whether the session does something besides a turn.
     pub(crate) fn session_is_busy(&self) -> bool {
-        self.session_works() && self.viewer().is_some_and(|viewer| !viewer.turn.turn_active)
+        self.session_works()
+            && self
+                .viewer()
+                .is_some_and(|viewer| !viewer.known.turn.turn_active)
+    }
+
+    /// The ID of the session shown, empty without one.
+    pub(crate) fn session_id(&self) -> &str {
+        self.viewer().map_or("", Viewer::session_id)
+    }
+
+    /// Whether the session runs on this machine.
+    pub(super) fn session_is_here(&self) -> bool {
+        self.viewer().is_some_and(Viewer::is_here)
     }
 
     /// Whether the session works, as far as this app knows.
     pub(super) fn session_works(&self) -> bool {
-        self.viewer().is_some_and(|viewer| viewer.work.running)
+        self.viewer()
+            .is_some_and(|viewer| viewer.known.work.running)
     }
 }

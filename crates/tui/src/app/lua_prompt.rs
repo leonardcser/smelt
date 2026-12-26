@@ -6,7 +6,7 @@ use smelt_buffer::attachment;
 
 /// The prompt text Lua last read, and the edit it is from.
 struct PromptText {
-    edit: (crate::smelt_edit::BufId, u64),
+    edit: (smelt_edit::BufId, u64),
     text: mlua::RegistryKey,
 }
 
@@ -172,7 +172,7 @@ impl TuiApp {
             return false;
         }
         ctx.win.set_curswant(None);
-        self.core.clipboard.kill_ring.clear_yank();
+        self.clipboard.kill_ring.clear_yank();
         let _ = self.queue_prompt_text_changed_if_dirty();
         true
     }

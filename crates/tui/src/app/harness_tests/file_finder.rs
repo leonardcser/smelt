@@ -65,7 +65,10 @@ fn enter_runs_the_command_on_the_selected_path() {
     app.type_text("alrs:1:3");
     wait_for_frame(&mut app, "alpha.rs");
     app.press(KeyCode::Tab);
-    assert_eq!(app.prompt_source(), "/edit alpha.rs:1:3");
+    wait_until(&mut app, "the selected path", |app| {
+        app.advance_animation(100);
+        app.prompt_source() == "/edit alpha.rs:1:3"
+    });
     assert!(!app.has_pickers());
     app.press(KeyCode::Enter);
     wait_for_frame(&mut app, "alpha_preview");
@@ -468,7 +471,7 @@ fn standalone_search_edits_matches_and_quits_when_closed() {
     app.press(KeyCode::Esc);
     app.settle_frame();
     assert!(app.tui.quit_is_pending());
-    assert_eq!(app.tui.quit_exit().map(|exit| exit.code), None);
+    assert_eq!(app.tui.exit_status().map(|exit| exit.code), None);
 }
 
 #[test]
@@ -735,12 +738,17 @@ fn file_finder_uses_search_root_from_repository_subdirectory() {
 #[test]
 fn file_finder_search_errors_close_overlay_without_poll_leak() {
     let (_dir, mut app) = fixture_app();
-    app.run_lua_result(
+    app.run_session_lua(
         r#"
         for _, source in ipairs({ 'bogus', false, 42, {} }) do
             local ok, err = pcall(smelt.files.search, '', { source = source })
             assert(not ok and tostring(err):find('smelt.files.SearchOpts.source: ', 1, true), tostring(err))
         end
+    "#,
+    )
+    .unwrap();
+    app.run_lua_result(
+        r#"
         calls = 0
         smelt.files.search = function(_, opts)
             assert(opts.source == 'git' and opts.limit == 500 and not opts.include_dirs)
@@ -756,7 +764,7 @@ fn file_finder_search_errors_close_overlay_without_poll_leak() {
     app.run_lua_result("assert(calls == 1)").unwrap();
     app.run_lua_result("smelt.cmd.run('files', {'--git'})")
         .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.run_lua_result("assert(calls == 2)").unwrap();
 }
 
@@ -913,13 +921,13 @@ fn code_search_benchmark() {
     app.run_lua_result("smelt.files.search('', { cwd = smelt.os.cwd() })")
         .unwrap();
     let deadline = smelt_test_support::wait::deadline();
-    while app
+    while let Err(error) = app
         .run_lua_result(
-            "assert(smelt.files.search('', { cwd = smelt.os.cwd() }).status == 'ready')",
+            "local s = smelt.files.search('', { cwd = smelt.os.cwd() }).status; assert(s == 'ready', s)",
         )
-        .is_err()
     {
-        assert!(std::time::Instant::now() < deadline);
+        assert!(std::time::Instant::now() < deadline, "{error}");
+        app.feed_one(SourceEvent::LuaWakeup);
         std::thread::sleep(Duration::from_millis(10));
     }
     println!("  corpus: {} MiB", bytes >> 20);
@@ -1037,7 +1045,7 @@ fn finders_switch_between_all_projects_and_each_one() {
     }
     let mut app = TestApp::builder().with_cwd(&front).build();
     app.set_terminal_size(120, 30);
-    app.run_lua_result("assert(smelt.workspace.attach('../backend'))")
+    app.run_lua_task("assert(smelt.workspace.attach('../backend'))")
         .unwrap();
     for (command, all, one) in [
         ("smelt.cmd.run('files', {'rs'})", "2 files", "1 file "),
@@ -1274,7 +1282,7 @@ fn standalone_search_regex_flag_reads_query_as_pattern() {
 }
 
 /// The highlighted result and the last row above the filter rule.
-fn search_selection(frame: &crate::smelt_edit::SnapshotFrame) -> (Option<usize>, usize) {
+fn search_selection(frame: &smelt_edit::SnapshotFrame) -> (Option<usize>, usize) {
     let bottom = (1..frame.rows.len())
         .find(|&row| frame.rows[row].starts_with('─'))
         .unwrap();

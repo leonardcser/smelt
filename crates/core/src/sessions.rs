@@ -12,21 +12,25 @@ use smelt_worktree::{Place, Placer};
 use std::path::Path;
 use std::sync::Arc;
 
-/// This machine, with what `storage` saved, and `launcher` to start sessions.
-pub fn host(storage: SessionStorage, launcher: Option<Launcher>) -> Host {
+/// This machine, which keeps its sessions in `state_dir`. The smelt at `exe`
+/// starts new ones with the arguments `config`.
+pub fn here(state_dir: &Path, exe: Option<&Path>, config: Vec<String>) -> Host {
     Host::from(Here {
-        store: Some(Arc::new(Saved(storage))),
-        launcher,
+        store: Some(Arc::new(Saved(SessionStorage::new(
+            state_dir.to_path_buf(),
+        )))),
+        launcher: exe.map(|exe| Launcher {
+            exe: exe.to_path_buf(),
+            logs: state_dir.join("logs"),
+            config,
+        }),
     })
 }
 
-/// Starts sessions with the smelt at `exe`.
-pub fn launcher(exe: &Path, state_dir: &Path, config: Vec<String>) -> Launcher {
-    Launcher {
-        exe: exe.to_path_buf(),
-        logs: state_dir.join("logs"),
-        config,
-    }
+/// The arguments that select `config` with the `--lua` snippets `lua` again.
+pub fn config_args(config: &smelt_paths::UserConfig, lua: &[String]) -> Vec<String> {
+    let lua = lua.iter().flat_map(|code| ["--lua".into(), code.clone()]);
+    config.args().into_iter().chain(lua).collect()
 }
 
 /// The saved sessions, or those that `started_by` started, newest first. The
@@ -218,7 +222,7 @@ mod tests {
             by: vec![UsageBy::Day, UsageBy::Project],
             ..UsageQuery::default()
         };
-        let host = host(storage.clone(), None);
+        let host = here(&dir.path().join("state"), None, Vec::new());
         let days = host.usage(&query).await.unwrap();
         let mut rows: Vec<_> = days
             .iter()

@@ -1,6 +1,9 @@
 //! `smelt.sessions`: every session by its address, whether this process runs it,
 //! another one does, on any machine, or it is only saved.
-use crate::host::{try_with_core, try_with_session, with_core, with_session, PendingReply};
+use crate::host::{
+    try_with_core, try_with_session, try_with_session_elsewhere, with_core, with_part,
+    with_running_session, with_session, PendingReply,
+};
 use crate::lua::event_stream::EventStream;
 use crate::lua::index::LuaIndex;
 use crate::lua::{doc::Tier, module::LuaMod, value, LuaJson, LuaShared};
@@ -22,7 +25,7 @@ fn is_current(id: &str) -> bool {
 /// Where addresses start: the machine of the session, or with `here` the one of
 /// this process.
 fn root(here: bool) -> LuaResult<Host> {
-    let elsewhere = try_with_session(|session| session.host()).flatten();
+    let elsewhere = try_with_session_elsewhere(|session| session.host).flatten();
     match elsewhere.filter(|_| !here) {
         Some(host) => Ok(host),
         None => with_core(|core| core.host.clone()),
@@ -118,8 +121,8 @@ fn events(shared: &LuaShared, id: &str, here: bool) -> LuaResult<Events> {
     let stream = EventStream::new(shared.resume_sink());
     let subscription = CancellationToken::new();
     let own = is_current(id)
-        .then(|| with_session(|session| session.observe()))
-        .transpose()?;
+        .then(|| with_running_session(|session| session.observe()).ok())
+        .flatten();
     let client = client(id, here)?;
     let (output, ended) = (stream.clone(), subscription.clone());
     tokio::spawn(ended.run_until_cancelled_owned(async move {
@@ -308,8 +311,16 @@ pub(super) fn register(lua: &Lua, smelt: &LuaTable, shared: &Arc<LuaShared>) -> 
         lua,
         smelt,
         "sessions",
-        "Every session by its ID, whether it is this one, runs in another process or is only saved. `dev-vm/<id>` is one of another machine, by the name that `ssh` knows it by. Start sessions, submit work, read results, list and search. The terminal UI adds loading, previews and deletion.",
+        "Every session by its ID, whether it is this one, runs in another process or is only saved. `dev-vm/<id>` is one of another machine, by the name that `ssh` knows it by. Start sessions, submit work, read results, list and search.",
         Tier::Host,
+    )?;
+    m.live_only_fn(
+        "load",
+        "Show the saved or running session `id` in this UI, which starts it if it is not running. The one shown before ends once it has nothing left to do, unless it runs in the background. In a session, show `id` in the UIs of this one. Raises an error if there are none.",
+        &["id"],
+        |_, id: String| -> LuaResult<()> {
+            with_part(|part| part.show_session(id))?.map_err(LuaError::RuntimeError)
+        },
     )?;
     let calls = Arc::clone(shared);
     m.private_live_only_fn(

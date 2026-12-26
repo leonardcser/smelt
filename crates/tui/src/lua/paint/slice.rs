@@ -4,7 +4,6 @@
 //! Coordinates are signed: writes outside the slice are dropped and reads
 //! outside it return `nil`, so moving effects never clamp by hand.
 
-use crate::smelt_edit::{Cell, ComposedFrame, Grid, GridSlice, Rect, Style, WinId};
 use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
 use scoped_tls_hkt::scoped_thread_local;
@@ -13,6 +12,7 @@ use smelt_core::lua::doc::record_class;
 use smelt_core::lua::lua_type::{LuaCallback, LuaClassDecl, LuaClassField, LuaType};
 use smelt_core::palette::{self, Layer};
 use smelt_core::style::Color;
+use smelt_edit::{Cell, ComposedFrame, Grid, GridSlice, Rect, Style, WinId};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -198,7 +198,7 @@ impl Canvas for WindowCanvas<'_> {
 /// Area for `slice:window`, in cells of the window's text from its top-left.
 #[derive(Debug, Default, LuaOpts)]
 #[lua(name = "smelt.paint.WindowArea")]
-pub struct LuaWindowArea {
+pub(crate) struct LuaWindowArea {
     /// Left column. Default 0.
     pub x: Option<u16>,
     /// Top row, counted from the first row on screen. Default 0.
@@ -351,7 +351,7 @@ fn blit(canvas: &mut dyn Canvas, grid: &Grid, x: i32, y: i32) {
 /// Options for `slice:recolor`.
 #[derive(Debug, Default, LuaOpts)]
 #[lua(name = "smelt.paint.RecolorOpts")]
-pub struct LuaRecolorOpts {
+pub(crate) struct LuaRecolorOpts {
     /// Also recolor cells that use the terminal's default foreground or
     /// background, writing an explicit color in their place. Off by default,
     /// because an explicit background is opaque on a translucent terminal.
@@ -361,7 +361,7 @@ pub struct LuaRecolorOpts {
 /// Partial cell returned from a map callback. Omitted fields preserve the cell.
 #[derive(LuaOpts)]
 #[lua(name = "smelt.paint.CellPatch")]
-pub struct LuaCellPatch {
+pub(crate) struct LuaCellPatch {
     /// Replacement grapheme; omitted keeps the glyph.
     pub ch: Option<String>,
     /// Shared style patch; omitted properties keep their existing values.
@@ -775,7 +775,7 @@ fn field(name: &'static str, ty: &str, optional: bool, doc: &'static str) -> Lua
 
 /// Register the `smelt.paint.Slice` and `smelt.paint.Snapshot` class docs.
 /// Keep in sync with the `UserData` impls above.
-pub fn register_paint_slice_docs() {
+pub(crate) fn register_paint_slice_docs() {
     let visibility = smelt_core::lua::doc::visibility_for_type;
     record_class(LuaClassDecl {
         name: "smelt.paint.Cell",
@@ -874,7 +874,7 @@ pub fn register_paint_slice_docs() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::smelt_edit::Color;
+    use smelt_edit::Color;
 
     /// Run `script` with `slice` bound to the whole of `grid`.
     fn run_on_grid(grid: &mut Grid, script: &str) -> LuaResult<()> {

@@ -75,7 +75,7 @@ local function flush()
   in_flight, dirty = true, false
 end
 
-smelt.signal.on({ "agent_status", "session_epoch" }, flush)
+smelt.signal.on({ "agent_status", "session_epoch", "transcript_empty" }, flush)
 smelt.events.on("ready", flush)
 
 -- Release only when the user quits: a release drops the resume command.

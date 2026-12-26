@@ -1,6 +1,6 @@
 use crate::app::transcript_scroll::TranscriptScrollIntent;
 use crate::app::TuiApp;
-use crate::smelt_edit::{DocPosition, RowIndex, WinId};
+use smelt_edit::{DocPosition, RowIndex, WinId};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum RevealScrollIntent {
@@ -69,11 +69,8 @@ impl TuiApp {
         let transcript_projection =
             leaf == crate::app::TRANSCRIPT_WIN && opts.transcript_scroll_intent.is_some();
         let window_scroll_before = transcript_projection.then(|| self.transcript_scroll_top());
-        let logical_scroll_top = window_scroll_before.map(|committed| {
-            self.conversation
-                .transcript()
-                .local_command_scroll_top(committed)
-        });
+        let logical_scroll_top = window_scroll_before
+            .map(|committed| self.transcript.local_command_scroll_top(committed));
         let mut projection_target = None;
         let now = self.core.clock.instant_now();
 
@@ -104,7 +101,7 @@ impl TuiApp {
                 if opts.cursor && target_is_materialized {
                     win.execute_document_view_command(
                         buf,
-                        crate::smelt_edit::DocumentCommand::GotoPosition(position),
+                        smelt_edit::DocumentCommand::GotoPosition(position),
                         viewport_rows,
                         now,
                     );
@@ -117,24 +114,21 @@ impl TuiApp {
                     if is_row_backed {
                         win.execute_document_view_command(
                             buf,
-                            crate::smelt_edit::DocumentCommand::GotoPosition(position),
+                            smelt_edit::DocumentCommand::GotoPosition(position),
                             viewport_rows,
                             now,
                         );
                     } else {
                         let cpos = buf.byte_at_display_byte_pos(
-                            crate::smelt_edit::row_to_usize(position.row),
+                            smelt_edit::row_to_usize(position.row),
                             position.byte_col,
                         );
                         win.set_cpos(cpos);
                         win.resync(buf, viewport_rows);
                     }
                 } else {
-                    let scroll_top = crate::smelt_edit::scroll_to_show(
-                        win.scroll_top(),
-                        position.row,
-                        viewport_rows,
-                    );
+                    let scroll_top =
+                        smelt_edit::scroll_to_show(win.scroll_top(), position.row, viewport_rows);
                     win.pin_scroll(scroll_top.min(max_scroll(total_rows, viewport_rows)));
                 }
 
@@ -152,11 +146,9 @@ impl TuiApp {
         if let (Some(window_scroll_before), Some((target_scroll, target_screen_row))) =
             (window_scroll_before, projection_target)
         {
-            let anchor = self.conversation.transcript_mut().viewport_anchor_at_row(
-                &self.lua,
-                viewport_width,
-                position.row,
-            );
+            let anchor =
+                self.transcript
+                    .viewport_anchor_at_row(&self.lua, viewport_width, position.row);
             self.record_transcript_scroll_intent_for_projection(
                 "reveal",
                 TranscriptScrollIntent::RevealPosition {
@@ -194,7 +186,7 @@ pub(crate) fn target_screen_row_for_reveal(
 }
 
 fn apply_reveal_padding(
-    win: &mut crate::smelt_edit::Window,
+    win: &mut smelt_edit::Window,
     total_rows: RowIndex,
     row: RowIndex,
     viewport_rows: u16,

@@ -1513,7 +1513,7 @@ async fn follow_until(
             let next = follow.next().await.unwrap();
             if let Followed::Update(update) = next.expect("the session runs") {
                 resets += usize::from(update.reset);
-                mirror.apply(update).unwrap();
+                mirror.apply(*update).unwrap();
             }
         }
     };
@@ -1581,7 +1581,7 @@ async fn a_host_follows_a_session_through_lost_connections_and_restarts() {
     unsafe { libc::kill(pid.trim().parse().unwrap(), libc::SIGKILL) };
     let lost = loop {
         match follow.next().await.unwrap().unwrap() {
-            Followed::Update(update) => mirror.apply(update).unwrap(),
+            Followed::Update(update) => mirror.apply(*update).unwrap(),
             followed => break followed,
         }
     };
@@ -1603,7 +1603,7 @@ async fn a_host_follows_a_session_through_lost_connections_and_restarts() {
             let followed = follow.next().await.unwrap();
             if let Followed::Update(update) = followed.expect("the session comes back") {
                 let reset = update.reset;
-                mirror.apply(update).unwrap();
+                mirror.apply(*update).unwrap();
                 if reset {
                     break;
                 }

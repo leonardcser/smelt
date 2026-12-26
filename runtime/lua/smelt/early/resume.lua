@@ -1,6 +1,6 @@
 -- Declare the `--resume` CLI flag. Acted on by the launch `ready` handler in
--- `smelt/dialogs/resume.lua`: nil = no flag, "" = open picker, else = load
--- the given session id. Lives in the early phase so argv parsing sees the flag.
+-- `smelt/dialogs/resume.lua` when it is "", and by the start of smelt with
+-- the ID of a session. Lives in the early phase so argv parsing sees the flag.
 
 smelt.cli.register_flag({
   name = "resume",

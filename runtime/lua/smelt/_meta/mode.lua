@@ -7,7 +7,7 @@
 ---@class smelt.mode
 local mode = {}
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- UI only: It raises in the session, such as in a tool.
 --- Advance the active agent mode to the next entry in `smelt.mode.cycle_list()`,
 --- wrapping at the end. No-op when the cycle is empty.
 ---@see smelt.mode.cycle_list

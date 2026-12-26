@@ -5,7 +5,7 @@ description: Inspect, ask questions and submit work to live smelt sessions, on t
 
 # Session control
 
-Control a live session from another terminal or program under your Unix account,
+Control a live session from another terminal or program under your account,
 or [from another machine](#from-another-machine) over SSH.
 
 **Only enable control in a trusted environment.** Processes under your account,
@@ -164,7 +164,7 @@ a whole. Tasks and timers a command starts keep the same restrictions.
 
 ## Access and lifetime
 
-Control is off by default. It uses a local Unix socket, not a network port.
+Control is off by default. It uses a local socket, or a named pipe on Windows, not a network port.
 `smelt status` also shows sessions with control off, and you can always
 [show them in another terminal](sessions.md#keep-a-session-running) under your
 account.
@@ -356,7 +356,7 @@ let mut mirror = Mirror::default();
 while let Some(next) = follow.next().await? {
     let Followed::Update(update) = next else { continue };
     if mirror.apply(update).is_err() {
-        follow.start_over();
+        follow.handle().start_over();
     }
     draw(mirror.entries(), mirror.part("status"));
 }

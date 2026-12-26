@@ -29,7 +29,6 @@ end
 --- Reuse a name to override a check, including `turn`, `processes` or `stash`.
 --- Remove the registration to restore the previous check, or pass `nil` to disable it.
 --- For work that would be lost, use `smelt.unsaved_check`.
----@tier ui_host
 ---@type fun(name: string, check: (fun(): string?)?): smelt.Reg?
 function smelt.quit_check(name, check)
   return register(quit_checks, name, check)
@@ -41,44 +40,26 @@ end
 --- reloads, workspace changes and `smelt.restart()` fail with the reason, and
 --- upgrades wait to restart. Remove the registration or pass `nil` to disable
 --- the check.
----@tier ui_host
 ---@type fun(name: string, check: (fun(): string?)?): smelt.Reg?
 function smelt.unsaved_check(name, check)
   return register(unsaved_checks, name, check)
 end
 
+__smelt_internal.lifecycle = {}
+
 -- What ending this Lua state would lose, or nil.
-function __smelt_internal.prompt.unsaved_reason()
+function __smelt_internal.lifecycle.unsaved_reason()
   return collect(unsaved_checks, {})[1]
+end
+
+-- Why quitting takes a second request.
+function __smelt_internal.lifecycle.quit_reasons()
+  return collect(unsaved_checks, collect(quit_checks, {}))
 end
 
 -- Why a controller may not quit, or nil. It cannot see the notice or confirm
 -- it, so any reason refuses it.
-function __smelt_internal.prompt.quit_reason()
+function __smelt_internal.lifecycle.quit_reason()
   local reasons = collect(unsaved_checks, collect(quit_checks, {}, true), true)
   if #reasons > 0 then return table.concat(reasons, ", ") end
-end
-
--- A second request within this window quits.
-local CONFIRM_MS = 5000
-local armed_until = 0
-
--- Whether the next request quits. Ctrl+C then quits during a turn too, instead
--- of stopping the turn.
-function __smelt_internal.prompt.quit_armed()
-  return smelt.time.monotonic_ms() < armed_until
-end
-
--- Whoever sends a message goes on with the session.
-smelt.events.on("prompt_submit", function() armed_until = 0 end)
-
-function __smelt_internal.prompt.confirm_quit()
-  if __smelt_internal.prompt.quit_armed() then return true end
-  local reasons = collect(unsaved_checks, collect(quit_checks, {}))
-  if #reasons == 0 then return true end
-  armed_until = smelt.time.monotonic_ms() + CONFIRM_MS
-  reasons[#reasons + 1] = "ctrl+c again to quit"
-  local glyphs = require("smelt.chrome.glyphs")
-  smelt.notify.warn(table.concat(reasons, " " .. glyphs.sep .. " "))
-  return false
 end

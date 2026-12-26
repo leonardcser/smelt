@@ -1,13 +1,14 @@
-//! Headless-safe Lua runtime. The TUI extends this with UI-specific queues and statusline rendering.
+//! The Lua runtime that a session and a UI share. Each adds what only it has.
 
-use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use include_dir::{include_dir, Dir};
 use mlua::prelude::*;
 
+use crate::fs_watch::{content_hash, FileHashes};
 use crate::lua::shared::lock;
 use crate::lua::{
     value, LuaShared, TaskCompletion, TaskDriveOutput, TaskEvent, ToolCallIds, ToolEnv,
@@ -94,14 +95,15 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::host("bootstrap/rpc.lua"),
     BootstrapChunk::host("bootstrap/fs.lua"),
     BootstrapChunk::host("bootstrap/sqlite.lua"),
-    BootstrapChunk::host("bootstrap/appearance.lua"),
+    BootstrapChunk::ui("bootstrap/appearance.lua"),
     BootstrapChunk::host("bootstrap/state.lua"),
     BootstrapChunk::ui("bootstrap/session_appearance.lua"),
     BootstrapChunk::host("bootstrap/model.lua"),
     BootstrapChunk::host("transcript/defaults.lua"),
     BootstrapChunk::host("transcript.lua"),
     BootstrapChunk::host("ui/catalog.lua"),
-    BootstrapChunk::ui("bootstrap/lifecycle.lua"),
+    BootstrapChunk::host("bootstrap/lifecycle.lua"),
+    BootstrapChunk::ui("bootstrap/confirm_quit.lua"),
     BootstrapChunk::ui("keymaps.lua"),
     BootstrapChunk::ui("pane_navigation.lua"),
     BootstrapChunk::ui("ui/sources.lua"),
@@ -138,9 +140,11 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
 
 /// Subdirectories whose files are `require`'d at startup as side-effect registrations.
 const AUTOLOAD_DIRS: &[&str] = &["tools", "commands", "completers", "plugins", "dialogs"];
-const HOST_AUTOLOAD_DIRS: &[&str] = &["tools"];
-/// Bundled plugins with work to do without a terminal UI.
-const HOST_PLUGINS: &[&str] = &[
+/// The directories a session loads. The others are about its UIs.
+const SESSION_AUTOLOAD_DIRS: &[&str] = &["tools", "commands", "plugins"];
+/// A session that runs one message needs its tools, and these modules.
+const HEADLESS_AUTOLOAD_DIRS: &[&str] = &["tools"];
+const HEADLESS_MODULES: &[&str] = &[
     "smelt.plugins.compact",
     "smelt.commands.model",
     "smelt.commands.toggles",
@@ -202,27 +206,6 @@ pub const OPTIONAL_PLUGINS: &[&str] = &[
     "smelt.plugins.workspace",
 ];
 
-/// Outcome of dispatching a keymap chord.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeymapResult {
-    /// Handler ran and returned truthy or nothing.
-    Consumed,
-    /// Handler ran and returned `false`; key falls through.
-    PassThrough,
-    NoBinding,
-}
-
-pub use super::keymaps::KeymapPrefix;
-
-/// How the scope instance at a frame implements an action.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScopeActionImpl {
-    /// The Lua callback with this id.
-    Lua(u64),
-    /// The host runs it after dispatch returns.
-    Native,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BootstrapMode {
     Host,
@@ -230,6 +213,13 @@ enum BootstrapMode {
 }
 
 impl BootstrapMode {
+    fn autoload_dirs(self) -> &'static [&'static str] {
+        match self {
+            Self::Host => SESSION_AUTOLOAD_DIRS,
+            Self::Full => AUTOLOAD_DIRS,
+        }
+    }
+
     fn includes(self, chunk: &BootstrapChunk) -> bool {
         self == Self::Full || chunk.loads_in_host()
     }
@@ -382,12 +372,7 @@ impl LuaLoadPaths {
 
     /// The command-line arguments that select this config again.
     fn config_args(&self) -> Vec<String> {
-        let mut args = self.user_config.args();
-        for snippet in self.cli_lua.iter() {
-            args.push("--lua".into());
-            args.push(snippet.clone());
-        }
-        args
+        crate::sessions::config_args(&self.user_config, &self.cli_lua)
     }
 
     fn development_runtime() -> Option<PathBuf> {
@@ -508,7 +493,7 @@ pub struct GenerationLoad<'a> {
     pub source: LoadSource,
 }
 
-/// Headless-safe Lua runtime.
+/// A Lua VM with the shared API, and what it loaded.
 pub struct LuaRuntime {
     pub lua: Lua,
     pub load_error: Option<String>,
@@ -518,7 +503,21 @@ pub struct LuaRuntime {
     load_paths: Arc<LuaLoadPaths>,
     module_roots: Arc<[PathBuf]>,
     load_warnings: Vec<String>,
-    loaded_files: Arc<Mutex<LoadedFiles>>,
+    loaded_files: LoadedFiles,
+}
+
+/// The files on disk that a generation read, with a hash of what they said.
+#[derive(Clone, Default)]
+struct LoadedFiles(Arc<Mutex<FileHashes>>);
+
+impl LoadedFiles {
+    /// Keeps the first version of a file that runs more than once, so that a
+    /// later change still shows.
+    fn record(&self, path: &Path, content: &[u8]) {
+        let mut files = lock(&self.0);
+        let hash = files.entry(path.to_owned());
+        hash.or_insert_with(|| content_hash(content));
+    }
 }
 
 /// Already separated words scheduled from Lua. Authority is captured at enqueue.
@@ -585,52 +584,30 @@ impl LuaRuntime {
     /// Build a fresh runtime and register the `smelt` global with
     /// Host-tier APIs only.
     pub fn new() -> Self {
-        #[allow(clippy::arc_with_non_send_sync)]
-        let shared = Arc::new(LuaShared::default());
-        Self::with_host_bootstrap(shared, LuaLoadPaths::from_process())
+        let mut runtime = Self::with_paths(LuaShared::default(), LuaLoadPaths::from_process());
+        runtime.load_bootstrap();
+        runtime
     }
 
-    pub fn with_shared(shared: Arc<LuaShared>) -> Self {
-        Self::with_host_bootstrap(shared, LuaLoadPaths::from_process())
-    }
-
-    /// Build a launch runtime for `frontend` with host APIs and no evaluated
-    /// bootstrap chunks.
+    /// Build a launch runtime for `frontend` from a captured process
+    /// environment, without evaluating bootstrap chunks. The owning frontend
+    /// loads the appropriate bootstrap exactly once after its host capabilities
+    /// are available.
     pub fn new_for_runtime(
         env: &crate::env::RuntimeEnv,
         frontend: crate::FrontendKind,
         runtime_override: Option<PathBuf>,
         project_cwd: Option<PathBuf>,
     ) -> Self {
-        #[allow(clippy::arc_with_non_send_sync)]
-        let shared = Arc::new(LuaShared::new(&crate::lua::SessionServices::for_frontend(
-            frontend,
-        )));
-        Self::with_shared_for_runtime(shared, env, runtime_override, project_cwd)
-    }
-
-    /// Build a runtime from a captured process environment without evaluating
-    /// bootstrap chunks. The owning frontend loads the appropriate bootstrap
-    /// exactly once after its host capabilities are available.
-    pub fn with_shared_for_runtime(
-        shared: Arc<LuaShared>,
-        env: &crate::env::RuntimeEnv,
-        runtime_override: Option<PathBuf>,
-        project_cwd: Option<PathBuf>,
-    ) -> Self {
-        Self::with_shared_and_paths(
-            shared,
+        Self::with_paths(
+            LuaShared::new(&crate::lua::PartServices::for_frontend(frontend)),
             LuaLoadPaths::from_runtime(env, runtime_override, project_cwd),
         )
     }
 
-    fn with_host_bootstrap(shared: Arc<LuaShared>, load_paths: LuaLoadPaths) -> Self {
-        let mut runtime = Self::with_shared_and_paths(shared, load_paths);
-        runtime.load_bootstrap();
-        runtime
-    }
-
-    fn with_shared_and_paths(shared: Arc<LuaShared>, load_paths: LuaLoadPaths) -> Self {
+    #[allow(clippy::arc_with_non_send_sync)]
+    fn with_paths(shared: LuaShared, load_paths: LuaLoadPaths) -> Self {
+        let shared = Arc::new(shared);
         shared.set_runtime_home(&load_paths.home);
         shared.set_init_lua_path(load_paths.init_lua());
         shared.set_config_args(load_paths.config_args());
@@ -654,7 +631,7 @@ impl LuaRuntime {
             module_roots: load_paths.module_search_roots().into(),
             load_paths: Arc::new(load_paths),
             load_warnings: Vec::new(),
-            loaded_files: Arc::default(),
+            loaded_files: LoadedFiles::default(),
         };
 
         if runtime.load_error.is_none() {
@@ -662,7 +639,7 @@ impl LuaRuntime {
                 &runtime.lua,
                 runtime.module_roots.to_vec(),
                 runtime.load_paths.development_runtime.clone(),
-                Some(Arc::clone(&runtime.loaded_files)),
+                Some(runtime.loaded_files.clone()),
             ) {
                 runtime.set_load_error(
                     "module_searcher",
@@ -674,15 +651,13 @@ impl LuaRuntime {
         runtime
     }
 
-    /// A fresh VM for the next generation of this session: `shared` holds its
-    /// registries, while load paths and the configured `init.lua` carry over.
-    pub fn next_generation(
-        &self,
-        shared: Arc<LuaShared>,
-        target_cwd: Option<&std::path::Path>,
-    ) -> Self {
-        let mut next =
-            Self::with_shared_and_paths(shared, self.load_paths.for_target_cwd(target_cwd));
+    /// A fresh VM for the next generation of this session: empty registries,
+    /// while load paths and the configured `init.lua` carry over.
+    pub fn next_generation(&self, target_cwd: Option<&std::path::Path>) -> Self {
+        let mut next = Self::with_paths(
+            LuaShared::new(&self.shared.services),
+            self.load_paths.for_target_cwd(target_cwd),
+        );
         next.bootstrap_mode = self.bootstrap_mode;
         next
     }
@@ -699,7 +674,7 @@ impl LuaRuntime {
             load_paths: Arc::clone(&self.load_paths),
             module_roots: Arc::clone(&self.module_roots),
             load_warnings: self.load_warnings.clone(),
-            loaded_files: Arc::clone(&self.loaded_files),
+            loaded_files: self.loaded_files.clone(),
         }
     }
 
@@ -774,10 +749,6 @@ impl LuaRuntime {
         std::mem::take(&mut self.load_warnings)
     }
 
-    pub fn load_paths(&self) -> &LuaLoadPaths {
-        &self.load_paths
-    }
-
     /// The trust of the project config at `cwd`: no content when `--clean`
     /// skips project config.
     pub fn project_trust_state(&self, cwd: &std::path::Path) -> crate::trust::TrustState {
@@ -788,18 +759,14 @@ impl LuaRuntime {
         crate::trust::TrustStore::new(self.load_paths.state_root.clone()).mark_trusted(cwd)
     }
 
-    pub fn loaded_config_files(&self) -> LoadedFiles {
-        self.loaded_files
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone()
+    pub fn loaded_config_files(&self) -> FileHashes {
+        lock(&self.loaded_files.0).clone()
     }
 
-    /// Read a config file that is about to run.
-    fn read_config_file(&self, path: &std::path::Path) -> LuaResult<String> {
+    fn read_config_file(&self, path: &Path) -> LuaResult<String> {
         let source = std::fs::read_to_string(path)
             .map_err(|e| LuaError::RuntimeError(format!("cannot read: {e}")))?;
-        record_loaded_file(&self.loaded_files, path, source.as_bytes());
+        self.loaded_files.record(path, source.as_bytes());
         Ok(source)
     }
 
@@ -849,29 +816,7 @@ impl LuaRuntime {
         self.load_cli_lua();
     }
 
-    /// Everything a process without a terminal UI runs, in load order: the
-    /// Host bootstrap and bundled modules, then the config layers.
-    /// Returns the first load error.
-    pub fn load_host(&mut self, cwd: &std::path::Path) -> Result<(), String> {
-        self.lua
-            .set_app_data(crate::signals::Signals::for_declarations());
-        self.load_host_bootstrap();
-        self.load_host_autoload();
-        self.install_ui_only_errors();
-        self.load_config_layers(Some(cwd));
-        self.load_error.clone().map_or(Ok(()), Err)
-    }
-
-    /// Attach the host configuration's signal and event registrations once
-    /// the session has resolved its settings and seeded the built-in signals.
-    pub fn install_host_signals(&self, signals: &mut crate::signals::Signals) {
-        if let Some(declarations) = self.lua.remove_app_data::<crate::signals::Signals>() {
-            signals.install_declarations(declarations);
-        }
-    }
-
-    /// From here on, UI-only names raise instead of being nil.
-    fn install_ui_only_errors(&mut self) {
+    fn install_ui_only_names(&mut self) {
         if self.load_error.is_none() {
             if let Err(error) = super::ui_only::install(&self.lua) {
                 self.set_load_error("bootstrap", None, error.to_string());
@@ -907,25 +852,6 @@ impl LuaRuntime {
             "{}/ is ignored: move plugins to lua/ and require them from init.lua",
             smelt_paths::collapse_tilde(dir).display()
         ));
-    }
-
-    /// Such a binding never runs: its key does what it would without it.
-    fn warn_about_unknown_actions(&mut self) {
-        let Ok(keymaps) = self.shared.keymaps.lock() else {
-            return;
-        };
-        for row in keymaps.unknown_actions() {
-            let hint = row
-                .similar
-                .map(|name| format!("; did you mean `{name}`?"))
-                .unwrap_or_default();
-            self.load_warnings.push(format!(
-                "keymap `{}`: scope `{}` has no action `{}`{hint}",
-                crate::keymap::display_chord_sequence(row.chord),
-                row.scope,
-                row.action,
-            ));
-        }
     }
 
     fn load_cli_lua(&mut self) {
@@ -1101,40 +1027,30 @@ impl LuaRuntime {
     pub fn mark_running(&self) {
         self.shared.set_phase(crate::lua::Phase::Running);
     }
-    pub fn current_phase(&self) -> crate::lua::Phase {
-        self.shared.phase()
-    }
-
     /// Move phase from `Early` to `Init`, then `require` every autoload
     /// module (modulo `smelt.builtins.disable{}` opt-outs from
     /// `early.lua`). First failure short-circuits onto `load_error`.
     pub fn load_autoload(&mut self) {
-        self.load_autoload_from(AUTOLOAD_DIRS, true);
-    }
-
-    /// Load only bundled Host modules for a headless process: the tools and
-    /// `HOST_PLUGINS`. UI commands, completers, other plugins, dialogs, and
-    /// filesystem-backed slash commands stay unloaded because they need a
-    /// terminal UI.
-    pub fn load_host_autoload(&mut self) {
-        self.load_autoload_from(HOST_AUTOLOAD_DIRS, false);
-        let disabled = self.disabled_modules();
-        let plugins = HOST_PLUGINS
-            .iter()
-            .filter(|name| !disabled.contains(**name))
-            .map(|name| name.to_string());
-        self.load_modules(plugins);
-    }
-
-    fn load_autoload_from(&mut self, directories: &[&str], load_commands: bool) {
-        let mut disabled = self.disabled_modules();
-        if !self.shared.frontend().shows_ui() {
-            disabled.extend(UI_PLUGINS.iter().map(|name| name.to_string()));
-        }
-        self.load_modules(autoload_modules(directories, &disabled));
-        if load_commands && self.load_error.is_none() {
+        self.load_bundled_modules();
+        if self.load_error.is_none() && self.shared.frontend().is_interactive() {
             self.load_global_commands();
         }
+    }
+
+    fn load_bundled_modules(&mut self) {
+        let mut disabled = self.disabled_modules();
+        let modules = if !self.shared.frontend().is_interactive() {
+            let mut modules = autoload_modules(HEADLESS_AUTOLOAD_DIRS, &disabled);
+            let plugins = HEADLESS_MODULES.iter().map(|name| name.to_string());
+            modules.extend(plugins.filter(|name| !disabled.contains(name)));
+            modules
+        } else {
+            if self.bootstrap_mode == BootstrapMode::Host {
+                disabled.extend(UI_PLUGINS.iter().map(|name| name.to_string()));
+            }
+            autoload_modules(self.bootstrap_mode.autoload_dirs(), &disabled)
+        };
+        self.load_modules(modules);
     }
 
     /// Requires `modules` in order. The first failure becomes the load error.
@@ -1225,6 +1141,9 @@ impl LuaRuntime {
         }
         let project_cwd = load.cwd.filter(|_| load.source == LoadSource::Config);
         self.load_bootstrap();
+        if self.bootstrap_mode == BootstrapMode::Host {
+            self.install_ui_only_names();
+        }
         self.load_bundled_early();
         if load.source != LoadSource::Bundled {
             self.load_early_init();
@@ -1248,9 +1167,8 @@ impl LuaRuntime {
                     self.load_autoload();
                 }
                 self.load_config_layers(project_cwd);
-                self.warn_about_unknown_actions();
             }
-            LoadSource::Bundled => self.load_autoload_from(AUTOLOAD_DIRS, false),
+            LoadSource::Bundled => self.load_bundled_modules(),
         }
         self.load_error.clone()
     }
@@ -1722,145 +1640,6 @@ impl LuaRuntime {
         Ok(true)
     }
 
-    /// Run the binding `chord` resolves to in `frames`, innermost first.
-    /// An action binding runs what `action(frame, name)` resolves to: the
-    /// action of that frame's scope instance. A Lua callback gets a context
-    /// table with the binding's `scope` plus `chord_ctx`. A native action is
-    /// left to the host, which `action` told about it, and consumes the key.
-    /// A callback that returns `false`, or an action the instance does not
-    /// implement, passes the key to what its binding overrides, such as the
-    /// scope's default for the chord, then to the outer frames.
-    pub fn run_keymap(
-        &self,
-        frames: &[super::keymaps::Frame<'_>],
-        chord: &str,
-        chord_ctx: &[(&str, String)],
-        action: &mut dyn FnMut(usize, &str) -> Option<ScopeActionImpl>,
-    ) -> KeymapResult {
-        enum Bound {
-            Handler(mlua::Function),
-            Action(String),
-        }
-        let mut start = 0;
-        let mut passed = false;
-        // User bindings that did not take the key, so what they override runs.
-        let mut skip = Vec::new();
-        while start < frames.len() {
-            let (frame, bound, user) = {
-                let Ok(map) = self.shared.keymaps.lock() else {
-                    return KeymapResult::NoBinding;
-                };
-                let Some(hit) = map.resolve_without(&frames[start..], chord, &skip) else {
-                    break;
-                };
-                let bound = match (hit.handler, hit.action) {
-                    (Some(handle), _) => self
-                        .lua
-                        .registry_value::<mlua::Function>(&handle.key)
-                        .ok()
-                        .map(Bound::Handler),
-                    (None, Some(name)) => Some(Bound::Action(name.to_string())),
-                    (None, None) => None,
-                };
-                (start + hit.frame, bound, hit.user)
-            };
-            start = frame + 1;
-            // Look the action up after releasing the keymap lock: the host reads UI state.
-            let result = match bound {
-                Some(Bound::Action(name)) => super::keymaps::dispatch_action(
-                    &self.lua,
-                    &self.shared,
-                    frames[frame],
-                    &name,
-                    chord_ctx,
-                    || action(frame, &name),
-                ),
-                Some(Bound::Handler(func)) => {
-                    super::keymaps::call_handler(&self.lua, func, frames[frame], None, chord_ctx)
-                }
-                None => continue,
-            };
-            match result {
-                Ok(KeymapResult::Consumed) => return KeymapResult::Consumed,
-                Ok(declined) => {
-                    passed |= declined == KeymapResult::PassThrough;
-                    if let Some(user) = user {
-                        skip.push(user);
-                        start = frame;
-                    }
-                }
-                Err(e) => {
-                    self.record_error(format!("keymap `{chord}`: {e}"));
-                    return KeymapResult::Consumed;
-                }
-            }
-        }
-        if passed {
-            KeymapResult::PassThrough
-        } else {
-            KeymapResult::NoBinding
-        }
-    }
-
-    /// Run `action` as [`super::keymaps::run_action`] does, recording its error.
-    pub fn run_action(
-        &self,
-        frames: &[super::keymaps::Frame<'_>],
-        action: &str,
-        resolve: &mut dyn FnMut(usize, &str) -> Option<ScopeActionImpl>,
-    ) -> KeymapResult {
-        super::keymaps::run_action(&self.lua, &self.shared, frames, action, &[], resolve)
-            .unwrap_or_else(|error| {
-                self.record_error(format!("action `{action}`: {error}"));
-                KeymapResult::Consumed
-            })
-    }
-
-    /// Whether `chord` has a binding in `frames`. Does not run it, so
-    /// pass-through handlers still count as bindings for conservative callers.
-    pub fn chord_has_binding(&self, frames: &[super::keymaps::Frame<'_>], chord: &str) -> bool {
-        self.shared
-            .keymaps
-            .lock()
-            .is_ok_and(|map| map.resolve(frames, chord).is_some())
-    }
-
-    /// Resolve the current sequence and its suffixes under one registry lock.
-    pub fn match_chord(
-        &self,
-        frames: &[super::keymaps::Frame<'_>],
-        tokens: &[String],
-    ) -> Option<crate::keymap::ChordMatch> {
-        let map = self.shared.keymaps.lock().ok()?;
-        crate::keymap::match_chord(tokens, |seq| {
-            (
-                map.resolve(frames, seq).is_some(),
-                map.has_longer(frames, seq),
-            )
-        })
-    }
-
-    /// Whether `sequence` is a strict prefix of a binding in `frames`.
-    pub fn chord_has_longer(&self, frames: &[super::keymaps::Frame<'_>], sequence: &str) -> bool {
-        self.shared
-            .keymaps
-            .lock()
-            .is_ok_and(|map| map.has_longer(frames, sequence))
-    }
-
-    /// Effective bindings in `frames` that strictly extend `sequence`.
-    pub fn keymap_prefixes(
-        &self,
-        frames: &[super::keymaps::Frame<'_>],
-        sequence: &str,
-    ) -> Vec<KeymapPrefix> {
-        self.shared
-            .keymaps
-            .lock()
-            .map(|map| map.prefixes(frames, sequence))
-            .unwrap_or_default()
-    }
-
     /// Surface an error to the user. Routes through `smelt.notify.error`,
     /// which appends the full body to the persistent message log AND
     /// pops a one-line toast. Falls back to a direct log write if the
@@ -1881,7 +1660,7 @@ impl LuaRuntime {
         if routed {
             return;
         }
-        if let Ok(mut messages) = shared.session.messages.lock() {
+        if let Ok(mut messages) = shared.services.messages.lock() {
             messages.append(crate::messages::MessageKind::Error, "lua".to_string(), msg);
         }
     }
@@ -1920,6 +1699,26 @@ impl LuaRuntime {
         }
     }
 
+    /// What `bootstrap/remote.lua` tells every UI of this session, by the function
+    /// that returns it.
+    pub fn session_state(&self) -> std::collections::BTreeMap<String, serde_json::Value> {
+        let state = super::module::internal_api_function(&self.lua, "smelt.remote", "state")
+            .and_then(|state| state.call::<mlua::Table>(()))
+            .and_then(|state| {
+                state
+                    .pairs()
+                    .map(|entry| {
+                        let (path, value): (String, mlua::Value) = entry?;
+                        Ok((path, super::value::to_json(&self.lua, &value)?))
+                    })
+                    .collect::<LuaResult<_>>()
+            });
+        state.unwrap_or_else(|error| {
+            self.record_error(format!("state of the session: {error}"));
+            Default::default()
+        })
+    }
+
     /// Registers those of `commands` that only a session elsewhere has.
     pub fn offer_commands(&self, commands: &serde_json::Value) {
         let offered = super::value::from_json(&self.lua, commands).and_then(|commands| {
@@ -1938,6 +1737,43 @@ impl LuaRuntime {
         if let Err(error) = hidden {
             self.record_error(format!("question: {error}"));
         }
+    }
+
+    /// Hands an answer to the `smelt.engine.ask` that waits for it. Returns
+    /// whether one did.
+    pub fn answer_ask(&self, event: &protocol::EngineEvent) -> bool {
+        super::ask::dispatch_callbacks(&self.shared, &self.lua, event).unwrap_or_else(|error| {
+            self.record_error(format!("smelt.engine.ask: {error}"));
+            true
+        })
+    }
+
+    /// What tells the model that it is now in the mode `name`.
+    pub fn mode_note(&self, name: &str) -> String {
+        self.modes()
+            .get(name)
+            .map(|mode| mode.note.clone())
+            .unwrap_or_else(|| format!("now in {name} mode"))
+    }
+
+    /// Why a reload would lose work, or `None`: see `smelt.unsaved_check`.
+    pub fn unsaved_reason(&self) -> Option<String> {
+        self.exit_check("unsaved_reason").unwrap_or_default()
+    }
+
+    /// Why a controller, which cannot confirm, may not quit now. A broken
+    /// check counts as a reason.
+    pub fn quit_reason(&self) -> Option<String> {
+        self.exit_check("quit_reason")
+            .unwrap_or_else(|| Some("a broken check".into()))
+    }
+
+    /// What `check` of the lifecycle bootstrap says, or `None` if it failed.
+    fn exit_check(&self, check: &str) -> Option<Option<String>> {
+        let said = super::module::internal_api_function(&self.lua, "smelt.lifecycle", check)
+            .and_then(|check| check.call(()));
+        said.inspect_err(|error| self.record_error(format!("{check}: {error}")))
+            .ok()
     }
 
     /// Send+Sync handle to this generation's registered `/command` names.
@@ -1978,13 +1814,18 @@ impl LuaRuntime {
         Ok(Some(behavior))
     }
 
-    pub fn command_startup_ok(&self, name: &str) -> Option<bool> {
-        self.shared
-            .commands
-            .lock()
-            .ok()?
-            .get(name)
-            .map(|c| c.startup_ok)
+    /// The command line that the message of a launch is, if it names a command.
+    /// Fails if that does nothing at a launch.
+    pub fn startup_command<'a>(&self, message: &'a str) -> Result<Option<&'a str>, String> {
+        let line = smelt_buffer::text::trim_whitespace(message);
+        let commands = lock(&self.shared.commands);
+        let command = crate::commands::command_name(line).and_then(|name| commands.get(name));
+        match command {
+            Some(command) if !command.startup_ok => {
+                Err(format!("\"{line}\" has no effect as a startup argument"))
+            }
+            command => Ok(command.map(|_| line)),
+        }
     }
 
     pub fn command_names(&self) -> Vec<String> {
@@ -2379,6 +2220,48 @@ impl LuaRuntime {
         tool_summary(&self.lua, &self.shared, tool_name, args, final_args)
     }
 
+    /// The transcript block for a mode change: the mode named `name`, or the
+    /// mode whose note is `note` when there is no name.
+    pub fn mode_block(&self, name: Option<&str>, note: &str) -> Block {
+        let modes = self.modes();
+        let mode = match name {
+            Some(name) => modes.get(name),
+            None => modes.iter().find(|mode| mode.note == note),
+        };
+        let text = match (name, mode) {
+            (Some(name), _) => format!("now in {name} mode"),
+            (None, Some(mode)) => format!("now in {} mode", mode.name.as_str()),
+            (None, None) => note.to_string(),
+        };
+        Block::Mode {
+            text,
+            icon: mode.map(|mode| mode.icon.clone()).unwrap_or_default(),
+            hl_group: mode.map_or_else(
+                || "SmeltModeDefault".to_string(),
+                |mode| mode.hl_group.clone(),
+            ),
+        }
+    }
+
+    /// Why smelt will reject a call that the model still streams, of which
+    /// `args` arrived whole.
+    pub fn tool_draft_error(
+        &self,
+        tool_name: &str,
+        args: &HashMap<String, serde_json::Value>,
+    ) -> Option<String> {
+        let handle = {
+            let tools = lock(&self.shared.tools);
+            let handle = tools.get(tool_name)?.draft_error.as_ref()?;
+            self.lua.registry_value::<mlua::Function>(&handle.key)
+        };
+        let error = handle.and_then(|hook| hook.call(self.args_to_lua_table(args)?));
+        error.unwrap_or_else(|error| {
+            self.record_error(format!("tool draft_error `{tool_name}`: {error}"));
+            None
+        })
+    }
+
     /// Run preparation and validation as a turn-scoped coroutine. `None` means
     /// evaluation yielded; its result is delivered by `drive_tasks`.
     pub fn evaluate_tool_metadata(
@@ -2558,7 +2441,7 @@ impl LuaRuntime {
 
     pub fn transcript_renderer_generation(&self) -> u64 {
         self.shared
-            .session
+            .services
             .transcript_renderer_generation
             .load(std::sync::atomic::Ordering::Acquire)
     }
@@ -2584,25 +2467,8 @@ impl LuaRuntime {
 
     pub fn transcript_group_generation(&self) -> u64 {
         self.shared
-            .session
+            .services
             .transcript_groups_generation
-            .load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    /// Transcript block roles bound to the block-motion key `kind`.
-    pub fn transcript_block_roles(&self, kind: char) -> Option<Vec<&'static str>> {
-        self.shared
-            .transcript_block_kinds
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&kind)
-            .cloned()
-    }
-
-    /// Rows at the top of the transcript viewport that overlays cover.
-    pub fn transcript_top_inset(&self) -> u64 {
-        self.shared
-            .transcript_top_inset
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
@@ -2963,14 +2829,8 @@ impl LuaRuntime {
 
     fn register_api(lua: &Lua, shared: &Arc<LuaShared>, paths: &LuaLoadPaths) -> LuaResult<()> {
         let smelt = lua.create_table()?;
-        let smelt_keymap = lua.create_table()?;
-
-        crate::lua::api::register_host_api(lua, &smelt, &smelt_keymap, shared, paths)?;
-
-        lua.globals().set("smelt", smelt)?;
-        lua.globals().set("smelt_keymap", smelt_keymap)?;
-
-        Ok(())
+        crate::lua::api::register_host_api(lua, &smelt, shared, paths)?;
+        lua.globals().set("smelt", smelt)
     }
 }
 
@@ -3235,6 +3095,7 @@ fn render_fields_to_lua_table(
             argument_fields,
             raw_arguments,
             draft_finished,
+            draft_error,
             native,
         } => {
             table.set("stream_id", stream_id.as_str())?;
@@ -3260,6 +3121,7 @@ fn render_fields_to_lua_table(
             table.set("status", "drafting")?;
             table.set("draft", true)?;
             table.set("draft_finished", *draft_finished)?;
+            table.set("draft_error", draft_error.as_deref())?;
             table.set("native", *native)?;
         }
         TranscriptRenderFields::ToolCall {
@@ -3539,6 +3401,7 @@ enum TranscriptRenderFields {
         argument_fields: Vec<TranscriptArgumentFieldMetadata>,
         raw_arguments: TranscriptContentMetadata,
         draft_finished: bool,
+        draft_error: Option<String>,
         native: bool,
     },
     ToolCall {
@@ -3704,6 +3567,7 @@ fn transcript_block_render_fields(
             argument_fields: transcript_argument_field_metadata(draft.string_fields()),
             raw_arguments: transcript_content_metadata(&draft.raw_arguments),
             draft_finished: draft.finished,
+            draft_error: draft.error.clone(),
             native: draft.native,
         },
         Block::ToolCall {
@@ -4020,37 +3884,18 @@ fn pluralize(count: usize, singular: &str, plural: &str) -> String {
     }
 }
 
-pub fn load_host_bootstrap_chunks(lua: &Lua) -> mlua::Result<()> {
-    load_bootstrap_chunks_from_process(lua, BootstrapMode::Host)
-}
-
-pub fn load_bootstrap_chunks(lua: &Lua) -> mlua::Result<()> {
-    load_bootstrap_chunks_from_process(lua, BootstrapMode::Full)
-}
-
-fn load_bootstrap_chunks_from_process(lua: &Lua, mode: BootstrapMode) -> mlua::Result<()> {
-    let paths = LuaLoadPaths::from_process();
-    load_bootstrap_group_with_roots(
-        lua,
-        mode,
-        &paths.module_search_roots(),
-        paths.development_runtime.as_deref(),
-        None,
-    )
-}
-
 fn load_bootstrap_group_with_roots(
     lua: &Lua,
     mode: BootstrapMode,
     roots: &[PathBuf],
     trusted_root: Option<&std::path::Path>,
-    loaded_files: Option<&Mutex<LoadedFiles>>,
+    loaded_files: Option<&LoadedFiles>,
 ) -> mlua::Result<()> {
     for chunk in BOOTSTRAP_CHUNKS.iter().filter(|chunk| mode.includes(chunk)) {
         let rel = chunk.path;
         let source = read_bootstrap_chunk_from_roots(rel, roots, trusted_root)?;
-        if let (Some(files), Some(path)) = (loaded_files, source.path) {
-            record_loaded_file(files, &path, &source.chunk);
+        if let (Some(files), Some(path)) = (loaded_files, &source.path) {
+            files.record(path, &source.chunk);
         }
         let module: mlua::Value = lua
             .load(&*source.chunk)
@@ -4113,27 +3958,6 @@ struct BootstrapChunkSource {
     name: String,
     path: Option<PathBuf>,
     trusted: bool,
-}
-
-/// The files on disk that ran, with the [`content_hash`] of what ran.
-pub type LoadedFiles = BTreeMap<PathBuf, u64>;
-
-/// Tells versions of a Lua file apart within this process.
-pub fn content_hash(source: &[u8]) -> u64 {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    source.hash(&mut hasher);
-    hasher.finish()
-}
-
-/// Keeps the first version of a file that runs more than once, so that a later
-/// change still shows.
-fn record_loaded_file(files: &Mutex<LoadedFiles>, path: &std::path::Path, source: &[u8]) {
-    files
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .entry(path.to_path_buf())
-        .or_insert_with(|| content_hash(source));
 }
 
 /// Resolve a bootstrap-file relative path to its source, walking the
@@ -4269,7 +4093,7 @@ fn register_module_searcher_with_roots(
     lua: &Lua,
     roots: Vec<PathBuf>,
     trusted_root: Option<PathBuf>,
-    loaded_files: Option<Arc<Mutex<LoadedFiles>>>,
+    loaded_files: Option<LoadedFiles>,
 ) -> LuaResult<()> {
     let searcher = lua.create_function(move |lua, module: String| {
         let rels = module_relpaths(&module);
@@ -4278,7 +4102,7 @@ fn register_module_searcher_with_roots(
                 let path = root.join(rel);
                 if let Ok(source) = std::fs::read_to_string(&path) {
                     if let Some(files) = &loaded_files {
-                        record_loaded_file(files, &path, source.as_bytes());
+                        files.record(&path, source.as_bytes());
                     }
                     let bundled = trusted_root
                         .as_ref()
@@ -4360,10 +4184,6 @@ fn lua_files_in(dir: &std::path::Path) -> Vec<PathBuf> {
     out
 }
 
-pub fn init_lua_path() -> Option<PathBuf> {
-    Some(smelt_paths::config_dir().join("init.lua"))
-}
-
 fn build_tool_ctx(
     lua: &Lua,
     invocation_id: protocol::InvocationId,
@@ -4411,7 +4231,7 @@ mod tests {
             .unwrap();
 
         assert!(!interactive);
-        let next = LuaShared::new(&rt.shared().session);
+        let next = LuaShared::new(&rt.shared().services);
         assert_eq!(next.frontend(), crate::FrontendKind::Headless);
     }
 
@@ -4827,7 +4647,7 @@ mod tests {
         let rt = LuaRuntime::new();
         lock(&rt.shared.transcript_groups).clear();
         rt.shared
-            .session
+            .services
             .transcript_groups_generation
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         rt
@@ -5126,8 +4946,6 @@ mod tests {
     #[test]
     fn transcript_settings_cache_key_tracks_transcript_table() {
         let rt = LuaRuntime::new();
-        assert_eq!(rt.transcript_settings_cache_key(), None);
-
         rt.lua
             .load(
                 r#"
@@ -5345,7 +5163,9 @@ mod tests {
 
         let state = tempfile::tempdir().unwrap();
         let _g = crate::test_util::isolate_xdg_state(state.path());
-        crate::trust::mark_trusted(tmp.path()).unwrap();
+        crate::trust::TrustStore::from_process()
+            .mark_trusted(tmp.path())
+            .unwrap();
 
         let mut rt = LuaRuntime::new();
         let trust = rt.load_project_config(tmp.path());
@@ -5411,7 +5231,7 @@ mod tests {
         assert!(rt.shared.commands.lock().unwrap().contains("plug_cmd"));
 
         rt.retire();
-        assert!(rt.shared.commands.lock().unwrap().is_empty());
+        assert!(!rt.shared.commands.lock().unwrap().contains("plug_cmd"));
     }
 
     #[test]

@@ -412,7 +412,7 @@ fn run_with_app(input: Input) {
     let width = u16::from(input.width % 96).saturating_add(40);
     let height = u16::from(input.height % 28).saturating_add(10);
     let mut app = crate::app::app_builder().with_vim(true).build();
-    app.install_sparse_transcript_scroll_fixture(record_count, width, height);
+    app.install_transcript_scroll_fixture(record_count, width, height);
 
     let mut last = None;
     if input.expect.is_some() {

@@ -3,11 +3,11 @@
 //! text.
 
 use super::{begin_undo, selection_range, EditCtx};
-use crate::smelt_edit::{Clipboard, CopyOutput, UndoGroup, VimMode};
 use smelt_buffer::text::{
     ceil_grapheme, next_grapheme_boundary, prev_grapheme_boundary, slice, snap_grapheme,
 };
 use smelt_buffer::ATTACHMENT_MARKER;
+use smelt_edit::{Clipboard, CopyOutput, UndoGroup, VimMode};
 
 /// Remove `range` and keep every byte-offset anchor on the new text.
 fn shrink(ctx: &mut EditCtx<'_>, range: std::ops::Range<usize>) {
@@ -124,10 +124,10 @@ pub(crate) fn delete_word_backward(ctx: &mut EditCtx<'_>) {
     if cpos == 0 {
         return;
     }
-    let target = crate::smelt_edit::text::word_backward_pos(
+    let target = smelt_edit::text::word_backward_pos(
         ctx.buf.source(),
         cpos,
-        crate::smelt_edit::text::CharClass::Word,
+        smelt_edit::text::CharClass::Word,
     );
     delete_back_to(ctx, target);
 }
@@ -137,28 +137,25 @@ pub(crate) fn delete_word_forward(ctx: &mut EditCtx<'_>) {
     if cpos >= ctx.buf.source().len() {
         return;
     }
-    let target = crate::smelt_edit::text::word_end_after(
-        ctx.buf.source(),
-        cpos,
-        crate::smelt_edit::text::CharClass::Word,
-    );
+    let target =
+        smelt_edit::text::word_end_after(ctx.buf.source(), cpos, smelt_edit::text::CharClass::Word);
     shrink(ctx, cpos..target);
 }
 
 pub(crate) fn delete_to_start_of_line(ctx: &mut EditCtx<'_>) {
-    let start = crate::smelt_edit::text::line_start(ctx.buf.source(), ctx.win.cpos());
+    let start = smelt_edit::text::line_start(ctx.buf.source(), ctx.win.cpos());
     delete_back_to(ctx, start);
 }
 
 pub(crate) fn delete_to_end_of_line(ctx: &mut EditCtx<'_>) {
     let cpos = ctx.win.cpos();
-    let end = crate::smelt_edit::text::line_end(ctx.buf.source(), cpos);
+    let end = smelt_edit::text::line_end(ctx.buf.source(), cpos);
     shrink(ctx, cpos..end);
 }
 
 pub(crate) fn kill_to_end_of_line(ctx: &mut EditCtx<'_>, clipboard: &mut Clipboard) {
     let cpos = ctx.win.cpos();
-    let end = crate::smelt_edit::text::line_end(ctx.buf.source(), cpos);
+    let end = smelt_edit::text::line_end(ctx.buf.source(), cpos);
     let killed = ctx.buf.copy_range(cpos..end);
     shrink(ctx, cpos..end);
     kill_and_copy(killed, clipboard);
@@ -166,7 +163,7 @@ pub(crate) fn kill_to_end_of_line(ctx: &mut EditCtx<'_>, clipboard: &mut Clipboa
 
 pub(crate) fn kill_to_start_of_line(ctx: &mut EditCtx<'_>, clipboard: &mut Clipboard) {
     let cpos = ctx.win.cpos();
-    let start = crate::smelt_edit::text::line_start(ctx.buf.source(), cpos);
+    let start = smelt_edit::text::line_start(ctx.buf.source(), cpos);
     let killed = ctx.buf.copy_range(start..cpos);
     delete_back_to(ctx, start);
     kill_and_copy(killed, clipboard);
@@ -195,7 +192,7 @@ pub(crate) fn sync_kill_ring_from_clipboard(clipboard: &mut Clipboard) {
     }
     clipboard
         .kill_ring
-        .set(crate::smelt_edit::AttachedText::plain(text.clone()));
+        .set(smelt_edit::AttachedText::plain(text.clone()));
     clipboard.kill_ring.record_clipboard_write(text);
 }
 
@@ -203,11 +200,8 @@ pub(crate) fn sync_kill_ring_from_clipboard(clipboard: &mut Clipboard) {
 /// put the cursor after it.
 pub(crate) fn change_word(ctx: &mut EditCtx<'_>, change: impl FnOnce(&str) -> String) {
     let cpos = ctx.win.cpos();
-    let end = crate::smelt_edit::text::word_end_after(
-        ctx.buf.source(),
-        cpos,
-        crate::smelt_edit::text::CharClass::Word,
-    );
+    let end =
+        smelt_edit::text::word_end_after(ctx.buf.source(), cpos, smelt_edit::text::CharClass::Word);
     if end == cpos {
         return;
     }
@@ -265,7 +259,7 @@ pub(crate) fn move_to(ctx: &mut EditCtx<'_>, target: usize) -> bool {
 /// Move the cursor `delta` lines up or down, keeping the preferred column.
 /// Returns whether it moved.
 pub(crate) fn move_vertical(ctx: &mut EditCtx<'_>, delta: isize) -> bool {
-    let (target, want) = crate::smelt_edit::text::vertical_move(
+    let (target, want) = smelt_edit::text::vertical_move(
         ctx.buf.source(),
         ctx.win.cpos(),
         delta,
@@ -279,7 +273,7 @@ pub(crate) fn move_vertical(ctx: &mut EditCtx<'_>, delta: isize) -> bool {
 /// the text.
 pub(crate) fn scroll_lines(ctx: &mut EditCtx<'_>, delta: isize) {
     let source = ctx.buf.source();
-    let sol = crate::smelt_edit::text::line_start(source, ctx.win.cpos());
-    let (pos, _) = crate::smelt_edit::text::vertical_move(source, sol, delta, Some(0));
+    let sol = smelt_edit::text::line_start(source, ctx.win.cpos());
+    let (pos, _) = smelt_edit::text::vertical_move(source, sol, delta, Some(0));
     ctx.win.set_cpos(pos);
 }

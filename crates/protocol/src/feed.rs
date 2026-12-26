@@ -26,8 +26,7 @@ pub struct Update {
     /// also if nothing else changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<String>,
-    /// Where the user of the session went. A UI goes along, unless another
-    /// process runs it. Otherwise it is the last update.
+    /// The session that the UIs of this one show next. It is the last update.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved: Option<Moved>,
     /// The process of the session ends. Only a session that restarts goes on.
@@ -37,7 +36,8 @@ pub struct Update {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parts: BTreeMap<String, Value>,
     /// What happened since the last update, oldest first, such as `turn_end`.
-    /// An update that starts from nothing has none.
+    /// An update that starts from nothing only has what happened before
+    /// anyone followed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<Event>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48,16 +48,46 @@ pub struct Update {
     /// can't be read, and then the client has to ask.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub earlier: Option<Box<Page>>,
+    /// The entries that the client asked for can't be read now. The session
+    /// tries again, and they come with a later update.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
+    /// What changed in the transcript of the agent that the client watches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentUpdate>,
+}
+
+/// The transcript of an agent that works for the session. It has a cursor of
+/// its own, so a client can start to watch one at any time.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AgentUpdate {
+    /// The session of the agent.
+    pub session: String,
+    /// What the client has seen of it once it applied this.
+    pub cursor: Cursor,
+    /// Forget the transcript before applying this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset: bool,
+    pub transcript: TranscriptUpdate,
+}
+
+impl From<AgentUpdate> for Update {
+    /// The update as a client gets it that follows the agent alone.
+    fn from(agent: AgentUpdate) -> Self {
+        Self {
+            cursor: agent.cursor,
+            reset: agent.reset,
+            transcript: Some(agent.transcript),
+            ..Self::default()
+        }
+    }
 }
 
 /// The session that takes the place of another in front of its user.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Moved {
+    /// It may not run yet.
     pub session: String,
-    /// Another process runs it, or none does. Otherwise it took the place in
-    /// the same process, as when the user starts over or resumes another.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub elsewhere: bool,
 }
 
 /// How the process of a session ended.
@@ -144,6 +174,10 @@ pub struct Entry {
     /// Whether the entry counts as a record of the saved transcript. Drafts,
     /// previews and input that waits do not.
     pub saved: bool,
+    /// The entry is a note that waits to join the model's history. It stays
+    /// behind every other one until then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waiting: bool,
     /// The item of the model's history that the entry shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<u64>,
@@ -300,8 +334,17 @@ impl Mirror {
                     Some(id) => self.position(id).map(|index| index + 1),
                     None => complete.then_some(0),
                 };
-                if let Some(index) = index {
-                    self.entries.insert(index, entry);
+                if self.position(entry.id).is_some() {
+                    return Err(Desync::new(format!("entry {} is already there", entry.id)));
+                }
+                match index {
+                    Some(index) => self.entries.insert(index, entry),
+                    // What the mirror knows starts after it.
+                    None if !complete => {}
+                    None => {
+                        let id = entry.id;
+                        return Err(Desync::new(format!("entry {id} follows an unknown one")));
+                    }
                 }
             }
             EntryChange::Put { entry } => {
@@ -362,6 +405,7 @@ mod tests {
             kind: "assistant".into(),
             streaming: false,
             saved: true,
+            waiting: false,
             history: None,
             block: json!({ "Text": { "content": text } }),
             tool: None,

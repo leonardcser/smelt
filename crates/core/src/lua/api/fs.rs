@@ -93,7 +93,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         move |_, (p, noun): (String, String)| -> LuaResult<Option<String>> {
             let p = staleness_context.resolve_project_path(p);
             let workspace = staleness_context.workspace();
-            Ok(crate::host::try_with_core(|core| {
+            Ok(crate::host::try_with_session_core(|core| {
                 smelt_tools::fs::staleness_error(
                     workspace.as_ref(),
                     &core.files,

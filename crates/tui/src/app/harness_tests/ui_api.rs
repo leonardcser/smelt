@@ -549,6 +549,7 @@ fn view_observer_layout_changes_wait_for_the_next_frame() {
 #[test]
 fn labels_and_sources_do_not_enable_paint_or_frame_tracking() {
     let mut app = TestApp::builder().build();
+    let paints = app.paint_registry_probe().all_ids().count();
     assert!(app.run_lua(
         r#"
       smelt.statusline:add("plain", function() return { text = "plain" } end)
@@ -557,7 +558,7 @@ fn labels_and_sources_do_not_enable_paint_or_frame_tracking() {
     "#
     ));
     app.render_silent();
-    assert!(app.paint_registry_probe().all_ids().next().is_none());
+    assert_eq!(app.paint_registry_probe().all_ids().count(), paints);
     assert!(!app.paint_registry_probe().tracks_pointer());
     assert!(app.tui.scheduled_frame_delay().is_none());
 }
@@ -682,7 +683,7 @@ fn view_factories_own_nested_resources_and_registrations() {
 #[test]
 fn rejected_view_factory_preserves_active_view_and_cancels_work() {
     let mut app = TestApp::builder().build();
-    let renderers = app.tui.lua.shared().win_renderers.lock().unwrap().len();
+    let renderers = app.tui.lua.shared().win_renderers().len();
     app.exec_lua_entry(r#"
       local ui = smelt.ui
       smelt.statusline:set_view(function()
@@ -702,10 +703,7 @@ fn rejected_view_factory_preserves_active_view_and_cancels_work() {
       assert(not pcall(smelt.statusline.set_view, smelt.statusline, function() return ui.leaf(smelt.prompt.win) end))
       assert(smelt.prompt.win:buf() ~= nil)
     "#).expect("reject construction atomically");
-    assert_eq!(
-        app.tui.lua.shared().win_renderers.lock().unwrap().len(),
-        renderers
-    );
+    assert_eq!(app.tui.lua.shared().win_renderers().len(), renderers);
     assert!(app.render_to_frame().text().contains("active view"));
 }
 
@@ -739,7 +737,7 @@ fn overlay_reservations_combine_geometry_with_numeric_minimum() {
 #[test]
 fn closing_an_overlay_releases_renderers_before_the_next_frame() {
     let mut app = TestApp::builder().build();
-    let before = app.tui.lua.shared().win_renderers.lock().unwrap().len();
+    let before = app.tui.lua.shared().win_renderers().len();
     app.run_lua_result(
         r#"
         local win = smelt.win.new(smelt.buf.new())
@@ -750,17 +748,14 @@ fn closing_an_overlay_releases_renderers_before_the_next_frame() {
     "#,
     )
     .unwrap();
-    assert_eq!(
-        app.tui.lua.shared().win_renderers.lock().unwrap().len(),
-        before
-    );
+    assert_eq!(app.tui.lua.shared().win_renderers().len(), before);
 }
 
 #[test]
 fn closed_view_renderers_do_not_accumulate_across_frames() {
     let mut app = TestApp::builder().build();
     app.render_silent();
-    let before = app.tui.lua.shared().win_renderers.lock().unwrap().len();
+    let before = app.tui.lua.shared().win_renderers().len();
     for _ in 0..16 {
         app.exec_lua_entry(
             r#"
@@ -776,10 +771,7 @@ fn closed_view_renderers_do_not_accumulate_across_frames() {
         assert!(app.run_lua("smelt.statusline:set_view(nil)"));
         app.render_silent();
     }
-    assert_eq!(
-        app.tui.lua.shared().win_renderers.lock().unwrap().len(),
-        before
-    );
+    assert_eq!(app.tui.lua.shared().win_renderers().len(), before);
 }
 
 #[test]
@@ -1198,7 +1190,7 @@ fn named_overlay_open_refreshes_title_in_place() {
         .and_then(|ov| ov.layout.chrome().title.as_ref().map(|title| title.text()))
         .unwrap_or_default();
     assert_eq!(title1, "old title");
-    let owner = crate::smelt_edit::ScopeOwner::Overlay(id1);
+    let owner = smelt_edit::ScopeOwner::Overlay(id1);
     assert_eq!(app.ui_probe().scope_name(owner), Some("panel"));
     app.tui.ui.overlay_mut(id1).unwrap().size_override = Some((32, 8));
 
@@ -1694,7 +1686,9 @@ fn statusline_sources_get_the_width_and_clip_what_overflows() {
 #[test]
 fn every_public_function_has_a_home() {
     let mut app = TestApp::builder().build();
-    assert!(app.run_bundled_lua("_G.homes = __smelt_internal.remote.homes"));
+    app.tui
+        .run_bundled_lua("_G.homes = __smelt_internal.remote.homes")
+        .unwrap();
     let problems = app
         .eval_lua::<Vec<String>>(
             r#"

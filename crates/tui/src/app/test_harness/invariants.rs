@@ -105,7 +105,7 @@ impl TestApp {
     /// Grapheme / byte-offset correctness across every place a stale offset
     /// could land inside a grapheme: window cpos and selection anchor, undo
     /// and redo entries, kill-ring source range, prompt completer anchor.
-    pub fn assert_text_invariants(&self) {
+    pub(crate) fn assert_text_invariants(&self) {
         for (wid, win) in self.tui.ui.iter_wins() {
             let Some(buf) = self.tui.ui.buf(win.buf) else {
                 continue;
@@ -182,7 +182,7 @@ impl TestApp {
         // mode, and overlay edits alike). `start <= end` is the only sound
         // floor; downstream consumers (`yank_flash_range` callers) snap
         // against the current buffer at read time to absorb stale offsets.
-        if let Some((start, end)) = self.tui.core.clipboard.kill_ring.source_range() {
+        if let Some((start, end)) = self.tui.clipboard.kill_ring.source_range() {
             assert!(
                 start <= end,
                 "kill-ring source_range {} > {} (inverted)",
@@ -244,7 +244,7 @@ impl TestApp {
     /// UI structural integrity: terminal extent non-zero, focus is not
     /// stale, every live window's buf points at a live buffer, and the
     /// notification overlay (when set) points at a live window.
-    pub fn assert_ui_invariants(&self) {
+    pub(crate) fn assert_ui_invariants(&self) {
         let (w, h) = self.tui.ui.terminal_size();
         assert!(w > 0 && h > 0, "terminal size collapsed to {w}x{h}");
 
@@ -278,50 +278,32 @@ impl TestApp {
     }
 
     /// Agent / working / streaming coherence plus pending-tool bookkeeping.
-    pub fn assert_session_invariants(&self) {
+    pub(crate) fn assert_session_invariants(&self) {
         assert!(
-            self.tui
-                .conversation
-                .transcript()
-                .history()
-                .residence_is_consistent(),
+            self.tui.transcript.history().residence_is_consistent(),
             "transcript residence counts or indexes drifted from their blocks"
         );
         // Every pending invocation has one distinct nonterminal transcript block.
-        if let Some(turn) = self.tui.conversation.active() {
-            let mut seen = std::collections::HashSet::with_capacity(turn.pending.len());
-            for pending in &turn.pending {
-                assert!(
-                    seen.insert(pending.invocation_id),
-                    "duplicate pending invocation {:?} in turn {}",
-                    pending.invocation_id,
-                    turn.turn_id
-                );
-                let block_id = self
-                    .tui
-                    .conversation
-                    .active_tool_block_id(pending.invocation_id)
-                    .unwrap_or_else(|| {
-                        panic!(
-                            "pending invocation {:?} has no active transcript block",
-                            pending.invocation_id
-                        )
-                    });
-                assert!(
-                    self.tui
-                        .conversation
-                        .transcript()
-                        .history()
-                        .tool_state(block_id)
-                        .is_some_and(|state| !state.is_terminal()),
-                    "pending invocation {:?} has no nonterminal transcript state",
-                    pending.invocation_id
-                );
-            }
+        let mut seen = std::collections::HashSet::new();
+        for id in self.pending_tool_invocation_ids() {
+            assert!(
+                self.agent_running(),
+                "pending invocation {id:?} without a turn"
+            );
+            assert!(seen.insert(id), "duplicate pending invocation {id:?}");
+            let conversation = &self.session.conversation;
+            let block_id = conversation
+                .active_tool_block_id(id)
+                .unwrap_or_else(|| panic!("pending invocation {id:?} has no active block"));
+            let state = conversation.records().history().tool_state(block_id);
+            assert!(
+                state.is_some_and(|state| !state.is_terminal()),
+                "pending invocation {id:?} has no nonterminal transcript state",
+            );
         }
 
         // Every tool sidecar belongs directly to a tool block.
-        let history = self.tui.conversation.transcript().history();
+        let history = self.tui.transcript.history();
         for (block_id, _) in history.tool_states() {
             assert!(
                 matches!(
@@ -332,13 +314,12 @@ impl TestApp {
             );
         }
 
-        // Animation belongs to an active turn or its pending durable submission.
-        // Recovery hooks can pause animation while a turn remains active, so
-        // the reverse implication does not hold.
-        if self.tui.working.is_animating() {
+        // Recovery hooks can end the working state while a turn remains active,
+        // so the reverse implication does not hold.
+        if self.session.working.is_live() {
             assert!(
-                self.tui.conversation.is_active() || self.tui.turn_submission_is_pending(),
-                "working is animating without an active or pending agent turn",
+                self.session.agent_is_running() || self.session.turn_submission_is_pending(),
+                "working is live without an active or pending agent turn",
             );
         }
 
@@ -346,8 +327,8 @@ impl TestApp {
         // already flushed `text` and `thinking` buffers; the idle event
         // handler never appends to them. `exec` is independent of turns
         // (vim bang-shell) so it's deliberately excluded.
-        if !self.tui.conversation.is_active() {
-            let (text, thinking, _) = self.tui.conversation.streaming_state();
+        if !self.session.agent_is_running() {
+            let (text, thinking, _) = self.session.conversation.streaming_state();
             assert!(!text, "streaming text buffer non-empty with no agent turn");
             assert!(
                 !thinking,
@@ -360,19 +341,19 @@ impl TestApp {
     /// any sensible burst would need (a handful of queued user messages,
     /// a handful of in-flight confirms) so a true unbounded leak trips
     /// well before the 256-op fuzz budget runs out.
-    pub fn assert_resource_invariants(&self) {
+    pub(crate) fn assert_resource_invariants(&self) {
         const PENDING_DIALOGS_CAP: usize = 64;
 
         assert!(
-            self.tui.queue().len() <= crate::app::MAX_QUEUED_MESSAGES,
+            self.session.queue().len() <= smelt_kernel::queue::MAX_QUEUED_MESSAGES,
             "queued_inputs {} > cap {}",
-            self.tui.queue().len(),
-            crate::app::MAX_QUEUED_MESSAGES,
+            self.session.queue().len(),
+            smelt_kernel::queue::MAX_QUEUED_MESSAGES,
         );
         assert!(
-            self.tui.deferred_dialogs().count() <= PENDING_DIALOGS_CAP,
+            self.tui.overlays.deferred_dialogs().iter().count() <= PENDING_DIALOGS_CAP,
             "deferred dialogs {} > cap {}",
-            self.tui.deferred_dialogs().count(),
+            self.tui.overlays.deferred_dialogs().iter().count(),
             PENDING_DIALOGS_CAP,
         );
 
@@ -397,12 +378,12 @@ impl TestApp {
         // reactive `work_*` signals and `WorkState::elapsed` consult it,
         // and a stale `Some` after the last release would leave the
         // prompt indicator animating past 0 entries.
-        assert_eq!(
-            self.tui.busy_stack.is_busy(),
-            self.tui.busy_stack.since().is_some(),
-            "busy_stack is_busy={} but since.is_some()={}",
-            self.tui.busy_stack.is_busy(),
-            self.tui.busy_stack.since().is_some(),
-        );
+        for busy in [&self.session.core.busy, &self.tui.core.busy] {
+            assert_eq!(
+                busy.is_busy(),
+                busy.since().is_some(),
+                "busy entries and their start time disagree",
+            );
+        }
     }
 }

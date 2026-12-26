@@ -11,7 +11,7 @@ fn smaller_model_compaction_stops_on_context_rejection() {
     for trigger in ["prepare", "recovery"] {
         let mut app = TestApp::builder().build();
         app.set_terminal_size(100, 30);
-        let mut models = app.core_probe().config.available_models.clone();
+        let mut models = app.session.core.config.available_models.clone();
         let mut smaller = models[0].clone();
         smaller.key = "test/smaller".into();
         smaller.model_name = "smaller".into();
@@ -24,9 +24,13 @@ fn smaller_model_compaction_stops_on_context_rejection() {
                 format!("group {i}"),
             )));
         }
-        app.set_context_token_baseline_for_harness(Some(400_000));
-        assert!(app.run_lua(r#"smelt.cmd.run('model', {'test/smaller'})"#));
-        assert!(app.run_lua(r#"assert(smelt.signal.get("model") == 'test/smaller')"#));
+        app.set_context_token_baseline(Some(400_000));
+        assert!(app
+            .run_session_lua(r#"smelt.cmd.run('model', {'test/smaller'})"#)
+            .is_ok());
+        assert!(app
+            .run_session_lua(r#"assert(smelt.signal.get("model") == 'test/smaller')"#)
+            .is_ok());
         app.set_context_window(Some(128_000));
         app.start_turn(42);
         let (tx, mut rx) = tokio::sync::oneshot::channel();
@@ -80,9 +84,11 @@ fn smaller_model_compaction_stops_on_context_rejection() {
         app.press(KeyCode::Esc);
         app.drive_lua_tasks();
         assert_eq!(app.session_snapshot().id, source);
-        assert!(app.run_lua(r#"assert(smelt.signal.get("model") == 'test/smaller')"#));
+        assert!(app
+            .run_session_lua(r#"assert(smelt.signal.get("model") == 'test/smaller')"#)
+            .is_ok());
         app.drain_engine_sends();
-        assert!(app.run_lua(r#"smelt.cmd.run('compact')"#));
+        assert!(app.run_session_lua(r#"smelt.cmd.run('compact')"#).is_ok());
         let retry_id = app
             .drain_engine_sends()
             .into_iter()
@@ -120,7 +126,7 @@ fn manual_compaction_can_retry_without_provider_usage() {
     ]) {
         app.session_append_history(item);
     }
-    app.set_context_token_baseline_for_harness(None);
+    app.set_context_token_baseline(None);
     assert!(app.run_lua(r#"smelt.cmd.run('compact')"#));
     assert_eq!(ask_messages(app.drain_engine_sends()).len(), 1);
 }
@@ -171,13 +177,15 @@ fn cache_sensitive_history() -> Vec<protocol::HistoryItem> {
 fn identity_response_hook_preserves_model_message() {
     let mut app = TestApp::builder().build();
     app.start_turn(42);
-    assert!(app.run_lua(
-        r#"
+    assert!(app
+        .run_session_lua(
+            r#"
         smelt.engine.on_response(function(message)
             return message
         end)
         "#,
-    ));
+        )
+        .is_ok());
     let original = protocol::history_to_messages(&cache_sensitive_history())
         .into_iter()
         .find(|message| message.reasoning_details.is_some())
@@ -228,7 +236,7 @@ fn compaction_sends_the_full_model_messages() {
                 reply: tx,
             }),
             "manual" => {
-                app.set_context_token_baseline_for_harness(Some(200));
+                app.set_context_token_baseline(Some(200));
                 assert!(app.run_lua(r#"smelt.cmd.run("compact")"#));
             }
             "context_limit" => app.dispatch_host_call(engine::HostCall::RecoverFromContextLimit {
@@ -299,17 +307,15 @@ fn compact_command_shows_preview_before_first_delta() {
     app.set_terminal_size(80, 24);
     app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("u1")));
     app.push_assistant_text("a1");
-    app.set_context_token_baseline_for_harness(Some(500));
+    app.set_context_token_baseline(Some(500));
 
     assert!(app.run_lua(r#"smelt.cmd.run("compact")"#));
 
     let preview_id = app
-        .conversation_probe()
-        .transcript()
         .compaction_preview_id()
         .expect("/compact should create a preview before the provider responds");
     assert!(matches!(
-        app.conversation_probe().transcript().history().block(preview_id),
+        app.conversation_probe().records().history().block(preview_id),
         Some(smelt_transcript::transcript_model::Block::CompactionPreview { summary })
             if summary.is_empty()
     ));
@@ -330,7 +336,7 @@ fn compact_command_streams_preview_into_rendered_transcript() {
     app.set_terminal_size(80, 24);
     app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("u1")));
     app.push_assistant_text("a1");
-    app.set_context_token_baseline_for_harness(Some(500));
+    app.set_context_token_baseline(Some(500));
 
     assert!(app.run_lua(r#"smelt.cmd.run("compact")"#));
     let ask_id = app
@@ -356,37 +362,31 @@ fn compact_command_streams_preview_into_rendered_transcript() {
 }
 
 #[test]
-fn streaming_compaction_preview_keeps_sparse_projection_viewport_bounded() {
+fn streaming_compaction_preview_keeps_the_projection_bounded() {
     let mut app = TestApp::builder().with_vim(true).build();
     let viewport_rows = 24;
-    app.install_sparse_transcript_scroll_fixture(900, 80, viewport_rows);
+    app.install_transcript_scroll_fixture(900, 80, viewport_rows);
     app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("u1")));
     app.push_assistant_text("a1");
-    app.set_context_token_baseline_for_harness(Some(500));
+    app.set_context_token_baseline(Some(500));
 
     assert!(app.run_lua(r#"smelt.cmd.run("compact")"#));
     let ask_id = app
         .pending_ask_id()
         .expect("/compact registered ask callback");
-    let marker = "sparse compaction projection marker";
+    let marker = "compaction projection marker";
 
     app.dispatch_engine_event(protocol::EngineEvent::EngineAskDelta {
         id: ask_id,
         delta: format!("# Goal\n{}\n{marker}", "streaming summary ".repeat(1_000)),
     });
     app.clock.advance(crate::app::stream_reveal::MAX_SPREAD);
-    app.tui
-        .conversation
-        .transcript_mut()
-        .reset_projection_counters_for_harness();
+    app.tui.transcript.reset_projection_counters();
     let frame = app.render_to_frame().text();
 
     assert!(frame.contains("compacting"), "frame: {frame}");
     assert!(frame.contains(marker), "frame: {frame}");
-    let counters = app
-        .conversation_probe()
-        .transcript()
-        .projection_counters_for_harness();
+    let counters = app.tui.transcript.projection_counters();
     assert_eq!(
         counters.full_layout_materializations, 0,
         "streaming a transient tail block must not materialize the full loaded transcript"
@@ -431,7 +431,7 @@ fn compact_command_keeps_completed_block_at_compaction_position() {
             sent_at_ms: None,
         }),
     );
-    app.set_context_token_baseline_for_harness(Some(500));
+    app.set_context_token_baseline(Some(500));
     app.follow_transcript_tail();
 
     assert!(app.run_lua(r#"smelt.cmd.run("compact")"#));
@@ -449,9 +449,9 @@ fn compact_command_keeps_completed_block_at_compaction_position() {
     });
     app.drive_lua_tasks();
 
-    let history = app.conversation_probe().transcript().history();
+    let history = app.conversation_probe().records().history();
     let marker_id = *history
-        .window()
+        .blocks()
         .last()
         .expect("completed marker at transcript tail");
     assert!(matches!(
@@ -631,7 +631,7 @@ fn compact_command_preserves_kept_tool_presentations() {
         for item in history {
             app.session_append_history(item);
         }
-        app.set_context_token_baseline_for_harness(Some(500));
+        app.set_context_token_baseline(Some(500));
         assert!(app.run_lua(r#"smelt.cmd.run("compact")"#));
         app.dispatch_engine_event(protocol::EngineEvent::EngineAskResponse {
             id: app.pending_ask_id().expect("pending compaction"),
@@ -642,9 +642,9 @@ fn compact_command_preserves_kept_tool_presentations() {
         assert!(app.run_lua(r#"smelt.transcript.fold({ kind = 'compacted' }, 'open')"#));
         let frame = app.render_to_frame().text();
         assert!(frame.contains(expected), "{name}: {frame}");
-        let history = app.conversation_probe().transcript().history();
+        let history = app.conversation_probe().records().history();
         let marker = history
-            .block(*history.window().last().expect("compaction marker"))
+            .block(*history.blocks().last().expect("compaction marker"))
             .unwrap();
         let serialized = serde_json::to_string(marker).unwrap();
         assert!(
@@ -667,153 +667,6 @@ fn compact_command_preserves_kept_tool_presentations() {
             "resumed {name}: {resumed_frame}"
         );
     }
-}
-
-#[test]
-fn auto_compaction_requests_frame_before_coalesced_response_clears_preview() {
-    let mut app = TestApp::builder().build();
-    app.set_terminal_size(80, 24);
-    app.set_context_window(Some(100));
-    app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("u1")));
-    app.push_assistant_text("a1");
-    app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("u2")));
-    app.start_turn(42);
-
-    let messages = protocol::history_to_messages(&app.model_history());
-    let (tx, _rx) = tokio::sync::oneshot::channel();
-    {
-        app.dispatch_host_call(engine::HostCall::PrepareRequest {
-            turn_id: app.current_turn_id().expect("active request turn"),
-            messages: smelt_kernel::PreparedRequestMessages::model_only(messages),
-            estimated_tokens: 200,
-            reply: tx,
-        });
-    }
-    let ask_id = app
-        .drain_engine_sends()
-        .into_iter()
-        .filter_map(|cmd| match cmd {
-            protocol::UiCommand::EngineAsk(ask) => {
-                assert!(ask.stream, "auto-compaction EngineAsk should stream");
-                Some(ask.id)
-            }
-            _ => None,
-        })
-        .next_back()
-        .expect("prepare-request compaction should issue EngineAsk");
-
-    app.dispatch_engine_event(protocol::EngineEvent::EngineAskDelta {
-        id: ask_id,
-        delta: "# Goal\nstreamed before response".into(),
-    });
-    let response = protocol::EngineEvent::EngineAskResponse {
-        id: ask_id,
-        message: Some(protocol::Message::assistant(
-            Some(protocol::Content::text("# Goal\nfinal summary")),
-            None,
-            None,
-        )),
-        error: None,
-    };
-    app.tui
-        .dispatch_engine_event_in_render_loop_to(response, &mut std::io::sink());
-
-    // The frame painted before the response took effect.
-    let streamed_frame = app.presented_frame().text();
-    assert!(
-        streamed_frame.contains("compacting"),
-        "frame: {streamed_frame}"
-    );
-    assert!(
-        streamed_frame.lines().any(|line| line.trim() == "#"),
-        "frame: {streamed_frame}"
-    );
-
-    assert!(app
-        .conversation_probe()
-        .transcript()
-        .compaction_preview_id()
-        .is_none());
-}
-
-#[test]
-fn ordered_prepare_request_paints_transient_streaming_state() {
-    let mut app = TestApp::builder().build();
-    app.start_turn(42);
-    app.set_terminal_size(80, 24);
-    assert!(app.run_bundled_lua(
-        r#"
-        smelt.spawn(function()
-            smelt.engine.ask({
-                inherit = true,
-                messages = { { role = "user", content = "summarize" } },
-                on_delta = function(delta)
-                    __smelt_internal.session._set_compaction_preview(delta)
-                end,
-            })
-            __smelt_internal.session._set_compaction_preview(nil)
-        end)
-        "#
-    ));
-    app.drive_lua_tasks();
-    let ask_id = app.pending_ask_id().expect("pending ask id");
-    app.render_to_frame();
-
-    let marker = "ordered prepare streaming marker";
-    app.inject_engine(protocol::EngineEvent::EngineAskDelta {
-        id: ask_id,
-        delta: format!("# Goal\n{marker}"),
-    })
-    .expect("queue compaction preview delta");
-    app.inject_engine(protocol::EngineEvent::EngineAskResponse {
-        id: ask_id,
-        message: Some(protocol::Message::assistant(
-            Some(protocol::Content::text("# Goal\nfinal summary")),
-            None,
-            None,
-        )),
-        error: None,
-    })
-    .expect("queue compaction preview response");
-    let (tx, mut rx) = tokio::sync::oneshot::channel();
-    assert!(
-        app.inject_host_call(engine::HostCall::PrepareRequest {
-            turn_id: app.current_turn_id().expect("active request turn"),
-            messages: smelt_kernel::PreparedRequestMessages::new(Vec::new(), 0),
-            estimated_tokens: 0,
-            reply: tx,
-        })
-        .is_ok(),
-        "queue prepare request"
-    );
-
-    let mut streamed_frames = Vec::new();
-    while let Ok(output) = app.try_receive_engine_output() {
-        app.tui
-            .dispatch_engine_output_in_render_loop_to(output, &mut std::io::sink());
-        streamed_frames.push(app.presented_frame().text());
-    }
-
-    assert!(
-        streamed_frames
-            .iter()
-            .any(|frame| frame.contains("compacting")
-                && frame.lines().any(|line| line.trim() == "#")),
-        "ordered prepare request skipped the transient frame: {streamed_frames:#?}"
-    );
-    app.drive_lua_tasks();
-    assert!(
-        app.conversation_probe()
-            .transcript()
-            .compaction_preview_id()
-            .is_none(),
-        "final response should clear the transient preview"
-    );
-    app.wait_for_project_context();
-    assert!(matches!(
-        rx.try_recv().expect("prepare request reply").decision,
-        smelt_kernel::RequestDecision::Continue
-    ));
 }
 
 #[test]
@@ -862,12 +715,24 @@ fn compacting_app(ahead: bool) -> TestApp {
     settings.compact_threshold = 0.8;
     settings.compact_keep_recent_groups = 1.0;
     settings.compact_ahead = ahead;
-    app.set_settings_for_harness(settings);
+    app.set_settings(settings);
     app.set_context_window(Some(100));
-    app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("u1")));
+    commit_user_message(&mut app, "u1");
     app.push_assistant_text("a1");
-    app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("u2")));
+    commit_user_message(&mut app, "u2");
     app
+}
+
+fn commit_user_message(app: &mut TestApp, text: &str) {
+    app.commit_request_history_item(
+        protocol::HistoryItem::user(protocol::Content::text(text)),
+        Some(smelt_transcript::transcript_model::Block::User {
+            text: text.into(),
+            image_labels: Vec::new(),
+            command: false,
+            sent_at_ms: None,
+        }),
+    );
 }
 
 fn prepare_request_at(
@@ -908,7 +773,7 @@ fn an_unattended_session_compacts_when_automatic_compaction_is_off() {
         let mut settings = app.core_probe().config.settings.clone();
         settings.auto_compact = false;
         settings.unattended = unattended;
-        app.set_settings_for_harness(settings);
+        app.set_settings(settings);
         let _reply = prepare_request_at(&mut app, 90);
         assert_eq!(sent_compaction_ids(&mut app).len(), compactions);
     }
@@ -1039,7 +904,7 @@ fn cancelled_wait_leaves_background_summary_for_the_next_turn() {
         panic!("one background summary starts before the threshold");
     };
     let _waiting = prepare_request_at(&mut app, 90);
-    app.discard_turn(crate::app::TurnEnd::Cancelled);
+    app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled);
 
     app.start_turn(43);
     let mut due = prepare_request_at(&mut app, 90);
@@ -1056,7 +921,7 @@ fn unavailable_background_summary_can_start_when_history_grows() {
     let mut app = compacting_app(true);
     let mut settings = app.core_probe().config.settings.clone();
     settings.compact_keep_recent_groups = 3.0;
-    app.set_settings_for_harness(settings);
+    app.set_settings(settings);
     app.set_context_window(Some(100));
     assert!(proceeds(&mut prepare_request_at(&mut app, 70)));
     assert!(sent_compaction_ids(&mut app).is_empty());
@@ -1270,9 +1135,9 @@ fn rewind_discards_background_summary() {
     assert!(app.finish_turn());
     app.rewind_to_start();
     app.start_turn(43);
-    app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("v1")));
+    commit_user_message(&mut app, "v1");
     app.push_assistant_text("b1");
-    app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("v2")));
+    commit_user_message(&mut app, "v2");
     let mut due = prepare_request_at(&mut app, 85);
     assert!(decision(&mut due).is_none());
     assert_eq!(
@@ -1308,13 +1173,9 @@ fn engine_ask_delta_callbacks_can_update_compaction_preview_from_dispatch() {
 
     app.clock.advance(crate::app::stream_reveal::MAX_SPREAD);
     app.render_to_frame();
-    let preview_id = app
-        .conversation_probe()
-        .transcript()
-        .compaction_preview_id()
-        .expect("compaction preview id");
+    let preview_id = app.compaction_preview_id().expect("compaction preview id");
     assert!(matches!(
-        app.conversation_probe().transcript().history().block(preview_id),
+        app.conversation_probe().records().history().block(preview_id),
         Some(smelt_transcript::transcript_model::Block::CompactionPreview { summary })
             if summary == "# Goal\nstream the summary"
     ));
@@ -1335,7 +1196,7 @@ async fn timed_render_loop_shows_compaction_preview_only_while_following_tail() 
                 content: format!("assistant row {index}: {}", "response ".repeat(8)).into(),
             });
         }
-        app.set_context_token_baseline_for_harness(Some(500));
+        app.set_context_token_baseline(Some(500));
         app.follow_transcript_tail();
         app.render_to_frame();
 
@@ -1367,7 +1228,7 @@ async fn timed_render_loop_shows_compaction_preview_only_while_following_tail() 
         }
 
         let marker = "render-loop preview marker";
-        let frames = app.run_scripted_render_loop([
+        let frames = app.frames_of([
             SourceEvent::Tick(20),
             SourceEvent::engine(protocol::EngineEvent::EngineAskDelta {
                 id: ask_id,
@@ -1391,8 +1252,8 @@ async fn timed_render_loop_shows_compaction_preview_only_while_following_tail() 
         ]);
         let preview_frames: Vec<_> = frames
             .iter()
-            .map(|frame| (frame.kind, frame.snapshot.text()))
-            .filter(|(_, frame)| frame.contains(marker))
+            .map(|frame| frame.text())
+            .filter(|frame| frame.contains(marker))
             .collect();
 
         if scrolled_up {
@@ -1406,17 +1267,14 @@ async fn timed_render_loop_shows_compaction_preview_only_while_following_tail() 
             );
         } else {
             assert!(
-                preview_frames.iter().any(|(kind, frame)| {
-                    *kind == RenderLoopFrameKind::Normal && frame.contains("compacting")
-                }),
-                "no normal frame rendered the streaming preview body: {frames:#?}"
+                preview_frames
+                    .iter()
+                    .any(|frame| frame.contains("compacting")),
+                "no frame rendered the streaming preview body: {frames:#?}"
             );
         }
         assert!(
-            app.conversation_probe()
-                .transcript()
-                .compaction_preview_id()
-                .is_none(),
+            app.compaction_preview_id().is_none(),
             "response should replace the transient preview"
         );
         assert!(app.run_lua(r#"assert(smelt.session.status().context.state == "ready")"#));
@@ -1437,7 +1295,7 @@ fn wheel_scroll_moves_while_compaction_preview_streams() {
             content: format!("assistant row {index}: {}", "response ".repeat(8)).into(),
         });
     }
-    app.set_context_token_baseline_for_harness(Some(500));
+    app.set_context_token_baseline(Some(500));
     app.follow_transcript_tail();
     app.render_to_frame();
 
@@ -1463,8 +1321,7 @@ fn wheel_scroll_moves_while_compaction_preview_streams() {
     let screen_row_of_top_block = |app: &mut TestApp| {
         let scroll_top = app.tui.transcript_scroll_top();
         app.tui
-            .conversation
-            .transcript()
+            .transcript
             .visible_block_layout()
             .map(|(block, start, _)| (block, start as i64 - scroll_top as i64))
             .collect::<Vec<_>>()
@@ -1594,7 +1451,7 @@ async fn real_engine_responses_compaction_streams_preview_before_response() {
     for item in cache_sensitive_history() {
         app.session_append_history(item);
     }
-    app.set_context_token_baseline_for_harness(Some(500));
+    app.set_context_token_baseline(Some(500));
     app.follow_transcript_tail();
     app.render_to_frame();
     assert!(app.run_lua(r#"smelt.cmd.run("compact")"#));
@@ -1626,12 +1483,11 @@ async fn real_engine_responses_compaction_streams_preview_before_response() {
     assert_eq!(request["input"][2]["type"], "function_call");
     assert_eq!(request["input"][3]["type"], "function_call_output");
 
-    let mut terminal_output = Vec::new();
     let mut streamed_frame = None;
     tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
         while streamed_frame.is_none() {
             let output = app
-                .tui
+                .session
                 .core
                 .engine
                 .recv_output()
@@ -1644,15 +1500,9 @@ async fn real_engine_responses_compaction_streams_preview_before_response() {
                 output,
                 engine::EngineOutput::Event(protocol::EngineEvent::EngineAskDelta { .. })
             );
-            let output_len_before = terminal_output.len();
-            app.tui
-                .dispatch_selected_engine_output_in_render_loop_to(output, &mut terminal_output);
+            app.session.dispatch_engine_output(output);
             if is_delta {
-                assert!(
-                    terminal_output.len() > output_len_before,
-                    "selected compaction delta did not paint the terminal"
-                );
-                streamed_frame = Some(app.presented_frame().text());
+                streamed_frame = Some(app.render_to_frame().text());
             }
         }
     })
@@ -1826,23 +1676,23 @@ async fn real_engine_context_failure_can_continue_with_archived_history() {
     app.set_context_window(Some(128_000));
     let source = app.session_snapshot().id;
     app.start_submitted_turn("CURRENT_TASK");
-    let mut terminal_output = Vec::new();
     for stage in 0..2 {
         tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
             loop {
                 tokio::select! {
-                    output = app.tui.core.engine.recv_output() => {
+                    output = app.session.core.engine.recv_output() => {
                         let output = output.expect("engine output");
                         let complete = matches!(&output, engine::EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete { .. })));
-                        app.tui.dispatch_selected_engine_output_in_render_loop_to(output, &mut terminal_output);
+                        app.session.dispatch_engine_output(output);
                         if complete { break; }
                     }
                     _ = tokio::time::sleep(std::time::Duration::from_millis(1)) => {
-                        while let Some(event) = app.try_recv_app_event() { app.handle_app_event(event); }
-                        app.tui.drain_persist_reports();
+                        while app.step_app_event() {}
+                        app.session.drain_persist_reports();
                         app.drain_idle_work();
                         app.pump_lua();
                         app.drive_lua_tasks();
+                        app.start_next_queued_input_if_idle();
                     }
                 }
             }
@@ -1862,7 +1712,7 @@ async fn real_engine_context_failure_can_continue_with_archived_history() {
     server.await.unwrap();
     assert_ne!(app.session_snapshot().id, source);
     assert_eq!(
-        app.core_probe().config.active_model().unwrap().key,
+        app.session.core.config.active_model().unwrap().key,
         "mock/smaller"
     );
     assert!(app
@@ -1891,8 +1741,8 @@ async fn real_engine_one_shot_auto_compaction_preserves_lifecycle() {
     use tokio::net::TcpListener;
 
     fn compacted_block_count(app: &TestApp) -> usize {
-        let history = app.conversation_probe().transcript().history();
-        (0..history.window().len())
+        let history = app.conversation_probe().records().history();
+        (0..history.blocks().len())
             .filter(|index| {
                 history
                     .block_id_at(*index)
@@ -1992,7 +1842,7 @@ async fn real_engine_one_shot_auto_compaction_preserves_lifecycle() {
     settings.auto_compact = true;
     settings.compact_threshold = 0.5;
     settings.compact_keep_recent_groups = 2.0;
-    app.set_settings_for_harness(settings);
+    app.set_settings(settings);
     for index in 1..=3 {
         let user = format!("old user {index}");
         app.commit_request_history_item(
@@ -2016,13 +1866,12 @@ async fn real_engine_one_shot_auto_compaction_preserves_lifecycle() {
             }),
         );
     }
-    app.set_context_token_baseline_for_harness(Some(20));
+    app.set_context_token_baseline(Some(20));
     app.follow_transcript_tail();
     app.render_to_frame();
     let submitted = "new unaccounted context ".repeat(30);
     app.start_submitted_turn(&submitted);
 
-    let mut terminal_output = Vec::new();
     let mut waiting_frame = None;
     let mut preview_frame = None;
     let mut marker_count_after_response = None;
@@ -2032,7 +1881,7 @@ async fn real_engine_one_shot_auto_compaction_preserves_lifecycle() {
     tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
         while !saw_turn_complete {
             let output = app
-                .tui
+                .session
                 .core
                 .engine
                 .recv_output()
@@ -2063,10 +1912,10 @@ async fn real_engine_one_shot_auto_compaction_preserves_lifecycle() {
                 ))
             );
 
-            app.tui
-                .dispatch_selected_engine_output_in_render_loop_to(output, &mut terminal_output);
+            app.session.dispatch_engine_output(output);
             app.wait_for_project_context();
             if is_compaction_delta {
+                app.sync();
                 app.clock.advance(crate::app::stream_reveal::MAX_SPREAD);
             }
             let frame = app.render_to_frame().text();
@@ -2111,11 +1960,7 @@ async fn real_engine_one_shot_auto_compaction_preserves_lifecycle() {
     assert_eq!(marker_count_after_response, Some(1));
     assert_eq!(marker_count_after_history_update, Some(1));
     assert_eq!(compacted_block_count(&app), 1);
-    assert!(app
-        .conversation_probe()
-        .transcript()
-        .compaction_preview_id()
-        .is_none());
+    assert!(app.compaction_preview_id().is_none());
     let final_frame = final_frame.expect("final foreground frame");
     assert!(final_frame.contains("foreground complete"));
     assert!(
@@ -2134,9 +1979,9 @@ fn delayed_host_calls_cannot_claim_a_replacement_turn() {
         for kind in ["prepare", "recover", "response"] {
             let mut app = TestApp::builder().build();
             app.start_turn(42);
-            app.tui.lua.core_shared().hooks.prepare_request.clear();
-            app.tui.lua.core_shared().hooks.context_limit.clear();
-            app.tui.lua.core_shared().hooks.response.clear();
+            app.session.lua.shared().hooks.prepare_request.clear();
+            app.session.lua.shared().hooks.context_limit.clear();
+            app.session.lua.shared().hooks.response.clear();
             assert!(app.run_bundled_lua(
                 r#"
                 _G.hook_calls = 0
@@ -2199,14 +2044,13 @@ fn delayed_host_calls_cannot_claim_a_replacement_turn() {
             }
             let turn_id = app.current_turn_id();
             let history = app.model_history();
-            app.tui.dispatch_selected_engine_output_in_render_loop_to(
-                engine::EngineOutput::HostCall(delayed),
-                &mut std::io::sink(),
-            );
-            assert!(app.run_lua(&format!(
+            app.session
+                .dispatch_engine_output(engine::EngineOutput::HostCall(delayed));
+            app.run_session_lua(&format!(
                 "assert(hook_calls == {})",
                 usize::from(replace_turn)
-            )));
+            ))
+            .unwrap();
             assert_eq!(app.current_turn_id(), turn_id);
             assert_eq!(app.model_history(), history);
             if kind == "response" {
@@ -2234,7 +2078,7 @@ fn delayed_host_calls_cannot_claim_a_replacement_turn() {
 fn request_hook_drop_clears_pending_work() {
     let mut app = TestApp::builder().build();
     app.start_turn(42);
-    app.tui.lua.core_shared().hooks.prepare_request.clear();
+    app.session.lua.shared().hooks.prepare_request.clear();
     assert!(app.run_lua(
         r#"smelt.engine.on_prepare_request(function(_, reply) _G.pending_reply = reply end)"#
     ));
@@ -2257,7 +2101,7 @@ fn request_hook_drop_clears_pending_work() {
 fn non_compaction_request_hook_does_not_defer_force_pop() {
     let mut app = TestApp::builder().build();
     app.start_turn(42);
-    app.tui.lua.core_shared().hooks.prepare_request.clear();
+    app.session.lua.shared().hooks.prepare_request.clear();
     assert!(app.run_lua(
         r#"smelt.engine.on_prepare_request(function(_, reply) _G.pending_reply = reply end)"#
     ));
@@ -2282,10 +2126,10 @@ fn cancelled_turn_without_usage_preserves_context_token_baseline() {
     let mut app = TestApp::builder().build();
     app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("u1")));
     app.push_assistant_text("a1");
-    app.set_context_token_baseline_for_harness(Some(500));
+    app.set_context_token_baseline(Some(500));
     app.start_turn(7);
 
-    app.discard_turn(crate::app::TurnEnd::Cancelled);
+    app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled);
 
     assert_eq!(app.session_snapshot().context_tokens, Some(500));
     assert_eq!(app.session_snapshot().context_tokens_history_len, Some(2));
@@ -2336,7 +2180,7 @@ fn late_compaction_callbacks_preserve_new_preview() {
             delta: "OLD_SUMMARY".into(),
         });
         if replace_turn {
-            app.discard_turn(crate::app::TurnEnd::Cancelled);
+            app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled);
             app.start_turn(43);
         }
 
@@ -2485,7 +2329,7 @@ async fn real_engine_compaction_preserves_queued_inputs() {
             settings.auto_compact = true;
             settings.compact_threshold = 0.8;
             settings.compact_keep_recent_groups = 1.0;
-            app.set_settings_for_harness(settings);
+            app.set_settings(settings);
             app.commit_request_history_item(
                 protocol::HistoryItem::user(protocol::Content::text("OLD_USER")),
                 None,
@@ -2498,22 +2342,19 @@ async fn real_engine_compaction_preserves_queued_inputs() {
                 )),
                 None,
             );
-            app.set_context_token_baseline_for_harness(Some(if recovery { 20 } else { 900_000 }));
+            app.set_context_token_baseline(Some(if recovery { 20 } else { 900_000 }));
             app.start_submitted_turn("CURRENT_TASK");
             let original_turn = app.current_turn_id();
             let mut release = Some(release_tx);
             let mut completed = 0;
             let expected_turns = foreground_count + usize::from(matches!(action, "pop" | "multi"));
-            let mut terminal_output = Vec::new();
             tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
                 while completed < expected_turns {
                     let output = tokio::select! {
-                        output = app.tui.core.engine.recv_output() => output.expect("engine output"),
+                        output = app.session.core.engine.recv_output() => output.expect("engine output"),
                         _ = tokio::time::sleep(Duration::from_millis(1)) => {
-                            while let Some(event) = app.try_recv_app_event() {
-                                app.handle_app_event(event);
-                            }
-                            app.tui.drain_persist_reports();
+                            while app.step_app_event() {}
+                            app.session.drain_persist_reports();
                             app.drain_idle_work();
                             app.pump_lua();
                             continue;
@@ -2528,10 +2369,7 @@ async fn real_engine_compaction_preserves_queued_inputs() {
                         assert!(!meta.as_ref().unwrap().interrupted, "recovery={recovery}, action={action}");
                         completed += 1;
                     }
-                    app.tui.dispatch_selected_engine_output_in_render_loop_to(
-                        output,
-                        &mut terminal_output,
-                    );
+                    app.session.dispatch_engine_output(output);
                     if summary_delta {
                         assert_eq!(app.working_probe().phase_label(), Some("compacting"));
                         app.clock.advance(Duration::from_secs(1));
@@ -2600,10 +2438,12 @@ async fn real_engine_compaction_preserves_queued_inputs() {
             assert_eq!(app.queued_request_count(), 0);
             app.save_session_and_flush();
             let session_id = app.session_snapshot().id;
-            let history =
-                crate::app::history::load_saved_session(&app.core_probe().sessions, &session_id)
-                    .expect("saved canonical history")
-                    .history;
+            let history = app
+                .core_probe()
+                .sessions
+                .load_full(&session_id)
+                .expect("saved canonical history")
+                .history;
             for (content, expected_time) in [
                 ("CURRENT_TASK", SENT_AT_MS),
                 ("QUEUED_FIRST", SENT_AT_MS + 1_000),

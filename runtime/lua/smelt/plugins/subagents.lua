@@ -93,6 +93,7 @@ end
 local function all_runs(session_id)
   local runs = smelt.agent.runs(session_id)
   for _, run in ipairs(runs) do
+    run.agent = true
     if run.capabilities.stop then
       run.stop = function() smelt.agent.stop(session_id, run.id) end
     end
@@ -223,7 +224,7 @@ local function transcript_pane(opts)
     local rect = win:rect()
     if not rect or rect.height < 1 then return end
     local ok, result = pcall(view.render, view, run.session_id, {
-      width = win:content_width() or 80, height = rect.height, updated_at_ms = run.changed_at_ms,
+      agent = run.agent, width = win:content_width() or 80, height = rect.height, updated_at_ms = run.changed_at_ms,
     })
     if not ok then
       buf:set_lines(rows.empty("transcript unavailable: " .. tostring(result)))

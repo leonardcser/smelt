@@ -8,13 +8,14 @@ use std::sync::Arc;
 
 use crossterm::event::{Event, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use smelt_buffer::buffer::{LineDecoration, SpanMeta};
+use smelt_core::part::Part;
 use smelt_core::theme::intern_anonymous_style;
 use smelt_pty::Terminal;
 use smelt_term::grid::GridSlice;
 
 use crate::app::lua_bridge::KeymapReach;
 use crate::app::{AppEvent, EventOutcome, PendingChord, PendingChordPolicy, TuiApp};
-use crate::smelt_edit::{HitTarget, Payload, Screen, Style, WinEvent, WinId};
+use smelt_edit::{HitTarget, Payload, Screen, Style, WinEvent, WinId};
 
 /// The program a window owns. Handles to it do not keep it running.
 struct Program(Arc<Terminal>);
@@ -54,7 +55,7 @@ impl TuiApp {
             None => self.core.env.cwd().to_path_buf(),
         });
         let window = self.ui.win_mut(win).ok_or("the window is closed")?;
-        let events = self.platform.app_event_sender();
+        let events = self.event_sender.clone();
         let terminal = Arc::new(Terminal::spawn(command, move |event| {
             let _ = events.send(AppEvent::Program { win, event });
         }));
@@ -168,7 +169,7 @@ impl TuiApp {
             ProgramEvent::Changed => {}
             ProgramEvent::Title => self.fire_program_event(win, WinEvent::ProgramTitle),
             ProgramEvent::Copy(text) => {
-                if let Err(error) = self.core.clipboard.write(&text) {
+                if let Err(error) = self.clipboard.write(&text) {
                     self.notify_warn(format!("terminal copy failed: {error}"));
                 }
             }
@@ -238,14 +239,18 @@ impl TuiApp {
                 policy: PendingChordPolicy::Sticky,
                 program: Some(win),
             });
-        if crate::lua::chord_string(key).is_none() {
+        if crate::keymap::chord_string(key).is_none() {
             self.release_chord(pending);
             self.send_program_keys(win, &[key]);
             return;
         }
         pending.keys.push(key);
         let chain = self.keymap_chain();
-        let matched = self.lua.match_chord(&chain.frames(), &pending.tokens());
+        let matched = self
+            .lua
+            .shared()
+            .keymaps()
+            .match_chord(&chain.frames(), &pending.tokens());
         let Some(matched) = matched else {
             self.release_chord(pending);
             return;

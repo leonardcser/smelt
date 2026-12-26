@@ -2,11 +2,12 @@
 //! function `smelt.permissions.check` is defined in `smelt/permissions.lua`.
 
 use super::mode::LuaModeName;
+use crate::host::{try_with_core, try_with_session_core};
 use crate::lua::doc::Tier;
 use crate::lua::lua_type::LuaType;
 use crate::lua::module::LuaMod;
 use crate::lua::LuaShared;
-use crate::permissions::{Layer, PathRule, PathRules, Rule};
+use crate::permissions::{Layer, PathRule, PathRules, Permissions, Rule, WorkspaceRoots};
 use lua_doc_derive::{LuaAlias, LuaOpts};
 use mlua::prelude::*;
 use std::collections::BTreeMap;
@@ -136,7 +137,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             move |_, (target, access): (LuaTarget, LuaAccess)| {
                 crate::lua::require_local()?;
                 let target = target.approval(&shared, "allow")?;
-                crate::host::try_with_core(|core| match target {
+                try_with_session_core(|core| match target {
                     Approval::Tool(tool) => core.permissions.allow(&tool, access.into()),
                     Approval::Path(path) => core.permissions.allow_path(&path, access.into()),
                 });
@@ -152,7 +153,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             &["target", "access"],
             move |_, (target, access): (LuaTarget, LuaAccess)| {
                 let target = target.approval(&shared, "allowed")?;
-                Ok(crate::host::try_with_core(|core| match target {
+                Ok(try_with_session_core(|core| match target {
                     Approval::Tool(tool) => core.permissions.allowed(&tool, access.into()),
                     Approval::Path(path) => core.permissions.allowed_path(&path, access.into()),
                 })
@@ -166,7 +167,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         &[],
         |_, ()| {
             crate::lua::require_local()?;
-            crate::host::try_with_core(|core| core.permissions.clear_approvals());
+            try_with_session_core(|core| core.permissions.clear_approvals());
             Ok(())
         },
     )?;
@@ -246,13 +247,15 @@ pub(crate) fn resolve(shared: &LuaShared, path: &str) -> PathBuf {
 }
 
 fn home() -> PathBuf {
-    crate::host::try_with_core(|core| core.env.home().clone()).unwrap_or_else(smelt_paths::home_dir)
+    try_with_core(|core| core.env.home().clone()).unwrap_or_else(smelt_paths::home_dir)
 }
 
 /// The name of the active mode.
 pub(crate) fn current_mode() -> String {
-    crate::host::try_with_core(|core| core.config.mode.as_str().to_string())
-        .unwrap_or_else(|| protocol::AgentMode::default().as_str().to_string())
+    crate::host::SessionStatus::current().map_or_else(
+        || protocol::AgentMode::default().as_str().to_owned(),
+        |status| status.mode,
+    )
 }
 
 /// The path rules of `mode`: the rules set with `smelt.permissions.paths`,
@@ -264,11 +267,12 @@ pub(crate) fn path_rules(shared: &LuaShared, mode: &str) -> LuaResult<PathRules>
         .path_rules
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    let resolve = |permissions: &crate::permissions::Permissions| {
+    let resolve = |permissions: &Permissions, workspace: &WorkspaceRoots| {
         permissions
-            .resolve_rules(&rules, mode, &cwd, &home)
+            .resolve_rules(workspace, &rules, mode, &cwd, &home)
             .map_err(LuaError::RuntimeError)
     };
-    crate::host::try_with_core(|core| resolve(&core.permissions))
-        .unwrap_or_else(|| resolve(&Default::default()))
+    try_with_session_core(|core| resolve(&core.permissions, core.projects.roots()))
+        .or_else(|| try_with_core(|core| resolve(&Permissions::default(), core.projects.roots())))
+        .unwrap_or_else(|| resolve(&Permissions::default(), &WorkspaceRoots::default()))
 }

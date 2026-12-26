@@ -453,16 +453,8 @@ impl SessionHistory {
         }
     }
 
-    /// Captures the newest `max_items` items within `max_bytes`, to finish where storage
-    /// reads may block.
-    pub fn tail_read(
-        &self,
-        max_items: usize,
-        max_bytes: Option<usize>,
-    ) -> Result<HistoryRead, String> {
-        self.tail_before(self.len(), max_items, max_bytes)
-    }
-
+    /// Captures the newest `max_items` items before `end` within `max_bytes`, to
+    /// finish where storage reads may block.
     pub(crate) fn tail_before(
         &self,
         end: usize,
@@ -1109,7 +1101,7 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(open.len(), 3);
         assert_eq!(
-            open.tail_read(2, None).unwrap().read().unwrap(),
+            open.tail_before(3, 2, None).unwrap().read().unwrap(),
             vec![
                 HistoryItem::user(protocol::Content::text("two")),
                 HistoryItem::user(protocol::Content::text("three")),
@@ -1118,14 +1110,14 @@ mod tests {
         let newest = HistoryItem::user(protocol::Content::text("three"));
         let newest_bytes = serde_json::to_vec(&newest).unwrap().len();
         assert_eq!(
-            open.tail_read(3, Some(newest_bytes))
+            open.tail_before(3, 3, Some(newest_bytes))
                 .unwrap()
                 .read()
                 .unwrap(),
             vec![newest]
         );
         assert!(open
-            .tail_read(3, Some(newest_bytes.saturating_sub(1)))
+            .tail_before(3, 3, Some(newest_bytes.saturating_sub(1)))
             .unwrap()
             .read()
             .unwrap()

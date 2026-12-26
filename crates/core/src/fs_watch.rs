@@ -6,12 +6,29 @@
 use notify::{Config, ErrorKind, PollWatcher, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
+
+/// A hash of the content of each file.
+pub type FileHashes = BTreeMap<PathBuf, u64>;
+
+pub fn content_hash(content: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    content.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The hash of the file at `path` now, if it can be read.
+pub fn file_hash(path: &Path) -> Option<u64> {
+    std::fs::read(path)
+        .ok()
+        .map(|content| content_hash(&content))
+}
 
 /// What a subscription covers: `path` and, if it is a folder, its entries.
 #[derive(Clone, Debug)]

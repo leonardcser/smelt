@@ -13,7 +13,7 @@ impl LuaRuntime {
         let handle = smelt_core::lua::LuaHandle::from_func(&self.lua, func)?;
         let id = self
             .shared
-            .session
+            .services
             .next_callback_id
             .fetch_add(1, Ordering::Relaxed);
         if let Ok(mut cbs) = self.shared.callbacks.lock() {
@@ -27,9 +27,9 @@ impl LuaRuntime {
     #[cfg(test)]
     pub(super) fn invoke_callback(
         &self,
-        handle: crate::smelt_edit::LuaHandle,
-        win: crate::smelt_edit::WinId,
-        payload: &crate::smelt_edit::Payload,
+        handle: smelt_edit::LuaHandle,
+        win: smelt_edit::WinId,
+        payload: &smelt_edit::Payload,
     ) {
         if let Some((func, payload_table)) = self.prepare_invocation(handle, win, payload) {
             if let Err(e) = func.call::<()>(payload_table) {
@@ -38,17 +38,17 @@ impl LuaRuntime {
         }
     }
 
-    fn callback(&self, handle: crate::smelt_edit::LuaHandle) -> Option<mlua::Function> {
+    fn callback(&self, handle: smelt_edit::LuaHandle) -> Option<mlua::Function> {
         let cbs = self.shared.callbacks.lock().ok()?;
         let handle = cbs.get(&handle.0)?;
         self.lua.registry_value(&handle.key).ok()
     }
 
     /// Whether `callback` can see the payload of its event.
-    pub(crate) fn reads_payload(&self, callback: &crate::smelt_edit::Callback) -> bool {
+    pub(crate) fn reads_payload(&self, callback: &smelt_edit::Callback) -> bool {
         match callback {
-            crate::smelt_edit::Callback::Rust(_) => true,
-            crate::smelt_edit::Callback::Lua(handle) => self
+            smelt_edit::Callback::Rust(_) => true,
+            smelt_edit::Callback::Lua(handle) => self
                 .callback(*handle)
                 .is_some_and(|func| takes_arguments(&func)),
         }
@@ -59,9 +59,9 @@ impl LuaRuntime {
     /// its capability scope. Returns `None` if the handle is dropped or payload construction fails.
     pub(crate) fn prepare_invocation(
         &self,
-        handle: crate::smelt_edit::LuaHandle,
-        win: crate::smelt_edit::WinId,
-        payload: &crate::smelt_edit::Payload,
+        handle: smelt_edit::LuaHandle,
+        win: smelt_edit::WinId,
+        payload: &smelt_edit::Payload,
     ) -> Option<(mlua::Function, mlua::Value)> {
         let func = self.callback(handle)?;
         // Prompt observers that read cursor-local state need no text snapshot.
@@ -90,11 +90,7 @@ impl LuaRuntime {
     /// them once Lua can safely borrow the UI again.
     pub(crate) fn ui_callback(
         &self,
-    ) -> impl FnMut(
-        crate::smelt_edit::LuaHandle,
-        crate::smelt_edit::WinId,
-        &crate::smelt_edit::Payload,
-    ) + '_ {
+    ) -> impl FnMut(smelt_edit::LuaHandle, smelt_edit::WinId, &smelt_edit::Payload) + '_ {
         move |handle, win, payload| {
             if let Ok(mut q) = self.shared.pending_invocations.lock() {
                 q.push_back(crate::lua::PendingInvocation {
@@ -122,22 +118,22 @@ fn takes_arguments(func: &mlua::Function) -> bool {
 fn populate_payload_table(
     lua: &mlua::Lua,
     table: &mlua::Table,
-    payload: &crate::smelt_edit::Payload,
+    payload: &smelt_edit::Payload,
 ) -> mlua::Result<()> {
     match payload {
-        crate::smelt_edit::Payload::None => Ok(()),
-        crate::smelt_edit::Payload::Key { code, mods } => {
+        smelt_edit::Payload::None => Ok(()),
+        smelt_edit::Payload::Key { code, mods } => {
             table.set("code", format!("{code:?}"))?;
             table.set("mods", format!("{mods:?}"))?;
             Ok(())
         }
-        crate::smelt_edit::Payload::Paste { content } => table.set("text", content.clone()),
-        crate::smelt_edit::Payload::Selection { index } => table.set("index", *index + 1),
+        smelt_edit::Payload::Paste { content } => table.set("text", content.clone()),
+        smelt_edit::Payload::Selection { index } => table.set("index", *index + 1),
         // Keep retained event text visible to Lua's memory accounting.
-        crate::smelt_edit::Payload::Text { content } => {
+        smelt_edit::Payload::Text { content } => {
             table.set("text", lua.create_string(content.as_bytes())?)
         }
-        crate::smelt_edit::Payload::Mouse {
+        smelt_edit::Payload::Mouse {
             x,
             y,
             button,
@@ -163,21 +159,21 @@ fn populate_payload_table(
                 table.set(
                     "button",
                     match button {
-                        crate::smelt_edit::MouseButton::Left => "left",
-                        crate::smelt_edit::MouseButton::Right => "right",
-                        crate::smelt_edit::MouseButton::Middle => "middle",
+                        smelt_edit::MouseButton::Left => "left",
+                        smelt_edit::MouseButton::Right => "right",
+                        smelt_edit::MouseButton::Middle => "middle",
                     },
                 )?;
             }
             Ok(())
         }
-        crate::smelt_edit::Payload::Scroll { top, follow } => {
+        smelt_edit::Payload::Scroll { top, follow } => {
             table.set("top", *top + 1)?;
             table.set("follow", *follow)?;
             Ok(())
         }
-        crate::smelt_edit::Payload::Cursor { row } => table.set("row", *row + 1),
-        crate::smelt_edit::Payload::Rect {
+        smelt_edit::Payload::Cursor { row } => table.set("row", *row + 1),
+        smelt_edit::Payload::Rect {
             x,
             y,
             width,

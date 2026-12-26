@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::process::Command;
 
 /// Cheap to clone. Clones share the connections to other machines.
@@ -270,13 +271,52 @@ impl Host {
         if let Place::Here(local) = &self.0 {
             return local.here.launcher()?.show(id, flags, cwd).await;
         }
-        let resume = Start {
+        self.start(Start {
             resume: Some(id.to_owned()),
+            idle_exit: Some(HOST_IDLE_EXIT.as_secs()),
+            ..Start::default()
+        })
+        .await
+        .map(drop)
+    }
+
+    /// The session that [`show_new`](Self::show_new) starts under the name `key`.
+    pub fn new_session(&self, key: &str) -> Client {
+        if let Place::Here(_) = &self.0 {
+            return self.session(key);
+        }
+        let keyed = Start {
+            key: Some(key.to_owned()),
             ..Start::default()
         };
-        self.start(resume).await.map(drop)
+        self.session(&keyed.keyed_session().expect("the start has a key"))
+    }
+
+    /// Starts [`new_session(key)`](Self::new_session) for the UI in front of it,
+    /// like [`show`](Self::show).
+    pub async fn show_new(
+        &self,
+        key: &str,
+        flags: &[OsString],
+        cwd: Option<&Path>,
+    ) -> Result<(), SessionError> {
+        if let Place::Here(_) = &self.0 {
+            return self.show(key, flags, cwd).await;
+        }
+        self.start(Start {
+            key: Some(key.to_owned()),
+            cwd: cwd.map(Path::to_owned),
+            idle_exit: Some(HOST_IDLE_EXIT.as_secs()),
+            ..Start::default()
+        })
+        .await
+        .map(drop)
     }
 }
+
+/// How long a session that a UI started on another machine waits there without
+/// work and without anyone showing it. It continues when it is resumed.
+pub const HOST_IDLE_EXIT: Duration = Duration::from_secs(60 * 60);
 
 const NOT_THROUGH_A_DOOR: &str = "a sandboxed command may only use the sessions it started";
 

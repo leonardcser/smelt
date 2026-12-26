@@ -15,7 +15,7 @@ const MAX_SEQUENCE_BYTES: usize = 2048;
 /// A resume command and the directory it runs in.
 pub(crate) type Target = (Vec<String>, Option<String>);
 
-pub struct ProgramResume {
+pub(crate) struct ProgramResume {
     token: String,
     /// The process that the terminal runs.
     pid: u32,

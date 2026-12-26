@@ -21,11 +21,50 @@ pub use protocol::Access;
 
 pub use protocol::session::DirectoryAccess;
 
+/// The roots of the attached projects, where tools may work.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkspaceRoots {
+    /// Where the session started.
+    origin: Option<PathBuf>,
+    /// Canonical. Tools may write beneath them.
+    allowed: Vec<PathBuf>,
+    /// Searched for the files that glob rules match.
+    scanned: Vec<PathBuf>,
+}
+
+impl WorkspaceRoots {
+    pub(crate) fn of(projects: &crate::projects::Projects) -> Self {
+        let mut roots = Self {
+            origin: projects.origin().map(Path::to_owned),
+            ..Self::default()
+        };
+        for project in projects.iter() {
+            roots.scanned.push(project.active_root.clone());
+            for root in project
+                .allowed_roots
+                .iter()
+                .chain([&project.active_root])
+                .chain(&project.repository_key)
+            {
+                if let Ok(path) = root.canonicalize() {
+                    if path == *root && !roots.allowed.contains(&path) {
+                        roots.allowed.push(path);
+                    }
+                }
+            }
+        }
+        roots
+    }
+
+    /// The roots that tools may write beneath, canonical.
+    pub fn allowed(&self) -> &[PathBuf] {
+        &self.allowed
+    }
+}
+
+/// What the user approved for this session, and the places of smelt itself.
 #[derive(Debug, Default)]
 pub struct Permissions {
-    origin: Option<PathBuf>,
-    roots: Vec<PathBuf>,
-    scan_roots: Vec<PathBuf>,
     directories: BTreeMap<PathBuf, DirectoryAccess>,
     artifacts: Option<PathBuf>,
     credentials: Option<PathBuf>,
@@ -42,41 +81,23 @@ impl Permissions {
         }
     }
 
-    pub fn set_projects(&mut self, projects: &crate::projects::Projects) {
-        self.origin = projects.origin().map(Path::to_owned);
-        self.scan_roots.clear();
-        self.roots.clear();
-        for project in projects.iter() {
-            self.scan_roots.push(project.active_root.clone());
-            for root in project
-                .allowed_roots
-                .iter()
-                .chain([&project.active_root])
-                .chain(&project.repository_key)
-            {
-                if let Ok(path) = root.canonicalize() {
-                    if path == *root && !self.roots.contains(&path) {
-                        self.roots.push(path);
-                    }
-                }
-            }
-        }
-    }
-
+    /// The rules for `mode` in `workspace`: those of `rules` that apply in `cwd`
+    /// and the other projects, plus the implicit ones.
     pub fn resolve_rules(
         &self,
+        workspace: &WorkspaceRoots,
         rules: &RuleSet,
         mode: &str,
         cwd: &Path,
         home: &Path,
     ) -> Result<PathRules, String> {
         let mut explicit = rules.resolve(mode, cwd, home)?;
-        if self.scan_roots.len() > 1 {
-            for root in self.scan_roots.iter().filter(|root| *root != cwd) {
+        if workspace.scanned.len() > 1 {
+            for root in workspace.scanned.iter().filter(|root| *root != cwd) {
                 explicit.extend(rules.resolve_for(mode, root, home, true)?);
             }
         }
-        Ok(self.rules(explicit))
+        Ok(self.rules(workspace, explicit))
     }
 
     pub fn tool_approvals(&self) -> &HashMap<String, Access> {
@@ -99,11 +120,6 @@ impl Permissions {
         self.directories.remove(path).is_some()
     }
 
-    /// The workspace roots, canonical.
-    pub fn roots(&self) -> &[PathBuf] {
-        &self.roots
-    }
-
     /// Treat everything beneath `dir` as session artifacts, such as plans.
     /// Writing them needs only `read` access.
     pub fn set_artifacts(&mut self, dir: PathBuf) {
@@ -113,9 +129,9 @@ impl Permissions {
     /// The rules for one mode: `explicit` ones, plus `allow` for the
     /// workspace, the temp directories and the session artifacts, `ask` for
     /// smelt's own credentials, and the directories approved this session.
-    pub fn rules(&self, explicit: Vec<PathRule>) -> PathRules {
-        let implicit = self
-            .roots
+    pub fn rules(&self, workspace: &WorkspaceRoots, explicit: Vec<PathRule>) -> PathRules {
+        let implicit = workspace
+            .allowed
             .iter()
             .cloned()
             .chain(temp_dirs())
@@ -135,17 +151,17 @@ impl Permissions {
             );
         PathRules {
             rules: implicit.chain(explicit).collect(),
-            origin: self.origin.clone(),
+            origin: workspace.origin.clone(),
             artifacts: self.artifacts.clone(),
             approved: self.path_approvals.clone(),
-            roots: self
-                .roots
+            roots: workspace
+                .allowed
                 .iter()
                 .chain(self.directories.keys())
                 .cloned()
                 .collect(),
-            scan_roots: self
-                .scan_roots
+            scan_roots: workspace
+                .scanned
                 .iter()
                 .chain(self.directories.keys())
                 .cloned()
@@ -690,8 +706,8 @@ mod tests {
     use super::*;
 
     fn rules(workspace: &Path, explicit: &[(&str, Rule, Layer)]) -> PathRules {
-        let permissions = Permissions {
-            roots: vec![workspace.canonicalize().unwrap()],
+        let roots = WorkspaceRoots {
+            allowed: vec![workspace.canonicalize().unwrap()],
             ..Default::default()
         };
         let home = Path::new("/home/user");
@@ -701,7 +717,7 @@ mod tests {
                 PathRule::parse(pattern, *rule, *layer, workspace, home).unwrap()
             })
             .collect();
-        permissions.rules(explicit)
+        Permissions::default().rules(&roots, explicit)
     }
 
     #[test]
@@ -769,7 +785,7 @@ mod tests {
         permissions.grant_directory(root.clone(), DirectoryAccess::Read);
         assert_eq!(
             permissions
-                .rules(vec![])
+                .rules(&WorkspaceRoots::default(), vec![])
                 .need(&root.join("file"), Intent::Write),
             Some(Access::Full)
         );
@@ -777,7 +793,7 @@ mod tests {
         let mut rules = RuleSet::default();
         rules.layer_mut(None).insert(".env".into(), Rule::Deny);
         let policy = permissions
-            .resolve_rules(&rules, "write", &root, &root)
+            .resolve_rules(&WorkspaceRoots::default(), &rules, "write", &root, &root)
             .unwrap();
         assert_eq!(policy.need(&root.join(".env"), Intent::Read), None);
         assert_eq!(
@@ -897,7 +913,7 @@ mod tests {
         let credentials = tempfile::tempdir().unwrap();
         let mut permissions = Permissions::with_credentials(credentials.path().to_path_buf());
         permissions.set_artifacts(artifacts.path().to_path_buf());
-        let rules = permissions.rules(Vec::new());
+        let rules = permissions.rules(&WorkspaceRoots::default(), Vec::new());
         assert_eq!(
             rules.need(&artifacts.path().join("plan.md"), Intent::Write),
             Some(Access::Read)
@@ -941,10 +957,11 @@ mod tests {
         let aws = real_path(&home.path().join(".aws"));
         let ssh = real_path(&home.path().join(".ssh"));
         let keys = ssh.join("keys");
-        let mut permissions = Permissions {
-            roots: vec![workspace.path().canonicalize().unwrap()],
+        let roots = WorkspaceRoots {
+            allowed: vec![workspace.path().canonicalize().unwrap()],
             ..Default::default()
         };
+        let mut permissions = Permissions::default();
         permissions.allow_path(&aws, Access::Full);
         permissions.allow_path(&keys, Access::Full);
         let parse = |path: &Path, rule| {
@@ -957,7 +974,10 @@ mod tests {
             )
             .unwrap()
         };
-        let rules = permissions.rules(vec![parse(&aws, Rule::Ask), parse(&ssh, Rule::Deny)]);
+        let rules = permissions.rules(
+            &roots,
+            vec![parse(&aws, Rule::Ask), parse(&ssh, Rule::Deny)],
+        );
 
         let write = rules.sandbox(Access::Write).unwrap();
         assert_eq!(write.reach(&aws), Reach::Write);
@@ -980,16 +1000,19 @@ mod tests {
         for file in [".env", "app/.env", ".env.example", "node_modules/pkg/.env"] {
             std::fs::write(ws.join(file), "").unwrap();
         }
-        let permissions = Permissions {
-            scan_roots: vec![ws.clone()],
+        let roots = WorkspaceRoots {
+            scanned: vec![ws.clone()],
             ..Default::default()
         };
         let parse =
             |pattern, rule| PathRule::parse(pattern, rule, Layer::Global, &ws, &ws).unwrap();
-        let rules = permissions.rules(vec![
-            parse("**/.env*", Rule::Ask),
-            parse("**/.env.example", Rule::Allow),
-        ]);
+        let rules = Permissions::default().rules(
+            &roots,
+            vec![
+                parse("**/.env*", Rule::Ask),
+                parse("**/.env.example", Rule::Allow),
+            ],
+        );
 
         let policy = rules.sandbox(Access::Write).unwrap();
         let hidden: Vec<_> = policy
@@ -1029,11 +1052,14 @@ mod tests {
         }
 
         let rule = |pattern, rule| PathRule::parse(pattern, rule, Layer::Global, &ws, &ws).unwrap();
-        let rules = Permissions::default().rules(vec![
-            rule("secrets", Rule::Ask),
-            rule("**/*.key", Rule::Ask),
-            rule("**/public.key", Rule::Allow),
-        ]);
+        let rules = Permissions::default().rules(
+            &WorkspaceRoots::default(),
+            vec![
+                rule("secrets", Rule::Ask),
+                rule("**/*.key", Rule::Ask),
+                rule("**/public.key", Rule::Allow),
+            ],
+        );
         let opts = Options {
             mode: Mode::FilesWithMatches,
             include_ignored: true,

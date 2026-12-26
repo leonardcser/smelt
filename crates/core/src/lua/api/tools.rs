@@ -130,6 +130,10 @@ pub struct LuaToolDef {
     /// `preflight(args, prepared) -> string?` - yielding validation hook; return an
     /// error string to reject execution. Errors and timeouts fail closed.
     pub preflight: Option<mlua::Function>,
+    /// `draft_error(args) -> string?` - why `preflight` will reject the call
+    /// that the model still streams, from the arguments that arrived whole. The
+    /// transcript shows it in place of the draft body.
+    pub draft_error: Option<mlua::Function>,
     /// `preview(args, prepared) -> smelt.layout` - pure pre-execute preview render.
     /// The confirm dialog renders the invocation's prepared snapshot without I/O.
     pub preview: Option<mlua::Function>,
@@ -259,6 +263,7 @@ fn registered_tool(lua: &Lua, source: ToolDefTable) -> LuaResult<RegisteredTool>
         summary: stash(def.summary)?,
         prepare: stash(def.prepare)?,
         preflight: stash(def.preflight)?,
+        draft_error: stash(def.draft_error)?,
         preview: stash(def.preview)?,
         preview_output: stash(def.preview_output)?,
     })
@@ -429,7 +434,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             }
             let args = serde_json::to_value(value::table_to_object(lua, &args)?)
                 .map_err(mlua::Error::external)?;
-            let mcp = crate::host::with_core(|core| core.mcp.clone())?;
+            let mcp = crate::host::with_session_core(|core| core.mcp.clone())?;
             let cancel = crate::lua::current_task_cancel().unwrap_or_default();
             sink.clone().spawn_resolve(request_id, async move {
                 let result = match mcp {
@@ -551,7 +556,7 @@ fn admit(
 ) -> LuaResult<()> {
     let allowance = serde_json::from_value(allowance).map_err(LuaError::external)?;
     let starter = crate::starter::Starter::current(shared)?;
-    let pass = crate::host::with_core(|core| {
+    let pass = crate::host::with_session_core(|core| {
         let door = core.session_control.door();
         door.map(|door| door.admit(starter, allowance))
     })?
@@ -588,7 +593,7 @@ fn builtin_context(
     env.file_rules = Arc::clone(&crate::lua::shared::lock(&shared.file_rules).agent);
     // Outside a session nothing remembers reads, so edits are refused, and
     // background jobs end with the call.
-    let session = crate::host::try_with_core(|core| {
+    let session = crate::host::try_with_session_core(|core| {
         (
             core.files.clone(),
             core.jobs.clone(),

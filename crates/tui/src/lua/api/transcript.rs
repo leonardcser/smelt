@@ -2,7 +2,6 @@
 //! navigation, and rendered transcript inspection.
 
 use crate::app::transcript::TranscriptNavigationDirection;
-use crate::app::transcript_detail::TranscriptDetailKind;
 use lua_doc_derive::{LuaAlias, LuaOpts};
 use mlua::prelude::*;
 use smelt_core::lua::doc::{record_class, Tier};
@@ -18,7 +17,7 @@ use super::win::LuaWin;
 
 #[derive(Clone, Copy, Debug, LuaAlias)]
 #[lua(name = "smelt.transcript.Role")]
-pub enum LuaTranscriptRole {
+pub(crate) enum LuaTranscriptRole {
     User,
     Mode,
     Delivery,
@@ -52,35 +51,34 @@ impl LuaTranscriptRole {
 /// Filters accepted by semantic previous/next block navigation.
 #[derive(Debug, Default, LuaOpts)]
 #[lua(name = "smelt.transcript.NavigationOpts")]
-pub struct LuaTranscriptNavigationOpts {
+pub(crate) struct LuaTranscriptNavigationOpts {
     /// Match only blocks with this semantic role. Defaults to `user`.
     pub role: Option<LuaTranscriptRole>,
 }
 
 #[derive(Clone, Copy, Debug, LuaAlias)]
 #[lua(name = "smelt.transcript.RevealAlign")]
-pub enum LuaTranscriptRevealAlign {
+pub(crate) enum LuaTranscriptRevealAlign {
     Top,
 }
 
 /// Viewport placement used when revealing a semantic transcript target.
 #[derive(Debug, Default, LuaOpts)]
 #[lua(name = "smelt.transcript.RevealOpts")]
-pub struct LuaTranscriptRevealOpts {
+pub(crate) struct LuaTranscriptRevealOpts {
     /// Target alignment within the transcript viewport. Currently only `top`.
     pub align: Option<LuaTranscriptRevealAlign>,
     /// Rows to reserve above the target. Defaults to the transcript's `top_inset`.
-    pub top_padding: Option<crate::smelt_edit::RowIndex>,
+    pub top_padding: Option<smelt_edit::RowIndex>,
     /// Move the transcript cursor to the start of the target's text. Defaults to true.
     pub move_cursor: Option<bool>,
 }
 
-pub(crate) fn block_snapshot_table(
+fn block_snapshot_table(
     lua: &Lua,
     snap: crate::app::transcript::TranscriptBlockSnapshot,
 ) -> LuaResult<mlua::Table> {
     let t = lua.create_table()?;
-    t.set("record_index", LuaIndex(snap.record_index))?;
     t.set("block_id", snap.block_id.get())?;
     t.set("role", snap.role)?;
     t.set("first_row", LuaIndex(snap.first_row as usize))?;
@@ -154,8 +152,8 @@ impl LuaTranscriptView {
         let role = role.unwrap_or(LuaTranscriptRole::User).as_str();
         let direction = TranscriptNavigationDirection::from_forward(!previous);
         crate::lua::try_with_app(|app| {
-            let transcript = app.conversation.transcript();
-            if app.conversation.session().id != session_id
+            let transcript = &app.transcript;
+            if app.session_id() != session_id
                 || transcript.history().navigation_generation()
                     != self.view.state.navigation_generation
             {
@@ -231,17 +229,17 @@ impl mlua::UserData for LuaTranscriptView {
 /// Options for `smelt.transcript.move_block`.
 #[derive(Debug, Default, LuaOpts)]
 #[lua(name = "smelt.transcript.MoveBlockOpts")]
-pub struct LuaTranscriptMoveBlockOpts {
+pub(crate) struct LuaTranscriptMoveBlockOpts {
     /// Move to a following block instead of a preceding one. Defaults to false.
     pub forward: Option<bool>,
     /// How many blocks to move. Defaults to 1.
-    pub count: Option<crate::smelt_edit::RowIndex>,
+    pub count: Option<smelt_edit::RowIndex>,
 }
 
 /// Rendering options for `smelt.transcript.stream`.
 #[derive(Debug, Default, LuaOpts)]
 #[lua(name = "smelt.transcript.StreamOpts")]
-pub struct LuaTranscriptStreamOpts {
+pub(crate) struct LuaTranscriptStreamOpts {
     /// Rendering width in terminal cells. Defaults to the target window's
     /// content width when the buffer is visible, then falls back to the current
     /// terminal width minus dialog gutters.
@@ -252,7 +250,7 @@ pub struct LuaTranscriptStreamOpts {
 /// through the same `StreamParser` + `TranscriptProjection` pipeline as the
 /// main transcript, so streaming markdown, fenced code, tables, highlights,
 /// and block finalization behave identically outside the transcript pane.
-pub struct LuaTranscriptStream {
+pub(crate) struct LuaTranscriptStream {
     state: std::rc::Rc<std::cell::RefCell<TranscriptStreamState>>,
 }
 
@@ -330,7 +328,7 @@ impl TranscriptStreamState {
         );
     }
 
-    pub(crate) fn buf(&self) -> crate::smelt_edit::BufId {
+    pub(crate) fn buf(&self) -> smelt_edit::BufId {
         self.buf.id
     }
 
@@ -395,11 +393,7 @@ impl mlua::UserData for LuaTranscriptStream {
                 if !state.reveal.tracks(&()) {
                     state.track();
                 }
-                state.reveal.arrive(
-                    &(),
-                    app.stream_event_arrived_at
-                        .unwrap_or_else(|| app.core.clock.instant_now()),
-                );
+                state.reveal.arrive(&(), app.core.clock.instant_now());
                 state.raw_text.push_str(&delta);
                 state
                     .parser
@@ -460,7 +454,7 @@ fn fold_action(action: &str) -> LuaResult<smelt_view::transcript_buf::FoldAction
 enum FoldTarget {
     All,
     Row {
-        row: crate::smelt_edit::RowIndex,
+        row: smelt_edit::RowIndex,
         explicit: bool,
     },
     Kind(String),
@@ -479,7 +473,7 @@ impl FoldTarget {
                 t.finish()?;
                 match (row, kind) {
                     (Some(row), None) => Ok(Self::Row {
-                        row: row.0 as crate::smelt_edit::RowIndex,
+                        row: row.0 as smelt_edit::RowIndex,
                         explicit,
                     }),
                     (None, Some(kind)) => Ok(Self::Kind(kind)),
@@ -618,13 +612,12 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             LuaTranscriptStream::new(buf, opts)
         },
     )?;
-    m.private_live_only_fn(
-        "__request_loaded_text",
-        &["callback"],
-        |_, callback: mlua::Function| {
-            crate::lua::with_app(|app| {
-                app.request_transcript_detail(TranscriptDetailKind::LoadedText, callback)
-            })
+    m.live_only_fn(
+        "loaded_text",
+        "Return the rows of every transcript entry that this window has, newline-joined. A long session sends its latest entries first and the ones before them as the view gets near. Lays out every entry: prefer `rows(first, last)` for bounded reads.",
+        &[],
+        |_, ()| {
+            crate::lua::with_app(|app| app.materialize_loaded_transcript_display_rows().join("\n"))
         },
     )?;
     m.live_only_fn(
@@ -638,21 +631,22 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Return `true` when the transcript history holds no blocks (user, assistant, thinking, tool, exec, code, compacted). Reads `transcript.history` directly, so unlike `loaded_blocks()` it works before the first frame projects and is the right signal for empty-state plugins (logo splash, onboarding hints).",
         &[],
         |_, ()| -> LuaResult<bool> {
-            Ok(crate::lua::try_with_app(|app| app.conversation.transcript().is_empty()).unwrap_or(true))
+            Ok(crate::lua::try_with_app(|app| app.transcript.is_empty()).unwrap_or(true))
         },
     )?;
-    m.private_live_only_fn(
-        "__request_loaded_blocks",
-        &["callback"],
-        |_, callback: mlua::Function| {
-            crate::lua::with_app(|app| {
-                app.request_transcript_detail(TranscriptDetailKind::LoadedBlocks, callback)
-            })
+    m.live_only_fn(
+        "loaded_blocks",
+        "Return the transcript blocks that this window has as `{ block_id, role, first_row, rows, first_line, streaming }`. Lays out every one: prefer `visible_blocks()`. Use committed view targets with `reveal` to go to one.",
+        &[],
+        |lua, ()| {
+            let blocks = crate::lua::with_app(|app| app.loaded_transcript_block_snapshots())?;
+            let tables = blocks.into_iter().map(|block| block_snapshot_table(lua, block));
+            tables.collect::<LuaResult<Vec<_>>>()
         },
     )?;
     m.declaration_fn(
         "visible_blocks",
-        "Return transcript blocks materialized in the current visible projection as `{ record_index, block_id, role, first_row, rows, first_line, streaming, rect?, top? }` entries. `rect` is `{ x, y, width, height }`: the screen cells of the block's rows that are on screen, inside the transcript's gutter and padding. `top` is the block row shown at `rect.y`, more than 1 when the view cuts off the start of the block, so screen row `y` shows block row `top + y - rect.y`. Both are absent while the block is scrolled out of view. Called from a paint, it matches the frame being painted. Unlike `loaded_blocks()`, this does not force loaded-window block layout beyond the visible projection.",
+        "Return transcript blocks materialized in the current visible projection as `{ block_id, role, first_row, rows, first_line, streaming, rect?, top? }` entries. `rect` is `{ x, y, width, height }`: the screen cells of the block's rows that are on screen, inside the transcript's gutter and padding. `top` is the block row shown at `rect.y`, more than 1 when the view cuts off the start of the block, so screen row `y` shows block row `top + y - rect.y`. Both are absent while the block is scrolled out of view. Called from a paint, it matches the frame being painted. Unlike `loaded_blocks()`, this lays out nothing beyond the visible projection.",
         &[],
         |lua, ()| -> LuaResult<mlua::Table> {
             let blocks = crate::lua::try_with_app(|app| app.visible_transcript_blocks())
@@ -671,11 +665,11 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     )?;
     m.declaration_fn(
         "rows",
-        "Return the rendered transcript rows from `first` to `last`, inclusive, laying out only what they need. Rows outside the loaded record window are returned as empty strings until a window load brings their records in.",
+        "Return the rendered transcript rows from `first` to `last`, inclusive, laying out only what they need. Rows past the end are left out.",
         &["first", "last"],
         |lua, (first, last): (LuaIndex, usize)| -> LuaResult<mlua::Table> {
-            let start = first.0 as crate::smelt_edit::RowIndex;
-            let count = last.saturating_sub(first.0) as crate::smelt_edit::RowIndex;
+            let start = first.0 as smelt_edit::RowIndex;
+            let count = last.saturating_sub(first.0) as smelt_edit::RowIndex;
             let rows = crate::lua::try_with_app(|app| app.transcript_visible_rows(start, count))
                 .unwrap_or_default();
             let out = lua.create_table_with_capacity(rows.len(), 0)?;
@@ -691,7 +685,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         &[],
         |_, ()| -> LuaResult<Option<LuaTranscriptView>> {
             Ok(crate::lua::try_with_app(|app| {
-                app.conversation.committed_transcript_view().map(LuaTranscriptView::new)
+                let view = app.transcript.committed_view()?.clone();
+                Some(LuaTranscriptView::new(view))
             })
             .flatten())
         },
@@ -720,10 +715,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             Ok(crate::lua::try_with_app(|app| {
                 let top_padding = opts.top_padding.unwrap_or_else(|| app.transcript_top_inset());
                 match align {
-                    LuaTranscriptRevealAlign::Top => app.conversation.session().id == target.session_id
-                        && app.reveal_transcript_target_at_top(target.block_id,
-                        top_padding,
-                        move_cursor),
+                    LuaTranscriptRevealAlign::Top => app.session_id() == target.session_id
+                        && app.reveal_transcript_block(target.block_id, top_padding, move_cursor),
                 }
             }).unwrap_or(false))
         },
@@ -732,9 +725,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "top_inset",
         "Set the minimum rows above transcript navigation targets. Reserving overlays can increase this inset; overlapping reservations are not added together. Defaults to zero.",
         &["rows"],
-        |lua, rows: crate::smelt_edit::RowIndex| -> LuaResult<()> {
+        |lua, rows: smelt_edit::RowIndex| -> LuaResult<()> {
             let shared = super::current_shared(lua)?;
-            shared.transcript_top_inset.store(rows, std::sync::atomic::Ordering::Release);
+            shared.set_transcript_top_inset(rows);
             Ok(())
         },
     )?;
@@ -750,15 +743,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 ));
             };
             let shared = super::current_shared(lua)?;
-            let mut kinds = shared
-                .transcript_block_kinds
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if roles.is_empty() {
-                kinds.remove(&key);
-            } else {
-                kinds.insert(key, roles.into_iter().map(LuaTranscriptRole::as_str).collect());
-            }
+            let roles = roles.into_iter().map(LuaTranscriptRole::as_str).collect();
+            shared.set_transcript_block_kind(key, roles);
             Ok(())
         },
     )?;
@@ -774,7 +760,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 ));
             };
             let opts = opts.unwrap_or_default();
-            let motion = crate::smelt_edit::BlockMotion {
+            let motion = smelt_edit::BlockMotion {
                 kind,
                 forward: opts.forward.unwrap_or(false),
             };
@@ -831,7 +817,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "output_at_row",
         r#"Return the complete output of the block at absolute display row `row`, or of the block under the transcript cursor when `row` is nil, as `{ title, text, mode }`: a finished tool call's result (an agent's report when it has one), a shell command's output, or what a delivery brings. `mode` is the `smelt.buf.new` mode that renders `text`, `"ansi"` or `"markdown"`. Nil for blocks without output and outside the transcript. Unlike renderer metadata, `text` is the whole output, so read it only on demand."#,
         &["row"],
-        |lua, row: Option<crate::smelt_edit::RowIndex>| -> LuaResult<Option<mlua::Table>> {
+        |lua, row: Option<smelt_edit::RowIndex>| -> LuaResult<Option<mlua::Table>> {
             let Some(output) =
                 crate::lua::try_with_app(|app| app.transcript_output_at_row(row)).flatten()
             else {

@@ -124,9 +124,9 @@ Most plugins need nothing special. Four rules help with the others:
   `smelt.here` then. `smelt.path.canonical` and `smelt.sqlite.open` always use the machine of the
   UI. What has to ask the session needs a [task](async.md#where-you-can-wait).
 
-In [headless mode](../guide/headless.md), with `--ephemeral` and on Windows, a single process does
-it all. Functions that draw raise an error where no UI is. The
-[reference](../reference/api/index.md) marks them **UI only**.
+The [reference](../reference/api/index.md) marks functions that need a UI as **UI only**. In the
+session they do nothing while your config loads and raise an error later. In
+[headless mode](../guide/headless.md) there is only the session.
 
 ## Next steps
 

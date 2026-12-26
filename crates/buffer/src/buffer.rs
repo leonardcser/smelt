@@ -2351,7 +2351,7 @@ mod tests {
         buf.set_source("hello".into());
         buf.set_copier(std::sync::Arc::new(UpperCopier));
 
-        let mut clipboard = crate::Clipboard::null();
+        let mut clipboard = crate::Clipboard::internal();
         clipboard
             .kill_ring
             .set_with_source(AttachedText::plain("hello"), false, 0, 5);
@@ -2375,7 +2375,7 @@ mod tests {
         buf.set_source("hello".into());
         buf.set_copier(std::sync::Arc::new(UpperCopier));
 
-        let mut clipboard = crate::Clipboard::null();
+        let mut clipboard = crate::Clipboard::internal();
         // Simulate vim x on the last char: yank "o" at 4..5 then delete it.
         clipboard
             .kill_ring
@@ -2392,7 +2392,7 @@ mod tests {
         let mut buf = make_buf();
         buf.set_source("hello".into());
 
-        let mut clipboard = crate::Clipboard::null();
+        let mut clipboard = crate::Clipboard::internal();
         clipboard
             .kill_ring
             .set_with_source(AttachedText::plain("o"), false, 4, 5);

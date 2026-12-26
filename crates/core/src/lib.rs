@@ -10,56 +10,58 @@ static GLOBAL_ALLOCATOR: allocator::Allocator = allocator::ALLOCATOR;
 pub mod actions;
 pub mod agents;
 pub mod allocator;
-pub mod child_process;
+pub mod build_info;
+pub mod busy;
+mod child_process;
 pub mod commands;
 pub mod config;
 pub mod confirms;
 pub mod credentials;
 #[cfg(unix)]
 mod door;
-pub mod engine_client;
 pub mod env;
-pub mod file_ref;
-pub mod frontmatter;
+mod frontmatter;
 pub mod fs_watch;
 pub mod fuzzy;
-pub mod git;
+mod git;
+pub mod history_blocks;
 pub mod host;
 pub mod instructions;
 mod json_store;
-pub mod keymap;
 pub mod lsp;
 pub mod lua;
-pub mod managed_models;
 pub mod messages;
 pub mod modes;
-pub mod native_policy;
 pub mod opener;
+pub mod part;
 pub mod permissions;
-pub mod processes;
+mod processes;
 pub mod projects;
 pub mod prompt_inputs;
-pub mod questions;
+mod questions;
+mod request_id;
+pub use request_id::RequestId;
 mod rpc_frame;
-pub mod runtime;
-pub mod runtime_state;
+mod runtime;
+mod runtime_state;
 pub mod session_control;
+mod session_core;
 pub mod sessions;
 pub mod signals;
 pub mod skills;
 mod starter;
 pub mod state;
-pub mod timers;
+mod timers;
 pub mod trust;
-pub mod utils;
+mod utils;
 pub mod word_model;
-pub mod workspace_files;
+mod workspace_files;
 
 #[cfg(test)]
 mod test_util;
 
 // Re-exported from `smelt-buffer` so call sites (`smelt_core::buffer::Buffer`, etc.) keep resolving.
-pub use smelt_buffer::{attachment, buffer, clipboard, kill_ring, undo};
+pub use smelt_buffer::{attachment, buffer};
 
 /// The terminal's palette, re-exported from `smelt-buffer`.
 pub mod palette {
@@ -78,16 +80,13 @@ pub mod theme {
     pub use smelt_buffer::theme::*;
 }
 
-pub use clipboard::{Clipboard, NullSink, Sink};
-pub(crate) use clipboard::{Osc52Sink, SystemSink};
-pub use engine_client::EngineClient;
-pub use managed_models::{ManagedModels, ManagedModelsStatus, ManagedProviderModels, RefreshToken};
 pub use runtime::{Core, CoreOptions, FrontendKind};
 pub use runtime_state::{
     managed_model_selection_is_pending, resolve_runtime, ActiveModel, ModelAvailability,
     ModelSelectionSource, ModelSelectionState, ModelUnavailableReason, ResolveError, RuntimeInputs,
     RuntimeSelections, RuntimeState, StartupOverrides,
 };
+pub use session_core::SessionCore;
 pub use signals::Signals;
 pub use timers::Timers;
 

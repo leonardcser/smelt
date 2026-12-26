@@ -34,15 +34,17 @@ fn relative_lua_cwd_change_resolves_from_runtime_cwd() {
     std::fs::create_dir_all(&target).expect("create nested runtime cwd");
     let expected = std::fs::canonicalize(&target).expect("canonical nested runtime cwd");
 
-    assert!(app.run_lua(
-        r#"
+    assert!(app
+        .run_session_lua(
+            r#"
         smelt.session.switch_cwd("nested-project")
         "#,
-    ));
+        )
+        .is_ok());
     assert!(app.cwd_change_pending());
     app.wait_for_workspace();
 
-    assert_eq!(app.core_probe().env.cwd(), expected);
+    assert_eq!(app.session.core.env.cwd(), expected);
     assert_eq!(std::env::current_dir().unwrap(), expected);
     assert_eq!(
         std::env::var_os("PWD").as_deref(),
@@ -58,15 +60,17 @@ fn tilde_lua_cwd_change_resolves_from_runtime_home() {
     std::fs::create_dir_all(&target).expect("create tilde target cwd");
     let expected = std::fs::canonicalize(target).expect("canonical tilde target cwd");
 
-    assert!(app.run_lua(
-        r#"
+    assert!(app
+        .run_session_lua(
+            r#"
         smelt.session.switch_cwd("~/tilde-project")
         "#,
-    ));
+        )
+        .is_ok());
     assert!(app.cwd_change_pending());
     app.wait_for_workspace();
 
-    assert_eq!(app.core_probe().env.cwd(), expected);
+    assert_eq!(app.session.core.env.cwd(), expected);
     assert_eq!(std::env::current_dir().unwrap(), expected);
 }
 
@@ -76,7 +80,7 @@ fn workspace_commands_keep_grants_out_of_project_membership() {
     let mut app = TestApp::builder().build_with_test_environment_guard(&guard);
     let repo = worktree_repo();
     let root = repo.path().canonicalize().unwrap();
-    let cwd = app.core_probe().env.cwd();
+    let cwd = app.session.core.env.cwd();
     for (command, members, grants) in [
         ("access add", 1, 1),
         ("workspace add", 2, 1),
@@ -85,11 +89,14 @@ fn workspace_commands_keep_grants_out_of_project_membership() {
     ] {
         app.type_text(&format!("/{command} {}", root.display()));
         app.press(KeyCode::Enter);
-        let core = app.core_probe();
+        let core = &app.session.core;
         assert_eq!(core.env.cwd(), cwd);
         assert_eq!(core.projects.iter().count(), members, "{command}");
         assert_eq!(core.permissions.directories().len(), grants, "{command}");
-        assert_eq!(core.permissions.roots().contains(&root), members == 2);
+        assert_eq!(
+            core.projects.roots().allowed().contains(&root),
+            members == 2
+        );
     }
 }
 
@@ -138,26 +145,38 @@ fn project_and_access_commands_find_directories_by_name_or_path() {
     let open = |app: &mut TestApp, command: &str| {
         app.type_text(command);
         app.press(KeyCode::Enter);
-        drive_lua_tasks(app);
+        app.drive_lua_tasks();
         assert!(app.has_pickers(), "{command}");
     };
 
     open(&mut app, "/workspace add");
     app.type_text("bcknd");
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.press(KeyCode::Enter);
-    drive_lua_tasks(&mut app);
-    assert!(app.core_probe().permissions.roots().contains(&backend));
+    app.wait_until("the project is attached", |app| {
+        app.advance_animation(100);
+        app.session
+            .core
+            .projects
+            .roots()
+            .allowed()
+            .contains(&backend)
+    });
 
     open(&mut app, "/access read");
     app.type_text("~/code/out");
     app.press(KeyCode::Tab);
-    drive_lua_tasks(&mut app);
-    assert_eq!(app.prompt_source(), "~/code/output/");
+    app.wait_until("the selected directory", |app| {
+        app.advance_animation(100);
+        app.prompt_source() == "~/code/output/"
+    });
     app.type_text("lg");
     app.press(KeyCode::Enter);
-    drive_lua_tasks(&mut app);
-    let grants = app.core_probe().permissions.directories();
+    app.wait_until("the directory is granted", |app| {
+        app.advance_animation(100);
+        !app.session.core.permissions.directories().is_empty()
+    });
+    let grants = app.session.core.permissions.directories();
     assert_eq!(
         grants.keys().collect::<Vec<_>>(),
         [&home.join("code/output/logs")]
@@ -182,7 +201,7 @@ fn workspace_path_completion_is_scoped_to_the_action() {
         format!("/workspace add \"{}\"", target.display())
     );
     app.press(KeyCode::Enter);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.type_text("/workspace remove back");
     wait_for_frame(&mut app, "back end");
     app.press(KeyCode::Tab);
@@ -200,7 +219,7 @@ fn directory_roots_set_where_projects_are_found() {
     for dir in ["work/api", "oss/web", "elsewhere/app"] {
         std::fs::create_dir_all(home.join(dir).join(".git")).unwrap();
     }
-    app.run_lua_result(
+    app.run_config_lua(
         r#"
         for _, bad in ipairs({ '~', 3, { 3 }, { home = '~' } }) do
             assert(not pcall(function() smelt.settings.directory_roots = bad end))
@@ -212,7 +231,7 @@ fn directory_roots_set_where_projects_are_found() {
     .unwrap();
     app.type_text("/workspace add");
     app.press(KeyCode::Enter);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     let frame = app.render_to_frame().text();
     assert_eq!(frame.matches("~/work/api/").count(), 1, "{frame}");
     assert_eq!(frame.matches("~/oss/web/").count(), 1, "{frame}");
@@ -230,7 +249,7 @@ fn cwd_command_switches_the_working_directory() {
     app.press(KeyCode::Enter);
     app.wait_for_workspace();
 
-    assert_eq!(app.core_probe().env.cwd(), target);
+    assert_eq!(app.session.core.env.cwd(), target);
 }
 
 #[test]
@@ -245,13 +264,14 @@ fn lua_switch_cwd_updates_runtime_state_and_engine_cwd() {
         .expect("set Lua target cwd");
     let _ = app.drain_engine_sends();
 
-    assert!(app.run_lua(
+    app.run_session_lua(
         r#"
             local out = smelt.session.switch_cwd(_G.__switch_cwd_target)
             assert(out.cwd == _G.__switch_cwd_target)
             assert(smelt.os.cwd() ~= _G.__switch_cwd_target)
         "#,
-    ));
+    )
+    .unwrap();
     app.wait_for_workspace();
 
     assert_eq!(app.workspace_probe().cwd(), expected);
@@ -259,16 +279,15 @@ fn lua_switch_cwd_updates_runtime_state_and_engine_cwd() {
         app.session_snapshot().cwd.as_deref(),
         Some(expected.as_str())
     );
-    assert_eq!(app.core_probe().env.cwd(), target);
+    assert_eq!(app.session.core.env.cwd(), target);
     assert_eq!(std::env::current_dir().expect("process cwd"), target);
     assert_eq!(std::env::var_os("PWD").as_deref(), Some(target.as_os_str()));
     assert_eq!(
-        app.core_probe().signals.get::<String>("cwd").as_deref(),
+        app.session.core.signals.get::<String>("cwd").as_deref(),
         Some(expected.as_str())
     );
     assert!(app
         .conversation_probe()
-        .runtime
         .pending
         .appends()
         .iter()
@@ -289,7 +308,10 @@ fn lua_switch_cwd_updates_runtime_state_and_engine_cwd() {
     )));
     app.save_session_and_flush();
     assert_eq!(
-        crate::app::history::load_saved_session(&app.core_probe().sessions, &session_id)
+        app.session
+            .core
+            .sessions
+            .load_full(&session_id)
             .expect("explicit cwd change persisted")
             .cwd
             .as_deref(),
@@ -305,9 +327,9 @@ async fn enter_worktree_tool_changes_the_process_cwd() {
     let mut app = TestApp::builder()
         .with_cwd(repo.path())
         .build_with_test_environment_guard(&environment_guard);
-    let mut settings = app.core_probe().config.settings.clone();
+    let mut settings = app.session.core.config.settings.clone();
     settings.worktree_root = ".worktrees".into();
-    app.set_settings_for_harness(settings);
+    app.set_settings(settings);
     app.start_turn(42);
     let _ = app.drain_engine_sends();
     app.clear_actions();
@@ -327,11 +349,12 @@ async fn enter_worktree_tool_changes_the_process_cwd() {
     let target = std::fs::canonicalize(repo.path().join(".worktrees/tool-cwd")).unwrap();
     let expected = target.to_string_lossy();
     assert_eq!(app.workspace_probe().cwd(), expected);
-    assert_eq!(app.core_probe().env.cwd(), target);
+    assert_eq!(app.session.core.env.cwd(), target);
     assert_eq!(std::env::current_dir().unwrap(), target);
     assert_eq!(std::env::var_os("PWD").as_deref(), Some(target.as_os_str()));
     assert_eq!(
-        app.core_probe()
+        app.session
+            .core
             .signals
             .get::<String>("cwd_root")
             .as_deref(),
@@ -371,9 +394,9 @@ fn enter_worktree_needs_full_access_only_for_an_external_root() {
     let _ = app.drain_engine_sends();
 
     let evaluate = |app: &mut TestApp, request_id: u64, root: &str| {
-        let mut settings = app.core_probe().config.settings.clone();
+        let mut settings = app.session.core.config.settings.clone();
         settings.worktree_root = root.into();
-        app.set_settings_for_harness(settings);
+        app.set_settings(settings);
         app.feed_one(SourceEvent::engine(
             protocol::EngineEvent::ToolEvaluationRequest {
                 invocation_id: protocol::InvocationId::new(request_id),
@@ -426,7 +449,7 @@ fn switch_cwd_tool_commits_project_context_before_releasing_its_result() {
     app.mark_project_trusted(&target).unwrap();
     app.start_turn(42);
     let origin = app.workspace_probe().cwd().to_owned();
-    let original_generation = app.lua_probe().id;
+    let original_generation = app.session.lua.id();
     let _ = app.drain_engine_sends();
     app.clear_actions();
 
@@ -443,18 +466,25 @@ fn switch_cwd_tool_commits_project_context_before_releasing_its_result() {
     app.wait_for_tool_result("switch-cwd");
 
     assert_eq!(app.workspace_probe().cwd(), expected);
-    assert_eq!(app.core_probe().env.cwd(), target);
+    assert_eq!(app.session.core.env.cwd(), target);
     assert_eq!(std::env::current_dir().unwrap(), target);
     assert_eq!(std::env::var_os("PWD").as_deref(), Some(target.as_os_str()));
-    assert_eq!(app.lua_probe().id, original_generation.wrapping_add(1));
+    assert_eq!(app.session.lua.id(), original_generation.wrapping_add(1));
     assert!(!app.cwd_change_pending());
     assert!(app
-        .lua_probe()
+        .session
+        .lua
         .tool_defs(protocol::Audience::INTERACTIVE,)
         .iter()
         .any(|tool| tool.name == "target_cwd_probe"));
 
-    assert!(app.core_probe().permissions.roots().contains(&target));
+    assert!(app
+        .session
+        .core
+        .projects
+        .roots()
+        .allowed()
+        .contains(&target));
 
     let commands: Vec<_> = app
         .actions()
@@ -529,8 +559,9 @@ fn concurrent_model_tool_cannot_commit_a_cwd_change() {
     let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
     let original_cwd = app.workspace_probe().cwd().to_owned();
     let original_process_cwd = std::env::current_dir().unwrap();
-    assert!(app.run_lua(
-        r#"
+    assert!(app
+        .run_session_lua(
+            r#"
             smelt.tools.register({
                 name = "concurrent_cwd_probe",
                 description = "attempt a concurrent cwd transition",
@@ -544,7 +575,8 @@ fn concurrent_model_tool_cannot_commit_a_cwd_change() {
                 end,
             })
         "#,
-    ));
+        )
+        .is_ok());
     app.start_turn(42);
     let _ = app.drain_engine_sends();
     app.clear_actions();
@@ -592,8 +624,9 @@ fn cancelled_sequential_tool_discards_its_pending_cwd_change() {
     let target = std::fs::canonicalize(target_dir.path()).unwrap();
     let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
     let original_cwd = app.workspace_probe().cwd().to_owned();
-    assert!(app.run_lua(
-        r#"
+    assert!(app
+        .run_session_lua(
+            r#"
             smelt.tools.register({
                 name = "cancelled_cwd_probe",
                 description = "request a cwd transition before sleeping",
@@ -610,7 +643,8 @@ fn cancelled_sequential_tool_discards_its_pending_cwd_change() {
                 end,
             })
         "#,
-    ));
+        )
+        .is_ok());
     app.start_turn(42);
 
     app.feed_one(SourceEvent::engine(protocol::EngineEvent::ToolDispatch {
@@ -625,7 +659,7 @@ fn cancelled_sequential_tool_discards_its_pending_cwd_change() {
     }));
     assert!(app.cwd_change_pending());
 
-    app.discard_turn(crate::app::TurnEnd::Cancelled);
+    app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled);
     assert_eq!(app.workspace_probe().cwd(), original_cwd);
     assert!(!app.cwd_change_pending());
     app.drain_idle_work();
@@ -667,21 +701,22 @@ fn direct_cwd_request_is_not_committed_by_unrelated_tool_completion() {
     let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
     app.mark_project_trusted(&target).unwrap();
     let original_cwd = app.workspace_probe().cwd().to_owned();
-    let original_generation = app.lua_probe().id;
+    let original_generation = app.session.lua.id();
     app.set_lua_string_global("__deferred_cwd_target", expected.clone())
         .unwrap();
     let _ = app.drain_engine_sends();
     app.start_turn(42);
 
-    assert!(app.run_lua(
+    app.run_session_lua(
         r#"
             local out = smelt.session.switch_cwd(_G.__deferred_cwd_target)
             assert(out.cwd == _G.__deferred_cwd_target)
             assert(smelt.os.cwd() ~= _G.__deferred_cwd_target)
         "#,
-    ));
+    )
+    .unwrap();
     assert_eq!(app.workspace_probe().cwd(), original_cwd);
-    assert_eq!(app.lua_probe().id, original_generation);
+    assert_eq!(app.session.lua.id(), original_generation);
     assert!(app.cwd_change_pending());
     assert!(!app
         .drain_engine_sends()
@@ -700,7 +735,7 @@ fn direct_cwd_request_is_not_committed_by_unrelated_tool_completion() {
         None,
     );
     assert_eq!(app.workspace_probe().cwd(), original_cwd);
-    assert_eq!(app.lua_probe().id, original_generation);
+    assert_eq!(app.session.lua.id(), original_generation);
     assert!(app.cwd_change_pending());
     let commands = app.drain_engine_sends();
     assert!(!commands
@@ -721,17 +756,18 @@ fn direct_cwd_request_is_not_committed_by_unrelated_tool_completion() {
         } if call_id == "unrelated-tool" && content == "unrelated result"
     )));
 
-    app.discard_turn(crate::app::TurnEnd::Complete);
+    app.discard_turn(smelt_harness::session::turn::TurnEnd::Complete);
     app.wait_for_workspace();
 
     assert_eq!(app.workspace_probe().cwd(), expected);
-    assert_eq!(app.core_probe().env.cwd(), target);
+    assert_eq!(app.session.core.env.cwd(), target);
     assert_eq!(std::env::current_dir().unwrap(), target);
     assert_eq!(std::env::var_os("PWD").as_deref(), Some(target.as_os_str()));
-    assert_eq!(app.lua_probe().id, original_generation.wrapping_add(1));
+    assert_eq!(app.session.lua.id(), original_generation.wrapping_add(1));
     assert!(!app.cwd_change_pending());
     assert!(app
-        .lua_probe()
+        .session
+        .lua
         .command_names_handle()
         .lock()
         .unwrap()
@@ -756,10 +792,10 @@ fn failed_switch_cwd_tool_reports_error_without_publishing_partial_context() {
     app.start_turn(42);
     let target = std::fs::canonicalize(target_dir.path()).unwrap();
     let original_cwd = app.workspace_probe().cwd().to_owned();
-    let original_runtime_cwd = app.core_probe().env.cwd();
+    let original_runtime_cwd = app.session.core.env.cwd();
     let original_process_cwd = std::env::current_dir().unwrap();
-    let original_generation = app.lua_probe().id;
-    let original_roots = app.core_probe().permissions.roots().to_vec();
+    let original_generation = app.session.lua.id();
+    let original_roots = app.session.core.projects.roots().allowed().to_vec();
     let _ = app.drain_engine_sends();
     app.clear_actions();
 
@@ -776,11 +812,11 @@ fn failed_switch_cwd_tool_reports_error_without_publishing_partial_context() {
     app.wait_for_tool_result("failed-switch-cwd");
 
     assert_eq!(app.workspace_probe().cwd(), original_cwd);
-    assert_eq!(app.core_probe().env.cwd(), original_runtime_cwd);
+    assert_eq!(app.session.core.env.cwd(), original_runtime_cwd);
     assert_eq!(std::env::current_dir().unwrap(), original_process_cwd);
-    assert_eq!(app.lua_probe().id, original_generation);
+    assert_eq!(app.session.lua.id(), original_generation);
     assert!(!app.cwd_change_pending());
-    assert_eq!(app.core_probe().permissions.roots(), original_roots);
+    assert_eq!(app.session.core.projects.roots().allowed(), original_roots);
 
     let commands: Vec<_> = app
         .actions()
@@ -822,9 +858,9 @@ async fn failed_worktree_cwd_commit_preserves_creation_result_metadata() {
     let mut app = TestApp::builder()
         .with_cwd(repo.path())
         .build_with_test_environment_guard(&environment_guard);
-    let mut settings = app.core_probe().config.settings.clone();
+    let mut settings = app.session.core.config.settings.clone();
     settings.worktree_root = ".worktrees".into();
-    app.set_settings_for_harness(settings);
+    app.set_settings(settings);
     let original_cwd = app.workspace_probe().cwd().to_owned();
     let original_process_cwd = std::env::current_dir().unwrap();
     let invalid_init = "this is invalid target Lua @@@";
@@ -928,7 +964,8 @@ fn cwd_change_replaces_workspace_but_preserves_application_notification() {
         first_target.path().to_string_lossy().into_owned(),
     )
     .unwrap();
-    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__first_cwd_target))"));
+    app.run_session_lua("assert(smelt.session.switch_cwd(_G.__first_cwd_target))")
+        .unwrap();
     app.wait_for_workspace();
     assert!(app.toast().is_none());
 
@@ -938,7 +975,8 @@ fn cwd_change_replaces_workspace_but_preserves_application_notification() {
         second_target.path().to_string_lossy().into_owned(),
     )
     .unwrap();
-    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__second_cwd_target))"));
+    app.run_session_lua("assert(smelt.session.switch_cwd(_G.__second_cwd_target))")
+        .unwrap();
     app.wait_for_workspace();
     assert!(app.toast().is_some_and(|notification| {
         notification.scope == "application" && notification.summary == "application failure"
@@ -956,19 +994,20 @@ fn failed_cwd_candidate_preserves_the_complete_project_context() {
     let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
     app.mark_project_trusted(target_dir.path()).unwrap();
     let original_cwd = app.workspace_probe().cwd().to_owned();
-    let original_runtime_cwd = app.core_probe().env.cwd();
+    let original_runtime_cwd = app.session.core.env.cwd();
     let original_process_cwd = std::env::current_dir().unwrap();
-    let original_generation = app.lua_probe().id;
+    let original_generation = app.session.lua.id();
     let target = std::fs::canonicalize(target_dir.path()).unwrap();
     let expected = target.to_string_lossy().into_owned();
     app.set_lua_string_global("__failed_cwd_target", expected.clone())
         .unwrap();
 
-    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__failed_cwd_target))"));
+    app.run_session_lua("assert(smelt.session.switch_cwd(_G.__failed_cwd_target))")
+        .unwrap();
     app.wait_for_workspace();
     assert_eq!(app.workspace_probe().cwd(), original_cwd);
-    assert_eq!(app.core_probe().env.cwd(), original_runtime_cwd);
-    assert_eq!(app.lua_probe().id, original_generation);
+    assert_eq!(app.session.core.env.cwd(), original_runtime_cwd);
+    assert_eq!(app.session.lua.id(), original_generation);
     assert_eq!(std::env::current_dir().unwrap(), original_process_cwd);
     assert!(app
         .toast()
@@ -980,19 +1019,21 @@ fn failed_cwd_candidate_preserves_the_complete_project_context() {
     )
     .unwrap();
     app.mark_project_trusted(target_dir.path()).unwrap();
-    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__failed_cwd_target))"));
+    app.run_session_lua("assert(smelt.session.switch_cwd(_G.__failed_cwd_target))")
+        .unwrap();
     app.wait_for_workspace();
     assert_eq!(app.workspace_probe().cwd(), expected);
-    assert_eq!(app.core_probe().env.cwd(), target);
+    assert_eq!(app.session.core.env.cwd(), target);
     assert_eq!(std::env::current_dir().unwrap(), target);
     assert_eq!(std::env::var_os("PWD").as_deref(), Some(target.as_os_str()));
-    assert_eq!(app.lua_probe().id, original_generation.wrapping_add(1));
+    assert_eq!(app.session.lua.id(), original_generation.wrapping_add(1));
     assert!(!app.toast().is_some_and(|notification| {
         notification.summary.starts_with("cwd change:")
             || notification.summary.starts_with("session cwd unavailable:")
     }));
     assert!(app
-        .lua_probe()
+        .session
+        .lua
         .command_names_handle()
         .lock()
         .unwrap()
@@ -1004,14 +1045,15 @@ fn cwd_changed_reports_its_cause_and_roots() {
     fn wait_for_event(app: &mut TestApp) -> Vec<String> {
         app.wait_for_workspace();
         app.settle_lua();
-        app.eval_lua(
-            "(function()
+        app.session
+            .eval_lua(
+                "(function()
                assert(#changes == 1)
                local e = changes[1]
                return { e.cause, e.cwd, e.root, e.previous_root }
              end)()",
-        )
-        .unwrap()
+            )
+            .unwrap()
     }
 
     let environment_guard = test_environment_guard();
@@ -1028,17 +1070,18 @@ fn cwd_changed_reports_its_cause_and_roots() {
             "#,
         )
         .build_with_test_environment_guard(&environment_guard);
-    let start = app.core_probe().signals.get::<String>("cwd_root").unwrap();
+    let start = app.session.core.signals.get::<String>("cwd_root").unwrap();
     let path = |path: &std::path::Path| path.to_string_lossy().into_owned();
 
     app.set_lua_string_global("__target", path(&moved)).unwrap();
-    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__target))"));
+    app.run_session_lua("assert(smelt.session.switch_cwd(_G.__target))")
+        .unwrap();
     assert_eq!(
         wait_for_event(&mut app),
         ["move".into(), path(&moved), path(&moved), start]
     );
 
-    let session = smelt_session::Session::new(app.core_probe().env.pid(), resumed.clone());
+    let session = smelt_session::Session::new(app.session.core.env.pid(), resumed.clone());
     app.load_session(session);
     assert_eq!(
         wait_for_event(&mut app),
@@ -1051,7 +1094,7 @@ fn cwd_changed_reports_its_cause_and_roots() {
     );
 
     std::fs::rename(&resumed, &renamed).unwrap();
-    assert!(app.schedule_lua_reload(false));
+    assert!(app.session.request_reload(false));
     assert_eq!(
         wait_for_event(&mut app),
         [
@@ -1072,7 +1115,7 @@ fn loading_session_restores_persisted_cwd() {
     let expected = target.to_string_lossy().into_owned();
     let _ = app.drain_engine_sends();
 
-    let mut session = smelt_session::Session::new(app.core_probe().env.pid(), target.clone());
+    let mut session = smelt_session::Session::new(app.session.core.env.pid(), target.clone());
     let session_id = session.id.clone();
     session
         .history
@@ -1088,11 +1131,11 @@ fn loading_session_restores_persisted_cwd() {
         app.session_snapshot().cwd.as_deref(),
         Some(expected.as_str())
     );
-    assert_eq!(app.core_probe().env.cwd(), target);
+    assert_eq!(app.session.core.env.cwd(), target);
     assert_eq!(std::env::current_dir().expect("process cwd"), target);
     assert_eq!(std::env::var_os("PWD").as_deref(), Some(target.as_os_str()));
     assert_eq!(
-        app.core_probe().signals.get::<String>("cwd").as_deref(),
+        app.session.core.signals.get::<String>("cwd").as_deref(),
         Some(expected.as_str())
     );
     assert_eq!(
@@ -1115,10 +1158,10 @@ fn loading_session_restores_persisted_cwd() {
     let missing_path = std::fs::canonicalize(&missing_path).expect("canonical missing cwd");
     drop(missing_dir);
     let fallback = app.workspace_probe().cwd().to_owned();
-    let fallback_path = app.core_probe().env.cwd();
+    let fallback_path = app.session.core.env.cwd();
     let missing_cwd = missing_path.to_string_lossy().into_owned();
     let missing_session =
-        smelt_session::Session::new(app.core_probe().env.pid(), missing_path.clone());
+        smelt_session::Session::new(app.session.core.env.pid(), missing_path.clone());
 
     app.load_session(missing_session);
 
@@ -1128,7 +1171,7 @@ fn loading_session_restores_persisted_cwd() {
         Some(missing_cwd.as_str()),
         "runtime fallback must not rewrite canonical session metadata"
     );
-    assert_eq!(app.core_probe().env.cwd(), fallback_path);
+    assert_eq!(app.session.core.env.cwd(), fallback_path);
     assert_eq!(std::env::current_dir().unwrap(), fallback_path);
     assert_eq!(
         std::env::var_os("PWD").as_deref(),
@@ -1150,7 +1193,8 @@ fn loading_session_restores_persisted_cwd() {
 
     app.set_lua_string_global("__fallback_cwd", fallback)
         .unwrap();
-    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__fallback_cwd))"));
+    app.run_session_lua("assert(smelt.session.switch_cwd(_G.__fallback_cwd))")
+        .unwrap();
     app.wait_for_workspace();
     assert!(app.toast().is_none());
     app.press(KeyCode::Enter);
@@ -1166,12 +1210,12 @@ fn a_replaced_cwd_change_reports_no_error() {
     let target = std::fs::canonicalize(second.path()).expect("canonical target cwd");
     let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
 
-    app.tui.change_cwd(first.path().to_path_buf()).unwrap();
-    app.tui.change_cwd(second.path().to_path_buf()).unwrap();
+    app.session.change_cwd(first.path().to_path_buf()).unwrap();
+    app.session.change_cwd(second.path().to_path_buf()).unwrap();
     assert!(app.toast().is_none());
 
     app.wait_for_workspace();
-    assert_eq!(app.core_probe().env.cwd(), target);
+    assert_eq!(app.session.core.env.cwd(), target);
     assert!(app.toast().is_none());
 }
 
@@ -1197,7 +1241,8 @@ fn deleted_cwd_holds_turns_until_a_switch_succeeds() {
     let switch_to = |app: &mut TestApp, path: &std::path::Path| {
         app.set_lua_string_global("__target", path.to_string_lossy().into_owned())
             .unwrap();
-        assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__target))"));
+        app.run_session_lua("assert(smelt.session.switch_cwd(_G.__target))")
+            .unwrap();
         app.wait_for_workspace();
     };
     switch_to(&mut app, &worktree);
@@ -1221,11 +1266,11 @@ fn deleted_cwd_holds_turns_until_a_switch_succeeds() {
     );
 
     switch_to(&mut app, broken.path());
-    assert_eq!(app.core_probe().env.cwd(), worktree);
+    assert_eq!(app.session.core.env.cwd(), worktree);
     assert_eq!(std::fs::metadata(".").unwrap().ino(), deleted);
 
     switch_to(&mut app, &base);
-    assert_eq!(app.core_probe().env.cwd(), base);
+    assert_eq!(app.session.core.env.cwd(), base);
     assert_eq!(std::env::current_dir().unwrap(), base);
     assert!(app.toast().is_none());
     app.press(KeyCode::Enter);

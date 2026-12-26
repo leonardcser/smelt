@@ -2,13 +2,13 @@
 //! groups come in through a [`Groups`] lookup).
 //! Errors are returned as `String`; call sites wrap them in `LuaError::RuntimeError`.
 
-use crate::smelt_edit::layout::{Border, BorderStyle, Constraint, EdgeStyle, Title, TitleSpan};
-use crate::smelt_edit::Corner;
-use crate::smelt_edit::{Span, Style};
 use mlua::prelude::*;
 use smelt_core::lua::lua_type::LuaType;
 use smelt_core::lua::options::field;
 use smelt_core::style::Color;
+use smelt_edit::layout::{Border, BorderStyle, Constraint, EdgeStyle, Title, TitleSpan};
+use smelt_edit::Corner;
+use smelt_edit::{Span, Style};
 
 // ── color ──────────────────────────────────────────────────────────────
 
@@ -358,7 +358,7 @@ fn style_patch(t: &mlua::Table, groups: Groups) -> Result<LuaStyle, String> {
 }
 
 /// A rect as the `{ x, y, width, height }` table every Lua API uses.
-pub(crate) fn rect_to_lua(lua: &Lua, rect: crate::smelt_edit::Rect) -> LuaResult<mlua::Table> {
+pub(crate) fn rect_to_lua(lua: &Lua, rect: smelt_edit::Rect) -> LuaResult<mlua::Table> {
     let t = lua.create_table_with_capacity(0, 4)?;
     t.set("x", rect.x)?;
     t.set("y", rect.y)?;
@@ -710,9 +710,9 @@ pub(crate) fn corner(name: Option<&str>) -> mlua::Result<Corner> {
 /// Falls back to `default` when `name` is `None`; an unknown name errors.
 pub(crate) fn align(
     name: Option<&str>,
-    default: crate::smelt_edit::Align,
-) -> Result<crate::smelt_edit::Align, String> {
-    use crate::smelt_edit::Align;
+    default: smelt_edit::Align,
+) -> Result<smelt_edit::Align, String> {
+    use smelt_edit::Align;
     let Some(raw) = name else {
         return Ok(default);
     };

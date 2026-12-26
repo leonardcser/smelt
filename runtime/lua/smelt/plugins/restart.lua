@@ -13,8 +13,8 @@
 --   /restart all     the same as /restart in every open session
 --   /restart cancel  stop waiting to restart
 --
--- The session decides, and a UI of another process that shows it follows into
--- the new version.
+-- The session decides. A UI that shows it follows into the new version, unless
+-- that would close a dialog or a program there.
 
 -- What the restart waits for: `{ pending, waiting }`, or false.
 smelt.signal.new("restart", false, { home = "session" })
@@ -60,27 +60,23 @@ end
 
 local function count(n, noun) return n .. " " .. noun .. (n == 1 and "" or "s") end
 
--- The commands, programs in windows and agents a restart waits for, such as
--- "1 command and 2 agents". It runs servers again instead.
+-- The commands and agents a restart waits for, such as "1 command and 2
+-- agents". It runs servers again instead.
 local function running_work()
   local commands = 0
   for _, job in ipairs(smelt.process.list()) do
     if job.awaited then commands = commands + 1 end
   end
-  local programs = #smelt.program.list()
   local agents = smelt.signal.get("running_agents") or 0
   local work = {}
   if commands > 0 then work[#work + 1] = count(commands, "command") end
-  if programs > 0 then work[#work + 1] = count(programs, "program") end
   if agents > 0 then work[#work + 1] = count(agents, "agent") end
-  local last = table.remove(work)
-  if #work > 0 then return table.concat(work, ", ") .. " and " .. last end
-  return last
+  return #work > 0 and table.concat(work, " and ") or nil
 end
 
 -- What a restart would lose, which only the user can settle, or nil.
 local function unsent_reason()
-  local unsaved = __smelt_internal.prompt.unsaved_reason()
+  local unsaved = __smelt_internal.lifecycle.unsaved_reason()
   if unsaved then return unsaved .. " would be lost" end
 end
 
@@ -98,7 +94,7 @@ end
 
 local function away()
   local away_ms = session.requested and REQUESTED_AWAY_MS or AWAY_MS
-  return not smelt.signal.get("terminal_focused") or smelt.terminal.idle_ms() >= away_ms
+  return not smelt.signal.get("terminal_focused") or __smelt_internal.viewers.idle_ms() >= away_ms
 end
 
 local follow
@@ -212,6 +208,9 @@ shared:on_change("requested_at_ms", request)
 local actions = {}
 
 actions[""] = function()
+  if smelt.session.info().ephemeral then
+    return smelt.notify.warn("cannot restart: this session is not saved", "restart")
+  end
   request()
   local reason = busy_reason()
   if not reason then

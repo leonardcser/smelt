@@ -23,7 +23,7 @@ Declare layout stages and their possible part names at module load. Give
 the host if it accepts presentation rules. `ui.source` wrappers can
 rearrange `ctx.parts`, delegate with `ctx.next()` or insert slots.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.ui.Host`](ui.md#smeltuihost), [`smelt.ui.Composition`](ui.md#smeltuicomposition)
 
@@ -38,7 +38,7 @@ options. `"*"` defaults apply only to hosts supporting each option.
 Picker `window` options merge by property, not by style attribute.
 Removing the registration restores earlier preferences.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.ui.PresentationOpts`](ui.md#smeltuipresentationopts), [`smelt.Reg`](types.md#smeltreg)
 
@@ -60,7 +60,7 @@ smelt.ui.frame(node: smelt.ui.Node, opts: smelt.ui.FrameOpts?): smelt.ui.Node
 
 Wrap a subtree in a border, title and padding. Natural size is the child's demand plus the frame; the child fills the inset area when the parent grows. Frames nest.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.ui.FrameOpts`](ui.md#smeltuiframeopts)
 
@@ -72,7 +72,7 @@ smelt.ui.hbox(items: smelt.ui.Column[], opts: smelt.ui.BoxOpts?): smelt.ui.Node
 
 Lay nodes out left to right.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.ui.Column`](ui.md#smeltuicolumn), [`smelt.ui.BoxOpts`](ui.md#smeltuiboxopts)
 
@@ -84,7 +84,7 @@ smelt.ui.invalidate(): nil
 
 Invalidate the retained main layout so its composer runs during the next frame. Use this after changing closed-over state that affects layout structure or constraints.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 ## `smelt.ui.leaf`
 
@@ -94,7 +94,7 @@ smelt.ui.leaf(win_or_paint: any, opts: smelt.ui.LeafOpts?): smelt.ui.Node
 
 Wrap a Win or Paint handle into a leaf node. Wrap the leaf in `smelt.ui.frame` for a border, title or padding.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.ui.LeafOpts`](ui.md#smeltuileafopts)
 
@@ -106,7 +106,7 @@ smelt.ui.leaves(node: smelt.ui.Node): (smelt.win.Win | smelt.paint.Paint)[]
 
 Return a node's live Win and Paint handles in declaration order, without duplicates. Frames are not leaves. Useful for wiring interaction and invalidation across a composed view.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.win.Win`](win.md#smeltwinwin), [`smelt.paint.Paint`](paint.md#smeltpaintpaint)
 
@@ -122,7 +122,7 @@ smelt.ui.measure(
 
 Measure a node against a width and height budget and return its natural width and height, using the same natural sizes, window wrapping and frames as the compositor. Does not paint or run retained renderers. Give Paint leaves a `size`; a Paint without one has no natural size.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 ## `smelt.ui.meters`
 
@@ -136,7 +136,7 @@ smelt.ui.meters(
 Aligned progress rows for `buf:set_lines`. Each ratio is a fraction of 1.
 Width counts bar cells, excluding labels, values and optional notes.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.Span`](types.md#smeltspan)
 
@@ -149,7 +149,7 @@ smelt.ui.presentation(name?: string, defaults?: table): table
 Resolve presentation for a host. Returns a new table with `defaults`,
 wildcard preferences, then the named view's preferences in that order.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 ## `smelt.ui.progress`
 
@@ -159,7 +159,7 @@ smelt.ui.progress(ratio: number, opts?: smelt.ui.ProgressOpts): smelt.Span[]
 
 Draw a horizontal bar as styled spans. The ratio is clamped to 0..1.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.ui.ProgressOpts`](ui.md#smeltuiprogressopts), [`smelt.Span`](types.md#smeltspan)
 
@@ -171,7 +171,7 @@ smelt.ui.region(name: string, node: smelt.ui.Node): smelt.ui.Node
 
 Name a subtree of the screen layout for overlays. The region follows its outer bounds through resize and recomposition without changing its size. Each name may occur once in the mounted screen. The default layout marks `prompt` (input and its chrome, excluding the auxiliary row) and `workspace` (the area for pages and shell output).
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 ## `smelt.ui.remove`
 
@@ -181,7 +181,7 @@ smelt.ui.remove(target: string, name: string): smelt.Reg
 
 Hide earlier sources and the built-in until the returned registration is removed.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.Reg`](types.md#smeltreg)
 
@@ -192,11 +192,11 @@ smelt.ui.request(request: fun(ask: fun(spec: smelt.dialog.Spec): any): any): any
 ```
 
 Wait until the user stops typing or closes their view, then return `request(ask)`.
-Build windows inside the callback. Each `ask(spec)` opens a blocking dialog
+Build windows inside the callback. Each `ask(spec)` opens a dialog
 and waits for its result. Call it once per page. Other questions and approvals
 of the agent wait until the request returns.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.dialog.Spec`](dialog.md#smeltdialogspec)
 
@@ -210,7 +210,7 @@ Create a selection shared by panels. Pass the first result as `on_select`
 to a slot or dialog. Call the second with the selected item, or nil to
 clear it. A new subscriber receives the latest value immediately.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.Reg`](types.md#smeltreg)
 
@@ -223,7 +223,7 @@ smelt.ui.show(spec: smelt.dialog.Spec): smelt.dialog.Dialog
 Open a named view using `ui.configure` preferences. Build windows in panel
 factories so the view can open in a screen slot without taking focus.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.dialog.Spec`](dialog.md#smeltdialogspec), [`smelt.dialog.Dialog`](dialog.md#smeltdialogdialog)
 
@@ -235,7 +235,7 @@ smelt.ui.sizer(w: integer?, h: integer?): smelt.ui.Sizer
 
 Create a shareable natural-size handle for `smelt.ui.leaf(target, { size = sizer })`. The initial size is `(w, h)`, default `(0, 0)`. `sizer:set_size(w, h)` resizes every leaf using it on the next frame; `sizer:size()` returns the current size.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.ui.Sizer`](ui.md#smeltuisizer)
 
@@ -249,7 +249,7 @@ Declare a vertical stack of contributions in a screen, overlay or dialog.
 An empty slot takes no space in a box. Optional host panels use the same
 named factories as dialogs.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.ui.SlotOpts`](ui.md#smeltuislotopts)
 
@@ -263,7 +263,7 @@ List targets and supported presentation options, including lazy layouts.
 A destination accepts viewers via `placement`. Pending registrations may
 appear before the host declares its capabilities.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 ## `smelt.ui.source`
 
@@ -287,7 +287,7 @@ opens or replaces its layout. On `screen`, wrap or replace `root`, `body` or
 `prompt_input_rows` and `dialog`. Include an active dialog exactly once.
 Create windows, timers and subscriptions in slots.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.ui.SourceContext`](ui.md#smeltuisourcecontext), [`smelt.win.Win`](win.md#smeltwinwin), [`smelt.ui.SourceOpts`](ui.md#smeltuisourceopts), [`smelt.Reg`](types.md#smeltreg)
 
@@ -303,7 +303,7 @@ Inspect sources in declared order without invoking any factories. `depth`
 counts registered layers. Structural sources advertise all possible parts,
 even before first use. Some may be absent in a specific layout.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 ## `smelt.ui.sparkline`
 
@@ -313,7 +313,7 @@ smelt.ui.sparkline(values: number[]): string
 
 Render non-negative samples as a string, one cell per value, scaled to the peak.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 ## `smelt.ui.split`
 
@@ -323,7 +323,7 @@ smelt.ui.split(axis: string, opts: smelt.ui.SplitOpts?): smelt.ui.Split
 
 Create a retained split handle independent of its children. `axis` is `"horizontal"` (side by side) or `"vertical"` (stacked). Call `split:layout(first, second)` in composers; rebuilding the children keeps the sizing. Handle methods inspect, restore, reset, resize or equalize this exact split. `win:resize("width" | "height", delta)` targets the nearest enclosing split on that axis.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.ui.SplitOpts`](ui.md#smeltuisplitopts), [`smelt.ui.Split`](ui.md#smeltuisplit)
 
@@ -335,7 +335,7 @@ smelt.ui.text(opts: smelt.ui.TextOpts?): smelt.win.Win
 
 Build a read-only window from plain text, markdown, styled lines or a live buffer.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.ui.TextOpts`](ui.md#smeltuitextopts), [`smelt.win.Win`](win.md#smeltwinwin)
 
@@ -347,7 +347,7 @@ smelt.ui.title(title: string|table, opts?: smelt.ui.TitleOpts): table|string|nil
 
 Style a frame title like the built-in windows.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.ui.TitleOpts`](ui.md#smeltuititleopts)
 
@@ -359,7 +359,7 @@ smelt.ui.vbox(items: smelt.ui.Row[], opts: smelt.ui.BoxOpts?): smelt.ui.Node
 
 Stack nodes top to bottom.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.ui.Row`](ui.md#smeltuirow), [`smelt.ui.BoxOpts`](ui.md#smeltuiboxopts)
 
@@ -373,7 +373,7 @@ Snapshot mounted windows, including windows outside named slots. `target`
 and `source` identify the panel factory when present. Look up bindings for
 each scope with `smelt.keymap.list({ scope = name })`.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.win.Win`](win.md#smeltwinwin)
 

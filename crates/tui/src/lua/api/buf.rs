@@ -12,12 +12,13 @@ use mlua::prelude::*;
 use smelt_core::lua::doc::{record_class, Tier};
 use smelt_core::lua::lua_type::{LuaClassDecl, LuaType};
 use smelt_core::lua::module::LuaMod;
+use smelt_core::part::Part;
 use std::sync::Arc;
 
 /// Where a virtual-text chunk is rendered relative to the line.
 #[derive(Clone, Copy, Debug, LuaAlias)]
 #[lua(name = "smelt.buf.VirtTextPos")]
-pub enum LuaVirtTextPos {
+pub(crate) enum LuaVirtTextPos {
     /// Painted on top of existing text at `(row, col)`.
     Overlay,
     /// Right-aligned at the end of the screen line.
@@ -42,7 +43,7 @@ impl From<LuaVirtTextPos> for smelt_core::buffer::VirtTextPos {
 /// virt-text fields, not both.
 #[derive(Default, Debug, LuaOpts)]
 #[lua(name = "smelt.buf.MarkOpts")]
-pub struct LuaMarkOpts {
+pub(crate) struct LuaMarkOpts {
     /// Retarget an existing mark by id instead of allocating a new one.
     pub id: Option<u32>,
     /// 1-based end row (inclusive). `nil` keeps the mark single-line.
@@ -134,8 +135,8 @@ impl BufOpts {
 /// only public mutators; the constructor `smelt.buf.new(opts?)` returns
 /// one of these.
 #[derive(Clone, Copy, Debug)]
-pub struct LuaBuf {
-    pub(crate) id: crate::smelt_edit::BufId,
+pub(crate) struct LuaBuf {
+    pub(crate) id: smelt_edit::BufId,
 }
 
 impl LuaType for LuaBuf {
@@ -372,20 +373,18 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 pub(super) fn create_or_open(
     shared: &Arc<LuaShared>,
     mut opts: BufOpts,
-) -> LuaResult<crate::smelt_edit::BufId> {
+) -> LuaResult<smelt_edit::BufId> {
     let format = opts.format()?;
     let readonly = opts.readonly.unwrap_or(false);
-    let undo_limit = opts
-        .undo
-        .unwrap_or(crate::smelt_edit::UndoHistory::DEFAULT_LIMIT);
-    let declare = move |buffer: &mut crate::smelt_edit::Buffer| {
+    let undo_limit = opts.undo.unwrap_or(smelt_edit::UndoHistory::DEFAULT_LIMIT);
+    let declare = move |buffer: &mut smelt_edit::Buffer| {
         buffer.readonly = readonly;
         match &format {
             Some(format) => buffer.set_parser(format.clone().into_parser()),
             None => buffer.clear_parser(),
         }
         if buffer.history.limit() != undo_limit {
-            buffer.history = crate::smelt_edit::UndoHistory::new(undo_limit);
+            buffer.history = smelt_edit::UndoHistory::new(undo_limit);
         }
     };
     let name = smelt_core::lua::reg::RegistrationScope::name(opts.name);
@@ -402,13 +401,10 @@ pub(super) fn create_or_open(
             }
         }
         let id = shared
-            .session
+            .services
             .next_buf_id
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        match ui.buf_create_with_id(
-            crate::smelt_edit::BufId(id),
-            crate::smelt_edit::BufCreateOpts::default(),
-        ) {
+        match ui.buf_create_with_id(smelt_edit::BufId(id), smelt_edit::BufCreateOpts::default()) {
             Ok(buffer_id) => {
                 if let Some(buffer) = ui.buf_mut(buffer_id) {
                     declare(buffer);
@@ -426,10 +422,10 @@ pub(super) fn create_or_open(
                 );
                 (buffer_id, None)
             }
-            Err(clash) => (crate::smelt_edit::BufId(0), Some(clash)),
+            Err(clash) => (smelt_edit::BufId(0), Some(clash)),
         }
     })
-    .unwrap_or((crate::smelt_edit::BufId(0), None));
+    .unwrap_or((smelt_edit::BufId(0), None));
     if let Some(clash) = clash {
         crate::lua::with_app(|app| {
             app.notify_error(format!("buf: id {} already in use", clash.0));
@@ -504,7 +500,7 @@ fn decode_span(span: mlua::Table) -> LuaResult<Span> {
 }
 
 /// Replace buffer `id` with styled `lines`.
-fn set_styled_lines(id: crate::smelt_edit::BufId, lines: &[Vec<Span>]) -> LuaResult<()> {
+fn set_styled_lines(id: smelt_edit::BufId, lines: &[Vec<Span>]) -> LuaResult<()> {
     use smelt_transcript::content::builder::LineBuilder;
     use smelt_transcript::content::highlight::print_inline_syntax;
     crate::lua::with_app(|app| {
@@ -534,7 +530,7 @@ fn set_styled_lines(id: crate::smelt_edit::BufId, lines: &[Vec<Span>]) -> LuaRes
 /// `buf:mark(ns, row, col, opts?) → extmark id`. Row is 1-based;
 /// `col`/`end_col` are byte offsets into the line.
 fn set_extmark(
-    id: crate::smelt_edit::BufId,
+    id: smelt_edit::BufId,
     ns: u32,
     row: u64,
     col: u64,

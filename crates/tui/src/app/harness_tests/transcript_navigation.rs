@@ -1,17 +1,11 @@
-use super::transcript_scroll::{
-    previous_heterogeneous_user_before, resumed_heterogeneous_transcript_app,
-    resumed_transcript_app_from_records,
-};
+use super::transcript_scroll::{long_transcript_app, previous_user_before, transcript_app_of};
 use super::*;
 use crate::app::transcript_scroll::TranscriptViewportAnchor;
-use crate::smelt_edit::RowIndex;
+use smelt_edit::RowIndex;
 
 fn first_transcript_action_position(
     app: &mut TestApp,
-) -> (
-    crate::smelt_edit::DocPosition,
-    smelt_core::buffer::SpanAction,
-) {
+) -> (smelt_edit::DocPosition, smelt_core::buffer::SpanAction) {
     let total_rows = app.transcript_total_rows();
     for row in 0..total_rows {
         let display_rows = app.transcript_rows_and_breaks_range(row, 1);
@@ -21,11 +15,8 @@ fn first_transcript_action_position(
         let Some(action) = display_row.actions.into_iter().next() else {
             continue;
         };
-        let byte_col = crate::smelt_edit::text::cell_to_byte(&display_row.text, action.cell_start);
-        return (
-            crate::smelt_edit::DocPosition { row, byte_col },
-            action.action,
-        );
+        let byte_col = smelt_edit::text::cell_to_byte(&display_row.text, action.cell_start);
+        return (smelt_edit::DocPosition { row, byte_col }, action.action);
     }
     panic!("transcript did not expose any display action");
 }
@@ -85,14 +76,14 @@ fn row_backed_transcript_display_document_surfaces_actions() {
     );
 }
 
-fn transcript_text_position(app: &mut TestApp, needle: &str) -> crate::smelt_edit::DocPosition {
+fn transcript_text_position(app: &mut TestApp, needle: &str) -> smelt_edit::DocPosition {
     for row in 0..app.transcript_total_rows() {
         let display_rows = app.transcript_rows_and_breaks_range(row, 1);
         let Some(display_row) = display_rows.rows.into_iter().next() else {
             continue;
         };
         if let Some(byte_col) = display_row.text.find(needle) {
-            return crate::smelt_edit::DocPosition { row, byte_col };
+            return smelt_edit::DocPosition { row, byte_col };
         }
     }
     panic!("transcript does not show {needle:?}");
@@ -149,7 +140,7 @@ fn transcript_plain_text_paths_and_urls_open_from_any_block() {
     );
     let header = transcript_text_position(&mut app, "cat ");
     for header_path in [
-        crate::smelt_edit::DocPosition {
+        smelt_edit::DocPosition {
             byte_col: header.byte_col + 5,
             ..header
         },
@@ -211,7 +202,7 @@ fn transcript_h_and_l_move_row_cursor_horizontally() {
     app.type_char('l');
     assert_eq!(
         app.transcript_window().row_cursor.unwrap().byte_col,
-        crate::smelt_edit::text::next_grapheme_boundary(&row, start.byte_col)
+        smelt_edit::text::next_grapheme_boundary(&row, start.byte_col)
     );
 
     app.type_char('h');
@@ -243,7 +234,7 @@ fn transcript_line_end_uses_absolute_document_row() {
 
     assert_eq!(
         app.transcript_window().row_cursor.unwrap().byte_col,
-        crate::smelt_edit::text::prev_grapheme_boundary(&row, row.len())
+        smelt_edit::text::prev_grapheme_boundary(&row, row.len())
     );
 }
 
@@ -580,13 +571,7 @@ fn block_motions_ignore_unbound_kinds() {
 fn block_motions_compose_with_yank() {
     let mut app = block_nav_app(true);
     block_nav(&mut app, "ggy]u");
-    let copied = app
-        .core_probe()
-        .clipboard
-        .kill_ring
-        .current()
-        .text()
-        .to_string();
+    let copied = app.tui.clipboard.kill_ring.current().text().to_string();
     assert!(copied.contains("first question"), "{copied:?}");
     assert!(!copied.contains("second question"), "{copied:?}");
 }
@@ -664,35 +649,22 @@ fn block_chords_fall_through_when_the_prompt_is_focused() {
 }
 
 #[test]
-fn resumed_sparse_block_motions_land_on_user_records() {
-    let (mut app, _dir) = resumed_heterogeneous_transcript_app(340, 78, 18);
+fn block_motions_land_on_user_records() {
+    let mut app = long_transcript_app(340, 78, 18);
     app.focus_transcript();
     app.configure_transcript_vim(true, VimMode::Normal);
     app.render_silent();
     block_nav(&mut app, "G");
 
-    let mut expected = previous_heterogeneous_user_before(340);
+    let mut expected = previous_user_before(340);
     for _ in 0..6 {
-        let reads_before = app
-            .conversation_probe()
-            .transcript()
-            .extent_store_read_count_for_harness();
         let line = block_nav(&mut app, "[u");
-        let reads = app
-            .conversation_probe()
-            .transcript()
-            .extent_store_read_count_for_harness()
-            - reads_before;
-        assert!(
-            reads <= 16,
-            "block motion read {reads} extents from the store"
-        );
         assert!(
             line.contains(&format!("record-{expected:04}")),
             "expected user record {expected}, cursor line {line:?}, viewport {:?}",
             transcript_viewport_lines(&app)
         );
-        expected = previous_heterogeneous_user_before(expected);
+        expected = previous_user_before(expected);
     }
 }
 
@@ -812,17 +784,16 @@ fn varied_chat_app(turns: usize) -> TestApp {
     app
 }
 
-fn resumed_varied_chat_app(turns: usize) -> (TestApp, tempfile::TempDir) {
+fn resumed_varied_chat_app(turns: usize) -> TestApp {
     let mut source = smelt_transcript::content::transcript::Transcript::new();
     for block in varied_chat_blocks(turns) {
         source.push(block);
     }
-    let (mut app, dir) =
-        resumed_transcript_app_from_records(source.history.block_records(), 80, 20);
+    let mut app = transcript_app_of(source.history.block_records(), 80, 20);
     app.focus_transcript();
     app.configure_transcript_vim(true, VimMode::Normal);
     app.render_silent();
-    (app, dir)
+    app
 }
 
 /// The block laid out at transcript row `row`.
@@ -833,8 +804,7 @@ fn transcript_block_at_row(
     let width = app.tui.transcript_width() as u16;
     match app
         .tui
-        .conversation
-        .transcript_mut()
+        .transcript
         .viewport_anchor_at_row(&app.tui.lua, width, row)
     {
         TranscriptViewportAnchor::Content { block_id, .. } => Some(block_id),
@@ -843,7 +813,7 @@ fn transcript_block_at_row(
 }
 
 /// The cursor, its viewport row, and the viewport line it sits on.
-fn transcript_cursor_at(app: &TestApp) -> (crate::smelt_edit::DocPosition, Option<u16>, String) {
+fn transcript_cursor_at(app: &TestApp) -> (smelt_edit::DocPosition, Option<u16>, String) {
     let rows = app.transcript_window().viewport.unwrap().rect.height;
     let cursor = app.transcript_window().row_cursor.unwrap();
     let screen = app.transcript_cursor_screen_row(rows);
@@ -917,7 +887,7 @@ fn user_message_jumps_land_on_every_message_text_below_the_pill() {
 
 #[test]
 fn resumed_user_message_jumps_land_on_every_message_text_below_the_pill() {
-    let (mut app, _dir) = resumed_varied_chat_app(40);
+    let mut app = resumed_varied_chat_app(40);
     block_nav(&mut app, "G");
     let backward = (0..40).rev().collect::<Vec<_>>();
     assert_user_message_walk(&mut app, "[u", &backward, "resumed");
@@ -929,14 +899,8 @@ fn resumed_user_message_jumps_land_on_every_message_text_below_the_pill() {
 /// by an answer tall enough that only the newest turns load with the tail.
 /// Every display row of turn `t` names it: `u{t:03}` or `a{t:03}`. Prompts
 /// carry a send time, so each opens with a header row above its text.
-fn store_backed_tall_chat_app(turns: usize) -> TestApp {
+fn saved_tall_chat_app(turns: usize) -> TestApp {
     use smelt_transcript::transcript_model::Block;
-    let mut app = TestApp::builder().with_vim(true).build();
-    app.set_terminal_size(80, 20);
-    let session_id = app.session_snapshot().id.clone();
-    let mut session =
-        smelt_session::Session::new(app.core_probe().env.pid(), app.core_probe().env.cwd());
-    session.id = session_id.clone();
     let mut source = smelt_transcript::content::transcript::Transcript::new();
     for t in 0..turns {
         source.push(Block::User {
@@ -952,23 +916,9 @@ fn store_backed_tall_chat_app(turns: usize) -> TestApp {
                 .into(),
         });
     }
-    let records = source.history.block_records();
-    session.history = (0..records.len())
-        .map(|idx| protocol::HistoryItem::user(protocol::Content::text(format!("item {idx}"))))
-        .collect();
-    let sessions = app.core_probe().sessions.clone();
-    sessions
-        .store()
-        .writer(&session_id)
-        .unwrap()
-        .commit(
-            &smelt_session::store_identity(&session),
-            &smelt_session::full_commit(&session).unwrap(),
-        )
-        .unwrap();
-    let store_address = sessions.address(session_id.clone());
-    crate::session_fixtures::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
-    assert!(app.resume_session(&session_id));
+    let mut app = TestApp::builder().with_vim(true).build();
+    app.set_terminal_size(80, 20);
+    app.resume_saved(&source.history.block_records());
     app.focus_transcript();
     app.configure_transcript_vim(true, VimMode::Normal);
     app.render_silent();
@@ -976,26 +926,21 @@ fn store_backed_tall_chat_app(turns: usize) -> TestApp {
 }
 
 #[test]
-fn user_message_jumps_pressed_during_window_loads_each_move_one_message_back() {
+fn user_message_jumps_typed_at_once_each_move_one_message_back() {
     const TURNS: usize = 300;
-    let mut app = store_backed_tall_chat_app(TURNS);
+    let mut app = saved_tall_chat_app(TURNS);
     block_nav(&mut app, "G");
     let mut expected = TURNS;
-    let mut waited_on_load = false;
     while expected > 3 {
-        for _ in 0..3 {
-            app.type_unsettled("[u");
-            waited_on_load |= app.tui.conversation.transcript().window_load_is_pending();
-        }
+        app.type_at_once("[u[u[u");
         expected -= 3;
-        app.settle_window_loads();
+        app.render_silent();
         let line = transcript_cursor_line(&app);
         assert!(
             line.starts_with(&format!("u{expected:03} ")),
             "three presses should land on u{expected:03}, cursor line {line:?}"
         );
     }
-    assert!(waited_on_load, "the walk never waited on a window load");
 }
 
 /// The turn the transcript cursor is on, from the marker its row shows. A
@@ -1025,83 +970,13 @@ fn cursor_turn(app: &TestApp) -> usize {
 }
 
 #[test]
-fn user_message_jumps_after_layout_invalidation_move_one_message_back() {
+fn counted_user_message_jumps_reach_earlier_entries() {
     const TURNS: usize = 300;
-    let mut app = store_backed_tall_chat_app(TURNS);
-    block_nav(&mut app, "G");
-    for expected in (TURNS - 12..TURNS).rev() {
-        // A record-window switch between frames drops the exact layout the
-        // cursor row was presented with.
-        app.tui
-            .conversation
-            .transcript_mut()
-            .invalidate_layout_for_test();
-        app.type_text("[u");
-        app.render_silent();
-        let line = transcript_cursor_line(&app);
-        assert!(
-            line.starts_with(&format!("u{expected:03} ")),
-            "the jump should land on u{expected:03}, cursor line {line:?}"
-        );
-    }
-}
-
-#[test]
-fn user_message_jumps_forward_during_window_loads_each_move_one_message_on() {
-    const TURNS: usize = 300;
-    let mut app = store_backed_tall_chat_app(TURNS);
-    block_nav(&mut app, "gg");
-    assert_eq!(cursor_turn(&app), 0);
-    let mut expected = 0;
-    let mut waited_on_load = false;
-    while expected + 3 < TURNS {
-        for _ in 0..3 {
-            app.type_unsettled("]u");
-            waited_on_load |= app.tui.conversation.transcript().window_load_is_pending();
-        }
-        expected += 3;
-        app.settle_window_loads();
-        let line = transcript_cursor_line(&app);
-        assert!(
-            line.starts_with(&format!("u{expected:03} ")),
-            "three presses should land on u{expected:03}, cursor line {line:?}"
-        );
-    }
-    assert!(waited_on_load, "the walk never waited on a window load");
-}
-
-#[test]
-fn user_message_jumps_stay_exact_when_window_loads_land_between_presses() {
-    const TURNS: usize = 300;
-    let mut app = store_backed_tall_chat_app(TURNS);
-    block_nav(&mut app, "G");
-    let mut expected = TURNS;
-    for step in 0..120 {
-        app.type_unsettled("[u");
-        expected -= 1;
-        if step % 3 != 0 {
-            app.deliver_load_step();
-        }
-        if !app.tui.conversation.transcript().window_load_is_pending() {
-            assert_eq!(
-                cursor_turn(&app),
-                expected,
-                "press {step} landed off target"
-            );
-        }
-    }
-    app.settle_window_loads();
-    assert_eq!(cursor_turn(&app), expected);
-}
-
-#[test]
-fn counted_user_message_jumps_cross_unloaded_turns() {
-    const TURNS: usize = 300;
-    let mut app = store_backed_tall_chat_app(TURNS);
+    let mut app = saved_tall_chat_app(TURNS);
     block_nav(&mut app, "G");
     for (keys, expected) in [("50[u", 250), ("100[u", 150), ("120]u", 270), ("3[u", 267)] {
-        app.type_unsettled(keys);
-        app.settle_window_loads();
+        app.type_at_once(keys);
+        app.render_silent();
         let line = transcript_cursor_line(&app);
         assert!(
             line.starts_with(&format!("u{expected:03} ")),
@@ -1111,9 +986,9 @@ fn counted_user_message_jumps_cross_unloaded_turns() {
 }
 
 #[test]
-fn edge_motions_pressed_during_window_loads_land_on_the_last_one() {
+fn edge_motions_typed_at_once_land_on_the_last_one() {
     const TURNS: usize = 300;
-    let mut app = store_backed_tall_chat_app(TURNS);
+    let mut app = saved_tall_chat_app(TURNS);
     for (keys, expected) in [
         ("ggG", TURNS - 1),
         ("Ggg", 0),
@@ -1124,8 +999,8 @@ fn edge_motions_pressed_during_window_loads_land_on_the_last_one() {
         ("G[u[u", TURNS - 2),
     ] {
         block_nav(&mut app, "G");
-        app.type_unsettled(keys);
-        app.settle_window_loads();
+        app.type_at_once(keys);
+        app.render_silent();
         assert_eq!(cursor_turn(&app), expected, "{keys}");
         let screen = app.presented_frame().rows;
         let near_head = expected < 3;
@@ -1137,30 +1012,27 @@ fn edge_motions_pressed_during_window_loads_land_on_the_last_one() {
 }
 
 #[test]
-fn long_upward_motions_during_window_loads_never_move_the_cursor_back_down() {
+fn long_upward_motions_never_move_the_cursor_back_down() {
     const TURNS: usize = 300;
-    fn press_unsettled(app: &mut TestApp, key: char, times: usize) {
-        for _ in 0..times {
-            app.press_mod(KeyCode::Char(key), KeyModifiers::CONTROL);
-            app.render_unsettled_silent();
-        }
+    fn press_at_once(app: &mut TestApp, key: char, times: usize) {
+        let press = key_press(KeyCode::Char(key), KeyModifiers::CONTROL);
+        app.feed_batch(std::iter::repeat_n(press, times));
     }
     // Each batch moves further than one turn, about 95 rows.
     type Motion = (&'static str, fn(&mut TestApp));
     let motions: [Motion; 3] = [
-        ("300k", |app| app.type_unsettled("300k")),
-        ("12 Ctrl-U", |app| press_unsettled(app, 'u', 12)),
-        ("6 Ctrl-B", |app| press_unsettled(app, 'b', 6)),
+        ("300k", |app| app.type_at_once("300k")),
+        ("12 Ctrl-U", |app| press_at_once(app, 'u', 12)),
+        ("6 Ctrl-B", |app| press_at_once(app, 'b', 6)),
     ];
-    let mut app = store_backed_tall_chat_app(TURNS);
+    let mut app = saved_tall_chat_app(TURNS);
     for (name, motion) in motions {
         block_nav(&mut app, "G");
         let mut turn = cursor_turn(&app);
         while turn > 0 {
             motion(&mut app);
-            app.deliver_load_step();
             motion(&mut app);
-            app.settle_window_loads();
+            app.render_silent();
             let next = cursor_turn(&app);
             assert!(next < turn, "{name} moved from turn {turn} to {next}");
             app.render_silent();
@@ -1255,9 +1127,9 @@ fn block_jumps_from_any_row_land_on_a_block_text_start() {
 }
 
 #[test]
-fn resumed_block_jumps_reveal_blocks_on_the_loaded_window_edge() {
-    // Record 31 of 80 is the last one the first loaded window holds, so its
-    // reveal needs the window moved past it before the scroll resolves.
-    let (mut app, _dir) = resumed_varied_chat_app(80);
+fn resumed_block_jumps_reveal_blocks_at_the_edge_of_the_known_run() {
+    // The UI knows the latest entries of a resumed session. A jump past them
+    // has to wait for more.
+    let mut app = resumed_varied_chat_app(80);
     assert_block_jumps_from_rows(&mut app, (220..272).step_by(3), "resumed");
 }

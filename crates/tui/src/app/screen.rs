@@ -1,9 +1,13 @@
-//! The terminal that this app draws in. A session that UIs elsewhere show has
-//! none.
+//! The terminal that this app draws in.
 
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::PathBuf;
 
+use smelt_harness::lifecycle::exit::ExitKind;
+use smelt_harness::lifecycle::Configured;
+
+use super::viewer::Viewer;
 use super::TuiApp;
 use crate::terminal_command::{Finished, TerminalCommand};
 use crate::window::{Attachment, AttachmentEvent};
@@ -157,7 +161,7 @@ impl TuiApp {
                 #[cfg(not(unix))]
                 let _ = reply;
             }
-            AttachmentEvent::Closed => self.terminal_closed(),
+            AttachmentEvent::Closed => self.exit_as(ExitKind::Closed),
         }
         false
     }
@@ -191,7 +195,7 @@ impl TuiApp {
         if self.dispatch_terminal_event(event) {
             return true;
         }
-        for _ in 1..super::READY_QUEUE_DRAIN_MAX_ITEMS_PER_FRAME {
+        for _ in 1..super::READY_QUEUE_DRAIN_MAX_ITEMS {
             let now = self.core.clock.instant_now();
             if now.saturating_duration_since(started_at) >= super::READY_QUEUE_DRAIN_MAX_DURATION {
                 break;
@@ -239,7 +243,7 @@ impl TuiApp {
                     self.use_terminal_colors(&colors);
                     // The configuration builds on them.
                     if self.shows_session() {
-                        self.schedule_lua_config_reload();
+                        self.schedule_config_reload();
                     }
                 }
             }
@@ -252,12 +256,11 @@ impl TuiApp {
     pub(super) fn sync_program_resume(&mut self) {
         // Only a quit forgets the session. A terminal that restarts after a
         // signal should still reopen it, and a restart reports it again.
-        let quits = self.exit.is_some() && self.exit_kind() == super::exit::ExitKind::Quit;
+        let quits = self.exit.is_some() && self.exit_kind() == ExitKind::Quit;
         let target = self
-            .conversation
             .resume_argv()
             .filter(|_| !quits)
-            .map(|argv| (argv, self.conversation.session().cwd.clone()));
+            .map(|argv| (argv, self.viewer().and_then(Viewer::cwd).map(str::to_owned)));
         if let Some(attachment) = self.screen.current() {
             attachment.sync_program_resume(target);
         }
@@ -276,6 +279,87 @@ impl TuiApp {
         finished
     }
 
+    pub(crate) fn open_file_in_editor(
+        &mut self,
+        path: &str,
+        line: Option<u32>,
+    ) -> Result<(), String> {
+        let path = self.core.env.cwd().join(path);
+        if !path.is_file() {
+            return Err(format!("editor: not a file: {}", path.display()));
+        }
+        let (program, mut args) = crate::input::editor::editor_command_from_env()
+            .map_err(|error| format!("editor: {error}"))?;
+        args.extend(crate::input::editor::file_args(&program, path, line));
+        match self.run_editor(&program, &args) {
+            Ok(finished) if finished.success => Ok(()),
+            Ok(finished) => Err(format!("editor exited with {}", finished.status)),
+            Err(error) => Err(format!("editor: {error}")),
+        }
+    }
+
+    /// Run an editor and return how it ended.
+    pub(super) fn run_editor(
+        &mut self,
+        program: &OsStr,
+        args: &[OsString],
+    ) -> io::Result<Finished> {
+        let argv = std::iter::once(program)
+            .chain(args.iter().map(OsString::as_os_str))
+            .map(|arg| {
+                arg.to_str().map(str::to_owned).ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("not UTF-8: {}", arg.to_string_lossy()),
+                    )
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        let command = TerminalCommand {
+            argv,
+            cwd: self.core.env.cwd(),
+            keep_errors: false,
+        };
+        self.run_terminal_command(command, false)
+    }
+
+    /// Run `argv` on the terminal, relative to the session cwd. Its error
+    /// output shows on the terminal as it comes and is kept, so a failure
+    /// reads as the command's own message.
+    pub(crate) fn run_in_terminal(
+        &mut self,
+        argv: Vec<String>,
+        cwd: Option<&str>,
+    ) -> Result<(), String> {
+        let Some(program) = argv.first().cloned() else {
+            return Err("terminal.run: empty command".into());
+        };
+        let command = TerminalCommand {
+            argv,
+            cwd: self.core.env.cwd().join(cwd.unwrap_or(".")),
+            keep_errors: true,
+        };
+        let finished = self
+            .run_terminal_command(command, true)
+            .map_err(|error| format!("{program}: {error}"))?;
+        if finished.success {
+            Ok(())
+        } else if finished.errors.is_empty() {
+            Err(format!("{program} exited with {}", finished.status))
+        } else {
+            Err(finished.errors)
+        }
+    }
+
+    /// Draw with the terminal's own palette, on its light or dark background.
+    fn use_terminal_colors(&mut self, colors: &smelt_term::TerminalColors) {
+        smelt_core::palette::set_terminal(colors.palette());
+        if let Some(light) = colors.light {
+            let theme = self.lua.shared().appearance().set_background(light);
+            self.show_theme(theme);
+        }
+    }
+
     pub(crate) fn write_terminal_control(&mut self, bytes: &[u8]) -> io::Result<bool> {
         let Some(attachment) = self.screen.current() else {
             return Ok(false);
@@ -291,20 +375,6 @@ impl TuiApp {
         };
         attachment.terminal().set_title(sequence.as_deref())?;
         Ok(true)
-    }
-
-    /// A session without a terminal has the user's focus where a UI elsewhere
-    /// has it.
-    pub(super) fn follow_viewer_focus(&mut self) {
-        if self.lua.core_shared().frontend() != smelt_core::FrontendKind::Session {
-            return;
-        }
-        let viewers = &self.conversation.runtime.viewers;
-        let focused = viewers.focused().unwrap_or_default();
-        if self.core.signals.get("terminal_focused") != Some(focused) {
-            self.timers.last_input = self.core.clock.instant_now();
-            self.set_terminal_focus(focused);
-        }
     }
 
     pub(super) fn set_terminal_focus(&mut self, focused: bool) {

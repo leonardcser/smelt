@@ -44,10 +44,6 @@ const VALUES: &[(&str, &str)] = &[
         "stream-resumed-position",
         "SMELT_TRANSCRIPT_STREAM_RESUMED_POSITION",
     ),
-    (
-        "stream-boundary-record-bytes",
-        "SMELT_TRANSCRIPT_STREAM_BOUNDARY_RECORD_BYTES",
-    ),
     ("stream-chunks", "SMELT_TRANSCRIPT_STREAM_CHUNKS"),
     ("stream-bytes", "SMELT_TRANSCRIPT_STREAM_BYTES"),
     ("stream-width", "SMELT_TRANSCRIPT_STREAM_WIDTH"),
@@ -118,11 +114,6 @@ const SUITES: &[(&str, &str)] = &[
     ("ui", "default_ui_frame_benchmark_suite"),
     ("resume-dialog", "resume_dialog_open_benchmark_suite"),
     ("history-search", "history_search_benchmark_suite"),
-    ("sparse-watch", "transcript_sparse_watcher_benchmark_suite"),
-    (
-        "sparse-idle",
-        "transcript_sparse_autonomous_frame_benchmark_suite",
-    ),
 ];
 
 #[derive(Debug)]

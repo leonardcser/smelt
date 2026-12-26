@@ -12,8 +12,8 @@ pub trait Sink {
     fn write(&mut self, text: &str) -> Result<(), String>;
 }
 
-/// No-op sink for headless / test use and as a temporary placeholder in `swap_sink`.
-pub struct NullSink;
+/// Keeps text from the platform clipboard.
+struct NullSink;
 
 impl Sink for NullSink {
     fn read(&mut self) -> Option<String> {
@@ -38,9 +38,19 @@ impl Clipboard {
         }
     }
 
-    /// Constructor backed by `NullSink`.
-    pub fn null() -> Self {
+    /// Only the kill ring. Nothing reaches the platform or comes from it.
+    pub fn internal() -> Self {
         Self::new(Box::new(NullSink))
+    }
+
+    /// Joins the kill ring with the clipboard of the terminal, or keeps it to
+    /// itself.
+    pub fn use_terminal(&mut self, enabled: bool) {
+        self.sink = if enabled {
+            Box::new(Osc52Sink)
+        } else {
+            Box::new(NullSink)
+        };
     }
 
     pub fn read(&mut self) -> Option<String> {
@@ -49,46 +59,6 @@ impl Clipboard {
 
     pub fn write(&mut self, text: &str) -> Result<(), String> {
         self.sink.write(text)
-    }
-
-    /// Replace the platform sink and return the previous one.
-    pub fn swap_sink(&mut self, sink: Box<dyn Sink + Send>) -> Box<dyn Sink + Send> {
-        std::mem::replace(&mut self.sink, sink)
-    }
-}
-
-fn copy_to_clipboard(text: &str) -> Result<(), String> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
-    let (cmd, args): (&str, &[&str]) = if cfg!(target_os = "macos") {
-        ("pbcopy", &[])
-    } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        ("wl-copy", &[])
-    } else {
-        ("xclip", &["-selection", "clipboard"])
-    };
-
-    let mut child = Command::new(cmd)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("{cmd}: {e}"))?;
-
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(text.as_bytes())
-        .map_err(|e| e.to_string())?;
-
-    let status = child.wait().map_err(|e| e.to_string())?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("{cmd} exited with {status}"))
     }
 }
 
@@ -115,22 +85,10 @@ fn paste_from_clipboard() -> Option<String> {
     String::from_utf8(output.stdout).ok()
 }
 
-/// `Sink` backed by platform subprocess helpers (`pbcopy`/`pbpaste`, etc.).
-pub struct SystemSink;
-
-impl Sink for SystemSink {
-    fn read(&mut self) -> Option<String> {
-        paste_from_clipboard()
-    }
-    fn write(&mut self, text: &str) -> Result<(), String> {
-        copy_to_clipboard(text)
-    }
-}
-
 /// OSC 52 clipboard sink. Writes `\x1b]52;c;<base64>\x07` to stdout;
 /// works over SSH/tmux with terminals that support OSC 52. Read falls
 /// back to subprocess helpers.
-pub struct Osc52Sink;
+struct Osc52Sink;
 
 /// Encode `text` as the OSC 52 byte sequence terminals consume to update
 /// the system clipboard: `\x1b]52;c;<base64>\x07`.
@@ -215,22 +173,5 @@ mod tests {
         c.write("b").unwrap();
         c.write("c").unwrap();
         assert_eq!(writes.load(Ordering::SeqCst), 3);
-    }
-
-    #[test]
-    fn swap_sink_redirects_subsequent_writes_to_the_new_sink() {
-        let a_writes = Arc::new(AtomicUsize::new(0));
-        let b_writes = Arc::new(AtomicUsize::new(0));
-        let mut c = Clipboard::new(Box::new(CountingSink {
-            writes: a_writes.clone(),
-        }));
-        c.write("to-a").unwrap();
-        let _prev = c.swap_sink(Box::new(CountingSink {
-            writes: b_writes.clone(),
-        }));
-        c.write("to-b").unwrap();
-        c.write("to-b").unwrap();
-        assert_eq!(a_writes.load(Ordering::SeqCst), 1);
-        assert_eq!(b_writes.load(Ordering::SeqCst), 2);
     }
 }

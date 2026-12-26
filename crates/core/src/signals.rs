@@ -28,19 +28,13 @@ pub(crate) struct LuaSignalValue {
 /// Converter from a stored signal value (`&dyn Any`) to a Lua value, keyed by `TypeId`.
 pub(crate) type LuaProjector = Box<dyn Fn(&dyn Any, &mlua::Lua) -> mlua::Value>;
 
-/// Stable id returned by `subscribe_kind` and consumed by `unsubscribe`.
+/// Stable id returned by `subscribe` and consumed by `unsubscribe`.
 pub(crate) type SubscriptionId = u64;
-
-#[derive(Clone)]
-pub enum SubscriberKind {
-    /// Lua function stashed in the registry; projected at fire time via the per-`TypeId` projector.
-    Lua(Rc<LuaHandle>),
-}
 
 struct Subscriber {
     id: SubscriptionId,
     generation: u64,
-    kind: SubscriberKind,
+    handler: Rc<LuaHandle>,
 }
 
 /// How a signal is written and observed.
@@ -65,7 +59,8 @@ struct Slot {
 
 /// One queued callback inside a `PendingFire`.
 pub struct PendingCallback {
-    pub kind: SubscriberKind,
+    /// Gets the value projected to Lua.
+    pub handler: Rc<LuaHandle>,
     pub controlled: bool,
     generation: u64,
 }
@@ -111,33 +106,6 @@ impl Signals {
             v => crate::lua::value::from_json(lua, v).unwrap_or(mlua::Value::Nil),
         });
         s
-    }
-
-    /// Headless config runs before the runtime can supply built-in values.
-    /// Declare their names so kind checks and subscriptions work at load time.
-    pub(crate) fn for_declarations() -> Self {
-        let mut signals = Self::new();
-        for name in builtin_state_names() {
-            signals.declare(name, ());
-        }
-        for name in builtin_event_names() {
-            signals.declare_event(name);
-        }
-        signals
-    }
-
-    /// Install declarations before the first live subscriber, retaining the
-    /// IDs held by Lua registration handles and the host's built-in values.
-    pub(crate) fn install_declarations(&mut self, declarations: Self) {
-        debug_assert_eq!(self.next_id, 0);
-        self.next_id = declarations.next_id;
-        for (name, slot) in declarations.slots {
-            if let Some(builtin) = self.slots.get_mut(&name) {
-                builtin.subscribers.extend(slot.subscribers);
-            } else {
-                self.slots.insert(name, slot);
-            }
-        }
     }
 
     fn register_lua_projector<T, F>(&mut self, project: F)
@@ -271,7 +239,7 @@ impl Signals {
         subscribers
             .iter()
             .map(|s| PendingCallback {
-                kind: s.kind.clone(),
+                handler: s.handler.clone(),
                 controlled: crate::lua::controlled(),
                 generation: s.generation,
             })
@@ -369,18 +337,18 @@ impl Signals {
 
     /// Subscribe to `name`. Returns `None` when the signal is undeclared.
     #[cfg(test)]
-    pub(crate) fn subscribe_kind(
+    pub(crate) fn subscribe(
         &mut self,
         name: &str,
-        kind: SubscriberKind,
+        handler: Rc<LuaHandle>,
     ) -> Option<SubscriptionId> {
-        self.subscribe_kind_for_generation(name, kind, 0)
+        self.subscribe_for_generation(name, handler, 0)
     }
 
-    pub(crate) fn subscribe_kind_for_generation(
+    pub(crate) fn subscribe_for_generation(
         &mut self,
         name: &str,
-        kind: SubscriberKind,
+        handler: Rc<LuaHandle>,
         generation: u64,
     ) -> Option<SubscriptionId> {
         let slot = self.slots.get_mut(name)?;
@@ -389,7 +357,7 @@ impl Signals {
         slot.subscribers.push(Subscriber {
             id,
             generation,
-            kind,
+            handler,
         });
         Some(id)
     }
@@ -406,7 +374,8 @@ impl Signals {
         true
     }
 
-    pub fn drain_pending(&mut self) -> Vec<PendingFire> {
+    #[cfg(test)]
+    fn drain_pending(&mut self) -> Vec<PendingFire> {
         self.pending.drain(..).collect()
     }
 
@@ -439,8 +408,8 @@ impl Signals {
         self.slots.contains_key(name)
     }
 
-    /// Whether any subscriber listens to `name`.
-    pub fn has_subscribers(&self, name: &str) -> bool {
+    #[cfg(test)]
+    fn has_subscribers(&self, name: &str) -> bool {
         self.slots
             .get(name)
             .is_some_and(|slot| !slot.subscribers.is_empty())
@@ -523,7 +492,8 @@ pub struct TurnError {
 /// `ConfirmChoice`: `"yes"`, `"no"` or `"session"`.
 #[derive(Debug, Clone)]
 pub struct ConfirmResolved {
-    pub handle_id: u64,
+    /// The name of the request, as in the feed.
+    pub request: String,
     pub decision: String,
 }
 
@@ -562,7 +532,7 @@ pub struct PromptSubmit {
 }
 
 /// The same identity accompanies both a failure and its recovery.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum NotificationOperation {
     CwdChange,
     SessionLoad,
@@ -573,7 +543,7 @@ pub enum NotificationOperation {
     SessionConnection,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum NotificationScope {
     Application,
     Workspace,
@@ -587,7 +557,6 @@ pub enum NotificationScope {
 #[derive(Debug)]
 pub enum NoticeInvalidation {
     Workspace,
-    SessionLoading,
     Session,
     Turn,
     Operation(NotificationOperation),
@@ -632,7 +601,6 @@ impl NoticeInvalidation {
     fn project(&self, t: &mlua::Table) {
         let scope = match self {
             Self::Workspace => "workspace",
-            Self::SessionLoading => "session_loading",
             Self::Session => "session",
             Self::Turn => "turn",
             Self::Operation(op) => return op.project(t),
@@ -642,7 +610,7 @@ impl NoticeInvalidation {
 }
 
 /// One delivery, independent of consecutive repeats folded by the message log.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct NoticeEvent {
     pub notice: crate::messages::Notice,
     pub sticky: bool,
@@ -679,7 +647,8 @@ pub struct ToolEnd {
 /// Payload for the `confirm_requested` signal. Full snapshot the Lua dialog reads.
 #[derive(Debug, Clone, Default)]
 pub struct ConfirmRequested {
-    pub handle_id: u64,
+    /// The name of the request, as in the feed.
+    pub request: String,
     pub call: std::sync::Arc<protocol::ask::ToolRequest>,
 }
 
@@ -688,7 +657,7 @@ impl ConfirmRequested {
     pub fn to_lua(&self, lua: &mlua::Lua) -> mlua::Result<mlua::Table> {
         let call = &self.call;
         let t = lua.create_table()?;
-        t.set("handle_id", self.handle_id)?;
+        t.set("request", self.request.as_str())?;
         t.set("tool_name", call.tool.as_str())?;
         t.set(
             "summary",
@@ -743,9 +712,9 @@ pub struct ViewportPos {
     pub scroll_pct: u8,
 }
 
-/// Payload for the `stream_delta` signal. Emitted for every streaming
-/// chunk arriving from the provider - text, thinking, and tool-call
-/// argument JSON fragments. Use `bytes` for cheap counters (live TPS);
+/// Payload for the `stream_delta` signal, which only the session has. Emitted
+/// for every streaming chunk arriving from the provider - text, thinking, and
+/// tool-call argument JSON fragments. Use `bytes` for cheap counters (live TPS);
 /// `text` carries the raw delta. For `kind == "tool_args"`, `call_id`
 /// and `tool_name` identify which tool call the fragment belongs to.
 #[derive(Debug, Clone)]
@@ -826,7 +795,7 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     session_event("history"),
     session_state("history_epoch"),
     event("input_activity"),
-    state("input_epoch"),
+    session_state("input_epoch"),
     session_event("input_submit"),
     state("keymap_pending"),
     state("mode"),
@@ -860,6 +829,7 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     session_event("tool_end"),
     session_event("tool_start"),
     state("tps"),
+    state("transcript_empty"),
     session_event("turn_complete"),
     session_event("turn_end"),
     session_event("turn_error"),
@@ -1048,7 +1018,7 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
         let Ok(t) = lua.create_table() else {
             return mlua::Value::Nil;
         };
-        let _ = t.set("handle_id", r.handle_id);
+        let _ = t.set("request", r.request.as_str());
         let _ = t.set("decision", r.decision.as_str());
         mlua::Value::Table(t)
     });
@@ -1204,6 +1174,7 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
     signals.declare("prompt_queue_revision", 0u64);
     signals.declare("prompt_resize_active", false);
     signals.declare("prompt_stashed", false);
+    signals.declare("transcript_empty", true);
     signals.declare("cursor_pos", CursorPos::default());
     signals.declare("viewport_pos", ViewportPos::default());
 
@@ -1332,10 +1303,7 @@ mod tests {
         let mut c = Signals::new();
         c.declare("count", 0u32);
         let id = c
-            .subscribe_kind(
-                "count",
-                SubscriberKind::Lua(handle(&lua, "function(v) end")),
-            )
+            .subscribe("count", handle(&lua, "function(v) end"))
             .expect("declared");
         assert!(id == 0); // first subscription is id 0
         c.set_dyn("count", Rc::new(5u32));
@@ -1354,9 +1322,7 @@ mod tests {
         let mut c = Signals::new();
         c.declare("tps", 0.0f64);
         assert!(!c.has_subscribers("tps"));
-        let id = c
-            .subscribe_kind("tps", SubscriberKind::Lua(handle(&lua, "function() end")))
-            .unwrap();
+        let id = c.subscribe("tps", handle(&lua, "function() end")).unwrap();
         assert!(c.has_subscribers("tps"));
         c.unsubscribe("tps", id);
         assert!(!c.has_subscribers("tps"));
@@ -1368,7 +1334,7 @@ mod tests {
         let mut c = Signals::new();
         c.declare("count", 0u32);
         let id = c
-            .subscribe_kind("count", SubscriberKind::Lua(handle(&lua, "function() end")))
+            .subscribe("count", handle(&lua, "function() end"))
             .unwrap();
         assert!(c.unsubscribe("count", id));
         c.set_dyn("count", Rc::new(1u32));
@@ -1383,7 +1349,7 @@ mod tests {
         let lua = Lua::new();
         let mut c = Signals::new();
         c.declare("count", 0u32);
-        c.subscribe_kind("count", SubscriberKind::Lua(handle(&lua, "function() end")))
+        c.subscribe("count", handle(&lua, "function() end"))
             .unwrap();
         c.set_dyn("count", Rc::new(1u32));
         c.set_dyn("count", Rc::new(2u32));
@@ -1398,7 +1364,7 @@ mod tests {
         let lua = Lua::new();
         let mut c = Signals::new();
         c.declare("count", 7u32);
-        c.subscribe_kind("count", SubscriberKind::Lua(handle(&lua, "function() end")))
+        c.subscribe("count", handle(&lua, "function() end"))
             .unwrap();
         // First publish: prev = initial value from declare.
         c.set_dyn("count", Rc::new(8u32));
@@ -1430,8 +1396,7 @@ mod tests {
         let mut c = Signals::new();
         c.register_lua_projector::<bool, _>(|b, _| mlua::Value::Boolean(*b));
         c.declare("flag", false);
-        c.subscribe_kind("flag", SubscriberKind::Lua(handle(&lua, "function() end")))
-            .unwrap();
+        c.subscribe("flag", handle(&lua, "function() end")).unwrap();
         c.declare("flag", true);
         match c.get_lua("flag", &lua) {
             mlua::Value::Boolean(true) => {}
@@ -1447,10 +1412,7 @@ mod tests {
         let lua = Lua::new();
         let mut c = Signals::new();
         assert!(c
-            .subscribe_kind(
-                "missing",
-                SubscriberKind::Lua(handle(&lua, "function() end"))
-            )
+            .subscribe("missing", handle(&lua, "function() end"))
             .is_none());
     }
 
@@ -1612,7 +1574,7 @@ mod tests {
         let mut signals = signals;
         for name in builtin_event_names() {
             signals
-                .subscribe_kind(name, SubscriberKind::Lua(handle(&lua, "function() end")))
+                .subscribe(name, handle(&lua, "function() end"))
                 .expect("builtin event should be declared");
         }
         signals.emit_dyn(
@@ -1642,7 +1604,7 @@ mod tests {
         signals.emit_dyn(
             "confirm_resolved",
             Rc::new(ConfirmResolved {
-                handle_id: 7,
+                request: "7".into(),
                 decision: "session".into(),
             }),
         );
@@ -1657,7 +1619,7 @@ mod tests {
         signals.set_dyn(
             "confirm_requested",
             Rc::new(ConfirmRequested {
-                handle_id: 42,
+                request: "42".into(),
                 call: std::sync::Arc::new(protocol::ask::ToolRequest {
                     tool: "bash".into(),
                     summary: protocol::StyledLines::from_plain("ls"),
@@ -1702,7 +1664,7 @@ mod tests {
         }
         match projected("confirm_resolved") {
             mlua::Value::Table(t) => {
-                assert_eq!(t.get::<i64>("handle_id").unwrap(), 7);
+                assert_eq!(t.get::<String>("request").unwrap(), "7");
                 assert_eq!(t.get::<String>("decision").unwrap(), "session");
             }
             other => panic!("expected Table, got {other:?}"),
@@ -1720,7 +1682,7 @@ mod tests {
         }
         match signals.get_lua("confirm_requested", &lua) {
             mlua::Value::Table(t) => {
-                assert_eq!(t.get::<i64>("handle_id").unwrap(), 42);
+                assert_eq!(t.get::<String>("request").unwrap(), "42");
                 assert_eq!(t.get::<String>("tool_name").unwrap(), "bash");
                 let summary: mlua::Table = t.get("summary").unwrap();
                 let line: mlua::Table = summary.get(1).unwrap();
@@ -1760,7 +1722,7 @@ mod tests {
             "confirm_resolved",
         ] {
             signals
-                .subscribe_kind(name, SubscriberKind::Lua(handle(&lua, "function() end")))
+                .subscribe(name, handle(&lua, "function() end"))
                 .expect("builtin signal should be declared");
         }
 
@@ -1806,7 +1768,7 @@ mod tests {
         signals.set_dyn(
             "confirm_requested",
             Rc::new(ConfirmRequested {
-                handle_id: 1,
+                request: "1".into(),
                 call: std::sync::Arc::new(protocol::ask::ToolRequest {
                     tool: "bash".into(),
                     summary: protocol::StyledLines::from_plain("ls"),
@@ -1818,7 +1780,7 @@ mod tests {
         signals.emit_dyn(
             "confirm_resolved",
             Rc::new(ConfirmResolved {
-                handle_id: 1,
+                request: "1".into(),
                 decision: "yes".into(),
             }),
         );

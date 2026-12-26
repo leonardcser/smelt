@@ -12,6 +12,7 @@ local worktree = {}
 ---@type fun(): string?
 worktree.dir = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Create or open a managed git worktree off the UI thread, then request a
 --- coherent cwd transition. Must run in a yieldable task. New worktrees go
 --- in `dir()`. Returns `{ name, branch, path, base, created }`, or
@@ -22,6 +23,7 @@ worktree.dir = nil
 ---@type fun(opts: smelt.worktree.EnterOpts): { name: string, branch: string, path: string, base: string, created: boolean }?, string?
 worktree.enter = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- List managed worktrees off the UI thread, sorted by name. Must run in a
 --- yieldable task. Rows are `{ name, branch, path, base, current }`.
 --- Returns `nil, err` when git cannot list them.

@@ -105,7 +105,7 @@ fn call(
         })
         .transpose()?;
     let Some((declared, declared_paths)) = declaration else {
-        let mcp = crate::host::try_with_core(|core| core.mcp_tool_access(tool)).flatten();
+        let mcp = crate::host::try_with_session_core(|core| core.mcp_tool_access(tool)).flatten();
         return Ok(Call {
             mode,
             access: access.or(mcp).unwrap_or(Access::Full),

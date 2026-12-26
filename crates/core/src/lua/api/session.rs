@@ -3,7 +3,8 @@
 //! checkpoints. `smelt.sessions` reaches it as it reaches any other session.
 
 use super::delivery::DeliverSpec;
-use crate::host::{try_with_session, with_session, ContextWork};
+use crate::busy::BusyToken;
+use crate::host::{try_with_session, with_running_session, with_session};
 use crate::lua::doc::Tier;
 use crate::lua::index::LuaIndex;
 use crate::lua::lua_type::LuaType;
@@ -42,13 +43,19 @@ impl FromLua for LuaGuard {
     }
 }
 
-/// Lua handle of [`ContextWork`]. Collecting it ends the work.
-struct ContextWorkHandle(Box<dyn ContextWork>);
+/// A recalculation of the context under way. Collecting it ends the work.
+struct ContextWork(BusyToken);
 
-impl mlua::UserData for ContextWorkHandle {
+impl Drop for ContextWork {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+impl mlua::UserData for ContextWork {
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("remove", |_, this, ()| Ok(this.0.remove()));
-        methods.add_method("alive", |_, this, ()| Ok(this.0.alive()));
+        methods.add_method("remove", |_, this, ()| Ok(this.0.release()));
+        methods.add_method("alive", |_, this, ()| Ok(this.0.is_active()));
     }
 }
 
@@ -154,7 +161,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         lua,
         smelt,
         "session",
-        "What only the running session can do: its id, metadata, live status, events for the model and context checkpoints. The terminal UI adds title, rewind and fork. Submit to it and read it through `smelt.sessions.current()`.",
+        "What only the running session can do: its id, metadata, live status, events for the model and context checkpoints. Submit to it and read it through `smelt.sessions.current()`.",
         Tier::Host,
     )?;
     m.fn_(
@@ -180,7 +187,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         &["spec"],
         |_, spec: DeliverSpec| -> LuaResult<(Option<bool>, Option<String>)> {
             let note = spec.into_note()?;
-            Ok(match with_session(|session| session.deliver(note))? {
+            Ok(match with_running_session(|session| session.deliver(note))? {
                 Ok(()) => (Some(true), None),
                 Err(error) => (None, Some(error)),
             })
@@ -188,10 +195,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     )?;
     m.declaration_fn(
         "info",
-        "Return current session metadata as `{ id, title?, slug?, first_user_message?, parent_id?, created_at_ms, updated_at_ms, session_cwd?, artifact_dir, ephemeral, history_count, message_count, message_count_approximate, turn_count, compaction_count, tokens, worktree }`. `artifact_dir` is the absolute directory for artifacts the session owns, such as plans: `artifacts/<id>/` under the state directory, or a temporary directory removed at exit for an ephemeral session. `worktree` is `{ managed, project, branch, name, path }`. Live model, context and cost readings are in `status()`.",
+        "Return current session metadata as `{ id, title?, slug?, first_user_message?, parent_id?, created_at_ms, updated_at_ms, session_cwd?, artifact_dir, ephemeral, history_count, message_count, message_count_approximate, turn_count, compaction_count, tokens, worktree }`. `artifact_dir` is the absolute directory for artifacts the session owns, such as plans: `artifacts/<id>/` under the state directory, or a temporary directory removed at exit for an ephemeral session. `worktree` is `{ managed, project, branch, name, path }`. Live model, context and cost readings are in `status()`. The table is empty while no session runs, such as while the config loads.",
         &[],
         |lua, ()| -> LuaResult<mlua::Table> {
-            match try_with_session(|session| session.info()) {
+            match try_with_session(|session| session.info()).flatten() {
                 Some(info) => info_table(lua, info),
                 None => lua.create_table(),
             }
@@ -207,7 +214,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                     return Ok(false);
                 }
             }
-            with_session(|session| {
+            with_running_session(|session| {
                 session.install_checkpoint(
                     spec.kind.unwrap_or_else(|| "compaction".into()),
                     spec.summary,
@@ -222,12 +229,22 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Return the model-visible message list for the next request as full `protocol::Message` rows, preserving multipart content, provider reasoning blocks, and tool metadata. If the session has a context checkpoint, this is the checkpoint summary plus retained live tail; otherwise it is the persisted transcript. Read-only.",
         &[],
         |lua, ()| -> LuaResult<mlua::Table> {
-            let messages = try_with_session(|session| session.model_messages())
-                .transpose()
-                .map_err(mlua::Error::runtime)?
-                .unwrap_or_default();
+            let messages = with_running_session(|session| session.model_messages())?
+                .map_err(mlua::Error::runtime)?;
             mlua::Table::from_lua(crate::lua::serde_to_lua_preserving_nulls(lua, &messages)?, lua)
         },
+    )?;
+    m.declaration_fn(
+        "resume_argv",
+        "Return the command that reopens this session, such as `{ \"smelt\", \"--resume\", id }`, or `nil` while there is nothing to resume: the session is ephemeral or empty. Resuming restores the session's model, mode and reasoning effort. The program is `smelt` when that name on `PATH` runs this binary, else the binary's path. Quote it for a shell with `smelt.shell.join`.",
+        &[],
+        |_, ()| Ok(try_with_session(|session| session.resume_argv()).flatten()),
+    )?;
+    m.live_only_fn(
+        "rewind_to",
+        "Rewind the session to the user turn at `history_index`, as `rewind_points()` returns it, putting that turn's text back in the prompt. Stored targets prepare in the background and apply only if the session and draft remain unchanged.",
+        &["history_index"],
+        |_, history_index: LuaIndex| with_session(|session| session.rewind_to(history_index.0)),
     )?;
     m.private_fn("_turn_epoch", &[], |_, ()| -> LuaResult<String> {
         Ok(try_with_session(|session| session.turn_epoch()).unwrap_or_default())
@@ -236,8 +253,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "_context_recalculation",
         &["label"],
         |lua, label: String| -> LuaResult<mlua::Value> {
-            let work = with_session(|session| session.begin_context_recalculation(label))?;
-            lua.create_userdata(ContextWorkHandle(work))
+            let work = with_running_session(|session| session.begin_context_recalculation(label))?;
+            lua.create_userdata(ContextWork(work))
                 .map(mlua::Value::UserData)
         },
     )?;
@@ -245,8 +262,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "_set_compaction_preview",
         &["summary"],
         |_, summary: Option<String>| -> LuaResult<()> {
-            try_with_session(|session| session.set_compaction_preview(summary));
-            Ok(())
+            with_running_session(|session| session.set_compaction_preview(summary))
         },
     )?;
     Ok(())

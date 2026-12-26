@@ -7,7 +7,7 @@
 ---@class smelt.reasoning
 local reasoning = {}
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- UI only: It raises in the session, such as in a tool.
 --- Advance the active reasoning effort to the next entry in
 --- `smelt.reasoning.cycle_list()`, wrapping at the end. No-op when the
 --- cycle is empty.
@@ -28,7 +28,7 @@ reasoning.options = nil
 ---@type fun(effort: string): nil
 reasoning.set = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- UI only: It raises in the session, such as in a tool.
 --- Create a portable reasoning bar source, including pending-change markers.
 --- The highlight sweeps once on selection, never on startup or reload, and
 --- stops when typing or work begins. Colors repaint without laying out text.

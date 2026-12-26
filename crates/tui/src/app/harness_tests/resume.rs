@@ -1,6 +1,7 @@
 use super::transcript_scroll::assert_painted_scrollbar_drag_follows_pointer;
 use super::*;
-use crate::smelt_edit::RowIndex;
+use smelt_control::SessionChange;
+use smelt_edit::RowIndex;
 
 #[test]
 fn display_only_resume_sets_resume_hint_state() {
@@ -12,15 +13,77 @@ fn display_only_resume_sets_resume_hint_state() {
 
     assert!(app.session_snapshot().history.is_empty());
     assert_eq!(
-        app.conversation_probe()
+        app.session
+            .conversation
             .document()
             .history()
             .store()
             .map(|store| store.session_id.as_str()),
         Some(session_id.as_str())
     );
-    let resume = app.resume_argv().expect("resumable session");
+    let resume = app.session.resume_argv().expect("resumable session");
     assert_eq!(resume[1..], ["--resume".to_string(), session_id.clone()]);
+}
+
+#[test]
+fn a_new_session_that_does_not_start_leaves_the_user_in_the_one_before() {
+    let mut app = TestApp::builder().build();
+    app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+        content: "said before".into(),
+    });
+    app.sync();
+    let before = app.session.conversation.id().to_owned();
+
+    app.fail_to_start_over("no such directory");
+
+    assert!(!app.tui.quit_is_pending());
+    assert_eq!(app.tui.viewer().unwrap().session_id(), before);
+    app.render_silent();
+    let screen = app.render_to_frame().text();
+    assert!(screen.contains("said before"), "{screen}");
+    let error = "cannot open the session: no such directory";
+    assert!(screen.contains(error), "{screen}");
+}
+
+#[test]
+fn a_new_session_shows_what_the_user_chose_before_it_runs() {
+    let mut app = TestApp::builder().build();
+    app.set_mode(protocol::AgentMode::parse("plan").unwrap());
+    app.sync();
+    let cwd = app.tui.viewer().unwrap().cwd().unwrap().to_owned();
+    let shown = |app: &TestApp| {
+        let status = app.tui.session_status();
+        let model = status.active_model.map(|model| model.key);
+        (status.mode, status.reasoning, model, status.fast_mode)
+    };
+    let before = shown(&app);
+    assert_eq!(before.0, "plan");
+
+    // The second one comes before the first one runs.
+    for _ in 0..2 {
+        app.tui.show_new_session().expect("start over");
+        assert!(app.tui.viewer().unwrap().status().is_none());
+        assert_eq!(shown(&app), before);
+        assert_eq!(app.tui.viewer().unwrap().cwd(), Some(&*cwd));
+    }
+    app.sync();
+    assert_eq!(shown(&app), before);
+}
+
+#[test]
+fn a_new_session_gets_fast_mode_only_if_its_model_has_it() {
+    for supported in [true, false] {
+        let mut app = TestApp::builder().build();
+        app.configure_active_model_fast_mode("codex", supported);
+        app.set_fast_mode(true);
+        app.tui.show_new_session().expect("start over");
+        let changes = app.tui.viewer().unwrap().changes();
+        let fast_mode = changes.into_iter().find_map(|change| match change {
+            SessionChange::SetFastMode { enabled } => Some(enabled),
+            _ => None,
+        });
+        assert_eq!(fast_mode, supported.then_some(true));
+    }
 }
 
 fn assert_resume_preview_is_visible(
@@ -51,7 +114,7 @@ fn assert_resume_preview_is_visible(
     );
 }
 
-fn open_sparse_resume_preview(guard: &TestEnvironmentGuard) -> TestApp {
+fn open_long_resume_preview(guard: &TestEnvironmentGuard) -> TestApp {
     {
         let mut app = TestApp::builder().build_with_test_home_guard(guard);
         app.push_transcript_block(smelt_transcript::transcript_model::Block::User {
@@ -104,8 +167,9 @@ fn open_sparse_resume_preview(guard: &TestEnvironmentGuard) -> TestApp {
 fn resume_matches_individual_fields_and_keeps_navigation_during_search() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(40, 18);
-    assert!(app.run_bundled_lua(
-        r#"
+    app.tui
+        .run_bundled_lua(
+            r#"
         smelt.sessions.list = function()
           local function row(id, title, worktree, time)
             return { id = id, title = title, worktree = worktree, created_at_ms = time,
@@ -120,7 +184,8 @@ fn resume_matches_individual_fields_and_keeps_navigation_during_search() {
         end
         smelt.cmd.run('resume')
         "#,
-    ));
+        )
+        .unwrap();
     app.wait_for_lua_dialog();
     let frame = |app: &mut TestApp| {
         app.settle_lua();
@@ -185,7 +250,7 @@ fn resume_custom_rows_preserve_delete_confirmation() {
 fn resume_places_the_best_match_next_to_the_input() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(40, 20);
-    assert!(app.run_bundled_lua(
+    app.tui.run_bundled_lua(
         r#"
         smelt.sessions.list = function()
           local rows = {
@@ -209,7 +274,7 @@ fn resume_places_the_best_match_next_to_the_input() {
         end
         smelt.cmd.run('resume')
         "#,
-    ));
+    ).unwrap();
     app.wait_for_lua_dialog();
     app.type_text("rsm");
     app.settle_lua();
@@ -243,10 +308,7 @@ fn resume_places_the_best_match_next_to_the_input() {
     assert!(!frame.styles[row][col + 7].bold);
 }
 
-pub(super) fn wait_for_resume_text(
-    app: &mut TestApp,
-    needle: &str,
-) -> crate::smelt_edit::SnapshotFrame {
+pub(super) fn wait_for_resume_text(app: &mut TestApp, needle: &str) -> smelt_edit::SnapshotFrame {
     let deadline = smelt_test_support::wait::deadline();
     loop {
         app.settle_lua();
@@ -339,13 +401,7 @@ fn resume_previews_latest_conversation_match_and_returns_to_tail() {
             smelt_core::BlockOrigin::History(idx),
         );
     }
-    sessions.save(&session).unwrap();
-    crate::session_fixtures::write_transcript_record_suffix(
-        &sessions.address(session.id),
-        0,
-        &transcript.history.block_records(),
-    )
-    .unwrap();
+    crate::session_fixtures::save_session(&sessions, &session, &transcript.history.block_records());
     let mut app = TestApp::builder().build_without_test_home_reset(&guard);
     app.set_terminal_size(120, 32);
     app.run_lua_result("smelt.cmd.run('resume')").unwrap();
@@ -401,7 +457,7 @@ fn resume_previews_a_session_saved_without_transcript_records() {
 /// A headless run saves no records, so the preview and the opened session both
 /// word its tool calls with the plugins of this app.
 #[test]
-fn tool_summaries_of_a_session_without_records_can_read_the_ui() {
+fn tool_summaries_of_a_session_without_records_can_read_it() {
     let guard = test_home_guard();
     drop(TestApp::builder().build_with_test_home_guard(&guard));
     let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
@@ -425,28 +481,28 @@ fn tool_summaries_of_a_session_without_records_can_read_the_ui() {
     smelt_session::SessionStorage::in_state_dir()
         .save(&session)
         .unwrap();
-    let mut app = TestApp::builder().build_without_test_home_reset(&guard);
+    let mut app = TestApp::builder()
+        .with_init_source(
+            r#"smelt.transcript.register_tool("measure", {
+                summary = function() return "session " .. smelt.session.id() end,
+            })"#,
+        )
+        .build_without_test_home_reset(&guard);
     app.set_terminal_size(120, 32);
-    app.run_lua_result(
-        r#"smelt.transcript.register_tool("measure", {
-            summary = function() return "focus " .. tostring(smelt.focus()) end,
-        })"#,
-    )
-    .unwrap();
     app.run_lua_result("smelt.cmd.run('resume')").unwrap();
     app.wait_for_lua_dialog();
-    wait_for_resume_text(&mut app, "focus ");
+    wait_for_resume_text(&mut app, "session ");
     app.press(KeyCode::Enter);
     app.settle_lua();
     app.wait_for_session_lifecycle();
     let screen = app.render_to_frame().text();
-    assert!(screen.contains("focus "), "{screen}");
+    assert!(screen.contains("session "), "{screen}");
 }
 
 #[test]
-fn resume_overlay_scrolls_virtualized_preview_across_sparse_session() {
+fn resume_overlay_scrolls_the_preview_across_a_long_session() {
     let guard = test_home_guard();
-    let mut app = open_sparse_resume_preview(&guard);
+    let mut app = open_long_resume_preview(&guard);
     let preview = app
         .materialized_window_containing("tool-79")
         .expect("resume preview should materialize the saved tail");
@@ -560,7 +616,7 @@ fn resume_overlay_scrolls_virtualized_preview_across_sparse_session() {
 #[test]
 fn resume_preview_scrollbar_drag_moves_thumb_with_pointer() {
     let guard = test_home_guard();
-    let mut app = open_sparse_resume_preview(&guard);
+    let mut app = open_long_resume_preview(&guard);
     let preview = app
         .materialized_window_containing("tool-79")
         .expect("resume preview should materialize the saved tail");
@@ -576,7 +632,7 @@ fn resume_preview_scrollbar_drag_moves_thumb_with_pointer() {
 fn resume_preview_keeps_the_newest_rows_while_the_dialog_resizes() {
     use crossterm::event::{MouseButton::Left, MouseEventKind};
     let guard = test_home_guard();
-    let mut app = open_sparse_resume_preview(&guard);
+    let mut app = open_long_resume_preview(&guard);
     let preview = |app: &mut TestApp| {
         app.settle_lua();
         app.render_silent();
@@ -625,7 +681,7 @@ fn resume_preview_stays_blank_until_a_slow_load_says_loading() {
 
     let mut app = TestApp::builder().build_without_test_home_reset(&guard);
     app.set_terminal_size(120, 32);
-    app.tui.hold_session_preview_loads();
+    let _held = app.tui.hold_next_session_preview_read();
     assert!(app.run_lua(r#"smelt.cmd.run("resume")"#));
     // Rendering would wait for the load, so the checks read the buffers.
     app.wait_for_lua_dialog();
@@ -642,7 +698,7 @@ fn resume_preview_stays_blank_until_a_slow_load_says_loading() {
 
     app.type_text("absent");
     let deadline = smelt_test_support::wait::deadline();
-    while app.tui.session_preview_is_pending() {
+    while app.tui.session_preview.is_reading() {
         app.settle_lua();
         assert!(
             std::time::Instant::now() < deadline,
@@ -757,7 +813,7 @@ fn resume_preview_mouse_drag_paints_selection_and_copies() {
 
     app.mouse(MouseEventKind::Up(MouseButton::Left), end);
     assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
+        app.tui.clipboard.kill_ring.current().text(),
         "selectable line 17\n\nresume selectable"
     );
 }

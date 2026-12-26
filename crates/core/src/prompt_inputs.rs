@@ -1,119 +1,77 @@
-//! On-disk inputs that feed the agent's system prompt and tool surface.
-//!
-//! Bundles the five values that share a lifecycle (loaded at startup and
-//! refreshed together on `/reload`) so a frontend deals with one field
-//! instead of five.
+//! On-disk inputs that feed the agent's system prompt and tool surface: read
+//! at startup, and again on `/reload` or when the session moves.
 
+use crate::env::RuntimeEnv;
 use crate::skills::SkillLoader;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Sources + cached rendered values for everything the agent reads off
-/// disk at startup. The frontend refreshes them in place on `/reload`.
-#[derive(Clone)]
-pub struct PromptInputs {
-    runtime_home: PathBuf,
-    config_dir: Option<PathBuf>,
-    data_dir: PathBuf,
-    cwd: PathBuf,
-    /// Extra skill search roots from `cfg.skills.paths`. Constant for
-    /// the session - there is no Lua API to mutate this yet.
-    skill_extra_paths: Vec<PathBuf>,
-    /// Source file behind `--system-prompt=<path>`. `None` for an
-    /// inline string or when the flag was omitted.
-    system_prompt_path: Option<PathBuf>,
-
-    /// Rendered `AGENTS.md` files. Re-read on `/reload` and injected
-    /// into the system prompt.
-    pub instructions: Option<protocol::Instructions>,
-    /// Pre-rendered "# Skills" block. Refreshed alongside the
-    /// `SkillLoader` so the engine and the local prompt assembly see
-    /// the same string.
-    pub skill_section: Option<String>,
-    /// Cached `--system-prompt` content. Mirror of the engine's
-    /// `system_prompt_override`; consulted by compaction, mid-turn mode
-    /// change, and `EngineAsk`.
-    pub system_prompt_override: Option<String>,
+/// What the command line puts in place of smelt's own system prompt.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum SystemPrompt {
+    #[default]
+    Builtin,
+    /// No prompt, and no `AGENTS.md` either.
+    Empty,
+    Text(String),
+    File(PathBuf),
 }
 
-/// Bundle returned by [`PromptInputs::refresh`]. The caller swaps the
-/// loader into `Core::skills` before publishing the refreshed project context.
-pub struct RefreshOutcome {
-    pub loader: Arc<SkillLoader>,
-    pub system_prompt_read_error: Option<String>,
+#[derive(Clone)]
+pub struct PromptInputs {
+    env: Arc<RuntimeEnv>,
+    system_prompt: SystemPrompt,
+    /// The rendered `AGENTS.md` files.
+    pub instructions: Option<protocol::Instructions>,
+    /// Replaces the built-in system prompt.
+    pub system_prompt_override: Option<String>,
+    pub skills: Arc<SkillLoader>,
 }
 
 impl PromptInputs {
-    pub fn for_runtime(env: &crate::env::RuntimeEnv) -> Self {
+    /// Inputs that nothing was read for yet.
+    pub fn unread(env: Arc<RuntimeEnv>, system_prompt: SystemPrompt) -> Self {
         Self {
-            runtime_home: env.home().clone(),
-            config_dir: env.config_dir().map(Path::to_path_buf),
-            data_dir: env.data_dir().clone(),
-            cwd: env.cwd(),
-            skill_extra_paths: Vec::new(),
-            system_prompt_path: None,
+            env,
+            system_prompt,
             instructions: None,
-            skill_section: None,
             system_prompt_override: None,
+            skills: Arc::default(),
         }
     }
 
-    /// Load every input from scratch. Called once at startup; the same
-    /// work runs again inside [`Self::refresh`] on `/reload`.
-    pub fn load(
-        env: &crate::env::RuntimeEnv,
-        skill_extra_paths: Vec<PathBuf>,
-        system_prompt_path: Option<PathBuf>,
-        instructions: Option<protocol::Instructions>,
-        system_prompt_override: Option<String>,
-    ) -> (Self, Arc<SkillLoader>) {
-        let mut inputs = Self::for_runtime(env);
-        inputs.skill_extra_paths = skill_extra_paths;
-        inputs.system_prompt_path = system_prompt_path;
-        inputs.instructions = instructions;
-        inputs.system_prompt_override = system_prompt_override;
-        let loader = inputs.skill_loader_for_cwd(&inputs.cwd);
-        inputs.skill_section = loader.prompt_section().map(String::from);
-        (inputs, loader)
+    /// Reads every input for the working directory of `env`.
+    pub fn read(env: Arc<RuntimeEnv>, system_prompt: SystemPrompt) -> Result<Self, String> {
+        let cwd = env.cwd();
+        let mut inputs = Self::unread(env, system_prompt);
+        inputs.refresh(&cwd)?;
+        Ok(inputs)
+    }
+
+    /// Reads every input again, for `cwd`. A system prompt that cannot be read
+    /// stays what it was.
+    pub fn refresh(&mut self, cwd: &Path) -> Result<(), String> {
+        self.instructions = match self.system_prompt {
+            SystemPrompt::Empty => None,
+            _ => crate::instructions::load(self.env.config_dir(), cwd),
+        };
+        self.skills = Arc::new(SkillLoader::read(&self.env, cwd));
+        self.system_prompt_override = match &self.system_prompt {
+            SystemPrompt::Builtin => None,
+            SystemPrompt::Empty => Some(String::new()),
+            SystemPrompt::Text(text) => Some(text.clone()),
+            SystemPrompt::File(path) => {
+                let text = std::fs::read_to_string(path)
+                    .map_err(|error| format!("read system prompt {}: {error}", path.display()))?;
+                Some(text)
+            }
+        };
+        Ok(())
     }
 
     pub fn instructions_text(&self) -> Option<&str> {
         self.instructions
             .as_ref()
             .map(|instructions| instructions.text.as_str())
-    }
-
-    pub fn skill_loader_for_cwd(&self, cwd: &Path) -> Arc<SkillLoader> {
-        Arc::new(SkillLoader::load_for_runtime(
-            &self.skill_extra_paths,
-            &self.runtime_home,
-            self.config_dir.as_deref(),
-            &self.data_dir,
-            cwd,
-        ))
-    }
-
-    /// Re-read every on-disk source and rebuild the [`SkillLoader`].
-    /// Returns the new loader plus any read error so the caller can
-    /// surface it via the notifier.
-    pub fn refresh(&mut self, cwd: &Path) -> RefreshOutcome {
-        self.cwd = cwd.to_path_buf();
-        self.instructions = crate::instructions::load(self.config_dir.as_deref(), &self.cwd);
-
-        let loader = self.skill_loader_for_cwd(&self.cwd);
-        self.skill_section = loader.prompt_section().map(String::from);
-
-        let mut err = None;
-        if let Some(path) = self.system_prompt_path.clone() {
-            match std::fs::read_to_string(&path) {
-                Ok(content) => self.system_prompt_override = Some(content),
-                Err(e) => err = Some(format!("system-prompt: re-read {}: {e}", path.display())),
-            }
-        }
-
-        RefreshOutcome {
-            loader,
-            system_prompt_read_error: err,
-        }
     }
 }

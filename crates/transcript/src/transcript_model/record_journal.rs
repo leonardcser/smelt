@@ -68,9 +68,6 @@ pub(super) struct RecordJournal {
     /// Moves whenever stored records move: their store indices before and
     /// after differ.
     layout_generation: u64,
-    /// The first record whose index moved since the last
-    /// [`Self::take_records_moved_from`].
-    moved_from: Option<usize>,
 }
 
 impl RecordJournal {
@@ -86,19 +83,6 @@ impl RecordJournal {
     fn push_shift(&mut self, shift: RecordShift) {
         self.shifts.push(shift);
         self.layout_generation = self.layout_generation.wrapping_add(1);
-    }
-
-    fn moved(&mut self, record: usize) {
-        self.moved_from = Some(self.moved_from.map_or(record, |from| from.min(record)));
-    }
-
-    /// The first record whose index moved since the last call.
-    pub(super) fn take_records_moved_from(&mut self) -> Option<usize> {
-        self.moved_from.take()
-    }
-
-    pub(super) fn records_moved_pending(&self) -> bool {
-        self.moved_from.is_some()
     }
 
     pub(super) fn change_generation(&self) -> u64 {
@@ -174,7 +158,6 @@ impl RecordJournal {
         record: Option<CapturedTranscriptBlockRecord>,
     ) {
         debug_assert_eq!(record.is_some(), self.insert_shifts_records(idx));
-        self.moved(idx);
         match record {
             Some(record) => {
                 self.push_shift(RecordShift::Insert {
@@ -193,7 +176,6 @@ impl RecordJournal {
     /// The record at `idx`, of block `id` if known, is gone; the later ones
     /// moved one earlier.
     pub(super) fn record_removed(&mut self, idx: usize, id: Option<BlockId>) {
-        self.moved(idx);
         if idx < self.captured_count {
             self.push_shift(RecordShift::Remove { idx });
             self.captured_count -= 1;
@@ -211,7 +193,6 @@ impl RecordJournal {
             self.captured_count = len;
         }
         if len < record_count {
-            self.moved(len);
             self.changed();
         }
     }
@@ -368,7 +349,6 @@ impl RecordJournal {
         self.durable_count = 0;
         self.captured_count = 0;
         self.dirty = records;
-        self.moved(0);
         self.changed();
     }
 

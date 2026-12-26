@@ -10,6 +10,7 @@ use arbitrary::Arbitrary;
 use serde::{Deserialize, Serialize};
 use smelt_core::permissions::{
     temp_dirs, Access, DirectoryAccess, Intent, Layer, PathRule, PathRules, Permissions, Rule,
+    WorkspaceRoots,
 };
 use smelt_sandbox::Reach;
 use smelt_test_support::checks;
@@ -170,7 +171,7 @@ pub fn run(input: Input) {
         .take(MAX_RULES)
         .map(|rule| parse(rule, &workspace, &home))
         .collect();
-    let rules = permissions.rules(explicit);
+    let rules = permissions.rules(&WorkspaceRoots::default(), explicit);
     let globs: Vec<RuleKind> = input
         .rules
         .iter()

@@ -1,4 +1,4 @@
-use super::transcript_selection::resumed_sparse_selection_app;
+use super::transcript_selection::selection_app;
 use super::*;
 use protocol::TurnEvent;
 use smelt_transcript::transcript_model::ViewState;
@@ -22,7 +22,7 @@ fn focus_transcript_in_normal_mode(app: &mut TestApp) {
 }
 
 #[test]
-fn compaction_draft_rejection_clears_queued_preview() {
+fn a_rejected_compaction_draft_leaves_the_preview() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(80, 24);
     for index in 0..20 {
@@ -30,8 +30,8 @@ fn compaction_draft_rejection_clears_queued_preview() {
             format!("history {index}"),
         )));
     }
-    app.set_context_token_baseline_for_harness(Some(500));
-    assert!(app.run_lua(r#"smelt.cmd.run("compact")"#));
+    app.set_context_token_baseline(Some(500));
+    assert!(app.run_session_lua(r#"smelt.cmd.run("compact")"#).is_ok());
     let id = app
         .pending_ask_id()
         .expect("compaction registered callbacks");
@@ -41,20 +41,11 @@ fn compaction_draft_rejection_clears_queued_preview() {
     });
     app.clock.advance(crate::app::stream_reveal::MAX_SPREAD);
     assert!(app.render_to_frame().text().contains("rejected summary"));
-    app.tui
-        .queue_engine_continuation(EngineEvent::EngineAskDelta {
-            id,
-            delta: " rejected queued".into(),
-        });
     app.dispatch_engine_event(EngineEvent::EngineAskDraftRejected { id });
-    app.tui
-        .queue_engine_continuation(EngineEvent::EngineAskDelta {
-            id,
-            delta: "recovered summary".into(),
-        });
-    while !app.tui.transcript_work.is_empty() {
-        app.tui.apply_pending_transcript_work();
-    }
+    app.dispatch_engine_event(EngineEvent::EngineAskDelta {
+        id,
+        delta: "recovered summary".into(),
+    });
     app.clock.advance(crate::app::stream_reveal::MAX_SPREAD);
     let frame = app.render_to_frame().text();
     assert!(frame.contains("recovered summary"));
@@ -74,13 +65,9 @@ async fn collapsing_group_while_compacting_keeps_cursor_on_group() {
     finish_tool(&mut app, "read-1", "read_file", "first\nsecond\nthird");
     finish_tool(&mut app, "grep-1", "grep", "one.rs\ntwo.rs");
     assert!(app.finish_turn());
-    app.set_context_token_baseline_for_harness(Some(500));
+    app.set_context_token_baseline(Some(500));
     assert!(app.run_lua(r#"smelt.cmd.run("compact")"#));
-    assert!(app
-        .conversation_probe()
-        .transcript()
-        .compaction_preview_id()
-        .is_some());
+    assert!(app.compaction_preview_id().is_some());
     let ask_id = app
         .pending_ask_id()
         .expect("/compact registered ask callback");
@@ -185,7 +172,7 @@ fn expanding_streaming_preview_at_tail_holds_view_until_collapsed() {
             format!("history {i}"),
         )));
     }
-    app.set_context_token_baseline_for_harness(Some(500));
+    app.set_context_token_baseline(Some(500));
     assert!(app.run_lua(r#"smelt.cmd.run("compact")"#));
     let ask_id = app
         .pending_ask_id()
@@ -330,7 +317,7 @@ fn collapsing_bottom_pinned_block_hides_jump_to_bottom_pill() {
     let viewport = after.viewport.expect("collapsed transcript viewport");
     let max_scroll = viewport
         .total_rows
-        .saturating_sub(crate::smelt_edit::RowIndex::from(viewport.rect.height));
+        .saturating_sub(smelt_edit::RowIndex::from(viewport.rect.height));
     assert_eq!(
         after.scroll_top, max_scroll,
         "collapsed viewport: {after:#?}"
@@ -449,7 +436,7 @@ fn fold_keys_work_while_compaction_preview_is_streaming() {
     app.set_terminal_size(80, 24);
     app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("u1")));
     app.push_assistant_text("a1");
-    app.set_context_token_baseline_for_harness(Some(500));
+    app.set_context_token_baseline(Some(500));
     assert!(app.run_lua(r#"smelt.cmd.run("compact")"#));
     let ask_id = app
         .pending_ask_id()
@@ -523,11 +510,11 @@ fn o_opens_the_full_output_of_the_block_under_the_cursor() {
 }
 
 #[test]
-fn folds_survive_the_window_moving_away_and_back() {
+fn folds_survive_scrolling_away_and_back() {
     use smelt_view::transcript_buf::{FoldAction, FoldActivation};
 
-    let (mut app, _dir) = resumed_sparse_selection_app();
-    app.configure_transcript_vim(true, crate::smelt_edit::VimMode::Normal);
+    let mut app = selection_app();
+    app.configure_transcript_vim(true, smelt_edit::VimMode::Normal);
     let row = transcript_row_cursor_row(&app);
     let before = app.tui.transcript_node_at_row(row).expect("node at cursor");
     assert!(app.tui.fold_transcript_node_at_row(
@@ -539,20 +526,11 @@ fn folds_survive_the_window_moving_away_and_back() {
     let folded = app.tui.transcript_node_at_row(row).expect("folded node");
     assert_eq!(folded.id, before.id);
     assert_ne!(folded.view_state, before.view_state);
-    let block = before.id.as_block_id().expect("record block node");
 
     for key in ['g', 'g'] {
         app.type_char(key);
     }
     app.render_silent();
-    assert!(
-        !app.conversation_probe()
-            .transcript()
-            .history()
-            .contains(block),
-        "the window must leave the folded block"
-    );
-
     app.type_char('G');
     app.render_silent();
     let last = transcript_row_cursor_row(&app);
@@ -689,7 +667,7 @@ fn folding_all_blocks_at_the_tail_keeps_the_cursor_on_its_block() {
 
 #[test]
 fn folding_a_partly_loaded_transcript_holds_the_cursor_line() {
-    let (mut app, _dir) = resumed_sparse_selection_app();
+    let mut app = selection_app();
     app.configure_transcript_vim(true, VimMode::Normal);
     app.type_char('G');
     app.render_silent();

@@ -40,7 +40,7 @@ smelt.image.new(data_url: string, label: string): smelt.image.Image
 
 Make an image to show from a `data:` URL, such as `smelt.image.read_as_data_url` returns. `label` is the name to show for it.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.image.Image`](image.md#smeltimageimage)
 

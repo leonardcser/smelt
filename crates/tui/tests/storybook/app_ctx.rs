@@ -23,8 +23,8 @@
 use insta::{assert_snapshot, with_settings};
 use protocol::TurnEvent;
 use protocol::{EngineEvent, TokenUsage, ToolOutcome};
+use smelt_edit::SnapshotFrame;
 use tui::app::test_harness::{SourceEvent, TestApp};
-use tui::smelt_edit::SnapshotFrame;
 
 pub struct AppStoryCtx {
     app: TestApp,
@@ -68,23 +68,24 @@ impl AppStoryCtx {
 
     /// Pump background work until `text` appears in the rendered frame.
     pub fn wait_for_text(&mut self, text: &str) {
-        self.wait_for_frame(text, |frame| frame.contains(text));
+        self.wait_for_frame(text, |frame| frame.text().contains(text));
     }
 
     /// Pump background work until the rendered frame satisfies `ready`.
     /// `what` names the awaited state in the timeout message.
-    pub fn wait_for_frame(&mut self, what: &str, ready: impl Fn(&str) -> bool) {
+    pub fn wait_for_frame(&mut self, what: &str, ready: impl Fn(&SnapshotFrame) -> bool) {
         let deadline = smelt_test_support::wait::deadline();
         loop {
             self.app.feed_one(SourceEvent::LuaWakeup);
             self.app.advance_animation(100);
-            let frame = self.app.render_to_frame().text();
+            let frame = self.app.render_to_frame();
             if ready(&frame) {
                 return;
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "missing {what}:\n{frame}"
+                "missing {what}:\n{}",
+                frame.text()
             );
             std::thread::yield_now();
         }
@@ -533,7 +534,7 @@ impl AppStoryCtx {
     pub fn preview_transcript_search(&mut self, query: &str) {
         self.app.focus_transcript();
         self.app
-            .configure_transcript_vim(true, tui::smelt_edit::VimMode::Normal);
+            .configure_transcript_vim(true, smelt_edit::VimMode::Normal);
         // The search starts from the view the user sees.
         self.app.render_silent();
         self.app.type_char('/');
@@ -638,13 +639,28 @@ impl AppStoryCtx {
             .expect("story Lua snippet failed");
     }
 
-    /// Pump spawned Lua coroutines to their next yield point.
+    /// Execute a Lua snippet in the UI and the session, as both load the config
+    /// that brings a plugin with its tools.
+    pub fn run_config_lua(&mut self, snippet: &str) {
+        self.app
+            .run_config_lua(snippet)
+            .expect("story Lua snippet failed");
+    }
+
+    /// Execute a Lua snippet in the session.
+    pub fn run_session_lua(&mut self, snippet: &str) {
+        self.app
+            .run_session_lua(snippet)
+            .expect("story Lua snippet failed");
+    }
+
     /// Paint a frame and run the runtime work that follows it in the app
     /// loop, so window handlers see the geometry they will be shown at.
     pub fn settle_frame(&mut self) {
         self.app.settle_frame();
     }
 
+    /// Pump spawned Lua coroutines to their next yield point.
     pub fn pump_lua(&mut self) {
         self.app.settle_lua();
     }
@@ -772,8 +788,10 @@ impl AppStoryCtx {
 }
 
 fn launch(cwd: Option<&std::path::Path>) -> TestApp {
+    // The logo of an empty session shows the version of the build.
     let mut builder = TestApp::builder()
         .without_model()
+        .with_early_source("smelt.builtins.disable({ plugins = { 'banner' } })")
         .with_wall_time(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_742_567_823));
     if let Some(cwd) = cwd {
         builder = builder.with_cwd(cwd);

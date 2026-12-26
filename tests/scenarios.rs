@@ -77,7 +77,10 @@ async fn headless_names_a_deleted_working_directory() {
         )),
         "{stderr}"
     );
-    assert!(h.mock.received_requests().await.unwrap().is_empty());
+    let requests = h.mock.received_requests().await.unwrap();
+    assert!(requests
+        .iter()
+        .all(|request| request.method.as_str() == "GET"));
 }
 
 /// Plain turn: user types a prompt; provider returns a single text

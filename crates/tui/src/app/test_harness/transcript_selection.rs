@@ -6,9 +6,9 @@
 
 use super::TestApp;
 use crate::app::transcript::PositionMark;
-use crate::smelt_edit::{DisplayDocument, DocPosition, DocRange, DocumentCommand, VimMode};
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use protocol::clock::MonoClock;
+use smelt_edit::{DisplayDocument, DocPosition, DocRange, DocumentCommand, VimMode};
 use smelt_test_support::checks;
 
 /// Keys the selection ops type, each one token of Vim's transcript grammar.
@@ -108,12 +108,12 @@ impl TestApp {
     /// The text the transcript selection copies now, as `y` would, without
     /// copying it. `None` without a selection.
     pub(crate) fn transcript_selection_copy(&mut self) -> Option<String> {
-        self.transcript_selection_copy_with(crate::smelt_edit::BlockMarkdown::default())
+        self.transcript_selection_copy_with(smelt_edit::BlockMarkdown::default())
     }
 
     fn transcript_selection_copy_with(
         &mut self,
-        markdown: crate::smelt_edit::BlockMarkdown,
+        markdown: smelt_edit::BlockMarkdown,
     ) -> Option<String> {
         self.assert_transcript_selection_is_highlighted();
         let mut state = self.transcript_selection_state();
@@ -131,7 +131,7 @@ impl TestApp {
 
     fn transcript_copy_of(&mut self, range: DocRange) -> Option<String> {
         self.transcript_read(|document| {
-            document.copy_range(range, crate::smelt_edit::BlockMarkdown::default())
+            document.copy_range(range, smelt_edit::BlockMarkdown::default())
         })
         .map(|copy| copy.clipboard)
     }
@@ -179,7 +179,6 @@ impl TestApp {
     /// The text the last copy wrote to the clipboard.
     pub(crate) fn transcript_last_copy(&self) -> Option<String> {
         self.tui
-            .core
             .clipboard
             .kill_ring
             .last_clipboard_write()
@@ -198,7 +197,7 @@ impl TestApp {
         })
     }
 
-    fn transcript_selection_state(&self) -> crate::smelt_edit::DocumentViewState {
+    fn transcript_selection_state(&self) -> smelt_edit::DocumentViewState {
         self.tui.transcript_win().document_view_state()
     }
 
@@ -289,10 +288,9 @@ impl TestApp {
             "See https://example.com/path?q=1, mail user@example.com or [a link](https://x.y).",
         ];
         let content = RICH[usize::from(variant) % RICH.len()];
-        self.tui
-            .push_block(smelt_transcript::transcript_model::Block::Text {
-                content: format!("rich-{variant:03} {content}").into(),
-            });
+        self.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+            content: format!("rich-{variant:03} {content}").into(),
+        });
     }
 
     /// The screen cell of content cell `(rel_row, rel_col)`, folded onto the
@@ -536,7 +534,7 @@ impl TestApp {
             if !materialized.contains_abs_row(position.row) {
                 continue;
             }
-            let local = crate::smelt_edit::row_to_usize(materialized.local_row(position.row));
+            let local = smelt_edit::row_to_usize(materialized.local_row(position.row));
             let Some(line) = buf.get_line(local) else {
                 continue;
             };
@@ -673,9 +671,9 @@ impl TestApp {
             n => n.to_string(),
         };
         let markdown = if operator == "ac" {
-            crate::smelt_edit::BlockMarkdown::Always
+            smelt_edit::BlockMarkdown::Always
         } else {
-            crate::smelt_edit::BlockMarkdown::default()
+            smelt_edit::BlockMarkdown::default()
         };
         // Start on a character, as the return does. A wheel can leave the
         // cursor inside one until the next command.
@@ -712,8 +710,7 @@ impl TestApp {
     fn transcript_mark(&mut self, position: DocPosition) -> PositionMark {
         let width = self.tui.transcript_width() as u16;
         self.tui
-            .conversation
-            .transcript_mut()
+            .transcript
             .mark_position(&self.tui.lua, width, position)
     }
 
@@ -747,8 +744,7 @@ impl TestApp {
     fn transcript_position_of(&mut self, mark: PositionMark) -> DocPosition {
         let width = self.tui.transcript_width() as u16;
         self.tui
-            .conversation
-            .transcript_mut()
+            .transcript
             .position_of_mark(&self.tui.lua, width, mark)
     }
 }

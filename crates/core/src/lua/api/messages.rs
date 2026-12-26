@@ -44,7 +44,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         &[],
         move |lua, ()| -> LuaResult<mlua::Table> {
             let messages = s
-                .session.messages
+                .services.messages
                 .lock()
                 .map_err(|e| LuaError::RuntimeError(format!("messages lock: {e}")))?;
             let out = lua.create_table()?;
@@ -68,7 +68,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "Drop every message from the log.",
         &[],
         move |_, ()| -> LuaResult<()> {
-            if let Ok(mut m) = s.session.messages.lock() {
+            if let Ok(mut m) = s.services.messages.lock() {
                 m.clear();
             }
             Ok(())
@@ -81,7 +81,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "Append a message of `kind` attributed to `source` with body `msg`. Raises on any other kind.",
         &["kind", "source", "msg"],
         move |_, (kind, source, msg): (LuaMessageKind, String, String)| -> LuaResult<()> {
-            if let Ok(mut m) = s.session.messages.lock() {
+            if let Ok(mut m) = s.services.messages.lock() {
                 m.append(kind.0, source, msg);
             }
             Ok(())

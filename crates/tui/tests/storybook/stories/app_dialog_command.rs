@@ -475,6 +475,7 @@ app_story!(btw_dialog_with_answer, |ctx| {
         )),
         error: None,
     });
+    ctx.settle_tasks();
     ctx.assert_snapshot();
     ctx.set_viewport(40, 18);
     ctx.settle_frame();
@@ -499,6 +500,7 @@ app_story!(btw_dialog_follow_up, |ctx| {
             )),
             error: None,
         });
+        ctx.settle_tasks();
     };
     answer(ctx, "`lines`, since nothing is parsed.");
     ctx.press_key(KeyCode::Tab, KeyModifiers::NONE);
@@ -534,6 +536,7 @@ app_story!(btw_dialog_streaming_answer, |ctx| {
         id: ask_id,
         delta: "` and a block:\n\n```rust\nfn main() {\n".into(),
     });
+    ctx.pump_lua();
     ctx.finish_stream_reveal();
     ctx.assert_snapshot();
 
@@ -548,6 +551,7 @@ app_story!(btw_dialog_streaming_answer, |ctx| {
         )),
         error: None,
     });
+    ctx.settle_tasks();
     ctx.assert_snapshot();
 });
 
@@ -727,7 +731,7 @@ app_story!(search_dialog, |ctx| {
     ctx.type_prompt("task");
     // The count shows the searched share until the search finishes.
     ctx.wait_for_frame("finished search", |frame| {
-        frame.contains("3 matches") && !frame.contains("3 matches ·")
+        frame.text().contains("3 matches") && !frame.text().contains("3 matches ·")
     });
     ctx.wait_for_document("smelt.search.preview");
     ctx.assert_snapshot();
@@ -738,7 +742,7 @@ fn workspace_directories(ctx: &mut AppStoryCtx) {
     ctx.write_workspace_file("../backend/main.rs", "fn main() {}\n");
     ctx.write_workspace_file("../docs/guide.md", "# Guide\n");
     ctx.write_workspace_file("../output/build.log", "");
-    ctx.run_lua(
+    ctx.run_session_lua(
         r#"
         assert(smelt.workspace.attach('../backend'))
         assert(smelt.permissions.grant_directory('../docs', 'read'))
@@ -765,7 +769,9 @@ app_story!(workspace_add_project, |ctx| {
         ctx.write_workspace_file(&format!("../code/{name}/.git/HEAD"), "");
     }
     ctx.run_command("workspace add");
-    ctx.wait_for_frame("checkouts", |frame| frame.contains("~/code/website/"));
+    ctx.wait_for_frame("checkouts", |frame| {
+        frame.text().contains("~/code/website/")
+    });
     ctx.assert_snapshot();
 });
 
@@ -787,7 +793,7 @@ fn workspace_repositories(ctx: &mut AppStoryCtx) -> tempfile::TempDir {
     }
     ctx.relaunch_in(&dir.path().join("frontend"));
     ctx.set_viewport(120, 24);
-    ctx.run_lua("assert(smelt.workspace.attach('../backend'))");
+    ctx.run_session_lua("assert(smelt.workspace.attach('../backend'))");
     dir
 }
 
@@ -798,9 +804,12 @@ app_story!(workspace_file_completion, |ctx| {
     // both projects indexed so the best match is selected deterministically.
     ctx.type_prompt("@mai");
     ctx.wait_for_frame("both project completions", |frame| {
-        frame.contains("frontend/main.rs") && frame.contains("backend/main.rs")
+        frame.text().contains("frontend/main.rs") && frame.text().contains("backend/main.rs")
     });
     ctx.type_prompt("n");
+    ctx.wait_for_frame("matches of the whole query", |frame| {
+        frame.styles_text().contains("  4   9   4 ")
+    });
     ctx.assert_snapshot();
 });
 
@@ -821,7 +830,7 @@ app_story!(workspace_search, |ctx| {
     ctx.run_command("search");
     ctx.type_prompt("start_");
     ctx.wait_for_frame("finished workspace search", |frame| {
-        frame.contains("2 matches") && !frame.contains("2 matches ·")
+        frame.text().contains("2 matches") && !frame.text().contains("2 matches ·")
     });
     ctx.wait_for_document("smelt.search.preview");
     ctx.assert_snapshot();

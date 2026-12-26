@@ -189,8 +189,9 @@ Every method here requires `session`.
 
 Accepted means `{"accepted":true}`.
 
-`images` is a list of `{label, url}` with a `data:` URL each. The text names an
-image where it belongs, as `[label]`.
+`images` is a list of `{label, url, at?}` with a `data:` URL each. The text names an
+image where it belongs, as `[label]`, and `at` is where that starts in the text, in
+bytes. Without it, the image takes the first free `[label]`.
 
 `view` is `display` (default), `content` for user input as the model read it,
 or `full`. Rows of the full view can have the role `tool` and add `reasoning`,
@@ -272,6 +273,7 @@ misses nothing.
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `since`   | The last `cursor` you got. You get only what came after it, also on a new connection.                                                                                                                                                                                      |
 | `before`  | An entry ID. The first update also has the page of entries before it, in `earlier`.                                                                                                                                                                                        |
+| `agent`   | `{session, since?}` of an agent that works for the session. Updates have its transcript too, in `agent`.                                                                                                                                                                   |
 | `viewer`  | `{id, focused, holds?, pid?, preview?}` if a person looks at your UI. An attended session stays for as long as one shows it. With `preview`, it counts only while focused or while it `holds` something. `holds` says what ending the session would lose, such as a draft. |
 
 An update has these fields. All but `cursor` can be absent:
@@ -282,25 +284,28 @@ An update has these fields. All but `cursor` can be absent:
 | `reset`      | Forget everything before you apply this update                                                                                                                                                                                                                                                                                                                    |
 | `changed`    | The `key` of your last [action](#act-as-the-user) that this update shows. Every action with a `key` that the session did brings an update, also if nothing else changed.                                                                                                                                                                                          |
 | `parts`      | The small documents that changed, each whole                                                                                                                                                                                                                                                                                                                      |
-| `events`     | What happened, as `{name, payload}`, such as `turn_end` or `notice`. Changes nothing by itself.                                                                                                                                                                                                                                                                   |
+| `events`     | What happened, as `{name, payload}`, such as `turn_end` or `notice`. Changes nothing by itself. A `reset` only has what happened before anyone followed.                                                                                                                                                                                                          |
 | `transcript` | `records`, the number of saved entries, and `changes`                                                                                                                                                                                                                                                                                                             |
 | `earlier`    | `{before, entries, prompt?}`: the entries before that one, oldest first. `prompt` is `{id, text}`, the user's last message before them. With `reset` there are no entries, and `prompt` is the message above the ones you got. While it can't be read, updates go on without it and it follows later. If it is missing with `reset`, ask with `sessions/earlier`. |
-| `moved`      | `{session, elsewhere?}`: the user [went on to another session](#when-the-user-moves-on).                                                                                                                                                                                                                                                                          |
+| `unread`     | `true` if the entries you asked for can't be read now. The session tries again, and they follow in `earlier`.                                                                                                                                                                                                                                                     |
+| `agent`      | `{session, cursor, reset?, transcript}` of the agent that you watch. It has a cursor of its own.                                                                                                                                                                                                                                                                  |
+| `moved`      | `{session}`: the user [went on to another session](#when-the-user-moves-on).                                                                                                                                                                                                                                                                                      |
 | `ended`      | `{restarts?, code, message?}`: the process ends. If it `restarts`, updates go on by themselves.                                                                                                                                                                                                                                                                   |
 
-| Part       | Content                                                                                  |
-| ---------- | ---------------------------------------------------------------------------------------- |
-| `status`   | The same as `sessions/get`                                                               |
-| `info`     | What `smelt.session.info()` returns there                                                |
-| `work`     | What the agent does now, and since when                                                  |
-| `turn`     | `turn_active`, and `pause` if the last turn stopped early                                |
-| `requests` | What waits for the user                                                                  |
-| `queue`    | Input that waits, as `{stage, text, sent_at_ms}`                                         |
-| `signals`  | Values that plugins share with every UI, by name                                         |
-| `commands` | The same as `sessions/commands`                                                          |
+| Part                                       | Content                                                                                           |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| `status`                                   | The same as `sessions/get`                                                                        |
+| `info`                                     | What `smelt.session.info()` returns there                                                         |
+| `work`                                     | What the agent does now, and since when                                                           |
+| `turn`                                     | `turn_active`, and `pause` if the last turn stopped early                                         |
+| `requests`                                 | What waits for the user                                                                           |
+| `queue`                                    | Input that waits, as `{stage, text, sent_at_ms}`                                                  |
+| `signals`                                  | Values that plugins share with every UI, by name                                                  |
+| `model.*`, `mcp.status`, `process.list`, … | What a Lua function of that name returns there. A UI that runs Lua answers its plugins with them. |
+| `commands`                                 | The same as `sessions/commands`                                                                   |
 
-The transcript is a list of entries `{id, kind, streaming, saved, history, block, tool}`.
-IDs never change. `block` is the content, such as `{"Text":{"content":"…"}}`, and `tool` the status and output of a
+The transcript is a list of entries `{id, kind, streaming?, saved, waiting?, history?, block, tool?}`.
+IDs never change. An entry that is `waiting` is a note that the model did not get yet, and stays last until then. `block` is the content, such as `{"Text":{"content":"…"}}`, and `tool` the status and output of a
 call. Kinds are `user`, `assistant`, `thinking`, `code`, `tool`, `exec`, `delivery`,
 `compacted` and `mode`. The changes, by `op`:
 
@@ -320,11 +325,15 @@ you don't have. If `append` doesn't fit, subscribe again without `since`.
 These take the `subscription`. They reach the session in the order you send them, on the
 connection that shows it:
 
-| Method                | Parameters                                  | Effect                                                                                                   |
-| --------------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `sessions/act`        | `subscription`, `session`, `action`, `key?` | [Act as the user](#act-as-the-user)                                                                      |
-| `sessions/earlier`    | `subscription`, `before`, `through?`        | An update brings the page of entries before that one, or all back to `through`, as far as one update can |
-| `sessions/start_over` | `subscription`                              | The next update has everything again, with `reset`                                                       |
+| Method                | Parameters                           | Effect                                                                                                   |
+| --------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `sessions/act`        | `subscription`, `action`, `key?`     | [Act as the user](#act-as-the-user)                                                                      |
+| `sessions/earlier`    | `subscription`, `before`, `through?` | An update brings the page of entries before that one, or all back to `through`, as far as one update can |
+| `sessions/watch`      | `subscription`, `agent?`             | Updates have the transcript of the agent with that session, or of none                                   |
+| `sessions/start_over` | `subscription`                       | The next update has everything again, with `reset`                                                       |
+
+An answer comes after an update that shows what the request did. Answers to several requests can
+come in any order.
 
 ### Call a function with callbacks
 
@@ -342,13 +351,8 @@ A `smelt.diff.Diff` in a result is `{"$diff": "…"}`. Pass it back as it is.
 
 ### When the user moves on
 
-`/clear` or `/resume` in one UI takes the others along. `moved` names the new session. If you
-subscribed with a `viewer`, updates of the new session follow on the same subscription, starting
-with a `reset`. What you sent for the old one in the meantime goes to the new one, except a
-`rewind` or `call`, which fails.
-
-With `elsewhere`, another process runs the new session or none does yet, so the subscription ends.
-Open the new one yourself. Without a `viewer` it always ends.
+`/clear` or `/resume` in one UI takes the others along. `moved` names the new session, and the
+subscription ends. Subscribe to the new one, which may take a moment to start.
 
 ### What waits for the user
 
@@ -365,7 +369,7 @@ The first answer counts. The request then leaves the list for everyone.
 
 ### Act as the user
 
-`sessions/act` takes `session`, an `action` and an optional `key`. The same key again
+`sessions/act` takes `session` or a `subscription`, an `action` and an optional `key`. The same key again
 does nothing, so you can repeat a request that lost its connection. With a `subscription`, smelt
 repeats it for you. An action
 has the authority of the person in front of a terminal, and no approver is asked.

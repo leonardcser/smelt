@@ -17,11 +17,6 @@ fn is_regional_indicator(ch: char) -> bool {
     matches!(ch, '\u{1f1e6}'..='\u{1f1ff}')
 }
 
-/// Saturating `u16` form of [`char_width`].
-pub fn char_width_u16(ch: char) -> u16 {
-    char_width(ch).min(u16::MAX as usize) as u16
-}
-
 /// Extended grapheme clusters in `text`.
 pub fn graphemes(text: &str) -> impl DoubleEndedIterator<Item = &str> {
     grapheme_indices(text).map(|(_, grapheme)| grapheme)
@@ -146,11 +141,6 @@ pub fn joined_text_width_u16<'a>(parts: impl IntoIterator<Item = &'a str>) -> u1
 /// Saturating `u16` form of [`text_width`].
 pub fn text_width_u16(text: &str) -> u16 {
     text_width(text).min(u16::MAX as usize) as u16
-}
-
-/// Whether `ch` is in a Unicode private-use range.
-pub fn is_private_use(ch: char) -> bool {
-    matches!(ch as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD)
 }
 
 #[cfg(test)]

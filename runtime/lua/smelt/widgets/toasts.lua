@@ -96,9 +96,7 @@ local function invalidate(event)
   local item = state.current
   if not item then return end
   local scope = event.scope
-  if scope == "session_loading" then
-    if not item.sticky then dismiss() end
-  elseif scope == "session" then
+  if scope == "session" then
     if item.scope ~= "application" and item.scope ~= "workspace" then dismiss() end
   elseif scope == "turn" then
     if item.scope == "turn" or item.scope == "transient" or item.operation == "turn_start" then dismiss() end

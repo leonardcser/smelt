@@ -51,24 +51,9 @@ impl StreamParser {
         }
     }
 
-    pub fn sync_active_tool_elapsed(&self, history: &mut BlockHistory) {
-        self.sync_active_tool_elapsed_at(history, Instant::now());
-    }
-
-    pub fn sync_active_tool_elapsed_at(&self, history: &mut BlockHistory, now: Instant) {
+    pub fn sync_active_tool_elapsed(&self, history: &mut BlockHistory, now: Instant) {
         for tool in &self.active_tools {
-            let Some(state) = history.tool_state(tool.block_id) else {
-                continue;
-            };
-            if state.status != ToolStatus::Pending || state.in_background {
-                continue;
-            }
-            let elapsed = tool.elapsed_at(now);
-            if elapsed_bucket(state.elapsed) == elapsed_bucket(Some(elapsed)) {
-                continue;
-            }
-            history
-                .apply_tool_state_mutation(tool.block_id, ToolStateMutation::SyncElapsed(elapsed));
+            history.sync_elapsed(tool.block_id, tool.elapsed_at(now));
         }
     }
 
@@ -298,15 +283,6 @@ impl StreamParser {
         }
     }
 
-    pub fn set_tool_draft_summary(
-        &mut self,
-        history: &mut BlockHistory,
-        block_id: BlockId,
-        summary: protocol::StyledLines,
-    ) -> bool {
-        history.set_tool_draft_summary(block_id, summary)
-    }
-
     pub fn tool_draft_block_for_call(
         &self,
         history: &BlockHistory,
@@ -434,23 +410,9 @@ impl StreamParser {
             return;
         };
         let block_id = self.active_tools[active_idx].block_id;
-        self.append_tool_output_slice(
-            history,
-            block_id,
-            crate::transcript_content::SharedContentSlice::from_owned(line),
-            true,
-        );
-    }
-
-    pub fn append_tool_output_slice(
-        &mut self,
-        history: &mut BlockHistory,
-        block_id: BlockId,
-        chunk: crate::transcript_content::SharedContentSlice,
-        line_start: bool,
-    ) {
         let _perf = smelt_perf::perf::begin("transcript:stream:append_tool_output");
-        history.append_live_output_slice(block_id, ContentChannel::ToolOutput, chunk, line_start);
+        let line = crate::transcript_content::SharedContentSlice::from_owned(line);
+        history.append_live_output_slice(block_id, ContentChannel::ToolOutput, line, true);
         if smelt_perf::perf::enabled() {
             if let Some(output_bytes) = history
                 .tool_state(block_id)
@@ -614,10 +576,6 @@ impl StreamParser {
     }
 }
 
-fn elapsed_bucket(elapsed: Option<Duration>) -> Option<u64> {
-    Some(elapsed?.as_millis().min(u128::from(u64::MAX)) as u64 / 100)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -625,7 +583,7 @@ mod tests {
     const INVOCATION_ID: protocol::InvocationId = protocol::InvocationId::new(1);
 
     fn setup() -> (StreamParser, BlockHistory) {
-        (StreamParser::new(), BlockHistory::new())
+        (StreamParser::new(), BlockHistory::default())
     }
 
     fn block_at(history: &BlockHistory, index: usize) -> &Block {
@@ -661,7 +619,7 @@ mod tests {
         }
 
         let state = history
-            .tool_state(history.window()[0])
+            .tool_state(history.blocks()[0])
             .expect("tool state should exist");
         assert_eq!(
             state
@@ -707,7 +665,7 @@ mod tests {
                 parser.append_streaming_text(&mut history, chunk);
             }
             parser.flush_streaming_text(&mut history);
-            assert_eq!(history.window().len(), 1, "{chunks:?}");
+            assert_eq!(history.blocks().len(), 1, "{chunks:?}");
             assert_eq!(
                 block_at(&history, 0),
                 &Block::Text {
@@ -715,7 +673,7 @@ mod tests {
                 },
                 "{chunks:?}"
             );
-            assert_eq!(history.status(history.window()[0]), Some(Status::Done));
+            assert_eq!(history.status(history.blocks()[0]), Some(Status::Done));
         }
     }
 
@@ -725,7 +683,7 @@ mod tests {
         parser.append_streaming_text(&mut history, "");
         parser.append_streaming_text(&mut history, "");
         parser.flush_streaming_text(&mut history);
-        assert_eq!(history.window().len(), 0);
+        assert_eq!(history.blocks().len(), 0);
     }
 
     // -- Thinking streaming -------------------------------------------
@@ -735,7 +693,7 @@ mod tests {
         let (mut parser, mut history) = setup();
         parser.append_streaming_thinking(&mut history, "thinking...");
         parser.flush_streaming_thinking(&mut history);
-        assert_eq!(history.window().len(), 1);
+        assert_eq!(history.blocks().len(), 1);
         assert_eq!(
             block_at(&history, 0),
             &Block::Thinking {
@@ -745,7 +703,7 @@ mod tests {
                 content: "thinking...".into(),
             }
         );
-        assert_eq!(history.status(history.window()[0]), Some(Status::Done));
+        assert_eq!(history.status(history.blocks()[0]), Some(Status::Done));
     }
 
     #[test]
@@ -754,7 +712,7 @@ mod tests {
         parser.append_streaming_thinking(&mut history, "thinking");
         parser.append_streaming_text(&mut history, "text");
         parser.flush_streaming_text(&mut history);
-        assert_eq!(history.window().len(), 2);
+        assert_eq!(history.blocks().len(), 2);
         assert_eq!(
             block_at(&history, 0),
             &Block::Thinking {
@@ -780,7 +738,7 @@ mod tests {
         parser.append_streaming_thinking(&mut history, "thinking after clear");
         parser.flush_streaming_thinking(&mut history);
 
-        assert_eq!(history.window().len(), 2);
+        assert_eq!(history.blocks().len(), 2);
         assert_eq!(
             block_at(&history, 1),
             &Block::Thinking {
@@ -796,9 +754,9 @@ mod tests {
     fn streaming_thinking_opening_fence_is_not_shown_as_text() {
         let (mut parser, mut history) = setup();
         parser.append_streaming_thinking(&mut history, "``");
-        assert_eq!(history.window().len(), 0);
+        assert_eq!(history.blocks().len(), 0);
         parser.append_streaming_thinking(&mut history, "`rust\nfn main() {}");
-        assert_eq!(history.window().len(), 1);
+        assert_eq!(history.blocks().len(), 1);
         assert_eq!(
             block_at(&history, 0),
             &Block::Thinking {
@@ -814,15 +772,15 @@ mod tests {
     fn streaming_thinking_table_rows_are_not_shown_until_line_commit() {
         let (mut parser, mut history) = setup();
         parser.append_streaming_thinking(&mut history, "| a | b |");
-        assert_eq!(history.window().len(), 0);
+        assert_eq!(history.blocks().len(), 0);
 
         for chunk in ["\n|", "---", "|", "---", "|", "\n|"] {
             parser.append_streaming_thinking(&mut history, chunk);
-            assert_eq!(history.window().len(), 0);
+            assert_eq!(history.blocks().len(), 0);
         }
 
         parser.append_streaming_thinking(&mut history, " 1 | 2 |");
-        assert_eq!(history.window().len(), 0);
+        assert_eq!(history.blocks().len(), 0);
         parser.append_streaming_thinking(&mut history, "\n");
         assert_eq!(
             block_at(&history, 0),
@@ -842,7 +800,7 @@ mod tests {
         let (mut parser, mut history) = setup();
         for chunk in ["`", "`", "`", "rust"] {
             parser.append_streaming_text(&mut history, chunk);
-            assert_eq!(history.window().len(), 0);
+            assert_eq!(history.blocks().len(), 0);
         }
 
         parser.append_streaming_text(&mut history, "\nfn main() {}");
@@ -892,7 +850,7 @@ mod tests {
             "````markdown\n```rust\nfn main() {}\n```\n````",
         );
         parser.flush_streaming_text(&mut history);
-        assert_eq!(history.window().len(), 1);
+        assert_eq!(history.blocks().len(), 1);
         assert_eq!(
             block_at(&history, 0),
             &Block::Text {
@@ -906,7 +864,7 @@ mod tests {
         let (mut parser, mut history) = setup();
         parser.append_streaming_text(&mut history, "````markdown\n`````text\ninside\n`````\n````");
         parser.flush_streaming_text(&mut history);
-        assert_eq!(history.window().len(), 1);
+        assert_eq!(history.blocks().len(), 1);
         assert_eq!(
             block_at(&history, 0),
             &Block::Text {
@@ -920,7 +878,7 @@ mod tests {
         let (mut parser, mut history) = setup();
         parser.append_streaming_text(&mut history, "````\n```` text\ninside\n````");
         parser.flush_streaming_text(&mut history);
-        assert_eq!(history.window().len(), 1);
+        assert_eq!(history.blocks().len(), 1);
         assert_eq!(
             block_at(&history, 0),
             &Block::Text {
@@ -934,7 +892,7 @@ mod tests {
         let (mut parser, mut history) = setup();
         parser.append_streaming_text(&mut history, "````\ninside\n`````\nafter");
         parser.flush_streaming_text(&mut history);
-        assert_eq!(history.window().len(), 1);
+        assert_eq!(history.blocks().len(), 1);
         assert_eq!(
             block_at(&history, 0),
             &Block::Text {
@@ -951,7 +909,7 @@ mod tests {
             "````\n```\n```\n````\n````\n```\nnested code block\n```\n````",
         );
         parser.flush_streaming_text(&mut history);
-        assert_eq!(history.window().len(), 1);
+        assert_eq!(history.blocks().len(), 1);
         assert_eq!(
             block_at(&history, 0),
             &Block::Text {
@@ -966,15 +924,15 @@ mod tests {
     fn streaming_table_rows_are_not_shown_until_line_commit() {
         let (mut parser, mut history) = setup();
         parser.append_streaming_text(&mut history, "| a | b |");
-        assert_eq!(history.window().len(), 0);
+        assert_eq!(history.blocks().len(), 0);
 
         for chunk in ["\n|", "---", "|", "---", "|", "\n|"] {
             parser.append_streaming_text(&mut history, chunk);
-            assert_eq!(history.window().len(), 0);
+            assert_eq!(history.blocks().len(), 0);
         }
 
         parser.append_streaming_text(&mut history, " 1 | 2 |");
-        assert_eq!(history.window().len(), 0);
+        assert_eq!(history.blocks().len(), 0);
         parser.append_streaming_text(&mut history, "\n");
         assert_eq!(
             block_at(&history, 0),
@@ -1001,7 +959,7 @@ mod tests {
             },
             Instant::now(),
         );
-        assert_eq!(history.window().len(), 2);
+        assert_eq!(history.blocks().len(), 2);
         assert_eq!(
             block_at(&history, 0),
             &Block::Text {
@@ -1009,7 +967,7 @@ mod tests {
             }
         );
         assert!(matches!(block_at(&history, 1), Block::ToolCall { .. }));
-        assert_eq!(history.status(history.window()[0]), Some(Status::Streaming));
+        assert_eq!(history.status(history.blocks()[0]), Some(Status::Streaming));
     }
 
     #[test]
@@ -1029,9 +987,9 @@ mod tests {
             },
             start,
         );
-        let tool_block_id = history.window()[0];
+        let tool_block_id = history.blocks()[0];
         assert_eq!(history.status(tool_block_id), Some(Status::Streaming));
-        let pending = history.tool_state(history.window()[0]).unwrap();
+        let pending = history.tool_state(history.blocks()[0]).unwrap();
         assert_eq!(pending.called_at_ms, Some(1_700_000_000_123));
         assert!(pending.elapsed_active);
 
@@ -1044,7 +1002,7 @@ mod tests {
             start + Duration::from_secs(1),
         );
         assert_eq!(history.status(tool_block_id), Some(Status::Done));
-        let finished = history.tool_state(history.window()[0]).unwrap();
+        let finished = history.tool_state(history.blocks()[0]).unwrap();
         assert_eq!(finished.called_at_ms, Some(1_700_000_000_123));
         assert_eq!(finished.elapsed, Some(Duration::from_secs(1)));
         assert!(!finished.elapsed_active);
@@ -1069,7 +1027,7 @@ mod tests {
         );
         parser.append_active_output_line(&mut history, INVOCATION_ID, "first".into());
         parser.append_active_output_line(&mut history, INVOCATION_ID, "second".into());
-        let block_id = history.window()[0];
+        let block_id = history.blocks()[0];
         let content_id = history
             .tool_state(block_id)
             .and_then(|state| state.output.as_ref())
@@ -1116,14 +1074,14 @@ mod tests {
             start,
         );
 
-        parser.sync_active_tool_elapsed_at(&mut history, start + Duration::from_secs(2));
+        parser.sync_active_tool_elapsed(&mut history, start + Duration::from_secs(2));
         assert_eq!(
-            history.tool_state(history.window()[0]).unwrap().elapsed,
+            history.tool_state(history.blocks()[0]).unwrap().elapsed,
             Some(Duration::from_secs(2))
         );
         assert!(
             history
-                .tool_state(history.window()[0])
+                .tool_state(history.blocks()[0])
                 .unwrap()
                 .elapsed_active
         );
@@ -1134,14 +1092,14 @@ mod tests {
             ToolStatus::Confirm,
             start + Duration::from_secs(2),
         );
-        parser.sync_active_tool_elapsed_at(&mut history, start + Duration::from_secs(12));
+        parser.sync_active_tool_elapsed(&mut history, start + Duration::from_secs(12));
         assert_eq!(
-            history.tool_state(history.window()[0]).unwrap().elapsed,
+            history.tool_state(history.blocks()[0]).unwrap().elapsed,
             Some(Duration::from_secs(2))
         );
         assert!(
             !history
-                .tool_state(history.window()[0])
+                .tool_state(history.blocks()[0])
                 .unwrap()
                 .elapsed_active
         );
@@ -1152,14 +1110,14 @@ mod tests {
             ToolStatus::Pending,
             start + Duration::from_secs(12),
         );
-        parser.sync_active_tool_elapsed_at(&mut history, start + Duration::from_secs(15));
+        parser.sync_active_tool_elapsed(&mut history, start + Duration::from_secs(15));
         assert_eq!(
-            history.tool_state(history.window()[0]).unwrap().elapsed,
+            history.tool_state(history.blocks()[0]).unwrap().elapsed,
             Some(Duration::from_secs(5))
         );
         assert!(
             history
-                .tool_state(history.window()[0])
+                .tool_state(history.blocks()[0])
                 .unwrap()
                 .elapsed_active
         );
@@ -1183,26 +1141,26 @@ mod tests {
             start,
         );
 
-        parser.sync_active_tool_elapsed_at(&mut history, start + Duration::from_millis(149));
+        parser.sync_active_tool_elapsed(&mut history, start + Duration::from_millis(149));
         assert_eq!(
-            history.tool_state(history.window()[0]).unwrap().elapsed,
+            history.tool_state(history.blocks()[0]).unwrap().elapsed,
             Some(Duration::from_millis(149))
         );
-        parser.sync_active_tool_elapsed_at(&mut history, start + Duration::from_millis(199));
+        parser.sync_active_tool_elapsed(&mut history, start + Duration::from_millis(199));
         assert_eq!(
-            history.tool_state(history.window()[0]).unwrap().elapsed,
+            history.tool_state(history.blocks()[0]).unwrap().elapsed,
             Some(Duration::from_millis(149)),
             "updates within one display bucket should not invalidate the node"
         );
-        parser.sync_active_tool_elapsed_at(&mut history, start + Duration::from_millis(200));
+        parser.sync_active_tool_elapsed(&mut history, start + Duration::from_millis(200));
         assert_eq!(
-            history.tool_state(history.window()[0]).unwrap().elapsed,
+            history.tool_state(history.blocks()[0]).unwrap().elapsed,
             Some(Duration::from_millis(200))
         );
     }
 
     #[test]
-    fn tool_elapsed_pauses_while_blocking_overlay_is_open() {
+    fn tool_elapsed_pauses_while_the_agent_is_blocked() {
         let (mut parser, mut history) = setup();
         let start = Instant::now();
         parser.start_tool(
@@ -1219,29 +1177,29 @@ mod tests {
             start,
         );
 
-        parser.sync_active_tool_elapsed_at(&mut history, start + Duration::from_secs(1));
+        parser.sync_active_tool_elapsed(&mut history, start + Duration::from_secs(1));
         parser.set_active_tools_paused(&mut history, true, start + Duration::from_secs(1));
-        parser.sync_active_tool_elapsed_at(&mut history, start + Duration::from_secs(8));
+        parser.sync_active_tool_elapsed(&mut history, start + Duration::from_secs(8));
         assert_eq!(
-            history.tool_state(history.window()[0]).unwrap().elapsed,
+            history.tool_state(history.blocks()[0]).unwrap().elapsed,
             Some(Duration::from_secs(1))
         );
         assert!(
             !history
-                .tool_state(history.window()[0])
+                .tool_state(history.blocks()[0])
                 .unwrap()
                 .elapsed_active
         );
 
         parser.set_active_tools_paused(&mut history, false, start + Duration::from_secs(8));
-        parser.sync_active_tool_elapsed_at(&mut history, start + Duration::from_secs(10));
+        parser.sync_active_tool_elapsed(&mut history, start + Duration::from_secs(10));
         assert_eq!(
-            history.tool_state(history.window()[0]).unwrap().elapsed,
+            history.tool_state(history.blocks()[0]).unwrap().elapsed,
             Some(Duration::from_secs(3))
         );
         assert!(
             history
-                .tool_state(history.window()[0])
+                .tool_state(history.blocks()[0])
                 .unwrap()
                 .elapsed_active
         );
@@ -1253,8 +1211,8 @@ mod tests {
     fn exec_lifecycle() {
         let (mut parser, mut history) = setup();
         parser.start_exec(&mut history, "ls".into());
-        assert_eq!(history.window().len(), 1);
-        let exec_id = history.window()[0];
+        assert_eq!(history.blocks().len(), 1);
+        let exec_id = history.blocks()[0];
         assert_eq!(history.status(exec_id), Some(Status::Streaming));
         parser.append_exec_output(&mut history, "file.txt".into());
         assert_eq!(
@@ -1307,14 +1265,14 @@ mod tests {
         let (mut parser, mut history) = setup();
         parser.append_streaming_text(&mut history, "partial");
         parser.flush_streaming_text(&mut history);
-        assert_eq!(history.window().len(), 1);
+        assert_eq!(history.blocks().len(), 1);
         assert_eq!(
             block_at(&history, 0),
             &Block::Text {
                 content: "partial".into()
             }
         );
-        assert_eq!(history.status(history.window()[0]), Some(Status::Done));
+        assert_eq!(history.status(history.blocks()[0]), Some(Status::Done));
     }
 
     #[test]
@@ -1322,14 +1280,14 @@ mod tests {
         let (mut parser, mut history) = setup();
         parser.append_streaming_text(&mut history, "```rust\npartial");
         parser.flush_streaming_text(&mut history);
-        assert_eq!(history.window().len(), 1);
+        assert_eq!(history.blocks().len(), 1);
         assert_eq!(
             block_at(&history, 0),
             &Block::Text {
                 content: "```rust\npartial".into(),
             }
         );
-        assert_eq!(history.status(history.window()[0]), Some(Status::Done));
+        assert_eq!(history.status(history.blocks()[0]), Some(Status::Done));
     }
 
     // -- Chunk boundary stress ----------------------------------------
@@ -1341,7 +1299,7 @@ mod tests {
         let (mut parser, mut history) = setup();
         parser.append_streaming_text(&mut history, "first paragraph\n\nsecond paragraph");
         parser.flush_streaming_text(&mut history);
-        assert_eq!(history.window().len(), 2);
+        assert_eq!(history.blocks().len(), 2);
         assert_eq!(
             block_at(&history, 0),
             &Block::Text {
@@ -1370,7 +1328,7 @@ mod tests {
             Some("bash".into()),
             "{\"command\":\"ec".into(),
         );
-        let id = history.window()[0];
+        let id = history.blocks()[0];
         assert_eq!(first.block_id, id);
 
         parser.append_tool_draft(
@@ -1401,8 +1359,8 @@ mod tests {
             "{\"command\":\"echo hi\"}".into(),
         );
 
-        assert_eq!(history.window().len(), 1);
-        assert_eq!(history.window()[0], id);
+        assert_eq!(history.blocks().len(), 1);
+        assert_eq!(history.blocks()[0], id);
         match block_at(&history, 0) {
             Block::ToolDraft(draft) => {
                 assert_eq!(draft.stream_id, "s1");
@@ -1439,7 +1397,7 @@ mod tests {
             Some("bash".into()),
             "{\"command\":\"echo hi\"}".into(),
         );
-        let id = history.window()[0];
+        let id = history.blocks()[0];
         let field_id = match block_at(&history, 0) {
             Block::ToolDraft(draft) => draft.string_field("command").unwrap().content.id(),
             block => panic!("expected draft block, got {block:?}"),
@@ -1461,8 +1419,8 @@ mod tests {
         );
 
         assert!(promoted);
-        assert_eq!(history.window().len(), 1);
-        assert_eq!(history.window()[0], id);
+        assert_eq!(history.blocks().len(), 1);
+        assert_eq!(history.blocks()[0], id);
         match block_at(&history, 0) {
             Block::ToolCall {
                 call_id,
@@ -1491,7 +1449,7 @@ mod tests {
 
         parser.clear_tool_drafts(&mut history);
 
-        assert_eq!(history.window().len(), 0);
-        assert!(history.window().is_empty());
+        assert_eq!(history.blocks().len(), 0);
+        assert!(history.blocks().is_empty());
     }
 }

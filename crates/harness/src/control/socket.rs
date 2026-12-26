@@ -1,17 +1,16 @@
 //! One request per connection, except that a follower keeps talking. Neither a
 //! slow reader nor a stalled owner may accumulate unbounded tasks or hold up the
 //! session loop.
-use super::{transport, Call, Envelope, Operation, Reply, Response};
-use crate::session_host::feed::{LastAction, Next};
+use super::{Call, Caller, Envelope, Operation, Reply, Response};
+use crate::session::feed::{LastAction, Next};
 use futures_util::stream::{FuturesUnordered, StreamExt};
-use protocol::feed::{Cursor, Earlier, Update};
-use smelt_control::wire::{Answer, Part, Say};
-use smelt_control::{Action, ControlError, SessionError};
+use protocol::feed::Update;
+use smelt_control::wire::{Answer, Following, Part, Say, Watched};
+use smelt_control::{transport, Action, ControlError, SessionError};
 use smelt_core::lua::ApiCaller;
 use smelt_jsonrpc::ndjson::{Frame, FrameReader, FrameWriter};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,13 +25,13 @@ const MAX_CONNECTIONS: usize = 16;
 const MAX_WAITS: usize = 12;
 
 pub(super) struct Listener {
-    path: PathBuf,
+    _address: transport::Address,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl Listener {
     pub fn bind(tx: mpsc::Sender<Call>, control: watch::Receiver<bool>) -> std::io::Result<Self> {
-        let (path, acceptor) = transport::bind()?;
+        let (address, mut acceptor) = transport::bind()?;
         let task = tokio::spawn(async move {
             let mut jobs = JoinSet::new();
             let waits = Arc::new(Semaphore::new(MAX_WAITS));
@@ -46,14 +45,16 @@ impl Listener {
                 }
             }
         });
-        Ok(Self { path, task })
+        Ok(Self {
+            _address: address,
+            task,
+        })
     }
 }
 
 impl Drop for Listener {
     fn drop(&mut self) {
         self.task.abort();
-        let _ = std::fs::remove_file(&self.path);
     }
 }
 
@@ -74,12 +75,16 @@ async fn serve(
     };
     let mut writer = FrameWriter::agent("controller", output);
     // Another version of smelt may know requests this one does not.
-    let Ok(envelope) = serde_json::from_value::<Envelope>(frame) else {
+    let Ok(Envelope {
+        session,
+        operation,
+        from,
+    }) = serde_json::from_value(frame)
+    else {
         let error: Reply = Err(ControlError::Unsupported.into());
         writer.write(&serde_json::json!(error)).await?;
         return Ok(());
     };
-    let operation = &envelope.operation;
     let slot = if operation.waits_for_completion() || operation.streams() {
         let Ok(permit) = waits.try_acquire_owned() else {
             let error: Reply = Err("too many waiting requests".into());
@@ -90,42 +95,31 @@ async fn serve(
     } else {
         None
     };
-    let last_action = LastAction::default();
-    let follower = match operation {
-        Operation::Follow { viewer, .. } => Some(Follower {
-            session: envelope.session.clone(),
-            from: envelope.from.clone(),
-            shows: viewer.is_some(),
-            last_action: last_action.clone(),
-            owner: tx.clone(),
-        }),
-        _ => None,
+    let (follows, shows) = match &operation {
+        Operation::Follow { agent, viewer, .. } => (Some(agent.clone()), viewer.is_some()),
+        _ => (None, false),
     };
-    let needs_control = super::needs_control(operation);
+    let speaker = Speaker {
+        session,
+        from,
+        shows,
+        last_action: LastAction::default(),
+    };
+    let needs_control = super::needs_control(&operation);
     let revoked = async move {
         if !needs_control || control.wait_for(|given| *given).await.is_err() {
             std::future::pending::<()>().await;
         }
         let _ = control.wait_for(|given| !given).await;
     };
-    let (reply, rx) = oneshot::channel();
-    let (ack, flushed) = matches!(
-        envelope.operation,
-        super::Operation::Stop { .. } | super::Operation::Restart
-    )
-    .then(oneshot::channel)
-    .unzip();
-    tx.send(Call {
-        envelope,
-        slot: slot.clone(),
-        reply,
-        flushed,
-        shows: false,
-        last_action,
-        parts: None,
-    })
-    .await
-    .map_err(|_| "session closed")?;
+    let (ack, flushed) = matches!(operation, Operation::Stop { .. } | Operation::Restart)
+        .then(oneshot::channel)
+        .unzip();
+    let (mut call, rx) = speaker.call(operation, None);
+    // Both keep the slot: the work can outlive the connection.
+    call.caller.slot = slot.clone();
+    call.flushed = flushed;
+    tx.send(call).await.map_err(|_| "session closed")?;
     let respond = async {
         let result: Reply = match rx
             .await
@@ -164,7 +158,12 @@ async fn serve(
         _ = reader.read() => None,
         () = revoked => None,
     };
-    if let (Some((update, _connection)), Some(follower)) = (followed, follower) {
+    if let (Some((update, _connection)), Some(agent)) = (followed, follows) {
+        let follower = Follower {
+            speaker,
+            owner: tx,
+            agent,
+        };
         follower.stream(update, &mut reader, &mut writer).await?;
     }
     Ok(())
@@ -185,78 +184,103 @@ const MAX_ASKED: usize = 64;
 /// A connection that follows the session. The follower may also say what its
 /// user does, which the session does in order.
 struct Follower {
-    session: String,
-    from: Option<String>,
-    /// It is a UI, which goes along when the session starts over.
-    shows: bool,
-    /// Of this connection.
-    last_action: LastAction,
+    speaker: Speaker,
     owner: mpsc::Sender<Call>,
+    /// The agent that it watches from the start.
+    agent: Option<Watched>,
 }
 
-/// Entries that a follower asked for and did not get yet.
-struct Wanted {
-    earlier: Earlier,
-    /// How long to wait after the next time they can't be read.
+/// When to ask again for entries that could not be read.
+struct ReadAgain {
+    /// `None` while they are being read, or nobody wants any.
+    at: Option<Instant>,
+    /// How long to wait after the next time.
     pause: Duration,
-    /// When to read them again. `None` while they are being read.
-    again: Option<Instant>,
 }
 
-type Asked = Pin<Box<dyn Future<Output = Answer> + Send>>;
+impl Default for ReadAgain {
+    fn default() -> Self {
+        Self {
+            at: None,
+            pause: READ_AGAIN,
+        }
+    }
+}
+
+impl ReadAgain {
+    /// An update came, after which the follower still `wants` entries or not.
+    fn updated(&mut self, wants: bool) {
+        if !wants {
+            *self = Self::default();
+        } else if self.at.is_none() {
+            self.at = Some(Instant::now() + self.pause);
+            self.pause = (self.pause * 2).min(READ_AGAIN_LIMIT);
+        }
+    }
+
+    /// What a follower that is `at` asks for meanwhile.
+    fn next(&self, at: &Following) -> Following {
+        let mut next = at.clone();
+        next.earlier = next.earlier.filter(|_| self.at.is_none());
+        next
+    }
+}
+
+pub(super) type Asked = Pin<Box<dyn Future<Output = Answer> + Send>>;
 
 impl Follower {
     async fn stream(
-        mut self,
+        self,
         first: oneshot::Receiver<Next>,
         reader: &mut FrameReader<impl AsyncBufRead + Unpin>,
         writer: &mut FrameWriter<impl AsyncWrite + Unpin>,
     ) -> Result<(), String> {
-        let mut since = None;
-        let mut wanted: Option<Wanted> = None;
+        let mut at = Following {
+            agent: self.agent.clone(),
+            ..Following::default()
+        };
+        let mut again = ReadAgain::default();
         let mut asked = FuturesUnordered::<Asked>::new();
         // Stop the calls that run. They go on when the connection ends.
         let mut stops = HashMap::<u64, CancellationToken>::new();
         let (part, mut parts) = mpsc::unbounded_channel::<Part>();
+        // An answer waits for an update from after it was given, so that the
+        // follower sees what a request did before it hears that it is done.
+        // The next update is recent enough for the first `shown` of them.
+        let mut answers = VecDeque::<Answer>::new();
+        let mut shown = 0;
         let mut update: UpdateSoon = Box::pin(async { Ok(ready(first).await?) });
         loop {
-            let again = wanted.as_ref().and_then(|wanted| wanted.again);
+            let read_again = again.at;
             tokio::select! {
                 biased;
                 // What a call gave comes before its answer.
                 Some(part) = parts.recv() => writer.write(&serde_json::json!(part)).await?,
-                // The answer to what made the session move comes before word
-                // that it did.
                 Some(answer) = asked.next(), if !asked.is_empty() => {
                     stops.remove(&answer.answer);
-                    let too_large = || Answer {
-                        answer: answer.answer,
-                        reply: Err(ControlError::ResponseTooLarge.into()),
-                    };
-                    let message = serde_json::json!(answer);
-                    writer.write_or_else(&message, || serde_json::json!(too_large())).await?;
+                    answers.push_back(answer);
+                    if shown == 0 {
+                        shown = answers.len();
+                        update = self.update_now(again.next(&at));
+                    }
                 }
                 frame = reader.read() => {
                     let Ok(Some(Frame::Json(frame))) = frame else {
                         return Ok(());
                     };
                     match serde_json::from_value(frame) {
-                        Ok(Say::Act { id, session, action, key }) => {
+                        Ok(Say::Act { id, action, key, .. }) => {
                             let full = asked.len() >= MAX_ASKED;
-                            let caller = matches!(action, Action::Call { .. }).then(|| {
-                                let (part, cancel) = (part.clone(), CancellationToken::new());
-                                stops.insert(id, cancel.clone());
-                                ApiCaller {
-                                    parts: Box::new(move |given| {
-                                        let _ = part.send(Part { part_of: id, part: given });
-                                    }),
-                                    cancel,
-                                }
-                            });
-                            let act = Operation::Act { action, key };
                             let reply = match full {
                                 true => Err("too many waiting requests".into()),
-                                false => Ok(self.call(session, act, caller).await?),
+                                false => {
+                                    let (caller, stop) = caller(id, &action, &part).unzip();
+                                    stops.extend(stop.map(|stop| (id, stop)));
+                                    let act = Operation::Act { action, key };
+                                    let (call, response) = self.speaker.call(act, caller);
+                                    self.owner.send(call).await.map_err(|_| "session closed")?;
+                                    Ok(response)
+                                }
                             };
                             asked.push(Box::pin(answer(id, reply)));
                         }
@@ -265,74 +289,66 @@ impl Follower {
                                 stop.cancel();
                             }
                         }
-                        Ok(Say::Earlier(earlier)) => {
-                            wanted = Some(Wanted {
-                                earlier,
-                                pause: READ_AGAIN,
-                                again: None,
-                            });
-                            update = self.update(since.clone(), Some(earlier), Duration::ZERO);
-                        }
-                        Ok(Say::StartOver) => {
-                            wanted = None;
-                            update = self.update(None, None, Duration::ZERO);
+                        Ok(say) => {
+                            at.say(&say);
+                            if matches!(say, Say::Earlier(_)) {
+                                again = ReadAgain::default();
+                            }
+                            shown = answers.len();
+                            update = self.update_now(again.next(&at));
                         }
                         // Another version of smelt may say more.
                         Err(_) => {}
                     }
                 }
-                () = sleep_until(again.unwrap_or_else(Instant::now)), if again.is_some() => {
-                    let earlier = wanted.as_mut().map(|wanted| {
-                        wanted.again = None;
-                        wanted.earlier
-                    });
-                    update = self.update(since.clone(), earlier, Duration::ZERO);
+                () = sleep_until(read_again.unwrap_or_else(Instant::now)), if read_again.is_some() => {
+                    again.at = None;
+                    shown = answers.len();
+                    update = self.update_now(again.next(&at));
                 }
                 sent = &mut update => {
+                    // Nothing comes after word that the session ended.
+                    let last = match &sent {
+                        Ok(sent) => sent.ended.is_some() || sent.moved.is_some(),
+                        Err(_) => true,
+                    };
+                    if last {
+                        write_answers(writer, answers.drain(..)).await?;
+                    }
                     let sent = sent?;
                     writer.write(&serde_json::json!(sent)).await?;
-                    if sent.ended.is_some() {
+                    if last {
                         return Ok(());
                     }
-                    since = Some(sent.cursor);
-                    if sent.reset || sent.earlier.is_some() {
-                        wanted = None;
-                    }
-                    if let Some(wanted) = wanted.as_mut().filter(|wanted| wanted.again.is_none()) {
-                        wanted.again = Some(Instant::now() + wanted.pause);
-                        wanted.pause = (wanted.pause * 2).min(READ_AGAIN_LIMIT);
-                    }
-                    if let Some(moved) = sent.moved {
-                        if !self.shows || moved.elsewhere {
-                            return Ok(());
-                        }
-                        self.session = moved.session;
-                        since = None;
-                        wanted = None;
-                    }
+                    write_answers(writer, answers.drain(..shown)).await?;
+                    at.take(&sent);
+                    again.updated(at.earlier.is_some());
                     // Asking for the next one only once the last is written is
                     // what keeps a slow reader from piling up work.
-                    update = self.update(since.clone(), None, UPDATE_INTERVAL);
+                    shown = answers.len();
+                    update = match shown {
+                        0 => self.update_soon(again.next(&at)),
+                        _ => self.update_now(again.next(&at)),
+                    };
                 }
             }
         }
     }
 
-    /// What comes after `since`, once there is something. Dropping it before
+    /// How the session is now for a follower that is `at`. Dropping it before
     /// loses nothing.
-    fn update(
-        &self,
-        since: Option<Cursor>,
-        earlier: Option<Earlier>,
-        pause: Duration,
-    ) -> UpdateSoon {
-        let next = Operation::Follow {
-            since,
-            before: earlier.map(|earlier| earlier.before),
-            through: earlier.and_then(|earlier| earlier.through),
-            viewer: None,
-        };
-        let (call, response) = self.request(self.session.clone(), next, None);
+    fn update_now(&self, at: Following) -> UpdateSoon {
+        self.update(at, Duration::ZERO, true)
+    }
+
+    /// What comes next, once there is something.
+    fn update_soon(&self, at: Following) -> UpdateSoon {
+        self.update(at, UPDATE_INTERVAL, false)
+    }
+
+    fn update(&self, at: Following, pause: Duration, at_once: bool) -> UpdateSoon {
+        let (mut call, response) = self.speaker.call(at.next(None), None);
+        call.caller.at_once = at_once;
         let owner = self.owner.clone();
         Box::pin(async move {
             tokio::time::sleep(pause).await;
@@ -343,43 +359,76 @@ impl Follower {
             }
         })
     }
+}
 
-    fn request(
-        &self,
-        session: String,
-        operation: Operation,
-        parts: Option<ApiCaller>,
-    ) -> (Call, Asking) {
+async fn write_answers(
+    writer: &mut FrameWriter<impl AsyncWrite + Unpin>,
+    answers: impl Iterator<Item = Answer>,
+) -> Result<(), String> {
+    for answer in answers {
+        let too_large = || Answer {
+            answer: answer.answer,
+            reply: Err(ControlError::ResponseTooLarge.into()),
+        };
+        let message = serde_json::json!(answer);
+        writer
+            .write_or_else(&message, || serde_json::json!(too_large()))
+            .await?;
+    }
+    Ok(())
+}
+
+/// Who hears what the function that request `id` calls gives, and what stops it.
+pub(super) fn caller(
+    id: u64,
+    action: &Action,
+    parts: &mpsc::UnboundedSender<Part>,
+) -> Option<(ApiCaller, CancellationToken)> {
+    if !matches!(action, Action::Call { .. }) {
+        return None;
+    }
+    let (parts, cancel) = (parts.clone(), CancellationToken::new());
+    let caller = ApiCaller {
+        parts: Box::new(move |part| {
+            let _ = parts.send(Part { part_of: id, part });
+        }),
+        cancel: cancel.clone(),
+    };
+    Some((caller, cancel))
+}
+
+/// Who says something on a connection.
+#[derive(Clone, Default)]
+pub(super) struct Speaker {
+    pub session: String,
+    pub from: Option<String>,
+    /// It is a UI.
+    pub shows: bool,
+    /// Of this connection.
+    pub last_action: LastAction,
+}
+
+impl Speaker {
+    pub fn call(&self, operation: Operation, parts: Option<ApiCaller>) -> (Call, Asking) {
         let (reply, response) = oneshot::channel();
         let call = Call {
-            envelope: Envelope {
-                session,
-                operation,
-                from: self.from.clone(),
+            session: self.session.clone(),
+            operation,
+            caller: Caller {
+                shows: self.shows,
+                last_action: self.last_action.clone(),
+                parts,
+                controls: true,
+                ..Caller::trusted(self.from.clone())
             },
-            slot: None,
             reply,
             flushed: None,
-            shows: self.shows,
-            last_action: self.last_action.clone(),
-            parts,
         };
         (call, response)
     }
-
-    async fn call(
-        &self,
-        session: String,
-        operation: Operation,
-        parts: Option<ApiCaller>,
-    ) -> Result<Asking, String> {
-        let (call, response) = self.request(session, operation, parts);
-        self.owner.send(call).await.map_err(|_| "session closed")?;
-        Ok(response)
-    }
 }
 
-type Asking = oneshot::Receiver<Result<Response, SessionError>>;
+pub(super) type Asking = oneshot::Receiver<Result<Response, SessionError>>;
 type UpdateSoon = Pin<Box<dyn Future<Output = Result<Update, String>> + Send>>;
 
 async fn ready(update: oneshot::Receiver<Next>) -> Result<Update, &'static str> {
@@ -387,10 +436,14 @@ async fn ready(update: oneshot::Receiver<Next>) -> Result<Update, &'static str> 
     Ok(next.finish().await)
 }
 
-async fn answer(id: u64, response: Result<Asking, SessionError>) -> Answer {
+/// What the session answers to the request `id`. A session that ends leaves some
+/// without an answer, and their connection with it.
+pub(super) async fn answer(id: u64, response: Result<Asking, SessionError>) -> Answer {
     let reply = async {
-        let response = response?.await.map_err(|_| ControlError::Disconnected)??;
-        response.reply().wait().await
+        let Ok(response) = response?.await else {
+            return std::future::pending().await;
+        };
+        response?.reply().wait().await
     };
     Answer {
         answer: id,
@@ -433,16 +486,17 @@ async fn oversized_wait_returns_a_control_error_instead_of_disconnecting() {
 
 #[tokio::test(start_paused = true)]
 async fn entries_that_cannot_be_read_yet_follow_while_updates_go_on() {
+    use protocol::feed::{Cursor, Earlier, Page};
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (tx, mut calls) = mpsc::channel::<Call>(1);
     let (_control, given) = watch::channel(true);
     tokio::spawn(serve(server, tx, Arc::new(Semaphore::new(1)), given));
     let (unreadable, asked) = (4, 7);
     let owner = tokio::spawn(async move {
-        let feed = crate::session_host::feed::Feed::default();
+        let feed = crate::session::feed::Feed::default();
         let (mut sent, mut reads) = (0, Vec::new());
         while let Some(call) = calls.recv().await {
-            let Operation::Follow { before, .. } = call.envelope.operation else {
+            let Operation::Follow { before, .. } = call.operation else {
                 panic!("only follows")
             };
             sent += 1;
@@ -454,7 +508,7 @@ async fn entries_that_cannot_be_read_yet_follow_while_updates_go_on() {
             if let Some(before) = before {
                 reads.push(Instant::now());
                 if reads.len() > unreadable {
-                    update.earlier = Some(Box::new(protocol::feed::Page {
+                    update.earlier = Some(Box::new(Page {
                         before,
                         entries: Vec::new(),
                         prompt: None,

@@ -10,21 +10,16 @@ local showing = {}
 
 --- Ask the user and wait for the answer. `name` picks the dialog, which each
 --- UI registers with `smelt.question.on`; `data` is what it shows, made of
---- plain values. Returns nil when the user dismisses the question or no UI
---- knows it. Call it from a task.
+--- plain values. Returns nil when the user dismisses the question. One that no
+--- UI knows waits until one does. Call it from a task.
 ---@type fun(name: string, data: any): any
 function smelt.question.ask(name, data)
   internal.require_yieldable("smelt.question.ask")
-  local id, request
+  local id
   local ok, answer = pcall(smelt.task.external, function(task)
     id = internal.question.__open(name, data, task)
-    request = "question:" .. id
-    internal.question.show(request, name, data)
   end, { interactive = true })
-  if id then
-    internal.question.__close(id)
-    internal.question.hide(request)
-  end
+  if id then internal.question.__close(id) end
   if not ok then error(answer, 0) end
   return answer
 end
@@ -51,7 +46,6 @@ end
 -- Opens the dialog of a pending question. A question without one waits for
 -- another UI.
 function internal.question.show(request, name, data)
-  if not smelt.frontend.shows_ui() then return end
   local dialog = dialogs[name]
   if not dialog then
     smelt.notify.warn("this UI cannot show the question `" .. name .. "`")

@@ -1,1362 +1,332 @@
-//! One agent session: its `Core`, Lua runtime and stored session, and the
-//! turns it runs with them.
+//! The session: it runs the agent and keeps its history, whoever looks at it.
 //!
-//! [`Session::run`] serves the session until it closes. A client - the
-//! headless printer, an ACP editor - reaches it through a [`SessionHandle`]
-//! and hears from it through [`SessionEvents`]. The session decides policy
-//! and persists; a client renders and answers the questions it is asked.
+//! It knows no screen, prompt or window. UIs in other processes follow its
+//! feed and send it what their users do.
 
-mod handle;
+pub(crate) mod actions;
+pub mod agent;
+mod agent_transcripts;
+pub mod api;
+mod asks;
+pub(crate) mod changes;
+mod clients;
+pub mod commands;
+pub mod config;
+pub mod context_window;
+pub(crate) mod control;
+pub mod conversation;
+pub mod custom_commands;
+pub mod cwd;
+mod drafts;
+mod engine_events;
+mod exit;
+pub(crate) mod feed;
+pub mod file_ref;
+pub mod handoff;
+pub mod history;
+mod history_archive;
+mod host_dispatch;
+mod input;
+pub(crate) mod inspect;
+mod lifetime;
+pub mod lua;
+mod managed_models;
+mod native_policy;
+mod notes;
+mod notices;
+pub(crate) mod observe;
+mod once;
+mod pending;
+mod permissions;
+mod platform_runtime;
+mod prompt;
+pub mod queue;
+mod request_hooks;
+mod request_input;
+pub mod rewind;
+mod run;
+pub mod runtime_sync;
+mod saved_queue;
+mod selection;
+mod session_info;
+pub mod session_load;
+mod sleep_inhibit;
+pub mod status;
+pub(crate) mod submissions;
+#[cfg(any(test, feature = "harness"))]
+mod testing;
 #[cfg(test)]
-pub(crate) mod tests;
-mod work;
+mod tests;
+mod tools;
+mod transcript;
+pub mod turn;
+pub mod typed;
+pub(crate) mod viewers;
+pub mod working;
 
-use std::collections::VecDeque;
-use std::future::Future;
-use std::rc::Rc;
+pub use agent::CommandScope;
+pub use lifetime::Stay;
+pub use once::Report;
+pub use queue::QueuedInput;
+pub use run::RunOptions;
 
-use protocol::{Content, EngineEvent, TurnEvent, UiCommand};
-use tokio::sync::mpsc;
-
-use handle::Command;
-pub use handle::{
-    Approval, ApprovalChoice, ApprovalRequest, Open, Prompt, Receipt, SessionEvent, SessionEvents,
-    SessionHandle, SessionInfo, TurnEnd,
+use crate::lifecycle::{AutoReload, Lifecycle, PreparedProject, WatchPaths, Workspace};
+use lua::SessionLua;
+use smelt_core::busy::BusyToken;
+use smelt_core::lua::{Invocation, LuaController, LuaGeneration};
+use smelt_core::part::Part;
+use smelt_core::prompt_inputs::PromptInputs;
+use smelt_core::signals::NoticeEvent;
+use smelt_core::{
+    Core, CoreOptions, RuntimeSelections, RuntimeState, SessionCore, StartupOverrides,
 };
-use work::Work;
+use std::collections::{HashSet, VecDeque};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use typed::Sender;
 
-use crate::session_host::events::Route;
-use crate::session_host::lua::LuaAccess;
-use crate::session_host::operations::ExitIntent;
-use crate::session_host::turn::{self, TurnControl};
-use crate::session_host::{requests, schedule};
-use crate::session_host::{SessionFrontend, SessionRuntime};
-use smelt_core::host::{apply_local, EngineState, LuaSession, SessionOps, SessionStatus};
-use smelt_core::messages::MessageKind;
-use smelt_core::runtime::Core;
-use smelt_session::ForkAddition;
-use smelt_session::{NoRecords, OpenSession, SaveStatus, SessionPersistence};
-use smelt_tools::workspace::{ProcessKind, ProcessOutput, ProcessSpec};
+pub struct SessionOptions {
+    pub events: Option<(UnboundedSender<Event>, UnboundedReceiver<Event>)>,
+    pub managed_models: Option<crate::managed_models::ManagedModels>,
+    pub mcp: Option<Arc<smelt_mcp::McpManager>>,
+    pub prompt_inputs: Option<PromptInputs>,
+    /// Remembered startup selections applied after generation-zero Lua has
+    /// declared the final model and mode catalogs.
+    pub startup_selections: RuntimeSelections,
+    pub persistence: smelt_session::SessionPersistence,
+    pub origin: smelt_session::SessionOrigin,
+}
 
-/// How long closing waits for the session to be saved.
-const SAVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+impl Default for SessionOptions {
+    fn default() -> Self {
+        Self {
+            events: None,
+            managed_models: None,
+            mcp: None,
+            prompt_inputs: None,
+            startup_selections: RuntimeSelections::default(),
+            persistence: smelt_session::SessionPersistence::Persistent,
+            origin: Default::default(),
+        }
+    }
+}
 
-/// The channel-driven host for one session runtime.
 pub struct Session {
-    core: Core,
-    runtime: SessionRuntime<NoRecords, Work>,
-    lua: smelt_core::lua::LuaRuntime,
-    lua_wakeup_rx: mpsc::UnboundedReceiver<smelt_core::lua::Wakeup>,
-    pending_mode: Option<protocol::AgentMode>,
-    lua_commands: VecDeque<smelt_core::lua::Invocation>,
-    commands: mpsc::UnboundedReceiver<Command>,
-    /// To the attached client.
-    events: mpsc::UnboundedSender<SessionEvent>,
-    /// Something queued runs now, such as a turn or a shell command.
-    serving: bool,
-    /// MCP servers had their startup limit to list tools.
-    mcp_ready: bool,
-    engine_closed: bool,
-    /// Its own Lua or another program ended the session.
-    stopped: bool,
+    pub core: SessionCore,
+    pub conversation: conversation::Conversation,
+    pub clients: clients::Clients,
+    pub lua: LuaController<SessionLua>,
+    pub lifecycle: Lifecycle<config::CwdOwner>,
+    /// The project the last request ran in, for as long as nothing of it
+    /// changes.
+    prepared_project: Option<PreparedProject>,
+    /// The directory of the opened session, if it is gone.
+    unavailable_cwd: Option<std::path::PathBuf>,
+    /// Commands that Lua queued.
+    commands: VecDeque<Invocation>,
+    /// How the session starts smelt again.
+    program: crate::lifecycle::exit::Program,
+    /// The requested exit, once there is one.
+    exit: Option<exit::Exit>,
+    /// Whether `/control` turned local control on or off, until smelt exits.
+    pub control_override: Option<bool>,
+    /// A plugin takes messages from other agents.
+    pub accepts_messages: bool,
+    pub pending_session_save: bool,
+    pub working: working::WorkingState,
+    host_work: host_dispatch::HostWorkState,
+    native: engine_events::NativeSession,
+    platform: platform_runtime::PlatformRuntime,
+    context_window: context_window::ContextWindowController,
+    lifetime: lifetime::Lifetime,
+    pending_rewind: Option<rewind::PendingRewind>,
+    rewind_work: crate::latest_work::LatestWork,
+    managed_models: managed_models::ManagedModelState,
+    /// Whether a turn already waited for the MCP servers to connect.
+    mcp_awaited: bool,
+    /// Shows that the first turn still waits for them.
+    mcp_wait: Option<BusyToken>,
+    /// API base endpoint-shape warnings already surfaced this session.
+    pub api_base_normalization_warnings: HashSet<String>,
+    /// Mode and reasoning choices the engine has not heard of yet.
+    runtime_sync: runtime_sync::RuntimeSync,
+    /// The shell command that the user runs with `!`.
+    exec: Option<commands::Exec>,
+    /// The steer to interrupt the turn for, once that loses nothing.
+    interrupting_steer: Option<protocol::SteerId>,
+    /// The steer that the agent reads next, as nothing blocks it.
+    cleared_steer: Option<protocol::SteerId>,
+    /// Takes the input that the request under way gives back.
+    sender: Option<Sender>,
+    /// Takes the queued input that the engine still holds.
+    unqueued_by: Option<Sender>,
+    /// When the user last did something, or the session started.
+    pub last_input: Instant,
 }
 
-enum Activity {
-    /// Something changed that the caller may act on.
-    Ready,
-    /// Every client is gone.
-    Detached,
-    End(TurnEnd),
-}
-
-impl SessionFrontend for Session {
-    type Records = NoRecords;
-    type Input = Work;
-
-    fn cancel_turn(&mut self) {
-        if self.runtime.turns.running_id().is_some() {
-            TurnControl::Cancel.apply(self);
-        } else {
-            self.runtime.turns.cancel_preparation();
-        }
-    }
-
-    fn deliver(&mut self, note: protocol::HistoryNote) -> Result<(), String> {
-        let work = Work::Prompt {
-            prompt: Prompt::Note(note),
-            reply: None,
-            from_client: false,
-        };
-        schedule::enqueue_request(self, work)
-            .then_some(())
-            .ok_or_else(|| "input queue full".into())
-    }
-
-    fn answer_permission(&mut self, handle: u64, approval: Approval) -> Result<(), String> {
-        let request_id = self
-            .core
-            .confirms
-            .get(handle)
-            .ok_or("permission request is no longer pending")?
-            .req
-            .request_id;
-        self.answer_approval(request_id, approval);
-        Ok(())
-    }
-
-    fn exit(&mut self, intent: ExitIntent) -> Result<(), String> {
-        let pending = self.serving || !self.lua_commands.is_empty() || !self.commands.is_empty();
-        if pending && intent != ExitIntent::StopNow {
-            return Err("session has pending commands".into());
-        }
-        if intent == ExitIntent::Restart {
-            return Err("only a session of its own process can restart".into());
-        }
-        if intent == ExitIntent::StopNow {
-            self.cancel_turn();
-        }
-        self.stopped = true;
-        Ok(())
-    }
-
-    fn status_report(&self) -> smelt_control::public_status::StatusReport {
-        self.runtime.status_report(
-            &self.core,
-            self.core.env.cwd().display().to_string(),
-            self.runtime.view(),
-            self.runtime.public_state(
-                &self.core,
-                self.runtime.turns.last_outcome(),
-                self.runtime.view(),
-            ),
-        )
-    }
-
-    fn session_status(&self) -> SessionStatus {
-        let mut status = SessionStatus::read(&self.core, self.runtime.open.session());
-        status.mode_pending = self.pending_mode.is_some();
-        status
-    }
-
-    fn runtime(&self) -> &SessionRuntime<NoRecords, Work> {
-        &self.runtime
-    }
-
-    fn runtime_mut(&mut self) -> &mut SessionRuntime<NoRecords, Work> {
-        &mut self.runtime
-    }
-
-    fn lua(&self) -> smelt_core::lua::runtime::LuaExecution {
-        self.lua.execution()
-    }
-
-    fn scope<R>(&mut self, body: impl FnOnce() -> R) -> R {
-        smelt_core::host::scope_host(self, body)
-    }
-
-    fn audience(&self) -> protocol::Audience {
-        protocol::Audience {
-            ui: false,
-            user: !self.core.config.settings.unattended,
-        }
-    }
-
-    fn queue_command(&mut self, command: smelt_core::lua::Invocation) -> Result<(), String> {
-        if self.lua_commands.len() >= smelt_core::lua::MAX_PENDING_LUA_COMMANDS {
-            return Err("deferred Lua command queue is full".into());
-        }
-        self.lua_commands.push_back(command);
-        Ok(())
-    }
-
-    fn install_checkpoint(
-        &mut self,
-        kind: String,
-        summary: String,
-        first_live_message_index: usize,
-        tokens_before: Option<u32>,
-    ) -> bool {
-        match self.runtime.open.document_mut().install_context_checkpoint(
-            kind,
-            summary,
-            first_live_message_index,
-            tokens_before,
-        ) {
-            Ok(installed) => {
-                if installed {
-                    self.save();
-                }
-                installed
-            }
-            Err(error) => {
-                SessionFrontend::warn(self, format!("failed to install checkpoint: {error}"));
-                false
-            }
-        }
-    }
-
-    fn completion_can_apply(&self) -> bool {
-        self.core.confirms.is_clear()
-            && !self
-                .runtime
-                .queue
-                .pending()
-                .any(|(_, work)| matches!(work, Work::Prompt { .. }))
-    }
-
-    fn error(&mut self, message: String) {
-        self.notice(MessageKind::Error, message);
-    }
-
-    fn warn(&mut self, message: String) {
-        self.notice(MessageKind::Warning, message);
-    }
-}
-
-impl smelt_core::host::LuaHost for Session {
-    fn with_core(&mut self, callback: &mut dyn FnMut(&mut Core)) {
-        callback(&mut self.core);
-    }
-
-    fn with_session(&mut self, callback: &mut dyn FnMut(&mut dyn LuaSession)) -> bool {
-        callback(&mut LuaAccess(self));
-        true
-    }
-
-    fn show_notice(&mut self, notice: smelt_core::messages::Notice) {
-        self.notice(notice.kind, notice.body);
-    }
-}
-
-impl SessionOps for Session {
-    fn core(&mut self) -> &mut Core {
-        &mut self.core
-    }
-
-    fn modes(&self) -> smelt_core::modes::Modes {
-        self.lua.modes()
-    }
-
-    fn set_model(&mut self, active: smelt_core::ActiveModel) -> Result<(), String> {
-        self.core
-            .select_model(active, smelt_core::ModelSelectionSource::User);
-        if self.runtime.turns.active_id().is_some() {
-            if let Ok(target) = smelt_core::credentials::model_target(&mut self.core.config) {
-                self.core.engine.send(UiCommand::SetTurnModel {
-                    target: Box::new(target),
-                    system_prompt: self.project_context().system_prompt,
-                });
-                self.core.engine.send(UiCommand::SetReasoningEffort {
-                    effort: self.core.config.reasoning_effort.clone(),
-                });
-                self.core.engine.send(UiCommand::SetFastMode {
-                    enabled: self.core.config.fast_mode_supported() && self.fast_mode(),
-                });
-            }
-        }
-        self.runtime
-            .open
-            .document_mut()
-            .clear_token_baseline_for_loaded_model(self.core.config.context_token_identity());
-        self.selection_changed();
-        self.save();
-        Ok(())
-    }
-
-    fn set_reasoning(&mut self, effort: protocol::ReasoningEffort) -> Result<(), String> {
-        self.core.config.check_reasoning(&effort)?;
-        if self.runtime.turns.active_id().is_some() {
-            self.core.engine.send(UiCommand::SetReasoningEffort {
-                effort: effort.clone(),
-            });
-        }
-        self.core.config.reasoning_effort = effort;
-        self.selection_changed();
-        self.save();
-        Ok(())
-    }
-
-    fn set_mode(&mut self, mode: protocol::AgentMode) {
-        if self.runtime.turns.active_id().is_some() {
-            self.pending_mode = Some(mode);
-        } else {
-            self.apply_mode(mode);
-            self.save();
-        }
-    }
-
-    fn fast_mode(&self) -> bool {
-        self.runtime
-            .open
-            .session()
-            .fast_mode
-            .unwrap_or(self.core.config.settings.fast_mode)
-    }
-
-    fn set_fast_mode(&mut self, enabled: bool) {
-        self.runtime
-            .open
-            .document_mut()
-            .apply_metadata(smelt_session::document::MetadataMutation::SetFastMode { enabled });
-        if self.runtime.turns.active_id().is_some() {
-            self.core.engine.send(UiCommand::SetFastMode { enabled });
-        }
-        self.save();
-    }
-
-    fn update_workspace(
-        &mut self,
-        update: smelt_core::projects::WorkspaceUpdate,
-    ) -> Result<(), String> {
-        self.lua.shared().authorize_workspace_change(&update)?;
-        self.core.update_workspace(update)?;
-        self.runtime.open.document_mut().apply_metadata(
-            smelt_session::document::MetadataMutation::SetProjects {
-                projects: self.core.projects.attached_roots(),
-            },
-        );
-        self.save();
-        Ok(())
-    }
-
-    fn engine_state(&self) -> EngineState {
-        self.runtime
-            .turns
-            .engine_state(self.runtime.turns.active_id().is_some(), None)
-    }
+#[derive(Debug)]
+pub enum Event {
+    ManagedModelsRefreshCompleted {
+        token: crate::managed_models::RefreshToken,
+        outcome: smelt_llm::auth::ManagedModelsRefreshOutcome,
+    },
+    ManagedModelsRetry {
+        provider: smelt_llm::auth::AuthProvider,
+        auth_revision: u64,
+        desired_revision: u64,
+    },
+    ClaudeCodeModelsListed(Result<Vec<protocol::ModelMetadata>, String>),
+    ManagedAuthChecked {
+        snapshots: Vec<(
+            smelt_llm::auth::AuthProvider,
+            Option<u64>,
+            Vec<protocol::ModelMetadata>,
+        )>,
+    },
+    McpStartupReady {
+        readiness: smelt_mcp::McpReadiness,
+    },
+    TurnInputPrepared(Box<agent::TurnInputPrepared>),
+    OwnershipRecoveryReady,
+    ContextWindow(Box<context_window::ContextWindowUpdate>),
+    RewindPrepared(Box<rewind::RewindWorkerResult>),
+    /// The shell command that the session ran for its process ended.
+    ShellEnded(smelt_core::host::ExitStatus),
+    /// A signal asks the process to end.
+    Terminate,
 }
 
 impl Session {
-    /// A session on a new stored session saved through `persistence`, the
-    /// handle that sends it commands, and the events of its first client.
     pub fn new(
-        mut core: Core,
+        config: RuntimeState,
+        startup_overrides: StartupOverrides,
+        engine: engine::EngineHandle,
         lua: smelt_core::lua::LuaRuntime,
-        persistence: SessionPersistence,
-    ) -> (Self, SessionHandle, SessionEvents) {
-        let (wakeup, lua_wakeup_rx) = mpsc::unbounded_channel();
-        lua.set_wakeup_sender(wakeup);
-        lua.shared().set_clock(core.clock.clone());
-        lua.install_host_signals(&mut core.signals);
-        let (commands_tx, commands) = mpsc::unbounded_channel();
-        let (events, events_rx) = mpsc::unbounded_channel();
-        let stored = core.open_session(NoRecords::default(), persistence, Default::default());
-        let session = Self {
-            core,
-            runtime: SessionRuntime::new(stored),
-            lua,
-            lua_wakeup_rx,
-            pending_mode: None,
-            lua_commands: VecDeque::new(),
-            commands,
+        clock: Arc<dyn protocol::clock::Clock>,
+        env: Arc<smelt_core::env::RuntimeEnv>,
+        options: SessionOptions,
+    ) -> Self {
+        debug_assert!(
+            lua.shared().frontend().runs_session(),
+            "the Lua runtime was made for a UI"
+        );
+        lua.shared().set_clock(Arc::clone(&clock));
+        let SessionOptions {
             events,
-            serving: false,
-            mcp_ready: false,
-            engine_closed: false,
-            stopped: false,
-        };
-        let shared = std::sync::Arc::clone(session.lua.shared());
-        for notice in shared.take_staged_notices() {
-            shared.log_notice(&notice);
-            session.notice(notice.kind, notice.body);
-        }
-        let handle = SessionHandle {
-            commands: commands_tx,
-        };
-        (session, handle, SessionEvents(events_rx))
-    }
-
-    /// Serves commands until a client closes the session or every handle is
-    /// gone, then saves what is left and stops the engine.
-    pub async fn run(mut self) {
-        self.announce_session();
-        let mut close = None;
-        while let Some(work) = self.next_work().await {
-            if let Work::Close(reply) = work {
-                close = Some(reply);
-                break;
-            }
-            self.serving = true;
-            self.serve(work).await;
-            self.serving = false;
-        }
-        self.stop_work();
-        self.lua.retire();
-        let closed = self.close().await;
-        self.core.engine.shutdown().await;
-        if let Some(reply) = close {
-            let _ = reply.send(closed);
-        }
-    }
-
-    /// The next queued work, running Lua work while none waits.
-    async fn next_work(&mut self) -> Option<Work> {
-        loop {
-            // What is still queued is no work to start without a client.
-            if self.commands.is_closed() || self.stopped {
-                return None;
-            }
-            if let Some((_, work)) = schedule::next(self) {
-                return Some(work);
-            }
-            if matches!(self.next_activity(true).await, Activity::Detached) {
-                return None;
-            }
-        }
-    }
-
-    async fn serve(&mut self, work: Work) {
-        match work {
-            Work::Prompt {
-                prompt,
-                reply,
-                from_client,
-            } => {
-                let end = self.send(prompt, reply).await;
-                if from_client {
-                    self.emit(SessionEvent::TurnEnded(end));
-                }
-            }
-            Work::Open(open, reply) => {
-                let left = self.session_id();
-                let opened = self.open(open).await;
-                if self.session_id() != left {
-                    self.core.signals.emit_dyn("session_ended", Rc::new(left));
-                    self.announce_session();
-                }
-                let _ = reply.send(opened);
-            }
-            Work::Rewind(index, reply) => {
-                let _ = reply.send(self.rewind(index));
-            }
-            Work::Shell {
-                command,
-                stdout,
-                stderr,
-                mut reply,
-            } => {
-                let workspace = self.core.workspace.clone();
-                let mut spec = ProcessSpec::new("sh", self.core.env.cwd(), ProcessKind::Task);
-                spec.args = vec!["-c".into(), command];
-                let run = smelt_tools::process::run_task(
-                    workspace.as_ref(),
-                    spec,
-                    |pipe| forward(pipe, stdout),
-                    |pipe| forward(pipe, stderr),
-                );
-                tokio::pin!(run);
-                loop {
-                    tokio::select! {
-                        biased;
-                        _ = reply.closed() => break,
-                        result = &mut run => {
-                            let _ = reply.send(result.map(|(code, (), ())| code).map_err(|e| e.to_string()));
-                            break;
-                        }
-                        activity = self.next_activity(true) => {
-                            if matches!(activity, Activity::Detached) {
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            Work::Close(_) => unreachable!("run ends the session on close"),
-        }
-    }
-
-    /// Serves a client command, or queues the work it asks for.
-    fn accept(&mut self, command: Command) {
-        match command {
-            Command::Queue(work) => {
-                let steers = matches!(work, Work::Prompt { reply: None, .. });
-                if !steers {
-                    self.runtime.queue.push_turn(work);
-                } else if !schedule::enqueue_request(self, work) {
-                    SessionFrontend::warn(self, "input queue full".into());
-                }
-            }
-            Command::Cancel(None) => self.cancel_turn(),
-            Command::Cancel(Some(receipt)) => {
-                // A receipt that already settled has nothing left to cancel.
-                let _ = schedule::withdraw(self, &receipt);
-            }
-            Command::Answer {
-                request_id,
-                approval,
-            } => self.answer_approval(request_id, approval),
-            Command::Change(change, reply) => {
-                let _ = reply.send(apply_local(self, change));
-            }
-            Command::Info(reply) => {
-                let _ = reply.send(self.info());
-            }
-            Command::Snapshot(reply) => {
-                let _ = reply.send(crate::session_host::inspect::snapshot(self));
-            }
-            Command::Turn(turn, reply) => {
-                let _ = reply.send(self.runtime.turn(turn));
-            }
-            Command::Turns(after, limit, reply) => {
-                let _ = reply.send(self.runtime.open.document().turns().page(after, limit));
-            }
-            Command::Observe(reply) => {
-                let _ = reply.send(self.runtime.observe());
-            }
-            Command::Ask(question, reply) => {
-                crate::session_host::operations::ask(
-                    self,
-                    question,
-                    Box::new(move |result| {
-                        let _ = reply.send(result);
-                    }),
-                );
-            }
-            Command::List(query, reply) => {
-                let _ = reply.send(
-                    self.core
-                        .sessions
-                        .list_page(query)
-                        .map_err(|e| e.to_string()),
-                );
-            }
-            Command::History(reply) => {
-                let _ = reply.send(self.history());
-            }
-            Command::Attach(events) => {
-                self.events = events;
-                for handle in self.core.confirms.handles() {
-                    if let Some(entry) = self.core.confirms.get(handle) {
-                        self.emit(SessionEvent::Approval(entry.req.clone()));
-                    }
-                }
-            }
-        }
-    }
-
-    fn emit(&self, event: SessionEvent) {
-        let _ = self.events.send(event);
-    }
-
-    fn report(&self, event: EngineEvent) {
-        self.emit(SessionEvent::Output(event));
-    }
-
-    fn notice(&self, kind: MessageKind, body: String) {
-        self.emit(SessionEvent::Notice { kind, body });
-    }
-
-    /// Reports why the turn failed, as the engine reports its own failures.
-    fn fail(&self, message: String) {
-        self.emit(SessionEvent::Output(
-            TurnEvent::TurnError {
-                message,
-                kind: None,
-                retry_at_ms: None,
-            }
-            .into(),
-        ));
-    }
-
-    fn info(&self) -> SessionInfo {
-        SessionInfo {
-            id: self.runtime.open.session().id.clone(),
-            ephemeral: self.runtime.open.is_ephemeral(),
-            cwd: self.core.env.cwd(),
-            mode: self.core.config.mode.as_str().to_owned(),
-            modes: self
-                .lua
-                .mode_names()
-                .iter()
-                .map(|mode| mode.as_str().to_owned())
-                .collect(),
-        }
-    }
-
-    fn apply_mode(&mut self, mode: protocol::AgentMode) {
-        self.pending_mode = None;
-        self.core.config.mode = mode;
-        self.selection_changed();
-    }
-
-    /// The model-visible history.
-    fn history(&self) -> Result<Vec<protocol::HistoryItem>, String> {
-        let document = self.runtime.open.document();
-        document.history_range(0..document.history_len())
-    }
-
-    fn rewind(&mut self, index: usize) -> Result<(), String> {
-        if self.runtime.open.is_read_only() {
-            return Err(self.runtime.open.read_only_reason());
-        }
-        let document = self.runtime.open.document();
-        if index >= document.history_len()
-            || document
-                .history_range(index..index + 1)?
-                .first()
-                .and_then(smelt_session::history::rewind_label)
-                .is_none()
-        {
-            return Err(format!("no user prompt at history index {index}"));
-        }
-        let count = document.history().user_turn_count_before(index)?;
-        let mode = document.mode_at_history_boundary(index)?;
-        let keep = self.runtime.keep_checkpoint_at(index);
-        // All fallible reads precede destructive work.
-        self.cancel_native_work();
-        self.core.jobs.dismiss_awaited_after(index);
-        self.core.jobs.set_position(index);
-        self.core.session_control.reset();
-        self.runtime.rewind(
-            index,
-            count,
-            keep,
-            self.core.config.context_token_identity(),
+            managed_models,
+            mcp,
+            prompt_inputs,
+            startup_selections,
+            persistence,
+            origin,
+        } = options;
+        let cwd = env.cwd();
+        let workspace = Workspace::new(cwd.to_string_lossy().into_owned());
+        let project = smelt_worktree::project_context(
+            workspace.cwd_path(),
+            Some(std::path::Path::new(&config.settings.worktree_root)),
         );
-        self.runtime.turns.invalidate_callbacks();
-        self.apply_mode(mode);
-        self.save();
-        Ok(())
-    }
-
-    fn cancel_native_work(&mut self) {
-        requests::cancel(self);
-        self.lua_commands.clear();
-        self.lua.cancel_session_tasks();
-        if self.core.native_session.take().is_some() {
-            self.core.engine.send(UiCommand::EndNativeSession);
-        }
-    }
-
-    fn stop_work(&mut self) {
-        self.cancel_native_work();
-        self.core.jobs.clear();
-    }
-
-    /// Closes the stored session and continues `open` instead.
-    fn session_id(&self) -> String {
-        self.runtime.open.session().id.clone()
-    }
-
-    fn announce_session(&mut self) {
-        let id = self.session_id();
-        self.core.signals.emit_dyn("session_started", Rc::new(id));
-    }
-
-    async fn open(&mut self, open: Open) -> Result<SessionInfo, String> {
-        let persistence = if self.runtime.open.is_ephemeral() {
-            SessionPersistence::ephemeral().map_err(|error| error.to_string())?
-        } else {
-            SessionPersistence::Persistent
-        };
-        let mut candidate =
-            self.core
-                .prepare_session(NoRecords::default(), persistence, Default::default());
-        let resume = matches!(open, Open::Resume(_));
-        match open {
-            Open::New => {}
-            Open::Resume(id) => {
-                if id == self.runtime.open.session().id {
-                    return Ok(self.info());
-                }
-                self.load(&mut candidate, &id)?;
-            }
-            Open::Fork => {
-                // Keep ownership of the source until the copy is ready.
-                let deadline = tokio::time::Instant::now() + SAVE_TIMEOUT;
-                self.submit_save(deadline).await?;
-                let (done, forked) = tokio::sync::oneshot::channel();
-                self.runtime.open.fork(
-                    self.core.env.pid(),
-                    self.metadata(),
-                    ForkAddition::default(),
-                    move |result| {
-                        let _ = done.send(result);
-                    },
-                )?;
-                let id = tokio::time::timeout_at(deadline, forked)
-                    .await
-                    .map_err(|_| "session fork timed out")?
-                    .map_err(|_| "session writer stopped before the fork was saved")??;
-                self.load(&mut candidate, &id)?;
-            }
-        }
-        self.close().await?;
-        self.stop_work();
-        self.core.session_control.reset();
-        let projects =
-            smelt_core::projects::SavedProjects::find(&candidate.document().session().projects);
-        if let Some(warning) = projects.warning() {
-            self.warn(warning);
-        }
-        self.core.reset_session_access(projects);
-        self.core
-            .permissions
-            .set_artifacts(candidate.artifacts_root());
-        self.core
-            .jobs
-            .set_position(candidate.document().history_len());
-        self.runtime.replace(candidate);
-        if resume {
-            let selections = self.core.session_selections(self.runtime.open.session());
-            if let Some(key) = selections.model {
-                match self.core.resolve_model(&key) {
-                    Ok(model) => self.core.select_model(model, selections.model_source),
-                    Err(error) => self.warn(format!("cannot restore session model: {error}")),
-                }
-            }
-            if let Some(effort) = selections.reasoning_effort {
-                self.core.config.reasoning_effort = self.core.config.restored_reasoning(effort);
-            }
-            self.core.publish_selection_signals();
-        }
-        Ok(self.info())
-    }
-
-    fn load(&self, candidate: &mut OpenSession<NoRecords>, id: &str) -> Result<(), String> {
-        let failed =
-            |error: &dyn std::fmt::Display| format!("failed to load session {id}: {error}");
-        // Claim the writer before reading history. Otherwise a competing
-        // writer could commit and close between the snapshot and our claim.
-        let sessions = candidate.sessions();
-        let address = sessions.resolve(id).map_err(|error| failed(&error))?;
-        let writer = (!candidate.is_ephemeral())
-            .then(|| address.store.writer(&address.session_id))
-            .transpose()
-            .map_err(|error| failed(&error))?;
-        let resume = sessions
-            .load_resume(&address.session_id, 0, 0)
-            .map_err(|error| failed(&error))?;
-        let history = resume.history();
-        candidate.install_loaded(resume.session);
-        let document = candidate.document_mut();
-        *document.records_mut() = NoRecords::stored(resume.head.transcript_record_count.as_usize());
-        document.install_stored_history(history, resume.head);
-        candidate
-            .claim_writer_access(writer)
-            .map_err(|cause| failed(&cause.message))
-    }
-
-    fn metadata(&self) -> smelt_session::RuntimeSessionMetadata {
-        self.core.config.session_metadata(
-            self.runtime.open.session(),
-            protocol::clock::unix_time_ms(self.core.clock.as_ref()),
-        )
-    }
-
-    /// Saves what changed. A failure leaves the changes for the final save.
-    fn save(&mut self) {
-        let metadata = self.metadata();
-        self.report_persistence();
-        if let Err(error) = self.runtime.open.save(metadata) {
-            SessionFrontend::warn(self, format!("session save failed: {error}"));
-        }
-    }
-
-    /// Tells the client what went wrong in the session writer since the last report.
-    fn report_persistence(&mut self) {
-        let Some(report) = self.runtime.open.drain_report() else {
-            return;
-        };
-        if let Some(Err(cause)) = report.startup {
-            SessionFrontend::warn(self, format!("session not saved: {}", cause.message));
-        }
-        if let Some(cause) = report.failure {
-            SessionFrontend::warn(self, format!("session save failed: {}", cause.message));
-        }
-        if let Some(warning) = report.audit_warning {
-            SessionFrontend::warn(self, warning);
-        }
-    }
-
-    /// Saves what is left and waits until it is durable, then releases the
-    /// stored session. Returns why changes were lost, if they were.
-    async fn close(&mut self) -> Result<(), String> {
-        if self.runtime.open.is_ephemeral() {
-            return Ok(());
-        }
-        let deadline = tokio::time::Instant::now() + SAVE_TIMEOUT;
-        self.submit_save(deadline).await?;
-        self.runtime.open.close_until(deadline.into_std())
-    }
-
-    async fn submit_save(&mut self, deadline: tokio::time::Instant) -> Result<(), String> {
-        loop {
-            let metadata = self.metadata();
-            if let Some(report) = self.runtime.open.drain_report() {
-                if let Some(Err(cause)) = report.startup {
-                    return Err(cause.message);
-                }
-            }
-            match self.runtime.open.save(metadata)? {
-                SaveStatus::DeferredStartup => {
-                    let wake = self.runtime.open.persistence_wake();
-                    if tokio::time::timeout_at(deadline, wake.notified())
-                        .await
-                        .is_err()
-                    {
-                        return Err("the session writer did not open in time".into());
-                    }
-                }
-                SaveStatus::SkippedReadOnly => return Err(self.runtime.open.read_only_reason()),
-                SaveStatus::Unchanged | SaveStatus::DurableEphemeral | SaveStatus::Submitted => {
-                    break
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn project_context(&self) -> protocol::AgentProjectContext {
-        crate::session_host::prompt::project_context(&self.core, &self.lua, self.audience())
-    }
-
-    fn selection_changed(&mut self) {
-        self.core.config.revision = self.core.config.revision.wrapping_add(1);
-        self.core.publish_selection_signals();
-        let update = self.metadata().into_mutation();
-        self.runtime.open.document_mut().apply_metadata(update);
-    }
-
-    /// Run due timers, commands, tasks and signals. Return whether another pass is due.
-    fn drive_lua(&mut self) -> bool {
-        let lua = self.lua.execution();
-        let now = self.core.clock.instant_now();
-        let due = self.core.timers.drain_due(&lua.lua);
-        let command = self.lua_commands.pop_front();
-        let busy = self.runtime.turns.active_id().is_some();
-        let outputs = self.lend(|| {
-            for timer in due {
-                if let Err(error) = timer.call::<()>(()) {
-                    lua.record_error(format!("timer: {error}"));
-                }
-            }
-            if let Some(command) = command {
-                lua.run_deferred_command(command, busy);
-            }
-            lua.pump_task_events();
-            lua.drive_tasks(now)
-        });
-        crate::session_host::tools::apply_task_outputs(self, outputs);
-        self.scope(|| lua.drain_signals()) || !self.lua_commands.is_empty()
-    }
-
-    /// Only plugin requests with live callbacks belong on primary output.
-    fn dispatch_plugin_ask(&mut self, event: &EngineEvent) -> bool {
-        let lua = self.lua.execution();
-        match self.lend(|| smelt_core::lua::ask::dispatch_callbacks(lua.shared(), &lua.lua, event))
-        {
-            Ok(handled) => handled,
-            Err(error) => {
-                self.lend(|| lua.record_error(format!("smelt.engine.ask: {error}")));
-                true
-            }
-        }
-    }
-
-    /// When a Lua task, a timer or an unanswered action is due next.
-    fn next_wakeup(&self) -> Option<std::time::Instant> {
-        self.lua
-            .next_task_wakeup(self.core.clock.instant_now())
-            .into_iter()
-            .chain(self.core.timers.next_deadline())
-            .chain(self.core.actions.deadline())
-            .min()
-    }
-
-    /// Settles a call waiting for approval: by the policy when it now
-    /// decides, else by the client.
-    fn request_approval(&mut self, request: ApprovalRequest) {
-        use crate::session_host::permissions::{self, Verdict};
-        let mode = self.core.config.mode.clone();
-        let (approved, message) = match permissions::recheck(self, mode, &request) {
-            Verdict::Allow => (true, None),
-            Verdict::Deny(reason) => (false, reason),
-            Verdict::Ask(target) => {
-                let shown = permissions::describe(self, &request, target.as_ref());
-                self.core
-                    .confirms
-                    .register(request.clone(), target, shown.into());
-                self.emit(SessionEvent::Approval(request));
-                return;
-            }
-        };
-        permissions::answer(&self.core, request.request_id, approved, message);
-    }
-
-    fn answer_approval(&mut self, request_id: u64, approval: Approval) {
-        if let Some(entry) = self.core.confirms.take_request(request_id) {
-            crate::session_host::permissions::resolve(
-                &mut self.core,
-                &entry,
-                approval.choice,
-                approval.message,
-            );
-        }
-    }
-
-    fn handle_control_event(&mut self, ev: &EngineEvent) -> Route {
-        match ev {
-            EngineEvent::NativeSessionState {
-                session_id, active, ..
-            } => {
-                if *session_id != self.runtime.open.session().id {
-                    return Route::Internal;
-                }
-                self.core.native_session = active.then(|| session_id.clone());
-                Route::Report
-            }
-            EngineEvent::RequestPermission {
-                request_id,
-                invocation_id,
-                call_id,
-                tool_name,
-                provider,
-                args,
-                summary,
-                access,
-                native,
-                ..
-            } => {
-                self.request_approval(ApprovalRequest {
-                    invocation_id: *invocation_id,
-                    provider: provider.clone(),
-                    native: native.clone(),
-                    request_id: *request_id,
-                    call_id: call_id.clone(),
-                    tool_name: tool_name.clone(),
-                    args: args.clone(),
-                    summary: summary.clone(),
-                    access: *access,
-                });
-                Route::Internal
-            }
-            _ => crate::session_host::events::apply(self, ev),
-        }
-    }
-
-    /// The context window of the active model, asked of its provider.
-    fn discover_context_window(&self) -> impl Future<Output = Option<u32>> + use<> {
-        let target = self.core.config.active_model().cloned();
-        async move {
-            let target = target?;
-            let client = smelt_llm::http_client_builder()
-                .timeout(std::time::Duration::from_secs(10))
-                .build()
-                .ok()?;
-            let provider = smelt_llm::Provider::new(
-                target.api_base,
-                std::env::var(&target.api_key_env).unwrap_or_default(),
-                &target.provider_type,
-                client,
-            )
-            .with_model_config(target.config);
-            engine::fetch_context_window(&provider, &target.model_name)
-                .await
-                .ok()
-                .flatten()
-        }
-    }
-
-    /// Waits for `work` before the engine has the turn. Input steering the turn
-    /// stays queued until then; only a cancellation acts earlier.
-    async fn preparing<T>(&mut self, work: impl Future<Output = T>) -> Result<T, TurnEnd> {
-        tokio::pin!(work);
-        loop {
-            tokio::select! {
-                biased;
-                activity = self.next_activity(true) => match activity {
-                    Activity::Ready if !self.runtime.turns.is_cancelled() => {}
-                    Activity::Ready | Activity::Detached => return Err(TurnEnd::Cancelled),
-                    Activity::End(end) => return Err(end),
-                },
-                result = &mut work => return Ok(result),
-            }
-        }
-    }
-
-    /// Runs the turn `prompt` starts.
-    async fn send(
-        &mut self,
-        prompt: Prompt,
-        reply: Option<smelt_core::host::TurnReply>,
-    ) -> TurnEnd {
-        if let Some(reply) = &reply {
-            reply.preparing();
-        }
-        self.runtime.turns.prepare();
-        if !self.mcp_ready {
-            if let Some(manager) = self.core.mcp.clone() {
-                let ready = manager.wait_until_ready(smelt_mcp::STARTUP_DISCOVERY_WAIT);
-                let readiness = match self.preparing(ready).await {
-                    Ok(readiness) => readiness,
-                    Err(end) => return end,
-                };
-                if let Some(warning) = manager.unavailable_warning(readiness) {
-                    SessionFrontend::warn(self, warning);
-                }
-            }
-            self.mcp_ready = true;
-        }
-        if self.commands.is_closed() {
-            return TurnEnd::Cancelled;
-        }
-        let turn_id = self.runtime.turns.next_id();
-        self.runtime.turns.set_active(Some(turn_id));
-        if let Err(error) = self.core.session_control.initialize() {
-            SessionFrontend::warn(self, format!("session completion unavailable: {error}"));
-        }
-        let session_id = self.runtime.open.session().id.clone();
-        crate::session_host::turn::announce_start(&mut self.core);
-        self.drive_lua();
-
-        let started = std::time::Instant::now();
-        let end = match self.start_turn(turn_id, prompt, reply).await {
-            Ok(claude_code) => {
-                schedule::steer(self);
-                let end = self.drive_turn(claude_code).await;
-                turn::record_end(
-                    self,
-                    protocol::TurnMeta {
-                        elapsed_ms: started.elapsed().as_millis() as u64,
-                        avg_tps: None,
-                        display_tps: None,
-                        interrupted: end == TurnEnd::Cancelled,
-                    },
-                );
-                end
-            }
-            Err(end) => end,
-        };
-        turn::announce_end(self, end);
-        self.drive_lua();
-
-        requests::cancel(self);
-        turn::finish(self, end);
-        if let Some(mode) = self.pending_mode.take() {
-            self.apply_mode(mode);
-        }
-        // Answers that arrive after the turn settle nothing.
-        for handle in self.core.confirms.handles() {
-            self.core.confirms.take(handle);
-        }
-        self.lua.cancel_turn_tasks();
-        self.lua.cancel_native_session_tasks();
-        if let Err(error) = self.core.agents.flush(&session_id).await {
-            SessionFrontend::warn(self, format!("agent archive flush failed: {error}"));
-        }
-        self.save();
-        end
-    }
-
-    /// Sends the turn to the engine; returns whether Claude Code runs it.
-    async fn start_turn(
-        &mut self,
-        turn_id: u64,
-        prompt: Prompt,
-        mut reply: Option<smelt_core::host::TurnReply>,
-    ) -> Result<bool, TurnEnd> {
-        let mut reject = |session: &Self, error: String| {
-            if let Some(reply) = reply.take() {
-                reply.finish(Err(error.clone().into()));
-            }
-            session.fail(error);
-            TurnEnd::NotStarted
-        };
-        let cwd = self.core.env.cwd();
-        if !cwd.is_dir() {
-            let directory = self.core.projects.unavailable_directory(cwd);
-            let hint = directory
-                .replacement
-                .as_ref()
-                .map(|path| format!("; run smelt in {}", path.display()))
-                .unwrap_or_default();
-            return Err(reject(self, format!("{directory}{hint}")));
-        }
-        let cwd_note = protocol::HistoryAppend::set_context(
-            protocol::HistoryItem::note(protocol::HistoryNote::context(
-                crate::context_notes::workspace_note(&cwd, &self.core),
-            )),
-            protocol::DEFAULT_CONTEXT_NOTE_NAME,
+        let started_at = clock.instant_now();
+        let managed_models =
+            managed_models.unwrap_or_else(crate::managed_models::ManagedModels::empty);
+        let mode = config.mode.clone();
+        let reasoning_effort = config.reasoning_effort.clone();
+        let auto_reload = config.settings.auto_reload;
+        let prompt_inputs = prompt_inputs
+            .unwrap_or_else(|| PromptInputs::unread(Arc::clone(&env), Default::default()));
+        let working = working::WorkingState::new(Arc::clone(&clock));
+        let options = CoreOptions::new(lua.shared(), startup_overrides, project);
+        let core = Core::new(config, clock, env, options);
+        let mut core = SessionCore::new(core, engine, prompt_inputs, mcp);
+        let open = core.open_session(
+            crate::transcript::SessionTranscript::default(),
+            persistence,
+            origin,
         );
-        let protocol::AgentProjectContext {
-            system_prompt,
-            tools,
-            ..
-        } = self.project_context();
-        let model_target = smelt_core::credentials::model_target(&mut self.core.config)
-            .map_err(|error| reject(self, error))?;
-        let claude_code = smelt_llm::BackendKind::is_claude_code(&model_target.provider_type);
-        let identity = self.core.config.context_token_identity();
-        self.runtime
-            .open
-            .document_mut()
-            .apply_history_append(&cwd_note, identity)
-            .map_err(|error| reject(self, error))?;
-        let (content, expand, note) = match prompt {
-            Prompt::Typed(text) => {
-                let expand = !smelt_core::file_ref::parse_at_file_refs(&text).is_empty();
-                (Content::text(text), expand, None)
-            }
-            Prompt::Content(content) => (content, false, None),
-            Prompt::Note(note) => (Content::text(""), false, Some(note)),
-        };
-        let mut input = crate::session_host::input::RequestInput::new(
-            content,
-            self.runtime.open.document().model_history_read(),
-            &model_target.provider_type,
+        let (job_completions, completed_jobs) = tokio::sync::mpsc::unbounded_channel();
+        core.jobs.set_completion_sender(job_completions);
+        let platform = platform_runtime::PlatformRuntime::new(
+            core.frontend
+                .is_interactive()
+                .then(|| platform_runtime::status_publisher(&core.env))
+                .flatten(),
+            completed_jobs,
+            events,
         );
-        if expand {
-            input.expand_files(
-                self.core.workspace.clone(),
-                cwd.to_string_lossy().into_owned(),
-            );
-        }
-        let prepared = if input.needs_io() {
-            let revision = self.runtime.open.document().revision();
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            tokio::task::spawn_blocking(move || {
-                let result = input.prepare(|| tx.is_closed());
-                let _ = tx.send(result);
-            });
-            let result = self.preparing(rx).await?;
-            if revision != self.runtime.open.document().revision() {
-                return Err(reject(
-                    self,
-                    "session changed during request preparation".into(),
-                ));
-            }
-            result.map_err(|error| reject(self, error.to_string()))?
-        } else {
-            input.prepare(|| false)
-        }
-        .map_err(|error| reject(self, error))?;
-        if self.commands.is_closed() {
-            return Err(TurnEnd::Cancelled);
-        }
-        let crate::session_host::input::PreparedRequestInput {
-            history,
-            content,
-            observations,
-        } = prepared;
-        let request = crate::session_host::turn::TurnRequest {
-            turn_id,
-            reply,
-            input: match note {
-                Some(note) => protocol::StartTurnInput::Note { note },
-                None => protocol::StartTurnInput::user(content),
-            },
-            mode: self.core.config.mode.clone(),
-            model_target,
-            request_config: self.core.config.request_runtime_config(),
-            reasoning_effort: self.core.config.reasoning_effort.clone(),
-            fast_mode: self.core.config.fast_mode_supported() && self.fast_mode(),
-            system_prompt,
-            tools,
-            history,
-        };
-        crate::session_host::turn::start(self, request).map_err(|error| {
-            self.fail(error.into());
-            TurnEnd::NotStarted
-        })?;
-        for (path, state) in observations {
-            self.core.files.set(&path, state);
-        }
-        Ok(claude_code)
-    }
-
-    /// Applies a history change of the running turn, and saves it. Fails
-    /// the turn when the change does not apply.
-    fn apply_history(&mut self, delta: &protocol::HistoryDelta) -> Result<(), String> {
-        let identity = self.core.config.context_token_identity();
-        if let Err(error) = self.runtime.open.document_mut().replace_history_from(
-            delta.first_index,
-            delta.items.clone(),
-            identity,
-        ) {
-            TurnControl::Cancel.apply(self);
-            return Err(format!("history update failed: {error}"));
-        }
-        self.core
-            .jobs
-            .set_position(self.runtime.open.document().history_len());
-        self.save();
-        Ok(())
-    }
-
-    async fn drive_turn(&mut self, claude_code: bool) -> TurnEnd {
-        let context_discovery = self.discover_context_window();
-        tokio::pin!(context_discovery);
-        // The context window bounds compaction, which Claude Code does itself.
-        let mut discovering_context = !claude_code
-            && self.core.config.context_window.is_none()
-            && !self.lua.shared().hooks.prepare_request.is_empty();
-        let mut attached = true;
-        loop {
-            tokio::select! {
-                window = &mut context_discovery, if discovering_context => {
-                    discovering_context = false;
-                    if let Some(window) = window {
-                        self.core.config.context_window = Some(window);
-                    }
-                }
-                activity = self.next_activity(attached) => match activity {
-                    Activity::Ready => {}
-                    Activity::Detached => {
-                        attached = false;
-                        TurnControl::Cancel.apply(self);
-                    }
-                    Activity::End(end) => return end,
-                }
-            }
-        }
-    }
-
-    /// Native agents and Lua can keep working between prompts. Pump their
-    /// output in the same order whether or not a turn is running.
-    async fn next_activity(&mut self, attached: bool) -> Activity {
-        let persistence = self.runtime.open.persistence_wake();
-        loop {
-            for message in self.core.expire_actions() {
-                SessionFrontend::error(self, message);
-            }
-            let wakeup = if self.drive_lua() {
-                Some(self.core.clock.instant_now())
-            } else {
-                self.next_wakeup()
-            };
-            // Lua can submit a prompt while the idle loop is driving tasks.
-            if !self.serving && self.runtime.queue.has_waiting() {
-                return Activity::Ready;
-            }
-            crate::session_host::feed::publish(self);
-            let output = tokio::select! {
-                call = crate::control::Endpoint::receive(&mut self.runtime.control), if attached => {
-                    call.serve(self).await;
-                    return Activity::Ready;
-                }
-                command = self.commands.recv(), if attached => {
-                    let Some(command) = command else {
-                        return Activity::Detached;
-                    };
-                    self.accept(command);
-                    return Activity::Ready;
-                }
-                output = self.core.engine.recv_output(), if !self.engine_closed => match output {
-                    Some(output) => output,
-                    None => {
-                        self.engine_closed = true;
-                        self.runtime.questions_disconnected();
-                        if self.runtime.turns.active_id().is_none() { continue; }
-                        self.fail("engine disconnected before the turn completed".into());
-                        return Activity::End(TurnEnd::Errored { kind: None, retry_at_ms: None });
-                    }
-                },
-                _ = wait_for_lua_wakeup(&mut self.lua_wakeup_rx, wakeup) => continue,
-                _ = persistence.notified() => {
-                    self.report_persistence();
-                    continue;
-                }
-            };
-            let ev = match output {
-                engine::EngineOutput::Event(ev) => ev,
-                engine::EngineOutput::HostCall(call) => {
-                    requests::dispatch(self, call);
-                    continue;
-                }
-            };
-            if matches!(
-                ev,
-                EngineEvent::EngineAskResponse { .. }
-                    | EngineEvent::EngineAskDelta { .. }
-                    | EngineEvent::EngineAskDraftRejected { .. }
-            ) {
-                if !self.runtime.answer_question(&ev) && self.dispatch_plugin_ask(&ev) {
-                    self.report(ev);
-                }
-                continue;
-            }
-
-            use crate::session_host::dispatch::{advance, Origin, Progress};
-            let (mut ev, origin) = match ev {
-                EngineEvent::NativeSessionEvent {
-                    session_id: event_session,
-                    event,
-                } if event_session == self.runtime.open.session().id
-                    && self.core.native_session.as_ref() == Some(&event_session) =>
-                {
-                    (*event, Origin::NativeSession)
-                }
-                EngineEvent::NativeSessionEvent { .. } => continue,
-                event => (event, Origin::Turn),
-            };
-            let handled = if origin == Origin::NativeSession {
-                smelt_core::lua::with_task_scope(smelt_core::lua::TaskScope::NativeSession, || {
-                    self.handle_control_event(&ev)
-                })
-            } else {
-                self.handle_control_event(&ev)
-            };
-            match handled {
-                Route::Internal => continue,
-                Route::Report => {
-                    self.report(ev);
-                    continue;
-                }
-                Route::Turn => {}
-            }
-
-            let end = match advance(self, origin, &mut ev, |host, change, delta| {
-                host.apply_history(delta)?;
-                if let crate::session_host::dispatch::HistoryChange::Steered(ids) = change {
-                    host.runtime.queue.steered(ids);
-                }
-                Ok::<_, String>(())
-            }) {
-                Ok(Progress::Consumed) => continue,
-                Ok(Progress::End(end)) => Some(end),
-                Ok(Progress::Present) => {
-                    if let EngineEvent::NativeModeChanged { mode, .. } = &ev {
-                        self.apply_mode(mode.clone());
-                    }
-                    None
-                }
-                Ok(Progress::ContextUpdated | Progress::History { .. }) => None,
-                Err(message) => {
-                    self.fail(message);
-                    Some(TurnEnd::Errored {
-                        kind: None,
-                        retry_at_ms: None,
-                    })
-                }
-            };
-            self.report(ev);
-            if let Some(end) = end {
-                return Activity::End(end);
-            }
+        let lua = LuaController::new(LuaGeneration::early(SessionLua::new(lua), Some(&cwd)));
+        let watched = WatchPaths::from_manifest(
+            lua.manifest.roots.clone(),
+            lua.manifest.target_cwd.as_deref(),
+        );
+        let lifecycle = Lifecycle::new(
+            workspace,
+            AutoReload::new(auto_reload, watched),
+            startup_selections,
+        );
+        Self {
+            core,
+            conversation: conversation::Conversation::new(open, mode, reasoning_effort),
+            clients: Default::default(),
+            lua,
+            lifecycle,
+            prepared_project: None,
+            unavailable_cwd: None,
+            commands: VecDeque::new(),
+            program: crate::lifecycle::exit::Program::resolve(),
+            exit: None,
+            control_override: None,
+            accepts_messages: false,
+            pending_session_save: false,
+            working,
+            host_work: Default::default(),
+            native: Default::default(),
+            context_window: Default::default(),
+            platform,
+            lifetime: Default::default(),
+            pending_rewind: None,
+            rewind_work: Default::default(),
+            managed_models: managed_models::ManagedModelState::new(managed_models, started_at),
+            mcp_awaited: false,
+            mcp_wait: None,
+            api_base_normalization_warnings: HashSet::new(),
+            runtime_sync: Default::default(),
+            exec: None,
+            interrupting_steer: None,
+            cleared_steer: None,
+            sender: None,
+            unqueued_by: None,
+            last_input: started_at,
         }
     }
 }
 
-async fn forward(mut pipe: ProcessOutput, mut sink: handle::ShellWriter) -> std::io::Result<()> {
-    use tokio::io::AsyncWriteExt;
-    tokio::io::copy(&mut pipe, &mut sink).await?;
-    sink.flush().await
-}
+impl Part for Session {
+    type Runtime = SessionLua;
 
-async fn wait_for_lua_wakeup(
-    rx: &mut mpsc::UnboundedReceiver<smelt_core::lua::Wakeup>,
-    wakeup: Option<std::time::Instant>,
-) {
-    match wakeup {
-        Some(at) => {
-            tokio::select! {
-                _ = rx.recv() => {}
-                _ = tokio::time::sleep_until(tokio::time::Instant::from_std(at)) => {}
-            }
-        }
-        None => {
-            let _ = rx.recv().await;
-        }
+    fn parts(&self) -> (&Core, &LuaController<SessionLua>) {
+        (&self.core, &self.lua)
+    }
+
+    fn parts_mut(&mut self) -> (&mut Core, &mut LuaController<SessionLua>) {
+        (&mut self.core, &mut self.lua)
+    }
+
+    fn enter<R>(&mut self, body: impl FnOnce() -> R) -> R {
+        lua::scope(self, body)
+    }
+
+    fn flush_lua_callbacks(&mut self) {
+        self.run_queued_lua();
+    }
+
+    fn emit_notice(&mut self, notice: NoticeEvent) {
+        self.report_notice(&notice);
+        self.core.signals.emit_dyn("notice", Rc::new(notice));
+    }
+
+    fn queues_lua_work(&self) -> bool {
+        !self.commands.is_empty()
     }
 }

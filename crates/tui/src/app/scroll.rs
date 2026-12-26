@@ -1,12 +1,7 @@
 //! Wheel gestures choose a distance. Wheel and Lua pans deliver it in visual rows.
-use crate::smelt_edit::WinId;
+use smelt_core::config::WheelSettings;
+use smelt_edit::WinId;
 use std::time::{Duration, Instant};
-
-pub(crate) struct WheelSettings {
-    pub lines: u16,
-    pub max_lines: u16,
-    pub smooth_ms: u16,
-}
 
 struct WheelGesture {
     window: WinId,

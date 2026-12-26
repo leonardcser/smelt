@@ -85,11 +85,13 @@ impl Signals {
     }
 
     /// Take over the values that the shown session sent.
-    pub fn show_session_states(&mut self, states: BTreeMap<String, Value>) {
-        for (name, value) in &states {
+    pub fn show_session_states(&mut self, sent: BTreeMap<String, Value>) {
+        for (name, value) in &sent {
             self.show_session_state(name, value);
         }
-        self.side = Side::Copy { states };
+        if let Side::Copy { states } = &mut self.side {
+            states.extend(sent);
+        }
     }
 
     fn show_session_state(&mut self, name: &str, value: &Value) {

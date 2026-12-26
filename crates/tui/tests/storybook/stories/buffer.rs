@@ -5,10 +5,10 @@ use smelt_core::buffer::{
 };
 use smelt_core::style::{Color, Style};
 use smelt_core::theme::{intern, Theme};
+use smelt_edit::layout::Constraint;
+use smelt_edit::{BufId, LayoutTree, WindowConfig};
 use smelt_transcript::content::builder::render_into;
 use smelt_transcript::content::highlight::{render_markdown_table, InlineOptions};
-use tui::smelt_edit::layout::Constraint;
-use tui::smelt_edit::{BufId, LayoutTree, WindowConfig};
 
 use crate::storybook::StoryCtx;
 
@@ -110,7 +110,7 @@ story!(table_selection_masks_chrome_and_padding, |ctx| {
             );
         });
         let selection = smelt_buffer::coords::byte_range_to_row_ranges(buf, 0, buf.text().len());
-        buf.set_range_layer(tui::smelt_edit::RangeLayer::Selection, selection);
+        buf.set_range_layer(smelt_edit::RangeLayer::Selection, selection);
     }
     let win = ctx.open_split(buf_id, pane());
     ctx.set_layout(LayoutTree::vbox(vec![(

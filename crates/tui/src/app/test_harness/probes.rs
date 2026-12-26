@@ -14,7 +14,7 @@ fn lua_string_literal(text: &str) -> String {
 }
 
 impl TestApp {
-    pub fn window_lines_containing(&self, needle: &str) -> Option<Vec<String>> {
+    pub(crate) fn window_lines_containing(&self, needle: &str) -> Option<Vec<String>> {
         self.tui.ui.iter_wins().find_map(|(_, win)| {
             let buf = self.tui.ui.buf(win.buf)?;
             buf.lines()
@@ -24,7 +24,7 @@ impl TestApp {
         })
     }
 
-    pub fn materialized_window_containing(
+    pub(crate) fn materialized_window_containing(
         &self,
         needle: &str,
     ) -> Option<MaterializedWindowSnapshot> {
@@ -38,7 +38,7 @@ impl TestApp {
         })
     }
 
-    pub fn materialized_window(&self, id: WinId) -> Option<MaterializedWindowSnapshot> {
+    pub(crate) fn materialized_window(&self, id: WinId) -> Option<MaterializedWindowSnapshot> {
         let win = self.tui.ui.win(id)?;
         let rows = win.materialized_rows()?;
         let viewport = win.viewport?;
@@ -99,17 +99,17 @@ impl TestApp {
             }})
             "#,
         );
-        self.run_probe_lua("custom command tool", &snippet);
+        self.run_session_lua(&snippet)
+            .expect("register the custom command tool");
 
-        let cmd = crate::app::custom_commands::CustomCommand {
+        let cmd = smelt_harness::session::custom_commands::CustomCommand {
             name: "fuzz-custom".to_string(),
             display: "fuzz-custom".to_string(),
             body: "fuzz custom body".to_string(),
-            overrides: crate::app::custom_commands::CommandOverrides::default(),
+            overrides: smelt_harness::session::custom_commands::CommandOverrides::default(),
         };
         self.ensure_writer_ready();
-        let sent_at_ms = protocol::clock::unix_time_ms(self.tui.core.clock.as_ref());
-        self.tui.begin_custom_command_turn(cmd, sent_at_ms);
+        self.session.begin_custom_command_turn(cmd);
         self.wait_for_turn_dispatch();
         if !self.agent_running() {
             return None;
@@ -208,14 +208,15 @@ impl TestApp {
                 return ids;
             }
             super::assert_before(deadline, "prediction probe EngineAsk");
-            self.tui.drain_idle_work();
-            self.tui.drive_lua_tasks();
+            self.sync();
+            self.drain_idle_work();
+            self.drive_lua_tasks();
             std::thread::sleep(super::POLL_INTERVAL);
         }
     }
 
     pub(crate) fn respond_ask_with_text(&mut self, id: u64, text: &str) {
-        self.tui
+        self.session
             .dispatch_engine_event(protocol::EngineEvent::EngineAskResponse {
                 id,
                 message: Some(protocol::Message::assistant(
@@ -226,10 +227,11 @@ impl TestApp {
                 error: None,
             });
         self.drive_lua_tasks();
+        self.sync();
     }
 
     pub(crate) fn respond_ask_with_error(&mut self, id: u64, kind: protocol::ModelErrorKind) {
-        self.tui
+        self.session
             .dispatch_engine_event(protocol::EngineEvent::EngineAskResponse {
                 id,
                 message: None,
@@ -239,10 +241,11 @@ impl TestApp {
                 }),
             });
         self.drive_lua_tasks();
+        self.sync();
     }
 
     pub(crate) fn publish_turn_end_for_probe(&mut self) {
-        self.tui.core.signals.emit_dyn(
+        self.session.core.signals.emit_dyn(
             "turn_end",
             std::rc::Rc::new(smelt_core::signals::TurnEnd {
                 cancelled: false,
@@ -251,34 +254,29 @@ impl TestApp {
                 retry_at_ms: None,
             }),
         );
-        self.tui.pump_lua();
+        self.session.pump_lua();
         self.drive_lua_tasks();
-    }
-
-    fn bump_input_epoch_for_probe(&mut self) {
-        self.tui.bump_epoch("input_epoch");
-        self.tui.pump_lua();
+        self.sync();
     }
 
     fn probe_stale_prompt_prediction_response(&mut self, variant: u8) {
-        let seq = self.tui.conversation.history_len();
+        let seq = self.session.conversation.history_len();
         let user_text = format!("fuzz stale prompt prediction {variant}/{seq}");
-        self.tui
+        self.session
             .conversation
             .append_history_item(protocol::HistoryItem::user(protocol::Content::text(
                 user_text.clone(),
             )));
-        {
-            self.tui.bump_epoch("history_epoch");
-            self.tui.pump_lua();
-        }
+        self.session.bump_epoch("history_epoch");
+        self.session.pump_lua();
+        self.sync();
         self.publish_turn_end_for_probe();
         let prediction_id = *self
             .wait_for_prediction_ask_ids(&user_text)
             .last()
             .expect("wait returns at least one ask");
 
-        self.bump_input_epoch_for_probe();
+        self.bump_epoch("input_epoch");
         self.respond_ask_with_text(prediction_id, "stale prediction");
         assert_eq!(
             self.suggested_text(),
@@ -383,7 +381,8 @@ impl TestApp {
             self.cancel();
         }
         self.force_prompt_keyboard_focus();
-        self.tui.queue_mut().clear();
+        self.session.queue_mut().clear();
+        self.sync();
         self.run_probe_lua("prompt reset", r#"smelt.prompt.set_text("")"#);
         if variant % 4 == 1 {
             self.install_prompt_cursor_trap(variant);
@@ -477,23 +476,24 @@ impl TestApp {
     }
 
     fn install_compaction_prepare_fixture(&mut self) {
-        let mut settings = self.tui.core.config.settings.clone();
+        let mut settings = self.session.core.config.settings.clone();
         settings.auto_compact = true;
         settings.compact_threshold = 0.8;
         settings.compact_keep_recent_groups = 1.0;
-        self.tui.set_settings_for_harness(settings);
+        self.set_settings(settings);
 
-        self.tui.core.config.context_window = Some(100);
-        self.tui.conversation.reset_context_accounting_for_harness();
-        self.tui
+        self.session.core.config.context_window = Some(100);
+        self.session.conversation.reset_context_accounting();
+        self.session
             .conversation
-            .replace_history_for_harness(vec![protocol::HistoryItem::user(
-                protocol::Content::text("u1"),
-            )]);
+            .replace_history(vec![protocol::HistoryItem::user(protocol::Content::text(
+                "u1",
+            ))]);
         self.push_assistant_text("a1");
-        self.tui
+        self.session
             .conversation
             .append_history_item(protocol::HistoryItem::user(protocol::Content::text("u2")));
+        self.sync();
     }
 
     /// Side-channel: exercise the real compaction prepare-request path through
@@ -505,8 +505,8 @@ impl TestApp {
         // compaction history so stale callbacks from earlier random input are
         // not attributed to the prepare-request lifecycle.
         {
-            self.tui.flush_lua_callbacks();
-            self.tui.drive_lua_tasks();
+            self.session.flush_lua_callbacks();
+            self.session.drive_lua_tasks();
         }
         let drained = self.drain_engine_sends();
         let drained_request = drained.iter().any(|cmd| {
@@ -526,8 +526,8 @@ impl TestApp {
         // hooks. Do that before deciding whether the probe should preserve an
         // active turn so a queued completion from an earlier synthetic submit
         // is not misattributed to compaction.
-        while let Ok(ev) = self.tui.core.engine.try_recv() {
-            self.tui.dispatch_engine_event(ev);
+        while let Ok(ev) = self.session.core.engine.try_recv() {
+            self.session.dispatch_engine_event(ev);
         }
         // Prepare-request runs before a model request is dispatched. Keep the
         // probe on that lifecycle edge rather than injecting compaction while
@@ -544,7 +544,7 @@ impl TestApp {
             self.start_turn(self.next_turn_id());
         }
 
-        let full_history = protocol::history_to_messages(&self.tui.model_history());
+        let full_history = protocol::history_to_messages(&self.session.model_history());
         let (tx, mut rx) = tokio::sync::oneshot::channel();
         {
             self.dispatch_host_call(engine::HostCall::PrepareRequest {
@@ -574,7 +574,7 @@ impl TestApp {
         };
 
         {
-            self.tui
+            self.session
                 .dispatch_engine_event(protocol::EngineEvent::EngineAskResponse {
                     id: ask_id,
                     message: Some(protocol::Message::assistant(
@@ -584,7 +584,7 @@ impl TestApp {
                     )),
                     error: None,
                 });
-            self.tui.drive_lua_tasks();
+            self.session.drive_lua_tasks();
         }
 
         let replacement = match rx
@@ -598,5 +598,6 @@ impl TestApp {
         assert!(!replacement.is_empty(), "compaction replacement is empty");
         self.tick_signals();
         assert!(self.agent_running(), "compaction ended the active turn");
+        self.sync();
     }
 }

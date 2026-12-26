@@ -40,7 +40,7 @@ impl SessionStoreAddress {
     }
 }
 
-/// What resuming needs: session state and the transcript records for the first screen.
+/// What resuming needs: session state and the latest transcript records.
 /// Durable provider history remains in the store until a request needs it.
 #[derive(Clone, Debug)]
 pub struct SessionStoreResume {
@@ -52,7 +52,8 @@ pub struct SessionStoreResume {
     pub user_turn_count: usize,
     /// Where the durable history holds compaction notes.
     pub compactions: Vec<usize>,
-    pub transcript_record_tail: smelt_store::TranscriptRecordSlice,
+    /// The latest transcript records.
+    pub transcript_tail: Vec<smelt_store::StoredTranscriptBlock>,
 }
 
 impl SessionStoreResume {
@@ -233,27 +234,25 @@ impl SessionStorage {
         Ok(session)
     }
 
-    /// Loads current state and the transcript tail that fills `record_target_rows`
-    /// rows at `record_width`. Provider history stays in the store.
+    /// Loads current state and about the latest `transcript_bytes` of the
+    /// transcript. Provider history stays in the store.
     pub fn load_resume(
         &self,
         id_or_prefix: &str,
-        record_width: u16,
-        record_target_rows: u16,
+        transcript_bytes: usize,
     ) -> SessionStoreResult<SessionStoreResume> {
         let _perf = smelt_perf::perf::begin("session:load_resume");
         let address = self.resolve(id_or_prefix)?;
         let reader = address.reader().context("open session")?;
-        let (state, user_turn_count, compactions, transcript_record_tail) = reader
+        let (state, user_turn_count, compactions, transcript_tail) = reader
             .read_snapshot(|reader| {
                 let state = reader.state()?;
                 let history_len = state.head.history_len.get();
                 let user_turn_count = reader.history_user_turn_count_before(history_len)?;
                 let compactions = reader.history_compactions()?;
-                let tail = reader.transcript_tail_for_rows_with_total(
+                let tail = reader.transcript_before(
                     state.head.transcript_record_count.as_usize(),
-                    record_width,
-                    record_target_rows,
+                    transcript_bytes,
                 )?;
                 Ok((state, user_turn_count, compactions, tail))
             })
@@ -269,7 +268,7 @@ impl SessionStorage {
                 .into_iter()
                 .map(|index| index as usize)
                 .collect(),
-            transcript_record_tail,
+            transcript_tail,
         })
     }
 
@@ -361,14 +360,6 @@ impl SessionStorage {
         self.store()
             .delete(&address.session_id)
             .context("delete session")
-    }
-
-    /// The text of a session's conversation, for search.
-    pub fn load_conversation_text(&self, id_or_prefix: &str) -> SessionStoreResult<String> {
-        let _perf = smelt_perf::perf::begin("session:load_conversation_text");
-        self.reader(id_or_prefix)?
-            .conversation_text()
-            .context("read session text")
     }
 
     /// One preview target and prompt-match flag per matching session.
@@ -815,7 +806,7 @@ mod tests {
         });
         storage.save(&saved).unwrap();
 
-        let resume = storage.load_resume(&saved.id, 80, 24).unwrap();
+        let resume = storage.load_resume(&saved.id, usize::MAX).unwrap();
         assert_eq!(resume.user_turn_count, 5);
         let history = resume.history();
         assert!(history.items().is_empty());

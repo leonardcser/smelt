@@ -10,7 +10,7 @@ impl Starter {
     pub(super) fn current(shared: &LuaShared) -> LuaResult<Self> {
         let (session, mode, modes) = with_session(|session| {
             let mode = session.status().mode;
-            (session.session_id(), mode, session.operations().modes())
+            (session.session_id(), mode, session.modes())
         })?;
         let (host, storage, home) = with_core(|core| {
             let home = core.env.home().clone();

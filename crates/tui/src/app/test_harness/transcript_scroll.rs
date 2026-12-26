@@ -5,12 +5,9 @@ use smelt_test_support::checks;
 use smelt_transcript::transcript_model::{Block, TranscriptBlockRecord};
 
 use crate::app::search::SearchDirection;
-use crate::app::transcript::scroll_trace::{
-    TranscriptProjectionTargetTrace, TranscriptRecordTraceRange, TranscriptScrollTraceFrame,
-};
-use crate::app::transcript::TranscriptDocument;
+use crate::app::transcript::scroll_trace::TranscriptScrollTraceFrame;
 use crate::app::transcript_scroll::{TranscriptScrollIntent, TranscriptViewportAnchor};
-use crate::smelt_edit::VimMode;
+use smelt_edit::VimMode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TranscriptScrollProbeEdge {
@@ -30,23 +27,19 @@ pub enum TranscriptScrollProbeCommand {
     JumpBottom,
 }
 
-static SPARSE_FIXTURE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 #[derive(Clone, Copy, Debug)]
 struct UserDeltaAnchor {
     sign: i8,
-    viewport_top: crate::smelt_edit::RowIndex,
-    virtual_row: crate::smelt_edit::RowIndex,
-    record_index: usize,
+    viewport_top: smelt_edit::RowIndex,
+    virtual_row: smelt_edit::RowIndex,
     block_id: smelt_transcript::transcript_model::BlockId,
-    row_offset: crate::smelt_edit::RowIndex,
+    row_offset: smelt_edit::RowIndex,
 }
 
 impl UserDeltaAnchor {
     fn same_position(self, other: Self) -> bool {
         self.viewport_top == other.viewport_top
             && self.virtual_row == other.virtual_row
-            && self.record_index == other.record_index
             && self.block_id == other.block_id
             && self.row_offset == other.row_offset
     }
@@ -65,48 +58,7 @@ pub(super) struct TranscriptScrollProbeState {
     pending_wheel_movement: Option<PendingWheelMovement>,
     pending_search_match_check: bool,
     selection_clearing_command: bool,
-    fixture: Option<SparseTranscriptFixture>,
     pub(super) selection: super::transcript_selection::TranscriptSelectionProbeState,
-}
-
-impl TranscriptScrollProbeState {
-    fn keep_fixture_alive(&self) {
-        if let Some(fixture) = &self.fixture {
-            let _ = fixture.store();
-        }
-    }
-}
-
-struct SparseTranscriptFixture {
-    root: std::path::PathBuf,
-    store: smelt_session::SessionStoreAddress,
-}
-
-impl SparseTranscriptFixture {
-    fn new(root: std::path::PathBuf, records: &[TranscriptBlockRecord]) -> Self {
-        let _ = std::fs::remove_dir_all(&root);
-        let session_id = "f".repeat(64);
-        let mut session = smelt_session::Session::new(1, root.clone());
-        session.id = session_id.clone();
-        let sessions = smelt_session::SessionStorage::new(root.clone());
-        sessions
-            .save(&session)
-            .expect("write transcript fixture session");
-        let store = sessions.address(session_id);
-        crate::session_fixtures::write_transcript_record_suffix(&store, 0, records)
-            .expect("write transcript fixture records");
-        Self { root, store }
-    }
-
-    fn store(&self) -> &smelt_session::SessionStoreAddress {
-        &self.store
-    }
-}
-
-impl Drop for SparseTranscriptFixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
 }
 
 fn frames_include_search_jump(frames: &[TranscriptScrollTraceFrame]) -> bool {
@@ -119,7 +71,7 @@ fn frames_include_search_jump(frames: &[TranscriptScrollTraceFrame]) -> bool {
 }
 
 impl TestApp {
-    pub fn transcript_window(&self) -> TranscriptWindowSnapshot {
+    pub(crate) fn transcript_window(&self) -> TranscriptWindowSnapshot {
         let win = self.tui.transcript_win();
         let scroll_top = win.scroll_top();
         TranscriptWindowSnapshot {
@@ -140,7 +92,7 @@ impl TestApp {
         }
     }
 
-    pub fn transcript_buffer_text(&self) -> String {
+    pub(crate) fn transcript_buffer_text(&self) -> String {
         let win = self.tui.transcript_win();
         self.tui
             .ui
@@ -149,7 +101,7 @@ impl TestApp {
             .unwrap_or_default()
     }
 
-    pub fn transcript_cursor_screen_row(&self, viewport_rows: u16) -> Option<u16> {
+    pub(crate) fn transcript_cursor_screen_row(&self, viewport_rows: u16) -> Option<u16> {
         self.tui.transcript_win().cursor_screen_row(viewport_rows)
     }
 
@@ -160,7 +112,7 @@ impl TestApp {
         self.tui.transcript_win_mut().set_vim_mode(mode);
     }
 
-    pub fn follow_transcript_tail(&mut self) {
+    pub(crate) fn follow_transcript_tail(&mut self) {
         self.tui.transcript_win_mut().follow_tail();
     }
 
@@ -188,11 +140,11 @@ impl TestApp {
             .jump_to_bottom(buffer.expect("transcript buffer"));
     }
 
-    pub fn pin_transcript_scroll(&mut self, row: crate::smelt_edit::RowIndex) {
+    pub(crate) fn pin_transcript_scroll(&mut self, row: smelt_edit::RowIndex) {
         self.tui.transcript_win_mut().pin_scroll(row);
     }
 
-    pub fn set_transcript_document_view(&mut self, state: crate::smelt_edit::DocumentViewState) {
+    pub(crate) fn set_transcript_document_view(&mut self, state: smelt_edit::DocumentViewState) {
         self.tui.transcript_win_mut().set_document_view_state(state);
     }
 
@@ -201,29 +153,18 @@ impl TestApp {
         &self,
         ids: &[smelt_transcript::transcript_model::BlockId],
     ) -> bool {
-        let history = self.tui.conversation.transcript().history();
+        let history = self.tui.transcript.history();
         ids.iter().all(|id| history.block(*id).is_some())
     }
 
     pub(crate) fn reveal_transcript_record_block(
         &mut self,
         record_index: usize,
-        top_padding: crate::smelt_edit::RowIndex,
+        top_padding: smelt_edit::RowIndex,
         move_cursor: bool,
     ) -> bool {
-        for _ in 0..16 {
-            if self
-                .tui
-                .reveal_transcript_record_block(record_index, top_padding, move_cursor)
-            {
-                return true;
-            }
-            if !self.tui.conversation.transcript().window_load_is_pending() {
-                return false;
-            }
-            self.render_silent();
-        }
-        false
+        self.tui
+            .reveal_transcript_record_block(record_index, top_padding, move_cursor)
     }
 
     pub(crate) fn tick_drag_autoscroll_with_transcript_intent(&mut self) -> bool {
@@ -236,14 +177,14 @@ impl TestApp {
         direction: crate::app::search::SearchDirection,
         query: String,
     ) {
-        self.tui.submit_search(target, direction, query);
+        self.tui.search_from_cursor(target, direction, query);
     }
 
     pub(crate) fn document_action_at(
         &mut self,
         win: WinId,
-        pos: crate::smelt_edit::DocPosition,
-    ) -> Option<crate::smelt_edit::SpanAction> {
+        pos: smelt_edit::DocPosition,
+    ) -> Option<smelt_edit::SpanAction> {
         self.tui.document_action_at(win, pos)
     }
 
@@ -251,14 +192,14 @@ impl TestApp {
         &mut self,
         win: WinId,
         event: crossterm::event::MouseEvent,
-    ) -> Option<crate::smelt_edit::DocPosition> {
+    ) -> Option<smelt_edit::DocPosition> {
         self.tui.document_view_position_at_mouse_for_win(win, event)
     }
 
     pub(crate) fn transcript_selection_highlights(
         &mut self,
-        scroll_top: crate::smelt_edit::RowIndex,
-        row_base: crate::smelt_edit::RowIndex,
+        scroll_top: smelt_edit::RowIndex,
+        row_base: smelt_edit::RowIndex,
         viewport_rows: u16,
     ) -> Vec<(usize, u16, u16)> {
         self.tui
@@ -279,97 +220,50 @@ impl TestApp {
         self.tui.materialize_loaded_transcript_display_rows()
     }
 
-    pub(crate) fn set_transcript_scroll_trace_for_harness(&mut self, enabled: bool) {
-        self.tui
-            .conversation
-            .transcript_mut()
-            .set_scroll_trace_enabled(enabled);
+    pub(crate) fn set_transcript_scroll_trace(&mut self, enabled: bool) {
+        self.tui.transcript.set_scroll_trace_enabled(enabled);
     }
 
     pub(crate) fn set_next_transcript_scroll_trace_input(
         &mut self,
         input: crate::app::transcript::scroll_trace::TranscriptScrollTraceRenderInput,
     ) {
-        self.tui
-            .conversation
-            .transcript_mut()
-            .set_next_scroll_trace_input(input);
+        self.tui.transcript.set_next_scroll_trace_input(input);
     }
 
     #[cfg(test)]
-    pub(crate) fn set_transcript_scroll_trace_timings_for_harness(&mut self, enabled: bool) {
+    pub(crate) fn set_transcript_scroll_trace_timings(&mut self, enabled: bool) {
         self.tui
-            .conversation
-            .transcript_mut()
+            .transcript
             .set_scroll_trace_timings_enabled(enabled);
     }
 
-    pub(crate) fn take_transcript_scroll_trace_frames_for_harness(
+    pub(crate) fn take_transcript_scroll_trace_frames(
         &mut self,
     ) -> Vec<crate::app::transcript::scroll_trace::TranscriptScrollTraceFrame> {
-        self.tui
-            .conversation
-            .transcript_mut()
-            .take_scroll_trace_frames()
+        self.tui.transcript.take_scroll_trace_frames()
     }
 
     #[cfg(test)]
-    pub(crate) fn set_transcript_memory_budget_for_harness(
-        &mut self,
-        budget: crate::app::transcript::TranscriptMemoryBudget,
-    ) {
-        self.tui
-            .conversation
-            .transcript_mut()
-            .set_memory_budget(budget);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn transcript_tail_state_for_harness(
+    pub(crate) fn transcript_tail_state(
         &self,
     ) -> Option<(usize, smelt_transcript::transcript_model::BlockId)> {
-        let history = self.tui.conversation.transcript().history();
-        Some((history.window().len(), history.last_transcript_block_id()?))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn require_full_transcript_record_rewrite_for_harness(&mut self) {
-        self.tui
-            .conversation
-            .transcript_mut()
-            .history_mut()
-            .require_full_record_rewrite();
+        let history = self.tui.transcript.history();
+        Some((history.blocks().len(), history.last_transcript_block_id()?))
     }
 
     #[cfg(test)]
     /// Inserts a checkpoint marker as transcript record `record`.
-    pub(crate) fn insert_transcript_checkpoint_for_harness(
+    pub(crate) fn insert_transcript_checkpoint(
         &mut self,
         record: usize,
         history_index: usize,
         block: smelt_transcript::transcript_model::Block,
     ) {
-        self.tui
+        self.session
             .conversation
             .insert_checkpoint_marker(record, history_index, block);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn replace_loaded_transcript_for_harness(
-        &mut self,
-        transcript: crate::app::transcript::LoadedTranscript,
-    ) {
-        self.tui
-            .conversation
-            .transcript_mut()
-            .replace_loaded_transcript(transcript);
-    }
-
-    pub(crate) fn replace_transcript_document_for_harness(
-        &mut self,
-        transcript: crate::app::transcript::TranscriptDocument,
-    ) {
-        *self.tui.conversation.transcript_mut() = transcript;
+        self.sync();
     }
 
     /// Runs `f` on the transcript history when every block of `ids` is resident.
@@ -378,23 +272,23 @@ impl TestApp {
         ids: &[smelt_transcript::transcript_model::BlockId],
         f: impl FnOnce(&smelt_transcript::transcript_model::BlockHistory) -> R,
     ) -> Option<R> {
-        let history = self.tui.conversation.transcript().history();
+        let history = self.tui.transcript.history();
         ids.iter()
             .all(|id| history.block(*id).is_some())
             .then(|| f(history))
     }
 
     #[cfg(test)]
-    pub(crate) fn transcript_total_rows(&mut self) -> crate::smelt_edit::RowIndex {
+    pub(crate) fn transcript_total_rows(&mut self) -> smelt_edit::RowIndex {
         self.tui.transcript_total_rows()
     }
 
     #[cfg(test)]
     pub(crate) fn transcript_rows_and_breaks_range(
         &mut self,
-        start: crate::smelt_edit::RowIndex,
-        count: crate::smelt_edit::RowIndex,
-    ) -> crate::smelt_edit::DisplayRows {
+        start: smelt_edit::RowIndex,
+        count: smelt_edit::RowIndex,
+    ) -> smelt_edit::DisplayRows {
         self.tui.transcript_rows_and_breaks_range(start, count)
     }
 
@@ -402,7 +296,7 @@ impl TestApp {
         &mut self,
         label: impl Into<String>,
         intent: crate::app::transcript_scroll::TranscriptScrollIntent,
-        window_scroll_before: crate::smelt_edit::RowIndex,
+        window_scroll_before: smelt_edit::RowIndex,
     ) {
         self.tui
             .record_transcript_scroll_intent(label, intent, window_scroll_before);
@@ -418,15 +312,15 @@ impl TestApp {
     pub(crate) fn execute_document_view_command_for_win(
         &mut self,
         win: WinId,
-        command: crate::smelt_edit::DocumentCommand,
+        command: smelt_edit::DocumentCommand,
         viewport_rows: u16,
         now: std::time::Instant,
-    ) -> Option<crate::smelt_edit::CopyOutput> {
+    ) -> Option<smelt_edit::CopyOutput> {
         self.tui
             .execute_document_view_command_for_win(win, command, viewport_rows, now)
     }
 
-    pub fn install_sparse_transcript_scroll_fixture(
+    pub fn install_transcript_scroll_fixture(
         &mut self,
         record_count: usize,
         width: u16,
@@ -438,22 +332,10 @@ impl TestApp {
         let width = width.clamp(32, 140);
         let height = height.clamp(8, 40);
         let records = heterogeneous_resume_records(record_count);
-        let fixture_id = SPARSE_FIXTURE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let fixture = SparseTranscriptFixture::new(
-            managed_harness_dir("transcript-scroll").join(format!("fixture-{fixture_id}")),
-            &records,
-        );
-        let loaded = crate::app::transcript::LoadedTranscript::stored_tail(
-            fixture.store().clone(),
-            width,
-            height,
-        )
-        .expect("tail transcript");
 
         self.set_terminal_size(width, height);
-        self.replace_transcript_document_for_harness(TranscriptDocument::from_loaded_transcript(
-            loaded,
-        ));
+        self.resume_saved(&records);
+        self.fetch_whole_transcript();
         self.tui.app_focus = AppFocus::Content;
         self.tui.ui.set_focus(crate::app::TRANSCRIPT_WIN);
         self.tui
@@ -461,21 +343,12 @@ impl TestApp {
             .configure(|c| c.vim_enabled = true);
         self.tui
             .transcript_win_mut()
-            .set_vim_mode(crate::smelt_edit::VimMode::Normal);
+            .set_vim_mode(smelt_edit::VimMode::Normal);
         self.tui.transcript_win_mut().follow_tail();
-        self.tui
-            .conversation
-            .transcript_mut()
-            .set_scroll_trace_enabled(true);
-        self.transcript_scroll_probe = TranscriptScrollProbeState {
-            fixture: Some(fixture),
-            ..TranscriptScrollProbeState::default()
-        };
+        self.tui.transcript.set_scroll_trace_enabled(true);
+        self.transcript_scroll_probe = TranscriptScrollProbeState::default();
         self.render_silent();
-        self.tui
-            .conversation
-            .transcript_mut()
-            .take_scroll_trace_frames();
+        self.tui.transcript.take_scroll_trace_frames();
     }
 
     pub fn transcript_scroll_probe_render(&mut self) {
@@ -483,16 +356,11 @@ impl TestApp {
     }
 
     fn transcript_scroll_probe_render_frames(&mut self) -> Vec<TranscriptScrollTraceFrame> {
-        self.transcript_scroll_probe.keep_fixture_alive();
         let pending_wheel_movement = self.transcript_scroll_probe.pending_wheel_movement.take();
         let check_search_match =
             std::mem::take(&mut self.transcript_scroll_probe.pending_search_match_check);
         self.render_silent();
-        let frames = self
-            .tui
-            .conversation
-            .transcript_mut()
-            .take_scroll_trace_frames();
+        let frames = self.tui.transcript.take_scroll_trace_frames();
         assert_transcript_scroll_probe_frames(&mut self.transcript_scroll_probe, &frames);
         if let Some(pending) = pending_wheel_movement {
             let viewport_after = self.transcript_viewport_lines();
@@ -673,13 +541,7 @@ impl TestApp {
     }
 
     pub fn transcript_scroll_probe_reveal_record(&mut self, record_index: usize) {
-        let total = self
-            .tui
-            .conversation
-            .transcript()
-            .record_total_count()
-            .unwrap_or(1)
-            .max(1);
+        let total = self.tui.transcript.history().record_count().max(1);
         let record_index = record_index % total;
         let _ = self
             .tui
@@ -687,16 +549,10 @@ impl TestApp {
     }
 
     pub fn transcript_scroll_probe_search_record(&mut self, record_index: usize) {
-        let total = self
-            .tui
-            .conversation
-            .transcript()
-            .record_total_count()
-            .unwrap_or(1)
-            .max(1);
+        let total = self.tui.transcript.history().record_count().max(1);
         let record_index = record_index % total;
         self.tui.ui.finish_pointer_interaction_for_keyboard();
-        self.tui.submit_search(
+        self.tui.search_from_cursor(
             crate::app::TRANSCRIPT_WIN,
             SearchDirection::Forward,
             format!("record-{record_index:04}"),
@@ -706,14 +562,13 @@ impl TestApp {
             .overlays
             .search_session()
             .and_then(|session| session.current_range())
-            .is_some()
-            && self.tui.pending_transcript_search.is_none();
+            .is_some();
     }
 
     pub fn transcript_scroll_probe_search_common_text(&mut self) {
         // A search is typed: keyboard input ends the pointer gesture first.
         self.tui.ui.finish_pointer_interaction_for_keyboard();
-        self.tui.submit_search(
+        self.tui.search_from_cursor(
             crate::app::TRANSCRIPT_WIN,
             SearchDirection::Forward,
             "markdown".into(),
@@ -723,8 +578,7 @@ impl TestApp {
             .overlays
             .search_session()
             .and_then(|session| session.current_range())
-            .is_some()
-            && self.tui.pending_transcript_search.is_none();
+            .is_some();
     }
 
     pub fn transcript_scroll_probe_repeat_search(&mut self, reverse: bool) {
@@ -736,8 +590,7 @@ impl TestApp {
             .is_some();
         if has_match {
             self.type_char(if reverse { 'N' } else { 'n' });
-            self.transcript_scroll_probe.pending_search_match_check =
-                self.tui.pending_transcript_search.is_none();
+            self.transcript_scroll_probe.pending_search_match_check = true;
         }
     }
 
@@ -780,7 +633,7 @@ impl TestApp {
         if !materialized.contains_abs_row(range.start.row) {
             return;
         }
-        let local_row = crate::smelt_edit::row_to_usize(materialized.local_row(range.start.row));
+        let local_row = smelt_edit::row_to_usize(materialized.local_row(range.start.row));
         let buffer = self
             .tui
             .ui
@@ -807,7 +660,7 @@ impl TestApp {
             2 => format!("{marker} markdown paragraph {}", "wrap ".repeat(32)),
             _ => format!("{marker} compact-ish summary {}", "summary ".repeat(12)),
         };
-        self.tui.push_block(Block::Text {
+        self.tui.transcript.push(Block::Text {
             content: content.into(),
         });
     }
@@ -878,7 +731,7 @@ fn assert_wheel_movement_visible(
                 || viewport_after[..overlap] == pending.viewport_before[rows..]
         });
         assert!(
-            stable_overlap || sparse_zero_delta_preserved_anchor(frames),
+            stable_overlap || zero_delta_preserved_anchor(frames),
             "wheel events with no net movement changed visible transcript content: pending={pending:?}, after={viewport_after:?}"
         );
         return;
@@ -901,11 +754,11 @@ fn assert_wheel_movement_visible(
             viewport_after[..overlap] == pending.viewport_before[rows..]
         }
     });
-    // A window load can replace estimated rows with exact rows, so textual
-    // overlap is not always stable across a valid local movement.
+    // Measuring can replace estimated rows with exact rows, so textual overlap
+    // is not always stable across a valid local movement.
     if movement.is_none()
         && viewport_after.iter().any(|line| !line.is_empty())
-        && sparse_user_delta_moved_within_visible_record_span(frames, max_rows)
+        && user_delta_moved_within_visible_record_span(frames, max_rows)
     {
         return;
     }
@@ -940,7 +793,7 @@ fn effective_wheel_rows(pending_rows: isize, frames: &[TranscriptScrollTraceFram
         .unwrap_or(pending_rows)
 }
 
-fn sparse_zero_delta_preserved_anchor(frames: &[TranscriptScrollTraceFrame]) -> bool {
+fn zero_delta_preserved_anchor(frames: &[TranscriptScrollTraceFrame]) -> bool {
     frames.iter().any(|frame| {
         matches!(
             frame.scroll_intent,
@@ -949,7 +802,7 @@ fn sparse_zero_delta_preserved_anchor(frames: &[TranscriptScrollTraceFrame]) -> 
     })
 }
 
-fn sparse_user_delta_moved_within_visible_record_span(
+fn user_delta_moved_within_visible_record_span(
     frames: &[TranscriptScrollTraceFrame],
     max_rows: usize,
 ) -> bool {
@@ -961,7 +814,7 @@ fn sparse_user_delta_moved_within_visible_record_span(
             return false;
         }
         let Some(TranscriptViewportAnchor::Content {
-            record_index: before_record,
+            block_id: before_block,
             row_offset: before_row,
             ..
         }) = frame.viewport_anchor_before
@@ -969,21 +822,21 @@ fn sparse_user_delta_moved_within_visible_record_span(
             return false;
         };
         let Some(TranscriptViewportAnchor::Content {
-            record_index: after_record,
+            block_id: after_block,
             row_offset: after_row,
             ..
         }) = frame.viewport_anchor_after
         else {
             return false;
         };
-        let movement = (after_record, after_row).cmp(&(before_record, before_row));
+        let movement = (after_block, after_row).cmp(&(before_block, before_row));
         if (rows < 0 && movement.is_gt()) || (rows > 0 && movement.is_lt()) {
             return false;
         }
-        let distance = if before_record == after_record {
+        let distance = if before_block == after_block {
             usize::try_from(before_row.abs_diff(after_row)).unwrap_or(usize::MAX)
         } else {
-            before_record.abs_diff(after_record)
+            usize::try_from(before_block.get().abs_diff(after_block.get())).unwrap_or(usize::MAX)
         };
         distance <= max_rows
     })
@@ -1016,7 +869,7 @@ fn assert_transcript_scroll_probe_frames(
     for frame in frames {
         assert!(
             !frame.placeholder_rows_visible,
-            "interactive transcript viewport exposed sparse placeholders: {frame:?}"
+            "interactive transcript viewport exposed placeholder rows: {frame:?}"
         );
         match &frame.scroll_intent {
             TranscriptScrollIntent::UserDelta { rows } => {
@@ -1030,13 +883,12 @@ fn assert_transcript_scroll_probe_frames(
                 );
                 assert!(
                     !frame.placeholder_rows_visible,
-                    "local transcript movement exposed sparse placeholders: {frame:?}"
+                    "local transcript movement exposed placeholder rows: {frame:?}"
                 );
                 assert!(
                     frame.first_visible_content_anchor.is_some(),
                     "local transcript movement lost its visible content anchor: {frame:?}"
                 );
-                assert_record_ranges_overlap(state, frame);
                 // A motion key first clears the selection, which scrolls the
                 // cursor into view before the motion applies.
                 if selection_clearing_command && frame.input_event_or_tick == "document_command" {
@@ -1047,11 +899,10 @@ fn assert_transcript_scroll_probe_frames(
             }
             TranscriptScrollIntent::SearchJump { .. }
             | TranscriptScrollIntent::RevealPosition { .. }
-            | TranscriptScrollIntent::RevealBlock { .. }
-            | TranscriptScrollIntent::RevealFirstRecord { .. } => {
+            | TranscriptScrollIntent::RevealBlock { .. } => {
                 assert!(
                     !frame.placeholder_rows_visible,
-                    "semantic transcript reveal exposed sparse placeholders: {frame:?}"
+                    "semantic transcript reveal exposed placeholder rows: {frame:?}"
                 );
                 assert!(
                     frame.first_visible_content_anchor.is_some(),
@@ -1066,8 +917,7 @@ fn assert_transcript_scroll_probe_frames(
                 );
                 state.last_user_delta_anchor = None;
             }
-            TranscriptScrollIntent::PreserveViewport
-            | TranscriptScrollIntent::ResizeReflow { .. } => {
+            TranscriptScrollIntent::PreserveViewport | TranscriptScrollIntent::ResizeReflow => {
                 assert_preserve_frame_keeps_anchor(frame);
                 state.last_user_delta_anchor = None;
             }
@@ -1084,71 +934,21 @@ fn assert_transcript_scroll_probe_frames(
     }
 }
 
-fn assert_record_ranges_overlap(
-    state: &TranscriptScrollProbeState,
-    frame: &TranscriptScrollTraceFrame,
-) {
-    let Some(edge) = state.drag_edge else {
-        return;
-    };
-    if viewport_anchor_preserved(frame) || sparse_user_delta_settled_stale_active_range(frame) {
-        return;
-    }
-    let Some(before) = frame.active_record_range_before else {
-        return;
-    };
-    let Some(after) = frame.active_record_range_after else {
-        return;
-    };
-    assert!(
-        ranges_overlap(before, after),
-        "{edge:?} drag/autoscroll jumped to disjoint record coverage: before={before:?}, after={after:?}, frame={frame:?}"
-    );
-}
-
-fn sparse_user_delta_settled_stale_active_range(frame: &TranscriptScrollTraceFrame) -> bool {
-    let Some(before) = frame.active_record_range_before else {
-        return false;
-    };
-    let Some(after) = frame.active_record_range_after else {
-        return false;
-    };
-    let Some(TranscriptViewportAnchor::Content {
-        record_index: before_record,
-        ..
-    }) = frame.viewport_anchor_before
-    else {
-        return false;
-    };
-    let Some(TranscriptViewportAnchor::Content {
-        record_index: after_record,
-        ..
-    }) = frame.viewport_anchor_after
-    else {
-        return false;
-    };
-    !frame.placeholder_rows_visible
-        && !record_range_contains(before, before_record)
-        && record_range_contains(after, after_record)
-}
-
 fn viewport_anchor_preserved(frame: &TranscriptScrollTraceFrame) -> bool {
     matches!(
         (frame.viewport_anchor_before, frame.viewport_anchor_after),
         (
             Some(TranscriptViewportAnchor::Content {
-                record_index: before_record,
                 block_id: before_block,
                 row_offset: before_row,
                 ..
             }),
             Some(TranscriptViewportAnchor::Content {
-                record_index: after_record,
                 block_id: after_block,
                 row_offset: after_row,
                 ..
             })
-        ) if before_record == after_record && before_block == after_block && before_row == after_row
+        ) if before_block == after_block && before_row == after_row
     )
 }
 
@@ -1159,8 +959,9 @@ fn no_input_scroll_top_change_preserved_content(frames: &[TranscriptScrollTraceF
                 return false;
             }
             match frame.scroll_intent {
-                TranscriptScrollIntent::PreserveViewport
-                | TranscriptScrollIntent::ResizeReflow { .. } => viewport_anchor_preserved(frame),
+                TranscriptScrollIntent::PreserveViewport | TranscriptScrollIntent::ResizeReflow => {
+                    viewport_anchor_preserved(frame)
+                }
                 // A no-input render submits no input, so any other intent is
                 // one an earlier unsettled render left pending.
                 _ => true,
@@ -1168,14 +969,9 @@ fn no_input_scroll_top_change_preserved_content(frames: &[TranscriptScrollTraceF
         })
 }
 
-fn ranges_overlap(a: TranscriptRecordTraceRange, b: TranscriptRecordTraceRange) -> bool {
-    a.start <= b.end && b.start <= a.end
-}
-
 fn assert_user_delta_from_frame_start(rows: isize, frame: &TranscriptScrollTraceFrame) {
     let Some(TranscriptViewportAnchor::Content {
         virtual_row: before_virtual_row,
-        record_index: before_record,
         block_id: before_block,
         row_offset: before_row,
         ..
@@ -1185,7 +981,6 @@ fn assert_user_delta_from_frame_start(rows: isize, frame: &TranscriptScrollTrace
     };
     let Some(TranscriptViewportAnchor::Content {
         virtual_row: after_virtual_row,
-        record_index: after_record,
         block_id: after_block,
         row_offset: after_row,
         ..
@@ -1193,11 +988,7 @@ fn assert_user_delta_from_frame_start(rows: isize, frame: &TranscriptScrollTrace
     else {
         panic!("local movement lost its semantic viewport anchor: {frame:?}");
     };
-    if sparse_user_delta_settled_stale_frame_start(frame) {
-        return;
-    }
-    let semantic_movement =
-        (after_record, after_block, after_row).cmp(&(before_record, before_block, before_row));
+    let semantic_movement = (after_block, after_row).cmp(&(before_block, before_row));
     let virtual_movement = after_virtual_row.cmp(&before_virtual_row);
     let viewport_movement = frame.resolved_scroll_top.cmp(&frame.window_scroll_before);
     if rows < 0 {
@@ -1221,31 +1012,6 @@ fn assert_user_delta_from_frame_start(rows: isize, frame: &TranscriptScrollTrace
             "first downward local movement moved the semantic viewport anchor upward: {frame:?}"
         );
     }
-}
-
-fn sparse_user_delta_settled_stale_frame_start(frame: &TranscriptScrollTraceFrame) -> bool {
-    let Some(TranscriptViewportAnchor::Content {
-        virtual_row: before_row,
-        ..
-    }) = frame.viewport_anchor_before
-    else {
-        return false;
-    };
-    let Some(TranscriptViewportAnchor::Content {
-        virtual_row: after_row,
-        ..
-    }) = frame.viewport_anchor_after
-    else {
-        return false;
-    };
-    matches!(
-        frame.projection_target,
-        TranscriptProjectionTargetTrace::StableRowDelta { row, .. }
-            if row == frame.window_scroll_before
-                && row == frame.resolved_scroll_top
-                && after_row == row
-                && before_row != row
-    ) && !frame.placeholder_rows_visible
 }
 
 fn local_delta_moved_against_direction(
@@ -1272,7 +1038,6 @@ fn assert_user_delta_direction(
     let frame_start = match frame.viewport_anchor_before {
         Some(TranscriptViewportAnchor::Content {
             virtual_row,
-            record_index,
             block_id,
             row_offset,
             ..
@@ -1280,7 +1045,6 @@ fn assert_user_delta_direction(
             sign,
             viewport_top: frame.window_scroll_before,
             virtual_row,
-            record_index,
             block_id,
             row_offset,
         }),
@@ -1288,7 +1052,6 @@ fn assert_user_delta_direction(
     };
     let Some(TranscriptViewportAnchor::Content {
         virtual_row,
-        record_index,
         block_id,
         row_offset,
         ..
@@ -1301,7 +1064,6 @@ fn assert_user_delta_direction(
         sign,
         viewport_top: frame.resolved_scroll_top,
         virtual_row,
-        record_index,
         block_id,
         row_offset,
     };
@@ -1319,11 +1081,8 @@ fn assert_user_delta_direction(
             return;
         }
     }
-    let semantic_movement = (current.record_index, current.block_id, current.row_offset).cmp(&(
-        previous.record_index,
-        previous.block_id,
-        previous.row_offset,
-    ));
+    let semantic_movement =
+        (current.block_id, current.row_offset).cmp(&(previous.block_id, previous.row_offset));
     let virtual_movement = current.virtual_row.cmp(&previous.virtual_row);
     let viewport_movement = current.viewport_top.cmp(&previous.viewport_top);
     if previous.sign == sign && sign < 0 {
@@ -1352,101 +1111,23 @@ fn assert_user_delta_direction(
 
 fn assert_preserve_frame_keeps_anchor(frame: &TranscriptScrollTraceFrame) {
     let Some(TranscriptViewportAnchor::Content {
-        record_index: before_record,
+        block_id: before_block,
         ..
     }) = frame.viewport_anchor_before
     else {
         return;
     };
     let Some(TranscriptViewportAnchor::Content {
-        record_index: after_record,
+        block_id: after_block,
         ..
     }) = frame.viewport_anchor_after
     else {
         panic!("preserve/resize frame lost content anchor: {frame:?}");
     };
-    if sparse_preserve_frame_settled_pinned_projection(frame, before_record, after_record)
-        || sparse_preserve_frame_settled_stale_resolved_anchor(frame)
-    {
-        return;
-    }
     assert_eq!(
-        after_record, before_record,
-        "preserve/resize frame moved to different transcript record: {frame:?}"
+        after_block, before_block,
+        "preserve/resize frame moved to different transcript block: {frame:?}"
     );
-}
-
-fn sparse_preserve_frame_settled_pinned_projection(
-    frame: &TranscriptScrollTraceFrame,
-    before_record: usize,
-    after_record: usize,
-) -> bool {
-    let Some(before) = frame.active_record_range_before else {
-        return false;
-    };
-    let Some(after) = frame.active_record_range_after else {
-        return false;
-    };
-    let target_outside_materialized = matches!(
-        frame.projection_target,
-        TranscriptProjectionTargetTrace::ExactRow(row)
-            if row < frame.materialized_range.start || row >= frame.materialized_range.end
-    );
-    if !target_outside_materialized || frame.placeholder_rows_visible {
-        return false;
-    }
-    (before == after && !record_range_contains(after, after_record))
-        || (!record_range_contains(before, before_record)
-            && record_range_contains(after, after_record))
-}
-
-fn sparse_preserve_frame_settled_stale_resolved_anchor(frame: &TranscriptScrollTraceFrame) -> bool {
-    let Some(before) = frame.active_record_range_before else {
-        return false;
-    };
-    let Some(after) = frame.active_record_range_after else {
-        return false;
-    };
-    let Some(TranscriptViewportAnchor::Content {
-        virtual_row: before_row,
-        record_index: before_record,
-        ..
-    }) = frame.viewport_anchor_before
-    else {
-        return false;
-    };
-    let Some(TranscriptViewportAnchor::Content {
-        virtual_row: after_row,
-        record_index: after_record,
-        ..
-    }) = frame.viewport_anchor_after
-    else {
-        return false;
-    };
-    let (Some(first_visible), Some(last_visible)) = (
-        frame.first_visible_content_anchor,
-        frame.last_visible_content_anchor,
-    ) else {
-        return false;
-    };
-    // The scroll top is unchanged and still shows content, so the frame only
-    // re-resolved a stale anchor somewhere inside the viewport.
-    matches!(
-        frame.projection_target,
-        TranscriptProjectionTargetTrace::StableRowDelta { row, delta: 0 }
-            if row == frame.window_scroll_before
-                && row == frame.resolved_scroll_top
-                && first_visible.virtual_row == row
-                && (row..=last_visible.virtual_row).contains(&after_row)
-                && before_row != row
-    ) && !frame.placeholder_rows_visible
-        && before == after
-        && record_range_contains(before, before_record)
-        && record_range_contains(after, after_record)
-}
-
-fn record_range_contains(range: TranscriptRecordTraceRange, record: usize) -> bool {
-    range.start <= record && record < range.end
 }
 
 fn heterogeneous_resume_records(count: usize) -> Vec<TranscriptBlockRecord> {
@@ -1521,4 +1202,16 @@ fn heterogeneous_resume_records(count: usize) -> Vec<TranscriptBlockRecord> {
         };
     }
     source.history.block_records()
+}
+
+impl crate::app::TuiApp {
+    pub(crate) fn search_from_cursor(
+        &mut self,
+        target: WinId,
+        direction: SearchDirection,
+        query: String,
+    ) {
+        let origin = self.search_origin_here(target, direction);
+        self.submit_search(target, direction, query, origin);
+    }
 }

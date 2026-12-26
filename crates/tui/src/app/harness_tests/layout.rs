@@ -1,24 +1,24 @@
 use super::*;
 
 #[test]
-fn lua_layout_is_applied_before_first_render() {
+fn ready_handlers_find_the_windows_laid_out() {
     let mut app = TestApp::builder().build();
-
     app.run_lua_result(
         r#"
-            local top = smelt.prompt.top.win:rect()
-            local transcript = smelt.transcript.win:rect()
-            assert(top ~= nil, "prompt top bar has layout rect before first render")
-            assert(transcript ~= nil, "transcript has layout rect before first render")
-            assert(top.y > transcript.y, "top bar is below transcript")
+            smelt.events.on("ready", function()
+                TOP, TRANSCRIPT = smelt.prompt.top.win:rect(), smelt.transcript.win:rect()
+            end)
         "#,
     )
-    .expect("Lua layout is available before first render");
+    .unwrap();
+    app.fire_launch_ready();
+    app.run_lua_result(r#"assert(TOP.y > TRANSCRIPT.y, "top bar is below transcript")"#)
+        .unwrap();
 }
 
 #[test]
 fn empty_banner_returns_to_startup_position_after_resize_round_trip() {
-    fn banner_label_rect(app: &TestApp) -> crate::smelt_edit::Rect {
+    fn banner_label_rect(app: &TestApp) -> smelt_edit::Rect {
         let win = app
             .ui_probe()
             .named_win("smelt.banner.label.win")
@@ -50,11 +50,11 @@ fn empty_banner_returns_to_startup_position_after_resize_round_trip() {
 
 #[test]
 fn empty_banner_stays_inside_transcript_when_prompt_grows() {
-    fn rects_intersect(a: crate::smelt_edit::Rect, b: crate::smelt_edit::Rect) -> bool {
+    fn rects_intersect(a: smelt_edit::Rect, b: smelt_edit::Rect) -> bool {
         a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y
     }
 
-    fn banner_label_rect(app: &TestApp) -> crate::smelt_edit::Rect {
+    fn banner_label_rect(app: &TestApp) -> smelt_edit::Rect {
         let win = app
             .ui_probe()
             .named_win("smelt.banner.label.win")

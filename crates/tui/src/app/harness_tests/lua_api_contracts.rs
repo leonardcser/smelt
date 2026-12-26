@@ -62,9 +62,9 @@ fn restart_quits_into_the_session_and_tells_unload() {
         "#,
     )
     .expect("restart");
-    // Nothing to resume yet: the program starts a fresh session.
+    app.wait_until("the restart", |app| app.restart_argv().is_some());
     let argv = app.restart_argv().expect("restart command");
-    assert_eq!(argv.len(), 1);
+    assert_eq!(argv[1..], ["--resume".to_owned(), app.session_id()]);
 
     let errors = app.shutdown_lua();
     assert!(errors.is_empty(), "shutdown errors: {errors:?}");
@@ -73,9 +73,24 @@ fn restart_quits_into_the_session_and_tells_unload() {
 }
 
 #[test]
+fn a_ui_can_withdraw_a_restart_that_waits_for_the_turn() {
+    let mut app = TestApp::builder().build();
+    app.start_turn(1);
+    app.run_lua("_G.restart = smelt.restart()");
+    app.sync();
+    app.run_lua("_G.restart:remove()");
+    app.sync();
+
+    app.finish_turn();
+
+    assert_eq!(app.restart_argv(), None);
+    assert!(!app.session.quit_is_pending());
+}
+
+#[test]
 fn restart_refuses_a_session_that_is_not_saved() {
     let mut app = TestApp::builder().with_ephemeral(true).build();
-    let error = app.run_lua_result("smelt.restart()").unwrap_err();
+    let error = app.run_session_lua("smelt.restart()").unwrap_err();
     assert!(error.contains("this session is not saved"), "{error}");
     assert_eq!(app.restart_argv(), None);
 }
@@ -130,12 +145,18 @@ fn lua_config_session_and_transcript_contracts_are_available() {
     });
     app.render_normal_to(&mut std::io::sink());
 
-    assert!(app.run_lua(
+    app.run_lua_result(
         r#"
             assert(type(smelt.model.config()) == "table")
 
             assert(smelt.session.info().title == nil)
             smelt.session.set_title("Lua Contract Title", { slug = "lua-contract-title" })
+        "#,
+    )
+    .unwrap();
+    app.drive_lua_tasks();
+    app.run_lua_result(
+        r#"
             local info = smelt.session.info()
             assert(info.slug == "lua-contract-title")
             assert(type(info.id) == "string")
@@ -146,10 +167,10 @@ fn lua_config_session_and_transcript_contracts_are_available() {
             assert(type(info.worktree) == "table")
 
             assert(smelt.transcript.is_empty() == false)
-            smelt.spawn(function()
-                _G.loaded_text = assert(smelt.transcript.loaded_text())
-                _G.loaded_blocks = assert(smelt.transcript.loaded_blocks())
-            end)
+            assert(smelt.transcript.loaded_text():find("hello from lua api test", 1, true))
+            local blocks = smelt.transcript.loaded_blocks()
+            assert(#blocks >= 1)
+            assert(type(blocks[1].role) == "string")
             assert(type(smelt.transcript.rows(1, 2)) == "table")
 
             local defaults = require("smelt.transcript.defaults")
@@ -158,20 +179,8 @@ fn lua_config_session_and_transcript_contracts_are_available() {
             assert(defaults.display_count_text({ output = { metadata = { display_count = { value = 2, unit = "output line" } } } }) == "2 output lines")
             assert(defaults.display_count_text({}, { unit = "file" }) == "0 files")
         "#,
-    ));
-    for _ in 0..2 {
-        app.render_silent();
-        app.drive_lua_tasks();
-    }
-    app.run_lua_result(
-        r#"
-            assert(loaded_text:find("hello from lua api test", 1, true))
-            assert(#loaded_blocks >= 1)
-            assert(type(loaded_blocks[1].record_index) == "number")
-            assert(type(loaded_blocks[1].role) == "string")
-        "#,
     )
-    .expect("loaded transcript text and blocks");
+    .unwrap();
 }
 
 #[test]
@@ -223,8 +232,9 @@ fn session_history_limit_counts_returned_rows() {
 fn lua_model_settings_metrics_and_render_contracts_are_available() {
     let mut app = TestApp::builder().build();
 
-    assert!(app.run_lua(
-        r##"
+    assert!(app
+        .run_session_lua(
+            r##"
             local model = smelt.signal.get("model")
             assert(type(model) == "string")
             local models = smelt.model.list()
@@ -282,7 +292,8 @@ fn lua_model_settings_metrics_and_render_contracts_are_available() {
             smelt.perf.set_enabled(false)
             assert(smelt.perf.snapshot().enabled == false)
         "##,
-    ));
+        )
+        .is_ok());
 }
 
 #[test]
@@ -482,7 +493,12 @@ fn lua_picker_permissions_notify_engine_and_ui_contracts_are_available() {
             assert(type(picker:win()) == "userdata", "picker win")
             picker:close()
             assert(picker:win() == nil, "closed picker has no window")
+        "#,
+    )
+    .expect("lua picker/ui contracts");
 
+    app.run_session_lua(
+        r#"
             smelt.permissions.allow({ tool = "bash" }, "write")
             assert(smelt.permissions.allowed({ tool = "bash" }, "read"), "approval covers lower access")
             assert(not smelt.permissions.allowed({ tool = "bash" }, "full"), "approval stops at its level")
@@ -515,7 +531,7 @@ fn lua_picker_permissions_notify_engine_and_ui_contracts_are_available() {
             assert(response:remove() == true, "response hook remove")
         "#,
     )
-    .expect("lua picker/permissions/notify/engine/ui contracts");
+    .expect("lua permissions/notify/engine contracts");
 }
 
 #[test]
@@ -609,7 +625,7 @@ fn invalid_ask_specs_raise() {
 #[test]
 fn ask_returns_the_answer_and_cancelling_its_task_cancels_the_request() {
     let mut app = TestApp::builder().build();
-    app.run_lua_task(
+    app.run_session_task(
         r#"
         answer, failure = smelt.engine.ask({ system = "test", question = "one" })
         "#,
@@ -628,10 +644,10 @@ fn ask_returns_the_answer_and_cancelling_its_task_cancels_the_request() {
         },
     ));
     app.drive_lua_tasks();
-    app.run_lua_result("assert(answer.content == 'done' and failure == nil)")
+    app.run_session_lua("assert(answer.content == 'done' and failure == nil)")
         .unwrap();
 
-    app.run_lua_result(
+    app.run_session_lua(
         r#"
         task = smelt.spawn(function()
             local ok, err = pcall(smelt.engine.ask, { system = "test", question = "two" })
@@ -643,13 +659,13 @@ fn ask_returns_the_answer_and_cancelling_its_task_cancels_the_request() {
     app.drive_lua_tasks();
     let id = app.pending_ask_id().expect("pending ask");
     app.drain_engine_sends();
-    app.run_lua_result("task:remove()").unwrap();
+    app.run_session_lua("task:remove()").unwrap();
     app.drive_lua_tasks();
     assert!(app.drain_engine_sends().iter().any(
         |command| matches!(command, protocol::UiCommand::CancelAsk { id: sent } if *sent == id)
     ));
     assert!(app.pending_ask_id().is_none());
-    app.run_lua_result("assert(cancelled == 'cancelled')")
+    app.run_session_lua("assert(cancelled == 'cancelled')")
         .unwrap();
 }
 
@@ -658,7 +674,7 @@ fn inherited_ask_sends_history_with_messages_only_when_asked() {
     let mut app = TestApp::builder().build();
     app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("live")));
     let mut ask = |fields: &str| -> Vec<String> {
-        app.run_lua_task(&format!("smelt.engine.ask({{ inherit = true, {fields} }})"))
+        app.run_session_task(&format!("smelt.engine.ask({{ inherit = true, {fields} }})"))
             .unwrap();
         let (_, messages) = ask_messages(app.drain_engine_sends()).remove(0);
         messages
@@ -971,7 +987,7 @@ fn signal_and_events_apis_reject_misuse() {
 fn lua_tool_watchdog_timeout_is_reported_only_as_tool_result() {
     let mut app = TestApp::builder().build();
     app.start_turn(1);
-    app.run_lua_result(
+    app.run_session_lua(
         r#"
         smelt.tools.register({
             name = "watchdog_timeout_probe",

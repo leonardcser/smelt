@@ -2,7 +2,8 @@ use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::ops::Bound::{Excluded, Unbounded};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::JoinHandle;
 
 use smelt_buffer::attached::AttachedText;
 use smelt_core::fuzzy::history::HistoryIndex;
@@ -10,7 +11,7 @@ use smelt_core::word_model::{Prediction, WordModel};
 
 /// What a history step brings back into the prompt.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Recall<'a> {
+pub(crate) enum Recall<'a> {
     /// A saved prompt.
     Entry(&'a str),
     /// The prompt as it was before browsing began, with its attachments.
@@ -39,8 +40,44 @@ impl Entries {
     }
 }
 
+/// Saves prompts in the order they were submitted. A submission never waits for
+/// storage, but dropping this does.
+struct Saver {
+    prompts: Option<mpsc::Sender<Arc<str>>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Saver {
+    fn spawn(store: smelt_store::Store) -> Self {
+        let (prompts, submitted) = mpsc::channel::<Arc<str>>();
+        let save = move || {
+            for prompt in submitted {
+                // Recall still has it for as long as this process runs.
+                let _ = store.push_prompt(&prompt);
+            }
+        };
+        let thread = std::thread::Builder::new().name("prompt-history".into());
+        Self {
+            prompts: Some(prompts),
+            thread: thread.spawn(save).ok(),
+        }
+    }
+}
+
+impl Drop for Saver {
+    fn drop(&mut self) {
+        self.prompts.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 /// Input-history recall over the prompts saved in the store.
 pub struct History {
+    store: smelt_store::Store,
+    /// Started by the first prompt.
+    saver: Option<Saver>,
     entries: Entries,
     cursor: usize,
     /// The prompt set aside by the first step up, returned by the last step down.
@@ -57,6 +94,8 @@ impl History {
     pub fn load(store: smelt_store::Store) -> Self {
         let saved = store.prompts().unwrap_or_default();
         Self {
+            store,
+            saver: None,
             cursor: saved.len(),
             entries: Entries {
                 saved: Arc::new(saved),
@@ -69,17 +108,30 @@ impl History {
         }
     }
 
-    /// Update recall immediately and return only new entries for persistence.
-    pub fn push(&mut self, entry: String) -> Option<&str> {
+    /// Recalls `entry` first from now on, and saves it unless it repeats the
+    /// latest one.
+    pub fn push(&mut self, entry: String) {
         self.draft = AttachedText::default();
         self.cursor = self.entries.len();
         if entry.is_empty() || self.entries().next_back() == Some(entry.as_str()) {
-            return None;
+            return;
         }
-        Arc::make_mut(&mut self.entries.submitted).push(entry.into());
+        let entry: Arc<str> = entry.into();
+        let saver = self
+            .saver
+            .get_or_insert_with(|| Saver::spawn(self.store.clone()));
+        if let Some(prompts) = &saver.prompts {
+            let _ = prompts.send(entry.clone());
+        }
+        Arc::make_mut(&mut self.entries.submitted).push(entry);
         self.cursor += 1;
         self.search_index.take();
-        self.entries().next_back()
+    }
+
+    /// Waits until every submitted prompt is saved.
+    #[cfg(test)]
+    pub(crate) fn wait_for_saves(&mut self) {
+        self.saver = None;
     }
 
     /// Step to the next older entry. The first step sets `current` aside as
@@ -117,7 +169,7 @@ impl History {
         (0..self.entries.len()).map(|index| self.entries.get(index))
     }
 
-    pub fn search_index(&self) -> &HistoryIndex {
+    pub(crate) fn search_index(&self) -> &HistoryIndex {
         self.search_index
             .get_or_init(|| HistoryIndex::build(self.entries()))
     }
@@ -269,12 +321,24 @@ mod tests {
     }
 
     #[test]
-    fn push_only_emits_new_nonempty_entries_for_persistence() {
+    fn new_nonempty_prompts_are_saved_in_order() {
+        let (dir, mut h) = history();
+        for prompt in ["hello", "", "hello", "bye"] {
+            h.push(prompt.into());
+        }
+        assert_eq!(collect(&h), ["hello", "bye"]);
+        drop(h);
+        let saved = smelt_store::Store::new(dir.path()).prompts().unwrap();
+        assert_eq!(saved, ["hello", "bye"]);
+    }
+
+    #[test]
+    fn a_new_prompt_is_the_first_to_be_recalled() {
         let (_dir, mut h) = history();
-        assert_eq!(h.push("hello".into()), Some("hello"));
-        assert_eq!(h.push("".into()), None);
-        assert_eq!(h.push("hello".into()), None);
-        assert_eq!(h.push("world".into()), Some("world"));
+        h.push("a".into());
+        h.push("hello".into());
+        h.push("world".into());
+        assert_eq!(collect(&h).last(), Some(&"world"));
     }
 
     #[test]

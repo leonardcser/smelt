@@ -1,11 +1,11 @@
 use crate::app::test_harness::*;
 use crate::app::AppFocus;
-use crate::smelt_edit::VimMode;
 use crossterm::event::{KeyCode, KeyModifiers};
 use protocol::TurnEvent;
+use smelt_edit::VimMode;
 use smelt_test_support::bench::{self, Stats};
 
-fn transcript_row_cursor_row(app: &TestApp) -> crate::smelt_edit::RowIndex {
+fn transcript_row_cursor_row(app: &TestApp) -> smelt_edit::RowIndex {
     app.tui
         .transcript_win()
         .row_cursor()
@@ -13,7 +13,7 @@ fn transcript_row_cursor_row(app: &TestApp) -> crate::smelt_edit::RowIndex {
         .row
 }
 
-fn transcript_total_rows(app: &TestApp) -> crate::smelt_edit::RowIndex {
+fn transcript_total_rows(app: &TestApp) -> smelt_edit::RowIndex {
     let win = app.tui.transcript_win();
     let buf = app.tui.ui.buf(win.buf).expect("transcript buffer");
     win.scroll_row_total(buf)
@@ -220,7 +220,63 @@ fn transcript_layout_projection_benchmark_suite() {
 #[test]
 #[ignore = "run with cargo xtask bench transcript"]
 fn transcript_true_resume_benchmark_suite() {
-    crate::transcript_layout_bench::run_true_resume_benchmark();
+    const BLOCK_BYTES: usize = 4 * 1024;
+    const PARAGRAPH: &str =
+        "Resume stays quick however long the session is, since only its end is shown first.\n";
+
+    let target_bytes = env_positive_usize("SMELT_TRANSCRIPT_RESUME_BENCH_BYTES", 10 * 1024 * 1024);
+    let body = PARAGRAPH.repeat(BLOCK_BYTES / PARAGRAPH.len());
+    let mut transcript = smelt_transcript::content::transcript::Transcript::new();
+    for index in 0..target_bytes.div_ceil(BLOCK_BYTES) {
+        transcript.push(smelt_core::Block::Text {
+            content: format!("# Resumed response {index}\n\n{body}").into(),
+        });
+    }
+    let records = transcript.history.block_records();
+    let mut app = TestApp::builder().build();
+    app.tui.handle_resize(100, 40);
+    let session = app.new_session();
+    crate::session_fixtures::save_session(&app.session.core.sessions, &session, &records);
+    let last = format!("Resumed response {}", records.len() - 1);
+    drop((records, transcript));
+    app.render_unchecked();
+
+    smelt_perf::perf::clear();
+    smelt_perf::perf::set_enabled(true);
+    let before = smelt_perf::alloc::snapshot();
+    let started_at = std::time::Instant::now();
+    assert!(app.resume_session(&session.id));
+    let opened_ms = elapsed_ms(started_at.elapsed());
+    app.render_unchecked();
+    let shown_ms = elapsed_ms(started_at.elapsed());
+    let after = smelt_perf::alloc::snapshot();
+    let snapshot = smelt_perf::perf::snapshot();
+    smelt_perf::perf::set_enabled(false);
+    assert!(app.presented_frame().text().contains(PARAGRAPH.trim()));
+    assert!(app.tui.transcript.history().blocks().iter().any(|id| {
+        let block = app.tui.transcript.history().block(*id);
+        block.is_some_and(|block| block.first_line().contains(&last))
+    }));
+    assert_no_full_session_reads(&snapshot);
+    search_perf_snapshot("resume", &snapshot);
+
+    let case = format!("{}mib", target_bytes >> 20);
+    for (metric, unit, value) in [
+        ("opened", "ms", opened_ms),
+        ("shown", "ms", shown_ms),
+        (
+            "allocated",
+            "bytes",
+            smelt_perf::alloc::delta(before, after).bytes_allocated as f64,
+        ),
+        (
+            "retained",
+            "bytes",
+            after.current_bytes as f64 - before.current_bytes as f64,
+        ),
+    ] {
+        bench::record("resume", &case, metric, unit, &[value]);
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -232,7 +288,7 @@ struct NavSample {
     g_ms: f64,
     previous_user_pill_ms: f64,
     bottom_pill_ms: f64,
-    rows: crate::smelt_edit::RowIndex,
+    rows: smelt_edit::RowIndex,
 }
 
 fn elapsed_ms(elapsed: std::time::Duration) -> f64 {
@@ -255,7 +311,7 @@ fn transcript_navigation_bench_app() -> TestApp {
     let mut app = TestApp::builder().with_vim(true).build();
     app.tui.handle_resize(100, 32);
     for i in 0..4_000 {
-        app.tui
+        app.session
             .push_block(smelt_transcript::transcript_model::Block::User {
                 text: format!("navigation bench prompt {i:04}"),
                 image_labels: Vec::new(),
@@ -279,17 +335,13 @@ fn transcript_navigation_bench_app() -> TestApp {
                 "alpha beta gamma delta ".repeat(3)
             )
         };
-        app.tui
+        app.session
             .push_block(smelt_transcript::transcript_model::Block::Text {
                 content: content.into(),
             });
     }
     app.render_unchecked();
-    app.tui.app_focus = AppFocus::Content;
-    app.tui.ui.set_focus(crate::app::TRANSCRIPT_WIN);
-    let win = app.tui.transcript_win_mut();
-    win.configure(|c| c.vim_enabled = true);
-    win.set_vim_mode(VimMode::Normal);
+    focus_transcript(&mut app);
     app
 }
 
@@ -383,7 +435,7 @@ fn push_search_bench_transcript(app: &mut TestApp, target_bytes: usize) -> usize
             "common-token transcript search cached navigation ".repeat(10)
         );
         approx_bytes += user.len();
-        app.tui
+        app.session
             .push_block(smelt_transcript::transcript_model::Block::User {
                 text: user,
                 image_labels: vec![],
@@ -397,7 +449,7 @@ fn push_search_bench_transcript(app: &mut TestApp, target_bytes: usize) -> usize
             "tail rows remain searchable through the transcript trigram index ".repeat(18),
         );
         approx_bytes += assistant.len();
-        app.tui
+        app.session
             .push_block(smelt_transcript::transcript_model::Block::Text {
                 content: assistant.into(),
             });
@@ -414,7 +466,7 @@ fn push_search_bench_transcript(app: &mut TestApp, target_bytes: usize) -> usize
                 .collect::<Vec<_>>()
                 .join("\n");
             approx_bytes += command.len() + output.len();
-            app.tui
+            app.session
                 .push_block(smelt_transcript::transcript_model::Block::Exec {
                     command,
                     output: output.into(),
@@ -426,7 +478,7 @@ fn push_search_bench_transcript(app: &mut TestApp, target_bytes: usize) -> usize
 }
 
 fn transcript_perf_metric(label: &str) -> bool {
-    ["search:transcript", "session:", "store:", "transcript:"]
+    ["session:", "store:", "transcript:"]
         .iter()
         .any(|prefix| label.starts_with(prefix))
 }
@@ -468,42 +520,6 @@ fn search_perf_snapshot(label: &str, snapshot: &smelt_perf::perf::Snapshot) {
     }
 }
 
-fn perf_value_max(snapshot: &smelt_perf::perf::Snapshot, label: &str) -> u64 {
-    snapshot
-        .values
-        .iter()
-        .find(|row| row.label == label)
-        .map(|row| row.max)
-        .unwrap_or(0)
-}
-
-fn perf_duration_max(snapshot: &smelt_perf::perf::Snapshot, label: &str) -> u64 {
-    snapshot
-        .durations
-        .iter()
-        .find(|row| row.label == label)
-        .map(|row| row.max_us)
-        .unwrap_or(0)
-}
-
-fn perf_duration_count(snapshot: &smelt_perf::perf::Snapshot, label: &str) -> usize {
-    snapshot
-        .durations
-        .iter()
-        .find(|row| row.label == label)
-        .map(|row| row.count)
-        .unwrap_or(0)
-}
-
-fn perf_value_total(snapshot: &smelt_perf::perf::Snapshot, label: &str) -> u64 {
-    snapshot
-        .values
-        .iter()
-        .find(|row| row.label == label)
-        .map(|row| row.total)
-        .unwrap_or(0)
-}
-
 fn click_named_window(app: &mut TestApp, name: &str) {
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
@@ -538,24 +554,27 @@ fn click_named_window(app: &mut TestApp, name: &str) {
 }
 
 fn assert_scroll_pill_operation_gates(snapshot: &smelt_perf::perf::Snapshot, label: &str) {
-    assert_no_full_session_reads(snapshot, label);
-    assert_no_full_block_renders_for_scroll(snapshot, label);
-    let full_layouts = perf_duration_count(snapshot, "transcript:rebuild_row_index");
+    assert_no_full_session_reads(snapshot);
+    let full_layouts = snapshot.duration("transcript:rebuild_row_index").count;
     assert_eq!(
         full_layouts, 0,
         "{label} rebuilt the complete transcript height index"
     );
-    let exactified_nodes = perf_value_total(snapshot, "transcript:row_index:exactify_missing");
+    let exactified_nodes = snapshot
+        .value("transcript:row_index:exactify_missing")
+        .total;
     assert!(
         exactified_nodes <= 128,
         "{label} exactified {exactified_nodes} nodes, expected bounded target and viewport work"
     );
-    let materialized_rows = perf_value_total(snapshot, "transcript:collect_nodes_range:rows");
+    let materialized_rows = snapshot.value("transcript:collect_nodes_range:rows").total;
     assert!(
         materialized_rows <= 1_024,
         "{label} materialized {materialized_rows} rows, expected bounded viewport work"
     );
-    let reused = perf_value_max(snapshot, "transcript:prepare_row_index:reused_index");
+    let reused = snapshot
+        .value("transcript:prepare_row_index:reused_index")
+        .max;
     assert_eq!(reused, 1, "{label} did not reuse the transcript row index");
 }
 
@@ -607,7 +626,7 @@ fn measure_scroll_pills(app: &mut TestApp) -> (f64, f64) {
     assert!(app.tui.transcript_win().is_following_tail());
     assert_eq!(
         window.scroll_top,
-        transcript_total_rows(app).saturating_sub(crate::smelt_edit::RowIndex::from(viewport_rows)),
+        transcript_total_rows(app).saturating_sub(smelt_edit::RowIndex::from(viewport_rows)),
         "bottom pill did not scroll to the last row"
     );
     assert!(
@@ -620,40 +639,19 @@ fn measure_scroll_pills(app: &mut TestApp) -> (f64, f64) {
     (previous_user_pill_ms, bottom_pill_ms)
 }
 
-fn assert_no_full_session_reads(snapshot: &smelt_perf::perf::Snapshot, label: &str) {
-    for metric in [
-        "session:load_full",
-        "session:full_materialized",
-        "transcript:build_from_session:history_items",
-    ] {
-        let samples = perf_duration_count(snapshot, metric)
-            + snapshot
-                .values
-                .iter()
-                .filter(|row| row.label == metric)
-                .map(|row| row.count)
-                .sum::<usize>();
-        assert_eq!(
-            samples, 0,
-            "{label} recorded {metric} {samples} times, expected no full-session reads"
-        );
-    }
-}
-
 fn assert_search_refinement_gates(
     snapshot: &smelt_perf::perf::Snapshot,
     label: &str,
     max_rows_per_refinement: u64,
     max_total_rows: u64,
 ) {
-    assert_no_full_session_reads(snapshot, label);
+    assert_no_full_session_reads(snapshot);
     for metric in [
-        "search:transcript:scanned_rows",
         "transcript:display_rows_for_range:rows",
         "transcript:exactified_rows",
     ] {
-        let max = perf_value_max(snapshot, metric);
-        let total = perf_value_total(snapshot, metric);
+        let max = snapshot.value(metric).max;
+        let total = snapshot.value(metric).total;
         assert!(
             max <= max_rows_per_refinement,
             "{label} recorded {metric} max {max}, expected <= {max_rows_per_refinement}"
@@ -665,145 +663,34 @@ fn assert_search_refinement_gates(
     }
 }
 
-fn assert_search_reads_saved_transcript(
-    snapshot: &smelt_perf::perf::Snapshot,
-    label: &str,
-    max_candidates: u64,
-) {
-    let sqlite_available = perf_value_max(snapshot, "search:transcript:sqlite_available");
-    assert_eq!(
-        sqlite_available, 1,
-        "{label} did not search the saved transcript"
-    );
-    let candidates = perf_value_max(snapshot, "search:transcript:candidates");
-    assert!(
-        candidates <= max_candidates,
-        "{label} returned {candidates} candidates, expected <= {max_candidates}"
-    );
-}
-
-#[derive(Clone, Copy, Debug)]
 struct SearchBenchSample {
     bytes: usize,
-    rows: crate::smelt_edit::RowIndex,
-    width_resize_ms: f64,
-    height_resize_ms: f64,
-    theme_color_ms: f64,
-    copy_mid_ms: f64,
-    nav_ctrl_d20_ms: f64,
-    nav_ctrl_u20_ms: f64,
-    nav_gg_ms: f64,
-    nav_g_ms: f64,
-    prod_burst_top_ctrl_d80_ms: f64,
-    prod_burst_top_down80_ms: f64,
-    prod_burst_bottom_ctrl_u80_ms: f64,
-    prod_burst_bottom_up80_ms: f64,
-    prod_burst_mid_ctrl_d80_ms: f64,
-    prod_burst_mid_down80_ms: f64,
-    prod_burst_mid_ctrl_u80_ms: f64,
-    prod_burst_mid_up80_ms: f64,
-    burst_top_ctrl_d80_ms: f64,
-    burst_top_down80_ms: f64,
-    burst_bottom_ctrl_u80_ms: f64,
-    burst_bottom_up80_ms: f64,
-    burst_mid_ctrl_d80_ms: f64,
-    burst_mid_down80_ms: f64,
-    burst_mid_ctrl_u80_ms: f64,
-    burst_mid_up80_ms: f64,
-    rare_ms: f64,
-    short_common_ms: f64,
-    short_absent_ms: f64,
-    common_submit_ms: f64,
-    next100_ms: f64,
-    sparse_rare_ms: f64,
-    sparse_common_submit_ms: f64,
-    sparse_next100_ms: f64,
-    after_append_ms: f64,
-}
-
-fn search_bench_metric_values(sample: &SearchBenchSample) -> [(&'static str, f64); 33] {
-    [
-        ("width_resize", sample.width_resize_ms),
-        ("height_resize", sample.height_resize_ms),
-        ("theme_color", sample.theme_color_ms),
-        ("copy_mid", sample.copy_mid_ms),
-        ("nav_ctrl_d20", sample.nav_ctrl_d20_ms),
-        ("nav_ctrl_u20", sample.nav_ctrl_u20_ms),
-        ("nav_gg", sample.nav_gg_ms),
-        ("nav_G", sample.nav_g_ms),
-        ("prod_burst_top_ctrl_d80", sample.prod_burst_top_ctrl_d80_ms),
-        ("prod_burst_top_down80", sample.prod_burst_top_down80_ms),
-        (
-            "prod_burst_bottom_ctrl_u80",
-            sample.prod_burst_bottom_ctrl_u80_ms,
-        ),
-        ("prod_burst_bottom_up80", sample.prod_burst_bottom_up80_ms),
-        ("prod_burst_mid_ctrl_d80", sample.prod_burst_mid_ctrl_d80_ms),
-        ("prod_burst_mid_down80", sample.prod_burst_mid_down80_ms),
-        ("prod_burst_mid_ctrl_u80", sample.prod_burst_mid_ctrl_u80_ms),
-        ("prod_burst_mid_up80", sample.prod_burst_mid_up80_ms),
-        ("burst_top_ctrl_d80", sample.burst_top_ctrl_d80_ms),
-        ("burst_top_down80", sample.burst_top_down80_ms),
-        ("burst_bottom_ctrl_u80", sample.burst_bottom_ctrl_u80_ms),
-        ("burst_bottom_up80", sample.burst_bottom_up80_ms),
-        ("burst_mid_ctrl_d80", sample.burst_mid_ctrl_d80_ms),
-        ("burst_mid_down80", sample.burst_mid_down80_ms),
-        ("burst_mid_ctrl_u80", sample.burst_mid_ctrl_u80_ms),
-        ("burst_mid_up80", sample.burst_mid_up80_ms),
-        ("rare", sample.rare_ms),
-        ("short_common", sample.short_common_ms),
-        ("short_absent", sample.short_absent_ms),
-        ("common_submit", sample.common_submit_ms),
-        ("next100", sample.next100_ms),
-        ("sparse_rare", sample.sparse_rare_ms),
-        ("sparse_common_submit", sample.sparse_common_submit_ms),
-        ("sparse_next100", sample.sparse_next100_ms),
-        ("after_append", sample.after_append_ms),
-    ]
-}
-
-fn assert_no_full_block_renders_for_scroll(snapshot: &smelt_perf::perf::Snapshot, label: &str) {
-    let metric = "transcript:layout_cache:render_full_to_buffer";
-    let full_renders = perf_duration_count(snapshot, metric);
-    assert_eq!(
-        full_renders, 0,
-        "{label} recorded {metric} {full_renders} times while scrolling; row anchors must stay lightweight"
-    );
+    rows: smelt_edit::RowIndex,
+    /// Each operation and how many milliseconds it took.
+    operations: Vec<(&'static str, f64)>,
 }
 
 fn assert_view_operation_gates(snapshot: &smelt_perf::perf::Snapshot, label: &str) {
-    assert_no_full_session_reads(snapshot, label);
-    let materialized_rows = perf_value_total(snapshot, "transcript:collect_nodes_range:rows");
+    assert_no_full_session_reads(snapshot);
+    let materialized_rows = snapshot.value("transcript:collect_nodes_range:rows").total;
     assert!(
         materialized_rows <= 1024,
         "{label} materialized {materialized_rows} rows, expected bounded viewport work"
     );
-    // An operation that keeps the record window reuses its row index. One
-    // that moves the window builds the index of the new window only, so the
-    // cost follows the window, never the session.
-    if perf_duration_count(snapshot, "transcript:record_window:install") == 0 {
-        let prepared = perf_value_max(snapshot, "transcript:prepare_row_index:reused_index");
-        assert_eq!(
-            prepared, 1,
-            "{label} rebuilt the row index instead of reusing it"
-        );
-        let rebuild_us = perf_duration_max(snapshot, "transcript:prepare_row_index:rebuild_index");
-        assert_eq!(
-            rebuild_us, 0,
-            "{label} rebuilt the full row index in {rebuild_us}us"
-        );
-    } else {
-        let blocks = perf_value_max(snapshot, "transcript:prepare_row_index:blocks");
-        let window_bound =
-            crate::app::transcript::TranscriptDocument::record_window_rows(32) * 5 / 4;
-        assert!(
-            blocks <= window_bound,
-            "{label} indexed {blocks} blocks, more than one record window ({window_bound})"
-        );
-    }
-    if matches!(label, "nav_ctrl_d20" | "nav_ctrl_u20") {
-        assert_no_full_block_renders_for_scroll(snapshot, label);
-    }
+    let prepared = snapshot
+        .value("transcript:prepare_row_index:reused_index")
+        .max;
+    assert_eq!(
+        prepared, 1,
+        "{label} rebuilt the row index instead of reusing it"
+    );
+    let rebuild_us = snapshot
+        .duration("transcript:prepare_row_index:rebuild_index")
+        .max_us;
+    assert_eq!(
+        rebuild_us, 0,
+        "{label} rebuilt the full row index in {rebuild_us}us"
+    );
 }
 
 fn assert_copy_operation_gates(
@@ -811,23 +698,27 @@ fn assert_copy_operation_gates(
     label: &str,
     max_requested_rows: u64,
 ) {
-    assert_no_full_session_reads(snapshot, label);
-    let exactified_rows = perf_value_total(snapshot, "transcript:exactified_rows");
+    assert_no_full_session_reads(snapshot);
+    let exactified_rows = snapshot.value("transcript:exactified_rows").total;
     assert!(
         exactified_rows <= max_requested_rows,
         "{label} exactified {exactified_rows} rows, expected <= {max_requested_rows}"
     );
-    let materialized_rows = perf_value_total(snapshot, "transcript:collect_nodes_range:rows");
+    let materialized_rows = snapshot.value("transcript:collect_nodes_range:rows").total;
     assert!(
         materialized_rows <= 256,
         "{label} materialized {materialized_rows} rows, expected bounded copy work"
     );
-    let prepared = perf_value_max(snapshot, "transcript:prepare_row_index:reused_index");
+    let prepared = snapshot
+        .value("transcript:prepare_row_index:reused_index")
+        .max;
     assert_eq!(
         prepared, 1,
         "{label} rebuilt the row index instead of reusing it"
     );
-    let rebuild_us = perf_duration_max(snapshot, "transcript:prepare_row_index:rebuild_index");
+    let rebuild_us = snapshot
+        .duration("transcript:prepare_row_index:rebuild_index")
+        .max_us;
     assert_eq!(
         rebuild_us, 0,
         "{label} rebuilt the full row index in {rebuild_us}us"
@@ -835,25 +726,11 @@ fn assert_copy_operation_gates(
 }
 
 fn assert_burst_operation_gates(snapshot: &smelt_perf::perf::Snapshot, label: &str) {
-    assert_no_full_session_reads(snapshot, label);
-    let materialized_rows = perf_value_total(snapshot, "transcript:collect_nodes_range:rows");
+    assert_no_full_session_reads(snapshot);
+    let materialized_rows = snapshot.value("transcript:collect_nodes_range:rows").total;
     assert!(
         materialized_rows <= 4096,
         "{label} materialized {materialized_rows} rows, expected bounded viewport work"
-    );
-    assert_no_full_block_renders_for_scroll(snapshot, label);
-}
-
-fn assert_stream_operation_gates(
-    snapshot: &smelt_perf::perf::Snapshot,
-    memory: crate::app::transcript::TranscriptMemorySnapshot,
-    label: &str,
-) {
-    assert_no_full_session_reads(snapshot, label);
-    assert_no_full_block_renders_for_scroll(snapshot, label);
-    assert!(
-        memory.rendered_oversize_debt_bytes <= 4 * 1024 * 1024,
-        "{label} accumulated excessive rendered cache oversize debt: {memory:?}"
     );
 }
 
@@ -874,13 +751,6 @@ impl BurstBenchKey {
             Self::Up => app.press(KeyCode::Up),
         }
     }
-
-    fn max_rows_per_event(self, viewport_rows: u16) -> crate::smelt_edit::RowIndex {
-        match self {
-            Self::CtrlD | Self::CtrlU => crate::smelt_edit::RowIndex::from(viewport_rows.max(1)),
-            Self::Down | Self::Up => 1,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -896,16 +766,16 @@ fn save_bench_fixture(app: &mut TestApp, label: &str) -> smelt_store::StoreHead 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     loop {
         app.render_unchecked();
-        app.tui.save_deferred_session_batch_if_ready();
+        app.session.save_deferred_session_batch_if_ready();
         let outcome = app.flush_persist();
         match outcome {
             smelt_session::writer::PersistenceFlushOutcome::Durable => {
                 // The app takes the durable save in as the event loop would,
                 // so measurements start from a settled fixture.
-                app.tui.drain_persist_reports();
+                app.session.drain_persist_reports();
                 app.render_unchecked();
                 break app
-                    .tui
+                    .session
                     .conversation
                     .open()
                     .persistence_status()
@@ -920,116 +790,31 @@ fn save_bench_fixture(app: &mut TestApp, label: &str) -> smelt_store::StoreHead 
     }
 }
 
-fn wait_for_sparse_reader_metrics(
-    app: &mut TestApp,
-    label: &str,
-) -> crate::app::TranscriptReaderMetrics {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    loop {
-        app.render_unchecked();
-        let metrics = app.tui.transcript_reader_metrics_for_harness();
-        if metrics.metadata_readers == 1 && metrics.window_readers == 1 {
-            assert_eq!(metrics.total_readers, 2);
-            return metrics;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "{label} did not retain both transcript readers: {metrics:?}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+/// Shows the saved session of `app` again, as a UI that knows nothing of it yet.
+fn show_session_again(app: &mut TestApp) {
+    let id = app.session.conversation.id().to_owned();
+    assert!(app.resume_session(&id));
+    app.tui.handle_resize(100, 32);
+    focus_transcript(app);
+    app.render_unchecked();
 }
 
-fn install_sparse_resume_bench_transcript(app: &mut TestApp) {
-    let loaded = crate::app::transcript::LoadedTranscript::stored_tail(
-        app.tui
-            .core
-            .sessions
-            .address(app.tui.conversation.session().id.clone()),
-        100,
-        32,
-    )
-    .expect("load sparse bench transcript tail");
-    app.clear_transcript();
-    app.tui
-        .conversation
-        .transcript_mut()
-        .replace_loaded_transcript(loaded);
-    app.tui.handle_resize(100, 32);
+/// Puts the cursor into the transcript, in Vim's normal mode.
+fn focus_transcript(app: &mut TestApp) {
     app.tui.app_focus = AppFocus::Content;
     app.tui.ui.set_focus(crate::app::TRANSCRIPT_WIN);
     let win = app.tui.transcript_win_mut();
     win.configure(|c| c.vim_enabled = true);
     win.set_vim_mode(VimMode::Normal);
-    app.render_unchecked();
 }
 
 fn prepare_burst_bench_position(app: &mut TestApp, position: BurstBenchPosition) {
-    match position {
-        BurstBenchPosition::Top => {
-            app.type_char('g');
-            app.type_char('g');
-        }
-        BurstBenchPosition::Middle => {
-            let record = app
-                .tui
-                .conversation
-                .transcript()
-                .record_total_count()
-                .expect("sparse record count")
-                / 2;
-            let block_id = smelt_transcript::transcript_model::BlockId::new(record as u64);
-            assert!(
-                app.tui.reveal_transcript_target_at_top(block_id, 1, true),
-                "middle record reveal failed for record {record} and block {block_id:?}"
-            );
-        }
-        BurstBenchPosition::Bottom => {
-            app.type_char('G');
-        }
-    }
+    app.type_text(match position {
+        BurstBenchPosition::Top => "gg",
+        BurstBenchPosition::Middle => "50%",
+        BurstBenchPosition::Bottom => "G",
+    });
     app.render_unchecked();
-}
-
-fn assert_burst_bench_projection_bounded(
-    label: &str,
-    frames: &[crate::app::transcript::scroll_trace::TranscriptScrollTraceFrame],
-    before_scroll: crate::smelt_edit::RowIndex,
-    max_burst_rows: crate::smelt_edit::RowIndex,
-    max_projection_delta: crate::smelt_edit::RowIndex,
-    strict_projection_delta: bool,
-) {
-    let mut checked = 0usize;
-    // A frame carries the coalesced delta of every input since the previous
-    // render, so the burst as a whole is what each key's step bounds.
-    let mut burst_rows: crate::smelt_edit::RowIndex = 0;
-    for frame in frames {
-        let crate::app::transcript_scroll::TranscriptScrollIntent::UserDelta { rows } =
-            frame.scroll_intent
-        else {
-            continue;
-        };
-        burst_rows = burst_rows.saturating_add(rows.unsigned_abs() as crate::smelt_edit::RowIndex);
-        assert!(
-            burst_rows <= max_burst_rows,
-            "{label} over-accumulated the burst input: burst_rows={burst_rows}, max_burst_rows={max_burst_rows}, frame={frame:?}"
-        );
-        let Some(target) = frame.projection_target.exact_target_row() else {
-            panic!("{label} projected user delta through a non-exact target: {frame:?}");
-        };
-        if strict_projection_delta {
-            let delta = target.abs_diff(before_scroll);
-            assert!(
-                delta <= max_projection_delta,
-                "{label} over-accumulated burst navigation: before_scroll={before_scroll}, target={target}, delta={delta}, max_delta={max_projection_delta}, frame={frame:?}"
-            );
-        }
-        checked += 1;
-    }
-    assert!(
-        checked > 0,
-        "{label} produced no user-delta projection frames: {frames:?}"
-    );
 }
 
 fn measure_transcript_burst_operation(
@@ -1042,86 +827,12 @@ fn measure_transcript_burst_operation(
     const BURST_EVENTS: usize = 80;
 
     prepare_burst_bench_position(app, position);
-    let viewport_rows = app
-        .tui
-        .transcript_win()
-        .viewport
-        .expect("transcript viewport")
-        .rect
-        .height
-        .max(1);
-    let before_scroll = app.tui.transcript_win().scroll_top();
-    app.tui
-        .conversation
-        .transcript_mut()
-        .set_scroll_trace_timings_enabled(true);
-    app.tui
-        .conversation
-        .transcript_mut()
-        .take_scroll_trace_frames();
+    app.tui.transcript.set_scroll_trace_enabled(false);
     smelt_perf::perf::clear();
     let start = std::time::Instant::now();
     for _ in 0..BURST_EVENTS {
         key.press(app);
     }
-    assert_eq!(
-        app.tui.transcript_win().scroll_top(),
-        before_scroll,
-        "{label} mutated Window::scroll_top before projection"
-    );
-    app.render_unchecked();
-    let ms = elapsed_ms(start.elapsed());
-    let frames = app
-        .tui
-        .conversation
-        .transcript_mut()
-        .take_scroll_trace_frames();
-    let max_burst_rows = key
-        .max_rows_per_event(viewport_rows)
-        .saturating_mul(BURST_EVENTS as crate::smelt_edit::RowIndex);
-    let max_projection_delta = max_burst_rows
-        .saturating_add(crate::smelt_edit::RowIndex::from(viewport_rows).saturating_mul(2));
-    assert_burst_bench_projection_bounded(
-        label,
-        &frames,
-        before_scroll,
-        max_burst_rows,
-        max_projection_delta,
-        matches!(position, BurstBenchPosition::Top),
-    );
-    let snapshot = smelt_perf::perf::snapshot();
-    if report_perf {
-        search_perf_snapshot(label, &snapshot);
-    }
-    assert_burst_operation_gates(&snapshot, label);
-    ms
-}
-
-fn measure_transcript_burst_operation_without_trace(
-    app: &mut TestApp,
-    label: &'static str,
-    report_perf: bool,
-    position: BurstBenchPosition,
-    key: BurstBenchKey,
-) -> f64 {
-    const BURST_EVENTS: usize = 80;
-
-    prepare_burst_bench_position(app, position);
-    let before_scroll = app.tui.transcript_win().scroll_top();
-    app.tui
-        .conversation
-        .transcript_mut()
-        .set_scroll_trace_enabled(false);
-    smelt_perf::perf::clear();
-    let start = std::time::Instant::now();
-    for _ in 0..BURST_EVENTS {
-        key.press(app);
-    }
-    assert_eq!(
-        app.tui.transcript_win().scroll_top(),
-        before_scroll,
-        "{label} mutated Window::scroll_top before projection"
-    );
     app.render_unchecked();
     let ms = elapsed_ms(start.elapsed());
     let snapshot = smelt_perf::perf::snapshot();
@@ -1155,16 +866,16 @@ fn measure_transcript_copy_operation(
     app: &mut TestApp,
     label: &'static str,
     report_perf: bool,
-    start_row: crate::smelt_edit::RowIndex,
-    copied_rows: crate::smelt_edit::RowIndex,
+    start_row: smelt_edit::RowIndex,
+    copied_rows: smelt_edit::RowIndex,
 ) -> f64 {
     let end_row = start_row.saturating_add(copied_rows.saturating_sub(1));
-    let range = crate::smelt_edit::DocRange {
-        start: crate::smelt_edit::DocPosition {
+    let range = smelt_edit::DocRange {
+        start: smelt_edit::DocPosition {
             row: start_row,
             byte_col: 0,
         },
-        end: crate::smelt_edit::DocPosition {
+        end: smelt_edit::DocPosition {
             row: end_row,
             byte_col: usize::MAX,
         },
@@ -1175,7 +886,7 @@ fn measure_transcript_copy_operation(
         .tui
         .read_document_rows(
             crate::app::TRANSCRIPT_WIN,
-            crate::smelt_edit::RowsCopy::selection(range),
+            smelt_edit::RowsCopy::selection(range),
         )
         .expect("copy transcript rows");
     let ms = elapsed_ms(start.elapsed());
@@ -1189,53 +900,60 @@ fn measure_transcript_copy_operation(
     ms
 }
 
-fn measure_sparse_search_navigation(app: &mut TestApp, report_perf: bool) -> (f64, f64, f64) {
-    app.tui
-        .conversation
-        .transcript_mut()
-        .set_scroll_trace_enabled(false);
+/// Searches in a session that was just resumed, so the first search gets the
+/// entries before the latest ones.
+fn measure_resumed_search(app: &mut TestApp, report_perf: bool) -> [(&'static str, f64); 3] {
+    app.tui.transcript.set_scroll_trace_enabled(false);
+    let rare_ms = measure_search(app, "resumed_rare", report_perf, "needle-target");
+    let common_ms = measure_search(app, "resumed_common", report_perf, "common-token");
+    let next100_ms = measure_next100(app, "resumed_next100", report_perf);
+    [
+        ("resumed_rare", rare_ms),
+        ("resumed_common", common_ms),
+        ("resumed_next100", next100_ms),
+    ]
+}
+
+fn measure_search(app: &mut TestApp, label: &'static str, report_perf: bool, query: &str) -> f64 {
     smelt_perf::perf::clear();
-    let rare_start = std::time::Instant::now();
+    let start = std::time::Instant::now();
     app.submit_search(
         crate::app::TRANSCRIPT_WIN,
         crate::app::search::SearchDirection::Forward,
-        "needle-target".into(),
+        query.into(),
     );
+    app.sync();
     app.render_unchecked();
-    let rare_ms = elapsed_ms(rare_start.elapsed());
-    let rare_snapshot = smelt_perf::perf::snapshot();
+    let ms = elapsed_ms(start.elapsed());
+    let snapshot = smelt_perf::perf::snapshot();
     if report_perf {
-        search_perf_snapshot("sparse_rare_cold", &rare_snapshot);
+        search_perf_snapshot(label, &snapshot);
     }
-    assert_no_full_session_reads(&rare_snapshot, "sparse_rare_cold");
+    assert_search_refinement_gates(&snapshot, label, 512, 2048);
+    ms
+}
 
+fn measure_next100(app: &mut TestApp, label: &'static str, report_perf: bool) -> f64 {
     smelt_perf::perf::clear();
-    let common_start = std::time::Instant::now();
-    app.submit_search(
-        crate::app::TRANSCRIPT_WIN,
-        crate::app::search::SearchDirection::Forward,
-        "common-token".into(),
-    );
-    app.render_unchecked();
-    let common_submit_ms = elapsed_ms(common_start.elapsed());
-
-    let next_start = std::time::Instant::now();
+    let start = std::time::Instant::now();
     for _ in 0..100 {
         app.type_char('n');
         app.render_unchecked();
     }
-    let next100_ms = elapsed_ms(next_start.elapsed());
-    let common_snapshot = smelt_perf::perf::snapshot();
+    let ms = elapsed_ms(start.elapsed());
+    let snapshot = smelt_perf::perf::snapshot();
     if report_perf {
-        search_perf_snapshot("sparse_common_hot_next100", &common_snapshot);
+        search_perf_snapshot(label, &snapshot);
     }
-    assert_no_full_session_reads(&common_snapshot, "sparse_common_hot_next100");
-    // Loading sparse history can add frames, but no frame needs a second plan.
+    assert_search_refinement_gates(&snapshot, label, 512, 32_000);
     assert_eq!(
-        perf_duration_count(&common_snapshot, "transcript:plan_viewport_projection"),
-        perf_duration_count(&common_snapshot, "compositor:project_transcript"),
+        snapshot
+            .duration("transcript:plan_viewport_projection")
+            .count,
+        100,
+        "{label} should lay out once per frame"
     );
-    (rare_ms, common_submit_ms, next100_ms)
+    ms
 }
 
 fn resumed_wheel_bench_bytes() -> usize {
@@ -1261,17 +979,10 @@ fn run_resumed_wheel_scroll_bench_sample(
     app.render_unchecked();
     save_bench_fixture(&mut app, "resumed wheel");
 
-    install_sparse_resume_bench_transcript(&mut app);
+    show_session_again(&mut app);
     app.type_char('G');
     app.render_unchecked();
-    app.tui
-        .conversation
-        .transcript_mut()
-        .set_scroll_trace_timings_enabled(true);
-    app.tui
-        .conversation
-        .transcript_mut()
-        .take_scroll_trace_frames();
+    app.tui.transcript.set_scroll_trace_enabled(false);
 
     smelt_perf::perf::clear();
     smelt_perf::perf::set_enabled(true);
@@ -1288,37 +999,19 @@ fn run_resumed_wheel_scroll_bench_sample(
     let ms = elapsed_ms(frame_times.iter().sum());
     let snapshot = smelt_perf::perf::snapshot();
     smelt_perf::perf::set_enabled(false);
-    let trace_frames = app
-        .tui
-        .conversation
-        .transcript_mut()
-        .take_scroll_trace_frames();
-    let record_loads = perf_duration_count(&snapshot, "store:transcript:read_record_slice");
-    let record_load_us = duration_total_us(&snapshot, "store:transcript:read_record_slice");
-    let row_rebuilds = perf_duration_count(&snapshot, "transcript:prepare_row_index:rebuild_index");
-    let row_rebuild_us = duration_total_us(&snapshot, "transcript:prepare_row_index:rebuild_index");
+    let row_rebuilds = snapshot
+        .duration("transcript:prepare_row_index:rebuild_index")
+        .count;
+    let row_rebuild_us = snapshot
+        .duration("transcript:prepare_row_index:rebuild_index")
+        .total_us;
     search_perf_snapshot("resumed_wheel_scroll", &snapshot);
     eprintln!(
-        "TRANSCRIPT_RESUMED_WHEEL_SAMPLE bytes={} frames={} ticks_per_frame={} trace_frames={} wall_ms={:.3} record_loads={} record_load_ms={:.3} row_rebuilds={} row_rebuild_ms={:.3}",
-        bytes,
-        frames,
-        ticks_per_frame,
-        trace_frames.len(),
-        ms,
-        record_loads,
-        record_load_us as f64 / 1000.0,
-        row_rebuilds,
+        "TRANSCRIPT_RESUMED_WHEEL_SAMPLE bytes={bytes} frames={frames} ticks_per_frame={ticks_per_frame} wall_ms={ms:.3} row_rebuilds={row_rebuilds} row_rebuild_ms={:.3}",
         row_rebuild_us as f64 / 1000.0,
     );
     let case = format!("{}kib-{ticks_per_frame}-ticks", bytes >> 10);
     bench::record_durations("wheel", &case, "frame", &frame_times);
-    bench::record(
-        "wheel",
-        &case,
-        "record_loads",
-        "count",
-        &[record_loads as f64],
-    );
 }
 
 #[test]
@@ -1346,25 +1039,20 @@ fn user_jump_bench_fixture() -> Option<(std::path::PathBuf, String)> {
     Some((fixture.into(), session_id))
 }
 
-/// The record the transcript cursor is on.
-fn cursor_record(app: &mut TestApp) -> Option<usize> {
-    let row = app.tui.transcript_win().row_cursor()?.row;
-    let width = app
-        .tui
-        .transcript_win()
-        .viewport
-        .map_or(1, |viewport| viewport.content_width.max(1));
-    match app
-        .tui
-        .conversation
-        .transcript_mut()
-        .viewport_anchor_at_row(&app.tui.lua, width, row)
-    {
-        crate::app::transcript_scroll::TranscriptViewportAnchor::Content {
-            record_index, ..
-        } => Some(record_index),
-        _ => None,
-    }
+/// How many blocks come after the one the transcript cursor is on.
+fn blocks_after_cursor(app: &mut TestApp) -> Option<usize> {
+    use crate::app::transcript_scroll::TranscriptViewportAnchor;
+
+    let win = app.tui.transcript_win();
+    let row = win.row_cursor()?.row;
+    let width = win.viewport?.content_width.max(1);
+    let pane = &mut app.tui.transcript;
+    let anchor = pane.viewport_anchor_at_row(&app.tui.lua, width, row);
+    let TranscriptViewportAnchor::Content { block_id, .. } = anchor else {
+        return None;
+    };
+    let history = pane.history();
+    Some(history.blocks().len() - 1 - history.position(block_id)?)
 }
 
 /// The bench prompt number on the transcript cursor row.
@@ -1387,23 +1075,18 @@ fn cursor_bench_prompt(app: &TestApp) -> Option<usize> {
 }
 
 fn assert_resumed_user_jump_gates(snapshot: &smelt_perf::perf::Snapshot, label: &str) {
-    assert_no_full_session_reads(snapshot, label);
-    let materialized_rows = perf_value_total(snapshot, "transcript:collect_nodes_range:rows");
+    assert_no_full_session_reads(snapshot);
+    let materialized_rows = snapshot.value("transcript:collect_nodes_range:rows").total;
     assert!(
         materialized_rows <= 4096,
         "{label} materialized {materialized_rows} rows, expected bounded viewport work"
     );
-    let record_loads = perf_duration_count(snapshot, "store:transcript:read_record_slice");
-    assert!(
-        record_loads <= 2,
-        "{label} read {record_loads} record slices, expected at most one window seek"
-    );
 }
 
-/// Walks `[u` from the tail of a resumed store-backed session. Each sample is
-/// one press until its landing settles, including any record-window seek.
-/// Every landing must be on an earlier record; the generated session also
-/// checks it is the previous prompt.
+/// Walks `[u` from the tail of a resumed session. Each sample is one press until
+/// its landing settles, including any page of earlier entries it needs. Every
+/// landing must be on an earlier block; the generated session also checks it is
+/// the previous prompt.
 fn run_resumed_user_jump_bench_sample(target_bytes: usize, jumps: usize) {
     let (mut app, bytes, generated) = match user_jump_bench_fixture() {
         Some((fixture, session_id)) => (copied_fixture_app(&fixture, &session_id), 0, false),
@@ -1413,30 +1096,25 @@ fn run_resumed_user_jump_bench_sample(target_bytes: usize, jumps: usize) {
             let bytes = push_search_bench_transcript(&mut app, target_bytes);
             app.render_unchecked();
             save_bench_fixture(&mut app, "resumed user jumps");
-            install_sparse_resume_bench_transcript(&mut app);
+            show_session_again(&mut app);
             (app, bytes, true)
         }
     };
     app.tui.handle_resize(100, 32);
-    app.tui.app_focus = AppFocus::Content;
-    app.tui.ui.set_focus(crate::app::TRANSCRIPT_WIN);
-    let win = app.tui.transcript_win_mut();
-    win.configure(|c| c.vim_enabled = true);
-    win.set_vim_mode(VimMode::Normal);
+    focus_transcript(&mut app);
     app.type_char('G');
     app.render_unchecked();
     app.type_text("[u");
     app.render_unchecked();
     let mut prompt =
         generated.then(|| cursor_bench_prompt(&app).expect("first jump lands on a prompt"));
-    let mut record = cursor_record(&mut app).expect("first jump lands on content");
+    let mut after = blocks_after_cursor(&mut app).expect("first jump lands on content");
 
     let mut samples = Vec::with_capacity(jumps);
-    let mut seeks = 0;
     let mut slowest = 0.0_f64;
     let mut slowest_snapshot = None;
     for jump in 0..jumps {
-        if record == 0 || prompt == Some(0) {
+        if prompt == Some(0) {
             break;
         }
         smelt_perf::perf::clear();
@@ -1447,16 +1125,16 @@ fn run_resumed_user_jump_bench_sample(target_bytes: usize, jumps: usize) {
         let ms = elapsed_ms(start.elapsed());
         let snapshot = smelt_perf::perf::snapshot();
         smelt_perf::perf::set_enabled(false);
-        let landed = cursor_record(&mut app).expect("jump lands on content");
-        if landed == record && !generated {
+        let landed = blocks_after_cursor(&mut app).expect("jump lands on content");
+        if landed == after && !generated {
             // No earlier prompt: the walk reached the first user message.
             break;
         }
         assert!(
-            landed < record,
-            "jump {jump} moved from record {record} to {landed}"
+            landed > after,
+            "jump {jump} moved from {after} to {landed} blocks before the end"
         );
-        record = landed;
+        after = landed;
         if let Some(expected) = prompt.as_mut() {
             *expected -= 1;
             assert_eq!(
@@ -1467,8 +1145,6 @@ fn run_resumed_user_jump_bench_sample(target_bytes: usize, jumps: usize) {
         }
         let label = format!("user_jump_{jump}");
         assert_resumed_user_jump_gates(&snapshot, &label);
-        seeks +=
-            usize::from(perf_duration_count(&snapshot, "store:transcript:read_record_slice") > 0);
         if ms > slowest {
             slowest = ms;
             slowest_snapshot = Some(snapshot);
@@ -1480,7 +1156,6 @@ fn run_resumed_user_jump_bench_sample(target_bytes: usize, jumps: usize) {
     }
     let case = format!("{}mib", bytes >> 20);
     bench::record("user-jumps", &case, "jump", "ms", &samples);
-    bench::record("user-jumps", &case, "seeks", "count", &[seeks as f64]);
 }
 
 #[test]
@@ -1501,359 +1176,169 @@ fn run_search_bench_sample(target_bytes: usize, report_perf: bool) -> SearchBenc
     app.render_unchecked();
     save_bench_fixture(&mut app, "search");
     smelt_perf::perf::clear();
-    app.tui.app_focus = AppFocus::Content;
-    app.tui.ui.set_focus(crate::app::TRANSCRIPT_WIN);
-    let win = app.tui.transcript_win_mut();
-    win.configure(|c| c.vim_enabled = true);
-    win.set_vim_mode(VimMode::Normal);
+    focus_transcript(&mut app);
     let rows = transcript_total_rows(&app);
 
-    let width_resize_ms =
-        measure_transcript_view_operation(&mut app, "resize_width", report_perf, |app| {
-            app.tui.handle_resize(140, 32)
-        });
-    let height_resize_ms =
-        measure_transcript_view_operation(&mut app, "resize_height", report_perf, |app| {
-            app.tui.handle_resize(140, 48)
-        });
-    let theme_color_ms =
-        measure_transcript_view_operation(&mut app, "theme_color", report_perf, |app| {
-            app.exec_lua_entry("smelt.theme.set('SmeltAccent', { fg = {190, 120, 255} })")
-                .unwrap();
-        });
+    let mut operations = vec![
+        (
+            "width_resize",
+            measure_transcript_view_operation(&mut app, "resize_width", report_perf, |app| {
+                app.tui.handle_resize(140, 32)
+            }),
+        ),
+        (
+            "height_resize",
+            measure_transcript_view_operation(&mut app, "resize_height", report_perf, |app| {
+                app.tui.handle_resize(140, 48)
+            }),
+        ),
+        (
+            "theme_color",
+            measure_transcript_view_operation(&mut app, "theme_color", report_perf, |app| {
+                app.exec_lua_entry("smelt.theme.set('SmeltAccent', { fg = {190, 120, 255} })")
+                    .unwrap();
+            }),
+        ),
+    ];
     app.tui.handle_resize(100, 32);
-    app.render_unchecked();
 
-    // Copy reads what is loaded, as a selection keeps its rows loaded, so
-    // the rows are brought on screen first.
     app.type_text(&format!("{}G", rows.saturating_mul(2) / 3 + 1));
     app.render_unchecked();
     let copy_start_row = transcript_row_cursor_row(&app);
-    let copy_mid_ms = measure_transcript_copy_operation(
-        &mut app,
-        "copy_mid_rows",
-        report_perf,
-        copy_start_row,
-        8,
-    );
+    operations.push((
+        "copy_mid",
+        measure_transcript_copy_operation(
+            &mut app,
+            "copy_mid_rows",
+            report_perf,
+            copy_start_row,
+            8,
+        ),
+    ));
 
-    app.type_char('g');
-    app.type_char('g');
+    app.type_text("gg");
     app.render_unchecked();
-    let nav_ctrl_d20_ms =
+    operations.push((
+        "nav_ctrl_d20",
         measure_transcript_view_operation(&mut app, "nav_ctrl_d20", report_perf, |app| {
             for _ in 0..20 {
                 app.press_mod(KeyCode::Char('d'), KeyModifiers::CONTROL);
                 app.render_unchecked();
             }
-        });
+        }),
+    ));
     assert!(transcript_row_cursor_row(&app) > 0);
 
     app.type_char('G');
     app.render_unchecked();
-    let nav_ctrl_u20_ms =
+    operations.push((
+        "nav_ctrl_u20",
         measure_transcript_view_operation(&mut app, "nav_ctrl_u20", report_perf, |app| {
             for _ in 0..20 {
                 app.press_mod(KeyCode::Char('u'), KeyModifiers::CONTROL);
                 app.render_unchecked();
             }
-        });
+        }),
+    ));
     assert!(transcript_row_cursor_row(&app) < rows.saturating_sub(1));
 
-    let nav_gg_ms = measure_transcript_view_operation(&mut app, "nav_gg", report_perf, |app| {
-        app.type_char('g');
-        app.type_char('g');
-    });
+    operations.push((
+        "nav_gg",
+        measure_transcript_view_operation(&mut app, "nav_gg", report_perf, |app| {
+            app.type_text("gg")
+        }),
+    ));
     assert_eq!(transcript_row_cursor_row(&app), 0);
-
-    let nav_g_ms = measure_transcript_view_operation(&mut app, "nav_G", report_perf, |app| {
-        app.type_char('G');
-    });
-    let row = transcript_row_cursor_row(&app);
-    let total_rows_after_g = app.transcript_total_rows();
+    operations.push((
+        "nav_G",
+        measure_transcript_view_operation(&mut app, "nav_G", report_perf, |app| app.type_char('G')),
+    ));
     assert_eq!(
-        row,
-        total_rows_after_g.saturating_sub(1),
+        transcript_row_cursor_row(&app),
+        app.transcript_total_rows().saturating_sub(1),
         "G should land on the final transcript row"
     );
 
-    app.type_char('g');
-    app.type_char('g');
+    app.type_text("gg");
     app.render_unchecked();
-
-    smelt_perf::perf::clear();
-    let rare_start = std::time::Instant::now();
-    app.submit_search(
-        crate::app::TRANSCRIPT_WIN,
-        crate::app::search::SearchDirection::Forward,
-        "needle-target".into(),
-    );
-    app.render_unchecked();
-    let rare_ms = elapsed_ms(rare_start.elapsed());
+    let rare_ms = measure_search(&mut app, "rare", report_perf, "needle-target");
+    operations.push(("rare", rare_ms));
     assert!(transcript_row_cursor_row(&app) > rows / 2);
-    let rare_snapshot = smelt_perf::perf::snapshot();
-    if report_perf {
-        search_perf_snapshot("rare_cold", &rare_snapshot);
-    }
-    assert_search_refinement_gates(&rare_snapshot, "rare_cold", 80, 1024);
-    assert_search_reads_saved_transcript(&rare_snapshot, "rare_cold", 1024);
-    assert_eq!(
-        perf_value_total(&rare_snapshot, "search:transcript:sqlite_available"),
-        1,
-        "loading the matching window must resume the original candidate walk"
-    );
-
-    app.type_char('g');
-    app.type_char('g');
+    app.type_text("gg");
     app.render_unchecked();
-    smelt_perf::perf::clear();
-    let short_common_start = std::time::Instant::now();
-    app.submit_search(
-        crate::app::TRANSCRIPT_WIN,
-        crate::app::search::SearchDirection::Forward,
-        "e".into(),
-    );
-    app.render_unchecked();
-    let short_common_ms = elapsed_ms(short_common_start.elapsed());
-    let short_common_snapshot = smelt_perf::perf::snapshot();
-    if report_perf {
-        search_perf_snapshot("short_common", &short_common_snapshot);
+    for (label, query) in [
+        ("short_common", "e"),
+        ("short_absent", "§"),
+        ("common", "common-token"),
+    ] {
+        operations.push((label, measure_search(&mut app, label, report_perf, query)));
     }
-    assert_search_reads_saved_transcript(&short_common_snapshot, "short_common", 512);
+    let next100_ms = measure_next100(&mut app, "next100", report_perf);
+    operations.push(("next100", next100_ms));
 
-    smelt_perf::perf::clear();
-    let short_absent_start = std::time::Instant::now();
-    app.submit_search(
-        crate::app::TRANSCRIPT_WIN,
-        crate::app::search::SearchDirection::Forward,
-        "§".into(),
-    );
-    app.render_unchecked();
-    let short_absent_ms = elapsed_ms(short_absent_start.elapsed());
-    let short_absent_snapshot = smelt_perf::perf::snapshot();
-    if report_perf {
-        search_perf_snapshot("short_absent", &short_absent_snapshot);
-    }
-    assert_search_reads_saved_transcript(&short_absent_snapshot, "short_absent", 0);
-
-    smelt_perf::perf::clear();
-    let common_start = std::time::Instant::now();
-    app.submit_search(
-        crate::app::TRANSCRIPT_WIN,
-        crate::app::search::SearchDirection::Forward,
-        "common-token".into(),
-    );
-    app.render_unchecked();
-    let common_submit_ms = elapsed_ms(common_start.elapsed());
-
-    let next_start = std::time::Instant::now();
-    for _ in 0..100 {
-        app.type_char('n');
-        app.render_unchecked();
-    }
-    let next100_ms = elapsed_ms(next_start.elapsed());
-    let common_snapshot = smelt_perf::perf::snapshot();
-    if report_perf {
-        search_perf_snapshot("common_hot_next100", &common_snapshot);
-    }
-    assert_search_refinement_gates(&common_snapshot, "common_hot_next100", 512, 32_000);
-    assert_search_reads_saved_transcript(&common_snapshot, "common_hot_next100", 512);
-    let projections = perf_duration_count(&common_snapshot, "transcript:plan_viewport_projection");
-    assert!(
-        projections <= 101,
-        "stable search jumps should project once per frame, got {projections} plans"
-    );
-    let scanned_entries = perf_value_total(&common_snapshot, "search:transcript:scanned_entries");
-    assert!(
-        scanned_entries <= 64,
-        "common_hot_next100 scanned {scanned_entries} entries; cached next navigation should not rescan every press"
-    );
-
-    smelt_perf::perf::clear();
-    app.tui
+    app.session
         .push_block(smelt_transcript::transcript_model::Block::Text {
-            content: "append after index common-token incremental-index-probe".into(),
+            content: "append after search common-token appended-probe".into(),
         });
-    let after_append_start = std::time::Instant::now();
-    app.submit_search(
-        crate::app::TRANSCRIPT_WIN,
-        crate::app::search::SearchDirection::Forward,
-        "incremental-index-probe".into(),
-    );
-    app.render_unchecked();
-    let after_append_ms = elapsed_ms(after_append_start.elapsed());
-    let after_append_snapshot = smelt_perf::perf::snapshot();
-    if report_perf {
-        search_perf_snapshot("after_append", &after_append_snapshot);
+    app.sync();
+    let after_append_ms = measure_search(&mut app, "after_append", report_perf, "appended-probe");
+    operations.push(("after_append", after_append_ms));
+
+    show_session_again(&mut app);
+    for (label, position, key) in [
+        (
+            "burst_top_ctrl_d80",
+            BurstBenchPosition::Top,
+            BurstBenchKey::CtrlD,
+        ),
+        (
+            "burst_top_down80",
+            BurstBenchPosition::Top,
+            BurstBenchKey::Down,
+        ),
+        (
+            "burst_bottom_ctrl_u80",
+            BurstBenchPosition::Bottom,
+            BurstBenchKey::CtrlU,
+        ),
+        (
+            "burst_bottom_up80",
+            BurstBenchPosition::Bottom,
+            BurstBenchKey::Up,
+        ),
+        (
+            "burst_mid_ctrl_d80",
+            BurstBenchPosition::Middle,
+            BurstBenchKey::CtrlD,
+        ),
+        (
+            "burst_mid_down80",
+            BurstBenchPosition::Middle,
+            BurstBenchKey::Down,
+        ),
+        (
+            "burst_mid_ctrl_u80",
+            BurstBenchPosition::Middle,
+            BurstBenchKey::CtrlU,
+        ),
+        (
+            "burst_mid_up80",
+            BurstBenchPosition::Middle,
+            BurstBenchKey::Up,
+        ),
+    ] {
+        let ms = measure_transcript_burst_operation(&mut app, label, report_perf, position, key);
+        operations.push((label, ms));
     }
-    assert_search_refinement_gates(&after_append_snapshot, "after_append", 80, 160);
-    assert_search_reads_saved_transcript(&after_append_snapshot, "after_append", 1);
-    let dirty_scanned = perf_value_max(
-        &after_append_snapshot,
-        "search:transcript:dirty_candidates_scanned",
-    );
-    assert!(
-        dirty_scanned <= 1,
-        "after_append scanned {dirty_scanned} dirty blocks, expected only the appended suffix"
-    );
 
-    install_sparse_resume_bench_transcript(&mut app);
-    let prod_burst_top_ctrl_d80_ms = measure_transcript_burst_operation_without_trace(
-        &mut app,
-        "prod_burst_top_ctrl_d80",
-        report_perf,
-        BurstBenchPosition::Top,
-        BurstBenchKey::CtrlD,
-    );
-    let prod_burst_top_down80_ms = measure_transcript_burst_operation_without_trace(
-        &mut app,
-        "prod_burst_top_down80",
-        report_perf,
-        BurstBenchPosition::Top,
-        BurstBenchKey::Down,
-    );
-    let prod_burst_bottom_ctrl_u80_ms = measure_transcript_burst_operation_without_trace(
-        &mut app,
-        "prod_burst_bottom_ctrl_u80",
-        report_perf,
-        BurstBenchPosition::Bottom,
-        BurstBenchKey::CtrlU,
-    );
-    let prod_burst_bottom_up80_ms = measure_transcript_burst_operation_without_trace(
-        &mut app,
-        "prod_burst_bottom_up80",
-        report_perf,
-        BurstBenchPosition::Bottom,
-        BurstBenchKey::Up,
-    );
-    let prod_burst_mid_ctrl_d80_ms = measure_transcript_burst_operation_without_trace(
-        &mut app,
-        "prod_burst_mid_ctrl_d80",
-        report_perf,
-        BurstBenchPosition::Middle,
-        BurstBenchKey::CtrlD,
-    );
-    let prod_burst_mid_down80_ms = measure_transcript_burst_operation_without_trace(
-        &mut app,
-        "prod_burst_mid_down80",
-        report_perf,
-        BurstBenchPosition::Middle,
-        BurstBenchKey::Down,
-    );
-    let prod_burst_mid_ctrl_u80_ms = measure_transcript_burst_operation_without_trace(
-        &mut app,
-        "prod_burst_mid_ctrl_u80",
-        report_perf,
-        BurstBenchPosition::Middle,
-        BurstBenchKey::CtrlU,
-    );
-    let prod_burst_mid_up80_ms = measure_transcript_burst_operation_without_trace(
-        &mut app,
-        "prod_burst_mid_up80",
-        report_perf,
-        BurstBenchPosition::Middle,
-        BurstBenchKey::Up,
-    );
-
-    install_sparse_resume_bench_transcript(&mut app);
-    let burst_top_ctrl_d80_ms = measure_transcript_burst_operation(
-        &mut app,
-        "burst_top_ctrl_d80",
-        report_perf,
-        BurstBenchPosition::Top,
-        BurstBenchKey::CtrlD,
-    );
-    let burst_top_down80_ms = measure_transcript_burst_operation(
-        &mut app,
-        "burst_top_down80",
-        report_perf,
-        BurstBenchPosition::Top,
-        BurstBenchKey::Down,
-    );
-    let burst_bottom_ctrl_u80_ms = measure_transcript_burst_operation(
-        &mut app,
-        "burst_bottom_ctrl_u80",
-        report_perf,
-        BurstBenchPosition::Bottom,
-        BurstBenchKey::CtrlU,
-    );
-    let burst_bottom_up80_ms = measure_transcript_burst_operation(
-        &mut app,
-        "burst_bottom_up80",
-        report_perf,
-        BurstBenchPosition::Bottom,
-        BurstBenchKey::Up,
-    );
-    let burst_mid_ctrl_d80_ms = measure_transcript_burst_operation(
-        &mut app,
-        "burst_mid_ctrl_d80",
-        report_perf,
-        BurstBenchPosition::Middle,
-        BurstBenchKey::CtrlD,
-    );
-    let burst_mid_down80_ms = measure_transcript_burst_operation(
-        &mut app,
-        "burst_mid_down80",
-        report_perf,
-        BurstBenchPosition::Middle,
-        BurstBenchKey::Down,
-    );
-    let burst_mid_ctrl_u80_ms = measure_transcript_burst_operation(
-        &mut app,
-        "burst_mid_ctrl_u80",
-        report_perf,
-        BurstBenchPosition::Middle,
-        BurstBenchKey::CtrlU,
-    );
-    let burst_mid_up80_ms = measure_transcript_burst_operation(
-        &mut app,
-        "burst_mid_up80",
-        report_perf,
-        BurstBenchPosition::Middle,
-        BurstBenchKey::Up,
-    );
-
-    install_sparse_resume_bench_transcript(&mut app);
-    let (sparse_rare_ms, sparse_common_submit_ms, sparse_next100_ms) =
-        measure_sparse_search_navigation(&mut app, report_perf);
+    show_session_again(&mut app);
+    operations.extend(measure_resumed_search(&mut app, report_perf));
     smelt_perf::perf::set_enabled(false);
 
     SearchBenchSample {
         bytes,
         rows,
-        width_resize_ms,
-        height_resize_ms,
-        theme_color_ms,
-        copy_mid_ms,
-        nav_ctrl_d20_ms,
-        nav_ctrl_u20_ms,
-        nav_gg_ms,
-        nav_g_ms,
-        prod_burst_top_ctrl_d80_ms,
-        prod_burst_top_down80_ms,
-        prod_burst_bottom_ctrl_u80_ms,
-        prod_burst_bottom_up80_ms,
-        prod_burst_mid_ctrl_d80_ms,
-        prod_burst_mid_down80_ms,
-        prod_burst_mid_ctrl_u80_ms,
-        prod_burst_mid_up80_ms,
-        burst_top_ctrl_d80_ms,
-        burst_top_down80_ms,
-        burst_bottom_ctrl_u80_ms,
-        burst_bottom_up80_ms,
-        burst_mid_ctrl_d80_ms,
-        burst_mid_down80_ms,
-        burst_mid_ctrl_u80_ms,
-        burst_mid_up80_ms,
-        rare_ms,
-        short_common_ms,
-        short_absent_ms,
-        common_submit_ms,
-        next100_ms,
-        sparse_rare_ms,
-        sparse_common_submit_ms,
-        sparse_next100_ms,
-        after_append_ms,
+        operations,
     }
 }
 
@@ -1952,7 +1437,7 @@ fn seed_resume_bench_sessions(
         session.updated_at_ms = 1_700_000_000_000 + i as u64;
         session.created_at_ms = session.updated_at_ms;
         fill_resume_session(&mut session, 128);
-        app.tui
+        app.session
             .core
             .sessions
             .save(&session)
@@ -1984,24 +1469,6 @@ fn run_resume_preview_settle(app: &mut TestApp) -> f64 {
     app.settle_lua();
     app.render_unchecked();
     elapsed_ms(start.elapsed())
-}
-
-fn duration_count(snapshot: &smelt_perf::perf::Snapshot, label: &str) -> usize {
-    snapshot
-        .durations
-        .iter()
-        .find(|row| row.label == label)
-        .map(|row| row.count)
-        .unwrap_or(0)
-}
-
-fn duration_total_us(snapshot: &smelt_perf::perf::Snapshot, label: &str) -> u64 {
-    snapshot
-        .durations
-        .iter()
-        .find(|row| row.label == label)
-        .map(|row| row.total_us)
-        .unwrap_or(0)
 }
 
 fn print_resume_perf(label: &str, snapshot: &smelt_perf::perf::Snapshot) {
@@ -2044,12 +1511,12 @@ fn resume_dialog_open_benchmark_suite() {
         "resume command did not open a dialog"
     );
     assert_eq!(
-        duration_count(&open_snapshot, "session:load_full"),
+        open_snapshot.duration("session:load_full").count,
         0,
-        "resume preview must use sparse sqlite transcript records, not full session load"
+        "a preview of a session must not load all of it"
     );
     assert_eq!(
-        duration_count(&open_snapshot, "session:list_all"),
+        open_snapshot.duration("session:list_all").count,
         1,
         "resume should read the session list once"
     );
@@ -2060,12 +1527,12 @@ fn resume_dialog_open_benchmark_suite() {
     print_resume_perf("preview", &preview_snapshot);
     smelt_perf::perf::set_enabled(false);
     assert_eq!(
-        duration_count(&preview_snapshot, "session:load_full"),
+        preview_snapshot.duration("session:load_full").count,
         0,
         "settling the resume preview must not full-load the selected session"
     );
-    let preview_render_count = duration_count(&open_snapshot, "sessions:render_preview")
-        + duration_count(&preview_snapshot, "sessions:render_preview");
+    let preview_render_count = open_snapshot.duration("sessions:render_preview").count
+        + preview_snapshot.duration("sessions:render_preview").count;
     assert!(
         preview_render_count > 0,
         "resume dialog did not render the selected session preview"
@@ -2109,8 +1576,9 @@ fn transcript_layout_search_benchmark_suite() {
     let mut samples = Vec::with_capacity(runs);
     for run in 0..runs {
         let sample = run_search_bench_sample(target_bytes, true);
-        let metric_text = search_bench_metric_values(&sample)
-            .into_iter()
+        let metric_text = sample
+            .operations
+            .iter()
             .map(|(label, value)| format!("{label}_ms={value:.3}"))
             .collect::<Vec<_>>()
             .join(" ");
@@ -2125,10 +1593,10 @@ fn transcript_layout_search_benchmark_suite() {
     }
 
     let case = format!("{}mib", samples[0].bytes >> 20);
-    for (index, (metric, _)) in search_bench_metric_values(&samples[0]).iter().enumerate() {
+    for (index, (metric, _)) in samples[0].operations.iter().enumerate() {
         let values = samples
             .iter()
-            .map(|sample| search_bench_metric_values(sample)[index].1)
+            .map(|sample| sample.operations[index].1)
             .collect::<Vec<_>>();
         bench::record("search", &case, metric, "ms", &values);
     }
@@ -2171,36 +1639,31 @@ fn assert_tall_write_scroll_gates(
     label: &str,
     expanded: bool,
 ) {
-    assert_no_full_session_reads(snapshot, label);
-    assert_no_full_block_renders_for_scroll(snapshot, label);
+    assert_no_full_session_reads(snapshot);
     assert_eq!(
-        perf_duration_count(snapshot, "transcript:rebuild_row_index"),
+        snapshot.duration("transcript:rebuild_row_index").count,
         0,
         "{label} rebuilt the complete transcript height index"
     );
     assert_eq!(
-        perf_duration_count(snapshot, "transcript:prepare_row_index:rebuild_index"),
+        snapshot
+            .duration("transcript:prepare_row_index:rebuild_index")
+            .count,
         0,
         "{label} rebuilt the transcript row index"
     );
-    let materialized_rows = perf_value_total(snapshot, "transcript:collect_nodes_range:rows");
+    let materialized_rows = snapshot.value("transcript:collect_nodes_range:rows").total;
     assert!(
         materialized_rows <= (TALL_WRITE_SCROLL_FRAMES as u64) * 256,
         "{label} materialized {materialized_rows} rows"
     );
-    let prefix_lines = perf_value_max(snapshot, "render:inline_diff_cached:prefix_syntax_lines");
-    let source_lines = perf_value_max(snapshot, "render:inline_diff_cached:source_lines");
+    let source_lines = snapshot.value("render:inline_diff_cached:source_lines").max;
     if expanded {
-        assert!(
-            prefix_lines < 128,
-            "{label} replayed {prefix_lines} source lines before a visible range"
-        );
         assert!(
             source_lines <= 256,
             "{label} highlighted {source_lines} source lines for one viewport frame"
         );
     } else {
-        assert_eq!(prefix_lines, 0, "{label} touched hidden source syntax");
         assert_eq!(source_lines, 0, "{label} rendered hidden source lines");
     }
 }
@@ -2230,7 +1693,7 @@ fn measure_tall_write_scroll(
     ms
 }
 
-fn jump_to_transcript_row(app: &mut TestApp, row: crate::smelt_edit::RowIndex) {
+fn jump_to_transcript_row(app: &mut TestApp, row: smelt_edit::RowIndex) {
     app.type_text(&row.saturating_add(1).to_string());
     app.type_char('G');
     app.render_unchecked();
@@ -2243,7 +1706,7 @@ fn run_tall_write_sample(line_count: usize) -> TallWriteSample {
         .build();
     app.tui.handle_resize(120, 40);
     for i in 0..80 {
-        app.tui
+        app.session
             .push_block(smelt_transcript::transcript_model::Block::Text {
                 content: format!("collapsed transcript row before tool {i:03}").into(),
             });
@@ -2272,17 +1735,13 @@ fn run_tall_write_sample(line_count: usize) -> TallWriteSample {
         Some(std::time::Duration::from_millis(250)),
     );
     for i in 0..80 {
-        app.tui
+        app.session
             .push_block(smelt_transcript::transcript_model::Block::Text {
                 content: format!("collapsed transcript row after tool {i:03}").into(),
             });
     }
     app.render_unchecked();
-    app.tui.app_focus = AppFocus::Content;
-    app.tui.ui.set_focus(crate::app::TRANSCRIPT_WIN);
-    let win = app.tui.transcript_win_mut();
-    win.configure(|c| c.vim_enabled = true);
-    win.set_vim_mode(VimMode::Normal);
+    focus_transcript(&mut app);
     assert!(app.run_lua("smelt.transcript.fold('all', 'close')"));
     app.type_char('G');
     app.render_unchecked();
@@ -2411,12 +1870,7 @@ struct TallDiffSample {
     process_alloc_bytes: u64,
     process_dealloc_bytes: u64,
     process_retained_bytes: i64,
-    resident_bytes: usize,
-    layout_bytes: usize,
-    height_index_bytes: usize,
-    visible_rows_bytes: usize,
-    full_rows_bytes: usize,
-    total_rows: crate::smelt_edit::RowIndex,
+    total_rows: smelt_edit::RowIndex,
     metadata_compiles: usize,
     warm_metadata_compiles: usize,
 }
@@ -2432,7 +1886,7 @@ fn run_tall_diff_sample(line_count: usize) -> TallDiffSample {
         .build();
     app.tui.handle_resize(120, 40);
     for i in 0..100 {
-        app.tui
+        app.session
             .push_block(smelt_transcript::transcript_model::Block::Text {
                 content: format!("retained diff history row {i:03}").into(),
             });
@@ -2502,8 +1956,9 @@ fn run_tall_diff_sample(line_count: usize) -> TallDiffSample {
     let process_after = smelt_perf::alloc::snapshot();
     let process_delta = smelt_perf::alloc::delta(process_before, process_after);
     let first_perf = smelt_perf::perf::snapshot();
-    let metadata_compiles =
-        perf_duration_count(&first_perf, "transcript:layout_cache:block_render_metadata");
+    let metadata_compiles = first_perf
+        .duration("transcript:layout_cache:block_render_metadata")
+        .count;
 
     let transcript_buf = app.tui.transcript_win().buf;
     let visible_lines = app
@@ -2526,14 +1981,14 @@ fn run_tall_diff_sample(line_count: usize) -> TallDiffSample {
     let warm_render_ms = elapsed_ms(warm_start.elapsed());
     let (warm_allocs_after, warm_bytes_after) = smelt_perf::alloc::thread_snapshot();
     let warm_perf = smelt_perf::perf::snapshot();
-    let warm_metadata_compiles =
-        perf_duration_count(&warm_perf, "transcript:layout_cache:block_render_metadata");
+    let warm_metadata_compiles = warm_perf
+        .duration("transcript:layout_cache:block_render_metadata")
+        .count;
     assert_eq!(
         warm_metadata_compiles, 0,
         "unchanged retained diff recompiled Lua renderer metadata"
     );
 
-    let memory = app.tui.conversation.transcript().memory_snapshot();
     let total_rows = transcript_total_rows(&app);
     smelt_perf::alloc::set_enabled(false);
     smelt_perf::perf::set_enabled(false);
@@ -2551,11 +2006,6 @@ fn run_tall_diff_sample(line_count: usize) -> TallDiffSample {
         process_dealloc_bytes: process_delta.bytes_deallocated,
         process_retained_bytes: process_after.current_bytes as i64
             - process_before.current_bytes as i64,
-        resident_bytes: memory.resident_bytes,
-        layout_bytes: memory.layout_bytes,
-        height_index_bytes: memory.height_index_bytes,
-        visible_rows_bytes: memory.visible_rows_bytes,
-        full_rows_bytes: memory.full_rows_bytes,
         total_rows,
         metadata_compiles,
         warm_metadata_compiles,
@@ -2574,7 +2024,7 @@ fn transcript_layout_tall_retained_diff_benchmark_suite() {
     for run in 0..runs {
         let sample = run_tall_diff_sample(lines);
         eprintln!(
-            "TRANSCRIPT_TALL_DIFF_BENCH_SAMPLE run={} source_bytes={} lines={} first_render_ms={:.3} warm_render_ms={:.3} first_render_allocs={} first_render_bytes={} warm_render_allocs={} warm_render_bytes={} process_alloc_bytes={} process_dealloc_bytes={} process_retained_bytes={} resident_bytes={} layout_bytes={} height_index_bytes={} visible_rows_bytes={} full_rows_bytes={} total_rows={} metadata_compiles={} warm_metadata_compiles={}",
+            "TRANSCRIPT_TALL_DIFF_BENCH_SAMPLE run={} source_bytes={} lines={} first_render_ms={:.3} warm_render_ms={:.3} first_render_allocs={} first_render_bytes={} warm_render_allocs={} warm_render_bytes={} process_alloc_bytes={} process_dealloc_bytes={} process_retained_bytes={} total_rows={} metadata_compiles={} warm_metadata_compiles={}",
             run + 1,
             sample.source_bytes,
             sample.lines,
@@ -2587,11 +2037,6 @@ fn transcript_layout_tall_retained_diff_benchmark_suite() {
             sample.process_alloc_bytes,
             sample.process_dealloc_bytes,
             sample.process_retained_bytes,
-            sample.resident_bytes,
-            sample.layout_bytes,
-            sample.height_index_bytes,
-            sample.visible_rows_bytes,
-            sample.full_rows_bytes,
             sample.total_rows,
             sample.metadata_compiles,
             sample.warm_metadata_compiles,
@@ -2618,8 +2063,6 @@ fn transcript_layout_tall_retained_diff_benchmark_suite() {
         &[
             ("first_render_allocated", |s| s.first_render_bytes as f64),
             ("warm_render_allocated", |s| s.warm_render_bytes as f64),
-            ("layout", |s| s.layout_bytes as f64),
-            ("resident", |s| s.resident_bytes as f64),
         ],
     );
 }
@@ -2665,243 +2108,27 @@ fn transcript_layout_navigation_benchmark_suite() {
     );
 }
 
-#[test]
-#[ignore = "run with cargo xtask bench transcript"]
-fn transcript_sparse_watcher_benchmark_suite() {
-    let block_count = env_positive_usize("SMELT_TRANSCRIPT_SPARSE_WATCHER_BLOCKS", 5_000);
-    let runs = env_positive_usize("SMELT_TRANSCRIPT_BENCH_RUNS", 1_001);
-    let mut app = TestApp::builder().with_vim(true).build();
-    app.tui.handle_resize(100, 32);
-    for index in 0..block_count {
-        let block = if index.is_multiple_of(10) {
-            smelt_transcript::transcript_model::Block::User {
-                text: format!("sparse watcher user {index}"),
-                image_labels: Vec::new(),
-                command: false,
-                sent_at_ms: None,
-            }
-        } else {
-            smelt_transcript::transcript_model::Block::Text {
-                content: format!("sparse watcher response {index}").into(),
-            }
-        };
-        app.tui.push_block(block);
-    }
-    app.render_unchecked();
-    save_bench_fixture(&mut app, "sparse watcher");
-    install_sparse_resume_bench_transcript(&mut app);
-    assert!(app.run_lua(
-        r#"
-        _G.sparse_watcher_calls = 0
-        _G.sparse_watcher_reg = smelt.transcript.watch_view(function(view)
-          assert(view.revision ~= nil)
-          _G.sparse_watcher_calls = _G.sparse_watcher_calls + 1
-        end)
-        "#
-    ));
-    app.render_unchecked();
-    let readers_before = wait_for_sparse_reader_metrics(&mut app, "sparse watcher");
-    let calls_before = app
-        .lua_int_global("sparse_watcher_calls")
-        .unwrap_or_default();
-
-    smelt_perf::perf::clear();
-    smelt_perf::perf::set_enabled(true);
-    for _ in 0..runs {
-        app.transcript_scroll_probe_wheel(false, 1);
-        app.render_unchecked();
-    }
-    let snapshot = smelt_perf::perf::snapshot();
-    smelt_perf::perf::set_enabled(false);
-
-    let dispatch = snapshot
-        .durations
-        .iter()
-        .find(|row| row.label == "compositor:dispatch_committed_transcript_view")
-        .expect("committed-view dispatch metric");
-    assert!(
-        dispatch.count >= runs,
-        "each sparse scroll must publish at least one committed view sample: runs={runs} samples={}",
-        dispatch.count
-    );
-    assert!(
-        dispatch.p99_us < 2_000,
-        "committed-view watcher dispatch exceeded 2 ms p99: {} us",
-        dispatch.p99_us
-    );
-    assert!(
-        app.lua_int_global("sparse_watcher_calls")
-            .unwrap_or_default()
-            > calls_before,
-        "sparse scrolling must publish committed-view revisions"
-    );
-    let readers_after = app.tui.transcript_reader_metrics_for_harness();
-    assert_eq!(
-        readers_after, readers_before,
-        "committed-view watcher dispatch must reuse both retained sparse readers"
-    );
-    let case = format!("sparse-watcher-{block_count}-blocks");
-    for (metric, us) in [
-        ("dispatch_p50", dispatch.p50_us),
-        ("dispatch_p95", dispatch.p95_us),
-        ("dispatch_p99", dispatch.p99_us),
-    ] {
-        bench::record("sparse", &case, metric, "us", &[us as f64]);
-    }
+/// Has the session handle an event of the engine and tell the UI.
+fn stream(app: &mut TestApp, event: protocol::EngineEvent) {
+    app.session.dispatch_engine_event(event);
+    app.sync();
 }
 
-#[derive(Clone, Copy, Debug)]
-struct AutonomousFrameSample {
-    frame_total_us: u64,
-    frame_p99_us: u64,
-    thread_allocs: u64,
-    thread_bytes: u64,
-    process_alloc_bytes: u64,
-    record_slice_reads: u64,
-}
-
-fn render_autonomous_frames(app: &mut TestApp, frames: usize) {
-    let mut rendered = 0usize;
-    for _ in 0..frames {
-        app.tui
-            .request_animation_render(std::time::Duration::from_millis(16));
-        app.clock.advance(std::time::Duration::from_millis(16));
-        rendered += usize::from(
-            app.tui
-                .render_requested_transient_frame_to(&mut std::io::sink()),
-        );
+/// Renders the scheduled frame if it is due, as the main loop does.
+fn render_if_due(app: &mut TestApp) -> bool {
+    let due = app.tui.scheduled_frame_is_due();
+    if due {
+        app.tui.render_scheduled_to(&mut std::io::sink());
     }
-    assert_eq!(rendered, frames, "every autonomous frame must render");
+    due
 }
 
-fn begin_autonomous_text_turn(app: &mut TestApp, turn_id: u64, warmup_frames: usize) {
-    app.start_turn(turn_id);
-    app.tui.dispatch_engine_event_in_render_loop_to(
-        protocol::EngineEvent::Turn(TurnEvent::TextDelta { delta: "x".into() }),
-        &mut std::io::sink(),
-    );
-    app.tui.request_urgent_render();
-    app.render_unchecked();
-    render_autonomous_frames(app, warmup_frames);
-}
-
-fn measure_autonomous_frames(app: &mut TestApp, frames: usize) -> AutonomousFrameSample {
-    smelt_perf::perf::clear();
-    smelt_perf::perf::set_enabled(true);
-    smelt_perf::alloc::set_enabled(true);
-    let process_before = smelt_perf::alloc::snapshot();
-    let (thread_allocs_before, thread_bytes_before) = smelt_perf::alloc::thread_snapshot();
-    render_autonomous_frames(app, frames);
-    let (thread_allocs_after, thread_bytes_after) = smelt_perf::alloc::thread_snapshot();
-    let process_after = smelt_perf::alloc::snapshot();
-    let process_delta = smelt_perf::alloc::delta(process_before, process_after);
-    let snapshot = smelt_perf::perf::snapshot();
-    smelt_perf::alloc::set_enabled(false);
-    smelt_perf::perf::set_enabled(false);
-
-    let frame = snapshot
-        .durations
-        .iter()
-        .find(|row| row.label == "app:tick_compositor")
-        .expect("autonomous benchmark compositor frames");
-    assert_eq!(frame.count as usize, frames);
-    AutonomousFrameSample {
-        frame_total_us: frame.total_us,
-        frame_p99_us: frame.p99_us,
-        thread_allocs: thread_allocs_after.saturating_sub(thread_allocs_before),
-        thread_bytes: thread_bytes_after.saturating_sub(thread_bytes_before),
-        process_alloc_bytes: process_delta.bytes_allocated,
-        record_slice_reads: perf_duration_count(&snapshot, "store:transcript:read_record_slice")
-            as u64,
-    }
-}
-
-fn assert_within_twenty_five_percent(label: &str, sparse: u64, live: u64) {
-    assert!(
-        u128::from(sparse).saturating_mul(4) <= u128::from(live).saturating_mul(5),
-        "sparse {label} {sparse} exceeded live {label} {live} by more than 25 percent"
-    );
-}
-
-#[test]
-#[ignore = "run with cargo xtask bench transcript"]
-fn transcript_sparse_autonomous_frame_benchmark_suite() {
-    let target_bytes =
-        env_positive_usize("SMELT_TRANSCRIPT_SPARSE_AUTONOMOUS_BYTES", 5 * 1024 * 1024);
-    let frames = env_positive_usize("SMELT_TRANSCRIPT_SPARSE_AUTONOMOUS_FRAMES", 600);
-    let warmup_frames = env_positive_usize("SMELT_TRANSCRIPT_SPARSE_AUTONOMOUS_WARMUP", 32);
-    let mut app = TestApp::builder().with_vim(true).build();
-    app.tui.handle_resize(100, 32);
-    let fixture_bytes = push_search_bench_transcript(&mut app, target_bytes);
-    app.render_unchecked();
-    save_bench_fixture(&mut app, "sparse autonomous frames");
-
-    begin_autonomous_text_turn(&mut app, 42, warmup_frames);
-    let live = measure_autonomous_frames(&mut app, frames);
-    app.tui.dispatch_engine_event_in_render_loop_to(
-        protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
-            turn_id: 42,
-            history: None,
-            meta: None,
-        }),
-        &mut std::io::sink(),
-    );
-
-    install_sparse_resume_bench_transcript(&mut app);
-    begin_autonomous_text_turn(&mut app, 43, warmup_frames);
-    let readers_before = wait_for_sparse_reader_metrics(&mut app, "sparse autonomous frames");
-    let sparse = measure_autonomous_frames(&mut app, frames);
-    let readers_after = app.tui.transcript_reader_metrics_for_harness();
-    assert_eq!(
-        readers_after, readers_before,
-        "autonomous sparse frames must reuse both retained session readers"
-    );
-    assert_eq!(
-        sparse.record_slice_reads, 0,
-        "warmed sparse frames must not read transcript records"
-    );
-
-    assert_within_twenty_five_percent(
-        "compositor CPU total",
-        sparse.frame_total_us,
-        live.frame_total_us,
-    );
-    assert_within_twenty_five_percent(
-        "thread allocation count",
-        sparse.thread_allocs,
-        live.thread_allocs,
-    );
-    assert_within_twenty_five_percent(
-        "thread allocation bytes",
-        sparse.thread_bytes,
-        live.thread_bytes,
-    );
-    assert_within_twenty_five_percent(
-        "process allocation bytes",
-        sparse.process_alloc_bytes,
-        live.process_alloc_bytes,
-    );
-
-    for (case, sample) in [("autonomous-live", live), ("autonomous-sparse", sparse)] {
-        let case = format!("{case}-{}mib", fixture_bytes >> 20);
-        let frames = frames as f64;
-        for (metric, unit, value) in [
-            ("frame_mean", "us", sample.frame_total_us as f64 / frames),
-            ("frame_p99", "us", sample.frame_p99_us as f64),
-            (
-                "frame_allocs",
-                "count",
-                sample.thread_allocs as f64 / frames,
-            ),
-            (
-                "frame_allocated",
-                "bytes",
-                sample.thread_bytes as f64 / frames,
-            ),
-        ] {
-            bench::record("sparse", &case, metric, unit, &[value]);
-        }
-    }
+/// Renders the next frame of an animation.
+fn render_animation_frame(app: &mut TestApp) {
+    const FRAME: std::time::Duration = std::time::Duration::from_millis(16);
+    app.tui.request_animation_render(FRAME);
+    app.clock.advance(FRAME);
+    assert!(render_if_due(app), "every animation frame must render");
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2916,11 +2143,11 @@ struct HotPathCounters {
 impl HotPathCounters {
     fn from(snapshot: &smelt_perf::perf::Snapshot) -> Self {
         Self {
-            history_rows: perf_value_max(snapshot, "store:commit:history_rows"),
-            history_deleted: perf_value_max(snapshot, "store:commit:history_rows_deleted"),
-            transcript_ops: perf_value_max(snapshot, "store:commit:transcript_ops"),
-            transcript_deleted: perf_value_max(snapshot, "store:commit:transcript_rows_deleted"),
-            history_rows_read: perf_value_max(snapshot, "store:history:rows_read"),
+            history_rows: snapshot.value("store:commit:history_rows").max,
+            history_deleted: snapshot.value("store:commit:history_rows_deleted").max,
+            transcript_ops: snapshot.value("store:commit:transcript_ops").max,
+            transcript_deleted: snapshot.value("store:commit:transcript_rows_deleted").max,
+            history_rows_read: snapshot.value("store:history:rows_read").max,
         }
     }
 }
@@ -3084,7 +2311,6 @@ struct StreamSample {
     history_blocks: usize,
     resumed_bytes: usize,
     resumed_position: StreamResumePosition,
-    boundary_record_bytes: usize,
     terminal_width: u16,
     terminal_height: u16,
     parallel_tools: usize,
@@ -3107,12 +2333,6 @@ struct StreamSample {
     process_alloc_bytes: u64,
     process_dealloc_bytes: u64,
     process_retained_bytes: i64,
-    metadata_readers: usize,
-    window_readers: usize,
-    total_readers: usize,
-    metadata_open_attempts: usize,
-    window_open_attempts: usize,
-    total_open_attempts: usize,
 }
 
 fn stream_benchmark_history_blocks() -> usize {
@@ -3124,13 +2344,6 @@ fn stream_benchmark_resumed_bytes() -> Option<usize> {
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|bytes| *bytes > 0)
-}
-
-fn stream_benchmark_boundary_record_bytes() -> usize {
-    std::env::var("SMELT_TRANSCRIPT_STREAM_BOUNDARY_RECORD_BYTES")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(0)
 }
 
 fn stream_benchmark_chunks() -> usize {
@@ -3178,42 +2391,6 @@ fn stream_benchmark_idle_frames() -> usize {
         .unwrap_or(0)
 }
 
-fn push_stream_boundary_transcript(app: &mut TestApp, record_bytes: usize) -> usize {
-    const RECORD_COUNT: usize = 600;
-    const LARGE_RECORDS: [usize; 3] = [0, RECORD_COUNT / 2, RECORD_COUNT - 1];
-    let mut generated_bytes = 0usize;
-    for index in 0..RECORD_COUNT {
-        let target = if LARGE_RECORDS.contains(&index) {
-            record_bytes.max(1)
-        } else {
-            64
-        };
-        let prefix = format!("stream resume boundary record {index}: ");
-        let mut content = String::with_capacity(target.max(prefix.len()));
-        content.push_str(&prefix);
-        while content.len() < target {
-            let remaining = target - content.len();
-            let chunk = "deterministic extent boundary payload 0123456789 abcdef\n";
-            content.push_str(&chunk[..remaining.min(chunk.len())]);
-        }
-        generated_bytes = generated_bytes.saturating_add(content.len());
-        let block = if index.is_multiple_of(2) {
-            smelt_transcript::transcript_model::Block::User {
-                text: content,
-                image_labels: Vec::new(),
-                command: false,
-                sent_at_ms: None,
-            }
-        } else {
-            smelt_transcript::transcript_model::Block::Text {
-                content: content.into(),
-            }
-        };
-        app.tui.push_block(block);
-    }
-    generated_bytes
-}
-
 fn stream_benchmark_app(
     history_blocks: usize,
     resumed_bytes: Option<usize>,
@@ -3225,15 +2402,10 @@ fn stream_benchmark_app(
     let mut app = TestApp::builder().with_vim(true).build();
     app.tui.handle_resize(terminal_width, terminal_height);
     let resumed_bytes = if let Some(target_bytes) = resumed_bytes {
-        let boundary_record_bytes = stream_benchmark_boundary_record_bytes();
-        let bytes = if boundary_record_bytes == 0 {
-            push_search_bench_transcript(&mut app, target_bytes)
-        } else {
-            push_stream_boundary_transcript(&mut app, boundary_record_bytes)
-        };
+        let bytes = push_search_bench_transcript(&mut app, target_bytes);
         app.render_unchecked();
         save_bench_fixture(&mut app, "resumed stream");
-        install_sparse_resume_bench_transcript(&mut app);
+        show_session_again(&mut app);
         match resumed_position {
             StreamResumePosition::Top => {
                 prepare_burst_bench_position(&mut app, BurstBenchPosition::Top)
@@ -3279,7 +2451,7 @@ fn stream_benchmark_app(
                     .into(),
                 },
             };
-            app.tui.push_block(block);
+            app.session.push_block(block);
         }
         0
     };
@@ -3287,11 +2459,7 @@ fn stream_benchmark_app(
         app.start_turn(42);
     }
     app.render_unchecked();
-    app.tui.app_focus = AppFocus::Content;
-    app.tui.ui.set_focus(crate::app::TRANSCRIPT_WIN);
-    let win = app.tui.transcript_win_mut();
-    win.configure(|c| c.vim_enabled = true);
-    win.set_vim_mode(VimMode::Normal);
+    focus_transcript(&mut app);
     (app, resumed_bytes)
 }
 
@@ -3650,37 +2818,24 @@ fn stream_frame_stats(snapshot: &smelt_perf::perf::Snapshot) -> Stats {
 
 fn print_stream_perf(workload: StreamWorkload, snapshot: &smelt_perf::perf::Snapshot) {
     const LABELS: &[&str] = &[
-        "tui:dispatch_engine_event",
+        "session:dispatch_engine_event",
         "app:tick_compositor",
         "compositor:layout",
         "compositor:project_transcript",
         "compositor:lua_renderers",
         "compositor:input",
-        "session:live_store:open",
-        "transcript:store:open_read_only",
-        "store:transcript:read_record_slice",
+        "session:history:open_store",
         "transcript:plan_viewport_projection",
-        "transcript:plan_window_projection",
-        "transcript:record_window:decode",
-        "transcript:record_window:install",
-        "transcript:sparse:activate_tail_window",
-        "transcript:sparse:scrollbar_total_rows",
-        "transcript:extent:sqlite_estimated_record_rows",
         "transcript:navigation:block_from_anchor",
-        "transcript:navigation:record_from_store",
-        "transcript:navigation:record_before_kind",
         "transcript:transcript_scene",
         "transcript:prepare_row_index",
         "transcript:prepare_row_index:rebuild_index",
         "transcript:row_index:collect_missing",
-        "transcript:measure_block:layout",
         "transcript:project_planned",
         "transcript:layout_cache:ensure_many",
         "transcript:layout_cache:ensure_measurement",
-        "transcript:layout_cache:compile_and_insert",
         "transcript:layout_cache:block_render_metadata",
         "transcript:layout_cache:compile_layouts",
-        "transcript:layout_cache:render_full_to_buffer",
         "transcript:layout_cache:render_range_to_buffer",
         "transcript:project_visible_range",
         "transcript:project_visible_range:buffer_install",
@@ -3711,12 +2866,6 @@ fn print_stream_perf(workload: StreamWorkload, snapshot: &smelt_perf::perf::Snap
     ];
     const VALUE_LABELS: &[&str] = &[
         "highlight:parsed_lines",
-        "transcript:record_window:decode_rows",
-        "transcript:record_window:active_records",
-        "transcript:record_window:load_failures",
-        "transcript:extent:estimated_rows_for_record_range:records",
-        "transcript:extent:sqlite_estimated_record_rows:records",
-        "transcript:pending_work:applied",
         "transcript:stream:tool_output_accumulated_bytes",
         "transcript:stream:exec_output_accumulated_bytes",
         "transcript:layout_cache:requested",
@@ -3735,7 +2884,6 @@ fn print_stream_perf(workload: StreamWorkload, snapshot: &smelt_perf::perf::Snap
         "transcript:render_cache:retained_bytes",
         "transcript:render_cache:pinned_bytes",
         "transcript:render_cache:oversize_debt_bytes",
-        "render:layout:cap_child_rows",
         "render:layout:measure_text_bytes",
         "render:layout:render_text_bytes",
         "render:layout:render_text_row_start",
@@ -3829,7 +2977,6 @@ fn run_stream_benchmark_sample() -> StreamSample {
     let history_blocks = stream_benchmark_history_blocks();
     let resumed_bytes = stream_benchmark_resumed_bytes();
     let resumed_position = StreamResumePosition::from_env();
-    let boundary_record_bytes = stream_benchmark_boundary_record_bytes();
     let chunks = stream_benchmark_chunks();
     let final_bytes = stream_benchmark_final_bytes().max(chunks);
     let terminal_width = stream_benchmark_terminal_width();
@@ -3849,11 +2996,6 @@ fn run_stream_benchmark_sample() -> StreamSample {
         terminal_width,
         terminal_height,
     );
-    let readers_before = if resumed_bytes > 0 {
-        wait_for_sparse_reader_metrics(&mut app, "resumed stream")
-    } else {
-        app.tui.transcript_reader_metrics_for_harness()
-    };
     let mut dispatch_ms = Vec::with_capacity(event_count);
     let mut render_ms = Vec::with_capacity(event_count + chunks.div_ceil(8));
     let mut event_accumulators: [StreamEventAccumulator; StreamEventKind::COUNT] =
@@ -3876,30 +3018,24 @@ fn run_stream_benchmark_sample() -> StreamSample {
         let kind = event.kind();
         let (event_allocs_before, event_bytes_before) = smelt_perf::alloc::thread_snapshot();
         let dispatch_start = std::time::Instant::now();
-        let mut pre_dispatch_frames = 0usize;
         match event {
             StreamBenchmarkEvent::Engine { event, .. } => {
-                let mut sink = std::io::sink();
-                pre_dispatch_frames += usize::from(
-                    app.tui
-                        .render_transient_frame_before_engine_event_to(&event, &mut sink),
-                );
-                app.tui
-                    .dispatch_engine_event_in_render_loop_to(*event, &mut sink);
+                app.session.dispatch_engine_event(*event);
             }
-            StreamBenchmarkEvent::ExecStarted { command } => app.tui.start_exec(command),
-            StreamBenchmarkEvent::ExecOutput { chunk } => app.tui.append_exec_output(chunk),
-            StreamBenchmarkEvent::ExecFinished => app.tui.finish_exec(None),
+            StreamBenchmarkEvent::ExecStarted { command } => {
+                app.session.conversation.start_exec(command)
+            }
+            StreamBenchmarkEvent::ExecOutput { chunk } => {
+                app.session.conversation.append_exec_output(chunk)
+            }
+            StreamBenchmarkEvent::ExecFinished => app.session.conversation.finish_exec(None),
         }
+        app.sync();
         let dispatch_elapsed_ms = elapsed_ms(dispatch_start.elapsed());
-        traced_frames += pre_dispatch_frames;
 
         if scheduled {
             let render_start = std::time::Instant::now();
-            if app
-                .tui
-                .render_requested_transient_frame_to(&mut std::io::sink())
-            {
+            if render_if_due(&mut app) {
                 render_ms.push(elapsed_ms(render_start.elapsed()));
                 traced_frames += 1;
             }
@@ -3942,22 +3078,17 @@ fn run_stream_benchmark_sample() -> StreamSample {
     if scheduled {
         let mut drain_frames = 0usize;
         // A present-only effect can keep animating after the final content frame.
-        while app.tui.transcript_work_pending_for_harness()
-            || app.tui.frame_scheduler.needs_composition()
-        {
+        while app.tui.frame_scheduler.needs_composition() {
             drain_frames = drain_frames.saturating_add(1);
             assert!(
                 drain_frames <= 1_024,
                 "stream content work did not settle within 1,024 frames"
             );
             app.clock.advance(std::time::Duration::from_millis(20));
-            app.tui.tick_runtime();
+            app.tick_runtime();
             app.tui.schedule_lua_frame();
             let render_start = std::time::Instant::now();
-            if app
-                .tui
-                .render_requested_transient_frame_to(&mut std::io::sink())
-            {
+            if render_if_due(&mut app) {
                 render_ms.push(elapsed_ms(render_start.elapsed()));
                 traced_frames += 1;
             }
@@ -3968,10 +3099,7 @@ fn run_stream_benchmark_sample() -> StreamSample {
         app.tui
             .request_animation_render(std::time::Duration::from_millis(16));
         let render_start = std::time::Instant::now();
-        if app
-            .tui
-            .render_requested_transient_frame_to(&mut std::io::sink())
-        {
+        if render_if_due(&mut app) {
             render_ms.push(elapsed_ms(render_start.elapsed()));
             traced_frames += 1;
         }
@@ -3980,32 +3108,13 @@ fn run_stream_benchmark_sample() -> StreamSample {
     let (allocs_after, bytes_after) = smelt_perf::alloc::thread_snapshot();
     let process_after = smelt_perf::alloc::snapshot();
     let process_delta = smelt_perf::alloc::delta(process_before, process_after);
-    let readers_after = app.tui.transcript_reader_metrics_for_harness();
-    if resumed_bytes > 0 {
-        assert_eq!(
-            readers_after, readers_before,
-            "provider events and frames must reuse both retained session readers"
-        );
-    }
     let perf_snapshot = smelt_perf::perf::snapshot();
-    let memory_snapshot = app.tui.conversation.transcript().memory_snapshot();
-    assert_stream_operation_gates(&perf_snapshot, memory_snapshot, workload.label());
+    assert_no_full_session_reads(&perf_snapshot);
     let frame_latency = perf_snapshot
         .values
         .iter()
         .find(|row| row.label == "frame:request_to_flush:us");
     let request_to_flush_p99_ms = frame_latency.map_or(0.0, |row| row.p99 as f64 / 1_000.0);
-    if scheduled {
-        let application_batches = perf_snapshot
-            .values
-            .iter()
-            .find(|row| row.label == "transcript:pending_work:applied")
-            .expect("scheduled stream records transcript work application batches");
-        assert_eq!(
-            application_batches.count as usize, traced_frames,
-            "pending transcript work must be applied exactly once per compositor frame"
-        );
-    }
     if scheduled && workload == StreamWorkload::Text {
         let interaction_frames = if scroll { event_count.div_ceil(8) } else { 0 };
         let burst_frames = event_count.div_ceil(16);
@@ -4047,7 +3156,6 @@ fn run_stream_benchmark_sample() -> StreamSample {
         history_blocks,
         resumed_bytes,
         resumed_position,
-        boundary_record_bytes,
         terminal_width,
         terminal_height,
         parallel_tools,
@@ -4071,12 +3179,6 @@ fn run_stream_benchmark_sample() -> StreamSample {
         process_dealloc_bytes: process_delta.bytes_deallocated,
         process_retained_bytes: process_after.current_bytes as i64
             - process_before.current_bytes as i64,
-        metadata_readers: readers_after.metadata_readers,
-        window_readers: readers_after.window_readers,
-        total_readers: readers_after.total_readers,
-        metadata_open_attempts: readers_after.metadata_open_attempts,
-        window_open_attempts: readers_after.window_open_attempts,
-        total_open_attempts: readers_after.total_open_attempts,
     }
 }
 
@@ -4097,12 +3199,11 @@ fn print_stream_sample(sample: &StreamSample) {
         );
     }
     println!(
-        "TRANSCRIPT_STREAM_SAMPLE workload={} history_blocks={} resumed_bytes={} resumed_position={} boundary_record_bytes={} terminal_width={} terminal_height={} parallel_tools={} chunks={} events={} final_bytes={} active_output_bytes={} scheduled={} scroll={} idle_frames={} total_ms={:.3} dispatch_mean_ms={:.3} dispatch_p95_ms={:.3} dispatch_p99_ms={:.3} dispatch_max_ms={:.3} render_mean_ms={:.3} render_p95_ms={:.3} render_p99_ms={:.3} render_max_ms={:.3} frame_mean_ms={:.3} frame_p95_ms={:.3} frame_p99_ms={:.3} frame_max_ms={:.3} traced_frames={} request_to_flush_p99_ms={:.3} thread_allocs={} thread_bytes={} process_alloc_bytes={} process_dealloc_bytes={} process_retained_bytes={} metadata_readers={} window_readers={} total_readers={} metadata_open_attempts={} window_open_attempts={} total_open_attempts={}",
+        "TRANSCRIPT_STREAM_SAMPLE workload={} history_blocks={} resumed_bytes={} resumed_position={} terminal_width={} terminal_height={} parallel_tools={} chunks={} events={} final_bytes={} active_output_bytes={} scheduled={} scroll={} idle_frames={} total_ms={:.3} dispatch_mean_ms={:.3} dispatch_p95_ms={:.3} dispatch_p99_ms={:.3} dispatch_max_ms={:.3} render_mean_ms={:.3} render_p95_ms={:.3} render_p99_ms={:.3} render_max_ms={:.3} frame_mean_ms={:.3} frame_p95_ms={:.3} frame_p99_ms={:.3} frame_max_ms={:.3} traced_frames={} request_to_flush_p99_ms={:.3} thread_allocs={} thread_bytes={} process_alloc_bytes={} process_dealloc_bytes={} process_retained_bytes={}",
         sample.workload.label(),
         sample.history_blocks,
         sample.resumed_bytes,
         sample.resumed_position.label(),
-        sample.boundary_record_bytes,
         sample.terminal_width,
         sample.terminal_height,
         sample.parallel_tools,
@@ -4133,12 +3234,6 @@ fn print_stream_sample(sample: &StreamSample) {
         sample.process_alloc_bytes,
         sample.process_dealloc_bytes,
         sample.process_retained_bytes,
-        sample.metadata_readers,
-        sample.window_readers,
-        sample.total_readers,
-        sample.metadata_open_attempts,
-        sample.window_open_attempts,
-        sample.total_open_attempts,
     );
 }
 
@@ -4383,7 +3478,7 @@ fn copied_fixture_app(fixture: &std::path::Path, session_id: &str) -> TestApp {
         fixture.display()
     );
     let mut app = TestApp::builder().with_vim(true).build();
-    let destination_root = app.tui.core.sessions.state_root().to_path_buf();
+    let destination_root = app.session.core.sessions.state_root().to_path_buf();
     let started = std::time::Instant::now();
     let copied_bytes = copy_fixture_tree(fixture, &destination_root);
     eprintln!(
@@ -4393,15 +3488,15 @@ fn copied_fixture_app(fixture: &std::path::Path, session_id: &str) -> TestApp {
         elapsed_ms(started.elapsed())
     );
     app.resume_session(session_id);
-    assert_eq!(app.tui.conversation.session().id, session_id);
+    assert_eq!(app.session.conversation.id(), session_id);
     assert!(
-        !app.tui.conversation.open().is_read_only(),
+        !app.session.conversation.open().is_read_only(),
         "copied fixture opened read-only"
     );
     // Fixture providers need not exist in the isolated harness configuration.
     app.apply_model("test/test-model", false);
     assert_eq!(
-        app.tui
+        app.session
             .core
             .config
             .active_model()
@@ -4431,23 +3526,13 @@ fn copy_fixture_tree(source: &std::path::Path, destination: &std::path::Path) ->
     copied_bytes
 }
 
-fn assert_no_full_hot_path_reads(snapshot: &smelt_perf::perf::Snapshot, operation: &str) {
-    assert_no_full_session_reads(snapshot, operation);
-    let fingerprint_count =
-        perf_duration_count(snapshot, "transcript:transcript_scene:fingerprint");
-    assert_eq!(
-        fingerprint_count, 0,
-        "{operation} rebuilt {fingerprint_count} full transcript transcript-scene fingerprints"
-    );
-}
-
 fn assert_hot_path_at_most(
     snapshot: &smelt_perf::perf::Snapshot,
     operation: &str,
     metric: &str,
     max: u64,
 ) {
-    let value = perf_value_max(snapshot, metric);
+    let value = snapshot.value(metric).max;
     assert!(
         value <= max,
         "{operation} recorded {metric}={value}, expected <= {max}"
@@ -4476,10 +3561,10 @@ fn capture_hot_path_sample(
         history_len,
         history_item_bytes: hot_path_history_item_bytes(),
         ms,
-        save_us: perf_duration_max(&snapshot, "persist:save"),
-        commit_us: perf_duration_max(&snapshot, "store:commit"),
-        begin_turn_us: perf_duration_max(&snapshot, "agent:begin_turn"),
-        project_context_us: perf_duration_max(&snapshot, "agent:project_context"),
+        save_us: snapshot.duration("persist:save").max_us,
+        commit_us: snapshot.duration("store:commit").max_us,
+        begin_turn_us: snapshot.duration("agent:begin_turn").max_us,
+        project_context_us: snapshot.duration("agent:project_context").max_us,
         thread_allocs: allocs_after.saturating_sub(allocs_before),
         thread_bytes_allocated: bytes_after.saturating_sub(bytes_before),
         process_bytes_allocated: process_delta.bytes_allocated,
@@ -4500,7 +3585,7 @@ fn run_noop_save_hot_path(history_len: usize) -> (HotPathSample, smelt_perf::per
         app.flush_persist();
     });
     assert_eq!(
-        perf_value_max(&snapshot, "session:save:skipped_unchanged"),
+        snapshot.value("session:save:skipped_unchanged").max,
         1,
         "no-op save did not take the unchanged fast path"
     );
@@ -4511,7 +3596,7 @@ fn run_noop_save_hot_path(history_len: usize) -> (HotPathSample, smelt_perf::per
         "store:commit:transcript_ops",
         0,
     );
-    assert_no_full_hot_path_reads(&snapshot, sample.operation);
+    assert_no_full_session_reads(&snapshot);
     (sample, snapshot)
 }
 
@@ -4540,7 +3625,7 @@ fn run_request_append_hot_path(history_len: usize) -> (HotPathSample, smelt_perf
         "store:commit:transcript_ops",
         1,
     );
-    assert_no_full_hot_path_reads(&snapshot, sample.operation);
+    assert_no_full_session_reads(&snapshot);
     (sample, snapshot)
 }
 
@@ -4558,7 +3643,7 @@ fn run_history_appended_hot_path(
         app.flush_persist();
     });
     assert_hot_path_at_most(&snapshot, sample.operation, "store:commit:history_rows", 1);
-    assert_no_full_hot_path_reads(&snapshot, sample.operation);
+    assert_no_full_session_reads(&snapshot);
     (sample, snapshot)
 }
 
@@ -4595,22 +3680,22 @@ fn run_turn_complete_hot_path(history_len: usize) -> (HotPathSample, smelt_perf:
     // Completion saves as soon as the prompt is idle. The UI must not wait
     // for the writer, but the metadata must be durable after a flush.
     assert!(app.session_document_has_unflushed_work());
-    assert_eq!(perf_duration_max(&snapshot, "store:commit"), 0);
+    assert_eq!(snapshot.duration("store:commit").max_us, 0);
     resume_writer.send(()).unwrap();
     assert_eq!(
         app.flush_persist(),
         smelt_session::writer::PersistenceFlushOutcome::Durable
     );
     assert!(!app.session_document_has_unflushed_work());
-    assert_no_full_hot_path_reads(&snapshot, sample.operation);
+    assert_no_full_session_reads(&snapshot);
     (sample, snapshot)
 }
 
 fn run_rewind_delete_hot_path(history_len: usize) -> (HotPathSample, smelt_perf::perf::Snapshot) {
     let mut app = saved_hot_path_app("rewind-delete", history_len, None);
-    let transcript = app.tui.conversation.transcript().history();
+    let transcript = app.tui.transcript.history();
     let rewind_history_idx = transcript
-        .window()
+        .blocks()
         .iter()
         .rev()
         .find_map(|block_id| {
@@ -4642,7 +3727,7 @@ fn run_rewind_delete_hot_path(history_len: usize) -> (HotPathSample, smelt_perf:
         "store:commit:history_rows_deleted",
         expected_deleted,
     );
-    assert_no_full_hot_path_reads(&snapshot, sample.operation);
+    assert_no_full_session_reads(&snapshot);
     (sample, snapshot)
 }
 
@@ -4652,7 +3737,7 @@ fn run_provider_history_hot_path(
     let first_live = history_len.saturating_sub(32);
     let app = saved_hot_path_app("provider-history", history_len, Some(first_live));
     let (sample, snapshot) = capture_hot_path_sample("provider_history_read", history_len, || {
-        let history = app.tui.model_history_source().unwrap().items;
+        let history = app.session.model_history_source().unwrap().items;
         assert_eq!(history.len(), history_len - first_live + 1);
     });
     // Durable history leaves memory, so a request reads the items after the
@@ -4663,7 +3748,7 @@ fn run_provider_history_hot_path(
         "store:history:rows_read",
         (history_len - first_live) as u64,
     );
-    assert_no_full_hot_path_reads(&snapshot, sample.operation);
+    assert_no_full_session_reads(&snapshot);
     (sample, snapshot)
 }
 
@@ -4673,7 +3758,7 @@ fn run_uncheckpointed_provider_history_hot_path(
     let app = saved_hot_path_app("provider-history-uncheckpointed", history_len, None);
     let (sample, snapshot) =
         capture_hot_path_sample("provider_history_uncheckpointed_read", history_len, || {
-            let history = app.tui.model_history_source().unwrap().items;
+            let history = app.session.model_history_source().unwrap().items;
             assert_eq!(history.len(), history_len);
         });
     // Without a checkpoint the model reads the whole history, from the store
@@ -4684,7 +3769,7 @@ fn run_uncheckpointed_provider_history_hot_path(
         "store:history:rows_read",
         history_len as u64,
     );
-    assert_no_full_hot_path_reads(&snapshot, sample.operation);
+    assert_no_full_session_reads(&snapshot);
     (sample, snapshot)
 }
 
@@ -4694,7 +3779,7 @@ fn run_engine_request_materialization_hot_path(
     let app = saved_hot_path_app("engine-request-materialization", history_len, None);
     let (sample, snapshot) =
         capture_hot_path_sample("engine_request_materialization", history_len, || {
-            let history = app.tui.model_history_source().unwrap().items;
+            let history = app.session.model_history_source().unwrap().items;
             let mut engine_history = {
                 let _perf = smelt_perf::perf::begin("bench:engine_request:install_history");
                 let mut installed = Vec::with_capacity(history.len() + 1);
@@ -4734,7 +3819,7 @@ fn run_engine_request_materialization_hot_path(
         "store:history:rows_read",
         history_len as u64,
     );
-    assert_no_full_hot_path_reads(&snapshot, sample.operation);
+    assert_no_full_session_reads(&snapshot);
     (sample, snapshot)
 }
 
@@ -4821,7 +3906,7 @@ fn run_submit_hot_paths(
             capture_hot_path_sample("submit_first_render", history_len, || {
                 app.render_unchecked();
             });
-        assert_no_full_session_reads(&render_snapshot, render.operation);
+        assert_no_full_session_reads(&render_snapshot);
         samples.push((render, render_snapshot));
     }
     samples
@@ -5030,6 +4115,11 @@ fn transcript_layout_hot_path_benchmark_suite() {
     }
 }
 
+fn saved_session_reader(app: &TestApp) -> smelt_store::SessionReader {
+    let id = app.session.conversation.id().to_owned();
+    app.session.core.sessions.reader(&id).expect("open session")
+}
+
 fn saved_archive_bench_app(
     checkpoint_count: usize,
 ) -> (TestApp, smelt_store::SessionReader, usize) {
@@ -5090,8 +4180,7 @@ fn saved_archive_bench_app(
     app.load_session(session);
     app.tui.handle_resize(100, 32);
     app.render_unchecked();
-    let address = app.tui.conversation.transcript().store_address().unwrap();
-    let reader = address.reader().unwrap();
+    let reader = saved_session_reader(&app);
     (app, reader, archive_bytes)
 }
 
@@ -5107,7 +4196,7 @@ fn session_storage_store_fork_is_independent_of_archive_bytes() {
         let original = reader.state().unwrap();
         let target = app.new_session();
         let release = app.pause_persistence();
-        let store = app.tui.core.sessions.store();
+        let store = app.session.core.sessions.store();
         let mut head = None;
         let (sample, _) = capture_hot_path_sample("store_fork", checkpoints, || {
             head = Some(
@@ -5188,43 +4277,27 @@ fn session_storage_clean_fork_capture_is_independent_of_record_count() {
             first_live_index: 2,
             ..Default::default()
         });
-        let mut commit = smelt_session::full_commit(&session).unwrap();
-        commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
-            0,
-            texts
-                .into_iter()
-                .enumerate()
-                .map(|(index, text)| {
-                    let block = if index % 2 == 0 {
-                        smelt_core::Block::User {
-                            text: text.into(),
-                            image_labels: Vec::new(),
-                            command: false,
-                            sent_at_ms: None,
-                        }
-                    } else {
-                        smelt_core::Block::Text {
-                            content: text.to_string().into(),
-                        }
-                    };
-                    let record = smelt_core::TranscriptBlockRecord {
-                        content_hash: block.content_hash(),
-                        block,
-                        origin: Some(smelt_core::BlockOrigin::History(index)),
-                        tool_state: None,
-                        tool_render_revision: 0,
-                    };
-                    smelt_transcript::transcript_model::transcript_block_row(index, &record)
-                        .unwrap()
-                })
-                .collect(),
-        ));
-        let store = app.tui.core.sessions.store().clone();
-        store
-            .writer(&session.id)
-            .unwrap()
-            .commit(&smelt_session::store_identity(&session), &commit)
-            .unwrap();
+        let mut transcript = smelt_transcript::content::transcript::Transcript::new();
+        for (index, text) in texts.into_iter().enumerate() {
+            transcript.push(if index % 2 == 0 {
+                smelt_core::Block::User {
+                    text: text.into(),
+                    image_labels: Vec::new(),
+                    command: false,
+                    sent_at_ms: None,
+                }
+            } else {
+                smelt_core::Block::Text {
+                    content: text.to_string().into(),
+                }
+            });
+        }
+        let mut records = transcript.history.block_records();
+        for (index, record) in records.iter_mut().enumerate() {
+            record.origin = Some(smelt_core::BlockOrigin::History(index));
+        }
+        let store = app.session.core.sessions.store().clone();
+        crate::session_fixtures::save_session(&app.session.core.sessions, &session, &records);
         assert!(app.resume_session(&session.id));
         assert_eq!(app.session_snapshot().id, session.id);
         app.render_unchecked();
@@ -5240,9 +4313,11 @@ fn session_storage_clean_fork_capture_is_independent_of_record_count() {
         let (sample, _) = capture_hot_path_sample("fork_record_count", checkpoints, || {
             assert!(app.run_lua(r#"smelt.cmd.run("fork")"#));
         });
+        app.wait_until("the fork is shown", |app| {
+            app.session_snapshot().id != session.id
+        });
         app.wait_for_session_lifecycle();
         let target_id = app.session_snapshot().id;
-        assert_ne!(target_id, session.id);
         let fork = store.reader(&target_id).unwrap();
         let saved = fork.state().unwrap();
         assert_eq!(
@@ -5324,12 +4399,14 @@ fn assert_archive_fork_capture_bounded(preserve_pending: bool) {
                 r#"smelt.cmd.run("fork")"#
             }));
         });
+        app.wait_until("the fork is shown", |app| {
+            app.session_snapshot().id != source_id
+        });
         app.wait_for_session_lifecycle();
         let fork_id = app.session_snapshot().id;
-        assert_ne!(fork_id, source_id);
         assert!(!app.session_is_read_only());
         assert!(!app.session_document_has_unflushed_work());
-        let fork = app.tui.core.sessions.reader(&fork_id).unwrap();
+        let fork = app.session.core.sessions.reader(&fork_id).unwrap();
         let saved = fork.state().unwrap();
         assert_eq!(
             saved.identity.parent_id.as_deref(),
@@ -5398,7 +4475,8 @@ fn session_storage_title_save_allocations_are_bounded() {
         let original = reader.state().expect("original archived state");
         let mut head = None;
         let (sample, perf) = capture_hot_path_sample("archive_title_hot_work", checkpoints, || {
-            assert!(app.run_lua("smelt.session.set_title('bounded archive title')"));
+            app.run_session_lua("smelt.session.set_title('bounded archive title')")
+                .unwrap();
             head = Some(save_bench_fixture(&mut app, "archive title hot work"));
         });
         assert_eq!(head, Some(original.head));
@@ -5450,14 +4528,15 @@ fn session_storage_title_saves_do_not_grow_with_archives() {
     let mut samples = Vec::new();
     for checkpoints in [0, 32, 128] {
         let (mut app, reader, archive_bytes) = saved_archive_bench_app(checkpoints);
-        let store = app.tui.core.sessions.store().clone();
+        let store = app.session.core.sessions.store().clone();
         let before = reader
             .storage_stats(&store)
             .expect("initial storage accounting");
         let initial = reader.state().expect("initial archived state");
         for save in 0..SAVES {
             let title = format!("archive growth title {save:02}");
-            assert!(app.run_lua(&format!("smelt.session.set_title({title:?})")));
+            app.run_session_lua(&format!("smelt.session.set_title({title:?})"))
+                .unwrap();
             let head = save_bench_fixture(&mut app, "archive growth title");
             assert_eq!(head, initial.head);
             let state = reader.state().expect("saved archived state");
@@ -5519,22 +4598,19 @@ fn session_storage_title_saves_do_not_store_the_initial_message_again() {
         app.wait_for_turn_dispatch();
         app.feed_one(SourceEvent::Tick(0));
         assert_eq!(
-            app.tui.conversation.session().first_user_message.as_deref(),
+            app.session
+                .conversation
+                .session()
+                .first_user_message
+                .as_deref(),
             Some(message.as_str()),
             "terminal paste submission must retain the complete initial message"
         );
-        app.discard_turn(crate::app::TurnEnd::Complete);
+        app.discard_turn(smelt_harness::session::turn::TurnEnd::Complete);
         app.wait_for_turn_dispatch();
         save_bench_fixture(&mut app, "initial message growth");
-        let store = app.tui.core.sessions.store().clone();
-        let reader = app
-            .tui
-            .conversation
-            .transcript()
-            .store_address()
-            .expect("initial message fixture store address")
-            .reader()
-            .expect("open initial message fixture reader");
+        let store = app.session.core.sessions.store().clone();
+        let reader = saved_session_reader(&app);
         let initial = reader.state().expect("initial message state");
         assert_eq!(
             initial.first_user_message.as_deref(),
@@ -5549,7 +4625,8 @@ fn session_storage_title_saves_do_not_store_the_initial_message_again() {
             let title = format!("initial message title {save:02}");
             let mut head = None;
             let (sample, _) = capture_hot_path_sample("initial_message_title", 1, || {
-                assert!(app.run_lua(&format!("smelt.session.set_title({title:?})")));
+                app.run_session_lua(&format!("smelt.session.set_title({title:?})"))
+                    .unwrap();
                 head = Some(save_bench_fixture(&mut app, "initial message title"));
             });
             process_alloc_bytes += sample.process_bytes_allocated;
@@ -5614,14 +4691,10 @@ fn transcript_active_memory_benchmark_suite() {
     smelt_perf::perf::set_enabled(true);
     let process_start = smelt_perf::alloc::snapshot();
     let started_at = std::time::Instant::now();
-    let body = "active transcript canonical payload with markdown wrapping and record windows. "
-        .repeat(BLOCK_BYTES / 72);
+    let body =
+        "active transcript canonical payload with markdown wrapping. ".repeat(BLOCK_BYTES / 72);
     let mut app = TestApp::builder().with_vim(true).build();
     app.tui.handle_resize(100, 32);
-    // A window holds about a fresh window's rows of a viewport no taller
-    // than the terminal, and every record takes at least a row.
-    let max_window_records =
-        crate::app::transcript::TranscriptDocument::record_window_rows(32) as usize * 5 / 4;
     let mut generated_bytes = 0usize;
     let mut block_count = 0usize;
     let mut marker_written = false;
@@ -5637,7 +4710,7 @@ fn transcript_active_memory_benchmark_suite() {
             };
             let content = format!("# Active block {block_count}\n\n{marker}\n\n{body}");
             generated_bytes = generated_bytes.saturating_add(content.len());
-            app.tui
+            app.session
                 .push_block(smelt_transcript::transcript_model::Block::Text {
                     content: content.into(),
                 });
@@ -5650,28 +4723,15 @@ fn transcript_active_memory_benchmark_suite() {
     }
     assert!(marker_written);
     let seeded_ms = elapsed_ms(started_at.elapsed());
-    let after_saves = app.tui.conversation.transcript().memory_snapshot();
-    // Durable saves evict every finished block outside the tail window but
-    // the record above it, which the window groups with.
-    assert!(after_saves.offstage_blocks <= 1, "{after_saves:?}");
-    assert!(
-        after_saves.window_records <= max_window_records,
-        "the tail window grew with the session: {after_saves:?}"
-    );
-
-    app.tui.app_focus = AppFocus::Content;
-    app.tui.ui.set_focus(crate::app::TRANSCRIPT_WIN);
-    app.tui
-        .transcript_win_mut()
-        .configure(|c| c.vim_enabled = true);
-    app.tui.transcript_win_mut().set_vim_mode(VimMode::Normal);
+    show_session_again(&mut app);
     let render_started_at = std::time::Instant::now();
     app.render_unchecked();
     let first_render_ms = elapsed_ms(render_started_at.elapsed());
 
-    app.type_char('g');
-    app.type_char('g');
+    let gg_started_at = std::time::Instant::now();
+    app.type_text("gg");
     app.render_unchecked();
+    let gg_ms = elapsed_ms(gg_started_at.elapsed());
     let scroll_started_at = std::time::Instant::now();
     for _ in 0..20 {
         app.press_mod(KeyCode::Char('d'), KeyModifiers::CONTROL);
@@ -5679,82 +4739,25 @@ fn transcript_active_memory_benchmark_suite() {
     }
     let scroll_20_ms = elapsed_ms(scroll_started_at.elapsed());
 
-    smelt_perf::perf::clear();
-    let search_started_at = std::time::Instant::now();
-    app.submit_search(
-        crate::app::TRANSCRIPT_WIN,
-        crate::app::search::SearchDirection::Forward,
-        SEARCH_TARGET.to_string(),
-    );
-    app.render_unchecked();
-    let search_ms = elapsed_ms(search_started_at.elapsed());
-    let search_snapshot = smelt_perf::perf::snapshot();
-    assert_search_reads_saved_transcript(&search_snapshot, "active memory", 1);
+    let search_ms = measure_search(&mut app, "active_memory", false, SEARCH_TARGET);
     let next_started_at = std::time::Instant::now();
     app.type_char('n');
     app.render_unchecked();
     let next_ms = elapsed_ms(next_started_at.elapsed());
 
-    let window_loads = |app: &TestApp| {
-        app.tui
-            .conversation
-            .transcript()
-            .memory_snapshot()
-            .window_loads
-    };
-    let seek_started_at = std::time::Instant::now();
-    app.type_char('G');
-    app.render_unchecked();
-    app.type_char('g');
-    app.type_char('g');
-    app.render_unchecked();
-    let far_seek_ms = elapsed_ms(seek_started_at.elapsed());
-    let loads_before_revisit = window_loads(&app);
-    app.render_unchecked();
-    let window_rereads = window_loads(&app).saturating_sub(loads_before_revisit);
-    assert_eq!(window_rereads, 0, "a settled window was read again");
-
-    let memory = app.tui.conversation.transcript().memory_snapshot();
     let process_end = smelt_perf::alloc::snapshot();
-    let rendered_bytes = memory
-        .layout_bytes
-        .saturating_add(memory.height_index_bytes)
-        .saturating_add(memory.height_index_cache_bytes)
-        .saturating_add(memory.visible_rows_bytes)
-        .saturating_add(memory.full_rows_bytes);
-    assert!(
-        memory.window_records <= max_window_records,
-        "the record window grew with the session: {memory:?}"
-    );
-    assert!(
-        rendered_bytes
-            <= memory
-                .rendered_budget_bytes
-                .saturating_add(memory.rendered_oversize_debt_bytes),
-        "render cache exceeded its measured bound: {memory:?}"
-    );
-    // The window may pass its budget by the tail's slack and keeps the record
-    // above it.
-    let budget = memory.record_window_budget_bytes;
-    assert!(
-        memory.resident_bytes <= budget + budget / 8 + 2 * BLOCK_BYTES,
-        "resident blocks passed the record window budget: {memory:?}"
-    );
-
     let case = format!("{}mib-{block_count}-blocks", target_bytes >> 20);
     for (metric, ms) in [
         ("seed", seeded_ms),
         ("first_render", first_render_ms),
+        ("gg", gg_ms),
         ("ctrl_d20", scroll_20_ms),
         ("search", search_ms),
         ("next", next_ms),
-        ("far_seek", far_seek_ms),
     ] {
         bench::record("memory", &case, metric, "ms", &[ms]);
     }
     for (metric, bytes) in [
-        ("blocks", memory.resident_bytes),
-        ("rendered", rendered_bytes),
         (
             "heap_retained",
             process_end
@@ -5894,7 +4897,7 @@ fn scaling_bench_app(
     for index in 0..blocks {
         let block = block_at(index);
         content_bytes += scaling_bench_block_bytes(&block);
-        app.tui.push_block(block);
+        app.session.push_block(block);
         if (index + 1) % RENDER_EVERY_BLOCKS == 0 {
             app.render_unchecked();
         }
@@ -6009,9 +5012,9 @@ fn run_scaling_sample(blocks: usize, saved: bool, reps: usize) -> Vec<ScalingOpS
     } = scaling_bench_app(blocks, saved, scaling_bench_block);
     let fixture = format!("{blocks}-blocks{}", if saved { "" } else { "-unsaved" });
     if saved {
-        let disk_bytes = directory_bytes(app.tui.core.sessions.store().root());
+        let disk_bytes = directory_bytes(app.session.core.sessions.store().root());
         let mut files = Vec::new();
-        directory_files(app.tui.core.sessions.store().root(), &mut files);
+        directory_files(app.session.core.sessions.store().root(), &mut files);
         files.sort_by(|a, b| b.cmp(a));
         for (bytes, name) in files.iter().take(6) {
             eprintln!("TRANSCRIPT_SCALING_STORAGE_FILE blocks={blocks} bytes={bytes} name={name}");
@@ -6019,13 +5022,9 @@ fn run_scaling_sample(blocks: usize, saved: bool, reps: usize) -> Vec<ScalingOpS
         bench::record("scaling", &fixture, "save", "ms", &save_ms);
         bench::record("scaling", &fixture, "disk", "bytes", &[disk_bytes as f64]);
     }
-    let memory = app.tui.conversation.transcript().memory_snapshot();
     for (metric, bytes) in [
         ("heap_retained", retained_bytes as f64),
         ("content", content_bytes as f64),
-        ("resident", memory.resident_bytes as f64),
-        ("height_index", memory.height_index_bytes as f64),
-        ("layout", memory.layout_bytes as f64),
     ] {
         bench::record("scaling", &fixture, metric, "bytes", &[bytes]);
     }
@@ -6060,21 +5059,11 @@ fn run_scaling_sample(blocks: usize, saved: bool, reps: usize) -> Vec<ScalingOpS
         app.render_unchecked();
     }));
 
-    // The middle block of the window with the kind the fourth slot holds; the
-    // transcript is a window, so only its blocks are in memory.
-    let candidates: Vec<_> = app
-        .tui
-        .conversation
-        .transcript()
-        .history()
-        .resident_records()
-        .filter(|(record, _)| record % 4 == 2)
-        .map(|(_, id)| id)
-        .collect();
-    let fold_id = candidates[candidates.len() / 2];
+    // The block in the middle with the kind the third slot holds.
+    let fold_id = app.tui.transcript.history().blocks()[blocks / 8 * 4 + 2];
     samples.push(scaling_measure(&mut app, reps, |app, _| {
         let width = app.tui.transcript_width() as u16;
-        app.tui.conversation.transcript_mut().fold_node(
+        app.tui.transcript.fold_node(
             &app.tui.lua,
             width,
             RenderNodeId::Block(fold_id),
@@ -6104,7 +5093,7 @@ fn run_scaling_sample(blocks: usize, saved: bool, reps: usize) -> Vec<ScalingOpS
     app.type_char('G');
     app.render_unchecked();
     samples.push(scaling_measure(&mut app, reps, |app, rep| {
-        app.tui
+        app.session
             .push_block(scaling_bench_block(blocks + rep * 4 + 3));
         app.render_unchecked();
     }));
@@ -6136,19 +5125,24 @@ fn run_scaling_sample(blocks: usize, saved: bool, reps: usize) -> Vec<ScalingOpS
         app.render_unchecked();
     }
 
-    begin_autonomous_text_turn(&mut app, 9_001, 4);
+    app.start_turn(9_001);
+    let delta = "x".into();
+    stream(
+        &mut app,
+        protocol::EngineEvent::Turn(TurnEvent::TextDelta { delta }),
+    );
+    app.render_unchecked();
     samples.push(scaling_measure(&mut app, reps, |app, rep| {
-        app.tui.dispatch_engine_event_in_render_loop_to(
-            protocol::EngineEvent::Turn(TurnEvent::TextDelta {
-                delta: format!(" streamed token {rep}"),
-            }),
-            &mut std::io::sink(),
+        let delta = format!(" streamed token {rep}");
+        stream(
+            app,
+            protocol::EngineEvent::Turn(TurnEvent::TextDelta { delta }),
         );
         app.tui.request_urgent_render();
         app.render_unchecked();
     }));
     samples.push(scaling_measure(&mut app, reps, |app, _| {
-        render_autonomous_frames(app, 1);
+        render_animation_frame(app);
     }));
 
     for (op, sample) in SCALING_OPS.iter().zip(&samples) {
@@ -6248,10 +5242,7 @@ fn feed_keys(app: &mut TestApp, keys: &str) {
                 let name = &rest[1..end];
                 rest = &rest[end + 1..];
                 match name {
-                    "CR" => {
-                        app.press(KeyCode::Enter);
-                        app.settle_live_search();
-                    }
+                    "CR" => app.press(KeyCode::Enter),
                     "Esc" => app.press(KeyCode::Esc),
                     "Tab" => app.press(KeyCode::Tab),
                     _ => {

@@ -112,6 +112,15 @@ impl ToolArguments {
         &self.string_fields
     }
 
+    /// The arguments that arrived whole, as far as [`Self::preview`] holds them.
+    pub fn complete(&self) -> HashMap<String, serde_json::Value> {
+        let arrives = |name: &str| self.string_field(name).is_some_and(|field| !field.complete);
+        let complete = self.preview.iter().filter(|(name, _)| !arrives(name));
+        complete
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect()
+    }
+
     pub fn string_field(&self, name: &str) -> Option<&ToolArgumentField> {
         self.string_fields.iter().find(|field| field.name == name)
     }
@@ -203,21 +212,56 @@ impl<'de> Deserialize<'de> for ToolArguments {
     }
 }
 
+/// A tool call that the model still writes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "WrittenDraft")]
 pub struct ToolDraft {
     pub stream_id: String,
     pub call_id: Option<String>,
     pub name: String,
     pub summary: StyledLines,
+    /// Why smelt will reject the call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Read from `raw_arguments`.
+    #[serde(skip)]
     pub arguments: ToolArguments,
     pub raw_arguments: TranscriptContent,
     pub finished: bool,
     /// The provider runs the call itself, so smelt's tool preflight never
     /// sees it.
-    #[serde(default)]
     pub native: bool,
     #[serde(skip)]
     parser: DraftJsonParser,
+}
+
+/// A [`ToolDraft`] without what its raw arguments tell.
+#[derive(Deserialize)]
+struct WrittenDraft {
+    stream_id: String,
+    call_id: Option<String>,
+    name: String,
+    summary: StyledLines,
+    #[serde(default)]
+    error: Option<String>,
+    raw_arguments: String,
+    finished: bool,
+    native: bool,
+}
+
+impl From<WrittenDraft> for ToolDraft {
+    fn from(written: WrittenDraft) -> Self {
+        let mut draft = Self::new(written.stream_id, written.call_id, written.name);
+        if written.finished {
+            draft.finish(written.raw_arguments);
+        } else {
+            draft.append(written.raw_arguments);
+        }
+        draft.summary = written.summary;
+        draft.error = written.error;
+        draft.native = written.native;
+        draft
+    }
 }
 
 impl ToolDraft {
@@ -227,6 +271,7 @@ impl ToolDraft {
             call_id,
             summary: StyledLines::from_plain(&name),
             name,
+            error: None,
             arguments: ToolArguments::default(),
             raw_arguments: TranscriptContent::new(),
             finished: false,
@@ -367,7 +412,7 @@ pub struct ToolDraftFieldAppend {
     pub byte_range: Range<usize>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct DraftJsonParser {
     state: PreviewState,
     key: String,
@@ -392,7 +437,7 @@ impl DraftJsonParser {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum PreviewState {
     #[default]
     BeforeObject,

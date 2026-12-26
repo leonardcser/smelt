@@ -1,159 +1,8 @@
 use super::*;
 
 impl TuiApp {
-    pub(crate) fn begin_turn(&mut self) {
-        self.conversation.begin_turn();
-    }
-
-    pub(crate) fn push_block(&mut self, block: Block) {
-        let appended = self.try_push_block(block);
-        debug_assert!(appended);
-    }
-
-    pub(in crate::app) fn try_push_block(&mut self, block: Block) -> bool {
-        self.conversation.append_block(block)
-    }
-
-    pub(crate) fn flush_streaming_thinking(&mut self) {
-        self.conversation.flush_streaming_thinking();
-    }
-
-    pub(crate) fn flush_streaming_text(&mut self) {
-        self.conversation.flush_streaming_text();
-    }
-
-    pub(crate) fn update_compaction_preview(&mut self, summary: String) {
-        let follow_tail = self.transcript_win().is_following_tail();
-        let existing = self.conversation.transcript().compaction_preview_id();
-        let arrived_at = self
-            .stream_event_arrived_at
-            .unwrap_or_else(|| self.core.clock.instant_now());
-        let Some(id) = self
-            .conversation
-            .update_compaction_preview(summary, arrived_at)
-        else {
-            return;
-        };
-        if existing.is_none() {
-            let width = self.transcript_width() as u16;
-            self.conversation.transcript_mut().fold_node(
-                &self.lua,
-                width,
-                smelt_view::transcript_scene::RenderNodeId::Block(id),
-                smelt_view::transcript_buf::FoldAction::Peek,
-            );
-        }
-        if follow_tail {
-            self.transcript_win_mut().follow_tail();
-        }
-        if existing.is_none() {
-            self.request_urgent_render();
-        } else {
-            self.request_continuation_render();
-        }
-    }
-
-    pub(crate) fn clear_compaction_preview(&mut self) {
-        self.conversation.clear_compaction_preview();
-    }
-
-    pub(crate) fn start_tool_at(
-        &mut self,
-        invocation_id: protocol::InvocationId,
-        call_id: String,
-        name: String,
-        summary: ::protocol::StyledLines,
-        args: HashMap<String, serde_json::Value>,
-        called_at_ms: u64,
-    ) {
-        self.conversation.start_tool(
-            smelt_transcript::content::stream_parser::ToolStart {
-                invocation_id,
-                call_id,
-                name,
-                summary,
-                args,
-                preview_output: None,
-                called_at_ms,
-            },
-            self.core.clock.instant_now(),
-        );
-    }
-
-    pub(crate) fn start_exec(&mut self, command: String) {
-        self.conversation.start_exec(command);
-        self.request_urgent_render();
-    }
-
-    pub(crate) fn append_exec_output(&mut self, chunk: String) {
-        self.transcript_work.push_append_exec_output(chunk);
-        self.request_continuation_render();
-    }
-
-    pub(crate) fn finish_exec(&mut self, final_output: Option<String>) {
-        self.transcript_work.push_finish_exec(final_output);
-        self.request_urgent_render();
-    }
-
-    /// Show what the running shell job reported.
-    pub(crate) fn dispatch_exec_event(&mut self, event: crate::commands::ExecEvent) {
-        match event {
-            crate::commands::ExecEvent::Output(line) => self.append_exec_output(line),
-            crate::commands::ExecEvent::Done(output) => {
-                self.overlays.finish_execution();
-                self.finish_exec(Some(output));
-            }
-        }
-    }
-
-    pub(crate) fn append_active_output_line(
-        &mut self,
-        invocation_id: protocol::InvocationId,
-        line: String,
-    ) {
-        if let Some(pending) = self
-            .conversation
-            .append_tool_output_line(invocation_id, line)
-        {
-            self.transcript_work.push_front_tool_output(pending);
-            self.request_continuation_render();
-        }
-    }
-
-    pub(crate) fn set_active_status(
-        &mut self,
-        invocation_id: protocol::InvocationId,
-        status: ToolStatus,
-    ) {
-        let now = self.core.clock.instant_now();
-        self.conversation
-            .set_tool_status(invocation_id, status, now);
-    }
-
-    pub(crate) fn set_active_user_message(
-        &mut self,
-        invocation_id: protocol::InvocationId,
-        msg: String,
-    ) {
-        self.conversation.set_tool_user_message(invocation_id, msg);
-    }
-
-    pub(crate) fn finish_tool(
-        &mut self,
-        invocation_id: protocol::InvocationId,
-        status: ToolStatus,
-        output: Option<ToolOutputRef>,
-        engine_elapsed: Option<Duration>,
-    ) {
-        let now = self.core.clock.instant_now();
-        self.conversation
-            .finish_tool(invocation_id, status, output, engine_elapsed, now);
-    }
-}
-
-impl TuiApp {
     pub(crate) fn has_transcript_content(&mut self) -> bool {
-        !self.conversation.transcript().is_empty()
+        !self.transcript.is_empty()
     }
 
     /// Explicit loaded transcript materialization for APIs/tests that request the
@@ -165,10 +14,7 @@ impl TuiApp {
         let width = self.transcript_width() as u16;
         let anchors = self.capture_transcript_view_anchors(width, true);
         let theme = self.ui.theme().clone();
-        let rows = self
-            .conversation
-            .transcript_mut()
-            .build_rows(&self.lua, width, &theme);
+        let rows = self.transcript.build_rows(&self.lua, width, &theme);
         self.restore_transcript_view_anchors(width, anchors);
         rows
     }
@@ -190,8 +36,8 @@ impl TuiApp {
             .overlays
             .search_session()
             .filter(|session| session.target == crate::app::TRANSCRIPT_WIN)
-            .and_then(|session| session.transcript_anchor());
-        let transcript = self.conversation.transcript_mut();
+            .and_then(|session| session.transcript_match());
+        let transcript = &mut self.transcript;
         let hold = if keep_tail && at_tail {
             TranscriptViewHold::Tail
         } else if let Some(screen_row) = marks.cursor.row.checked_sub(scroll_top) {
@@ -200,7 +46,7 @@ impl TuiApp {
             TranscriptViewHold::Top(transcript.mark_position(
                 &self.lua,
                 width,
-                crate::smelt_edit::DocPosition {
+                smelt_edit::DocPosition {
                     row: scroll_top,
                     byte_col: 0,
                 },
@@ -219,7 +65,7 @@ impl TuiApp {
         anchors: TranscriptViewAnchors,
     ) {
         let theme = self.ui.theme().clone();
-        let transcript = self.conversation.transcript_mut();
+        let transcript = &mut self.transcript;
         let marks = transcript.position_of_view_marks(&self.lua, width, anchors.marks);
         let scroll_top = match anchors.hold {
             TranscriptViewHold::Tail => None,
@@ -230,8 +76,8 @@ impl TuiApp {
                 Some(transcript.position_of_mark(&self.lua, width, mark).row)
             }
         };
-        let search_current = anchors.search_current.map(|anchor| {
-            transcript.resolve_search_range_anchor(&self.lua, width, &theme, &anchor)
+        let search_current = anchors.search_current.and_then(|current| {
+            transcript.current_search_match(&self.lua, width, &theme, &current)
         });
 
         if let Some(win) = self.ui.win_mut(crate::app::TRANSCRIPT_WIN) {
@@ -245,8 +91,7 @@ impl TuiApp {
         }
 
         if let Some(matched) = search_current {
-            self.overlays
-                .replace_current_transcript_search_match(matched);
+            self.overlays.set_transcript_search_match(matched);
         }
     }
 
@@ -255,13 +100,12 @@ impl TuiApp {
     pub(super) fn project_held_transcript_cursor(
         &mut self,
         width: u16,
-        screen_row: crate::smelt_edit::RowIndex,
-        scroll_before: crate::smelt_edit::RowIndex,
+        screen_row: smelt_edit::RowIndex,
+        scroll_before: smelt_edit::RowIndex,
     ) {
         let cursor = self.transcript_win().document_view_state().cursor;
         let anchor = self
-            .conversation
-            .transcript_mut()
+            .transcript
             .viewport_anchor_at_row(&self.lua, width, cursor.row);
         self.record_transcript_scroll_intent_for_projection(
             "fold",

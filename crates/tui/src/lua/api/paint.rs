@@ -26,7 +26,7 @@ use super::current_shared;
 /// Paint-slice placeholder used only to surface the `smelt.paint.Slice`
 /// type name in the paint-callback signature. The actual userdata is
 /// passed through; this type is never marshalled.
-pub struct LuaPaintSlice;
+pub(crate) struct LuaPaintSlice;
 
 impl LuaType for LuaPaintSlice {
     fn lua_type() -> String {
@@ -37,7 +37,7 @@ impl LuaType for LuaPaintSlice {
 /// Options for `smelt.paint.new`.
 #[derive(Debug, Default, LuaOpts)]
 #[lua(name = "smelt.paint.Opts")]
-pub struct LuaPaintOpts {
+pub(crate) struct LuaPaintOpts {
     /// Keep the paint id across `/reload` and swap in the new callback.
     pub name: Option<String>,
     /// Repaint when the mouse moves and expose `ctx.pointer`.
@@ -45,12 +45,12 @@ pub struct LuaPaintOpts {
 }
 
 /// `map_pointer(x, y, width, height) -> x?, y?` for `smelt.paint.FrameOpts`.
-pub type LuaPointerMap = LuaCallback<(u16, u16, u16, u16), (Option<i64>, Option<i64>)>;
+pub(crate) type LuaPointerMap = LuaCallback<(u16, u16, u16, u16), (Option<i64>, Option<i64>)>;
 
 /// Options for `smelt.paint.frame`.
 #[derive(Debug, Default, LuaOpts)]
 #[lua(name = "smelt.paint.FrameOpts")]
-pub struct LuaFrameOpts {
+pub(crate) struct LuaFrameOpts {
     /// Keep the paint id across `/reload` and swap in the new callback.
     pub name: Option<String>,
     /// Repaint when the mouse moves and expose `ctx.pointer`.
@@ -73,7 +73,7 @@ pub struct LuaFrameOpts {
 /// Paint-leaf events accepted by `paint:on(event, fn)`.
 #[derive(Clone, Copy, Debug, LuaAlias)]
 #[lua(name = "smelt.paint.Event")]
-pub enum LuaPaintEvent {
+pub(crate) enum LuaPaintEvent {
     /// Mouse-down landed inside this paint leaf. Payload: `{ x, y, button }`
     /// with leaf-relative cell coordinates and `button` ∈ `"left"|"right"|"middle"`.
     Press,
@@ -94,16 +94,16 @@ pub enum LuaPaintEvent {
     Wheel,
 }
 
-impl From<LuaPaintEvent> for crate::smelt_edit::WinEvent {
+impl From<LuaPaintEvent> for smelt_edit::WinEvent {
     fn from(e: LuaPaintEvent) -> Self {
         match e {
-            LuaPaintEvent::Press => crate::smelt_edit::WinEvent::Press,
-            LuaPaintEvent::Release => crate::smelt_edit::WinEvent::Release,
-            LuaPaintEvent::Drag => crate::smelt_edit::WinEvent::Drag,
-            LuaPaintEvent::Enter => crate::smelt_edit::WinEvent::PointerEnter,
-            LuaPaintEvent::Leave => crate::smelt_edit::WinEvent::PointerLeave,
-            LuaPaintEvent::Move => crate::smelt_edit::WinEvent::PointerMove,
-            LuaPaintEvent::Wheel => crate::smelt_edit::WinEvent::Wheel,
+            LuaPaintEvent::Press => smelt_edit::WinEvent::Press,
+            LuaPaintEvent::Release => smelt_edit::WinEvent::Release,
+            LuaPaintEvent::Drag => smelt_edit::WinEvent::Drag,
+            LuaPaintEvent::Enter => smelt_edit::WinEvent::PointerEnter,
+            LuaPaintEvent::Leave => smelt_edit::WinEvent::PointerLeave,
+            LuaPaintEvent::Move => smelt_edit::WinEvent::PointerMove,
+            LuaPaintEvent::Wheel => smelt_edit::WinEvent::Wheel,
         }
     }
 }
@@ -113,8 +113,8 @@ impl From<LuaPaintEvent> for crate::smelt_edit::WinEvent {
 /// and exposes `:remove()`. The `PaintId` is intentionally not exposed
 /// to Lua - names are the stable identity surface.
 #[derive(Clone, Copy, Debug)]
-pub struct LuaPaintReg {
-    pub(crate) id: crate::smelt_edit::layout::PaintId,
+pub(crate) struct LuaPaintReg {
+    pub(crate) id: smelt_edit::layout::PaintId,
 }
 
 impl LuaType for LuaPaintReg {
@@ -124,8 +124,8 @@ impl LuaType for LuaPaintReg {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct LuaEffectReg {
-    id: crate::smelt_edit::layout::PaintId,
+pub(crate) struct LuaEffectReg {
+    id: smelt_edit::layout::PaintId,
 }
 
 impl LuaType for LuaEffectReg {
@@ -136,7 +136,7 @@ impl LuaType for LuaEffectReg {
 
 fn lifecycle_methods<T: 'static, M: mlua::UserDataMethods<T>>(
     methods: &mut M,
-    id: fn(&T) -> crate::smelt_edit::layout::PaintId,
+    id: fn(&T) -> smelt_edit::layout::PaintId,
 ) {
     methods.add_method("remove", move |_, this, ()| {
         crate::lua::with_app(|app| app.remove_paint(id(this)))
@@ -192,13 +192,13 @@ impl mlua::UserData for LuaPaintReg {
              -> LuaResult<LuaReg> {
                 let this = *this_ud.borrow::<LuaPaintReg>()?;
                 let shared = current_shared(lua)?;
-                let event: crate::smelt_edit::WinEvent = event.into();
+                let event: smelt_edit::WinEvent = event.into();
                 let id = crate::lua::with_app(|app| -> LuaResult<_> {
                     let id = crate::lua::register_callback_handle(&shared, lua, func.into_inner())?;
                     app.ui.leaf_on_event(
                         this.id,
                         event,
-                        crate::smelt_edit::Callback::Lua(crate::smelt_edit::LuaHandle(id)),
+                        smelt_edit::Callback::Lua(smelt_edit::LuaHandle(id)),
                     );
                     Ok(id)
                 })??;

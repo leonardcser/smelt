@@ -3,9 +3,9 @@ use crate::client::request_key;
 use crate::local::HANDOVER;
 use crate::remote::RETRY_HOST;
 use crate::stream::{Next, Stream};
-use crate::wire::{Operation, Reply, Say};
+use crate::wire::{Following, Operation, Reply, Say};
 use crate::{Acted, Action, Client, ControlError, SessionError, Viewer};
-use protocol::feed::{Cursor, Earlier, Ended, Moved, Update};
+use protocol::feed::{Earlier, Ended, Moved, Update};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::future::Future;
@@ -34,11 +34,9 @@ const START_LATEST: Duration = Duration::from_secs(5);
 /// [`Mirror`](protocol::feed::Mirror) to hold what the session holds.
 pub struct Follow {
     client: Client,
-    /// What the caller has.
-    cursor: Option<Cursor>,
+    /// What the caller has and asks for.
+    at: Following,
     source: Option<Stream>,
-    /// The entries before this one are asked for.
-    before: Option<u64>,
     /// Updates before the one that starts over tell nothing.
     starts_over: bool,
     /// The UI that follows, if one does.
@@ -54,21 +52,55 @@ pub struct Follow {
     /// How long someone may take to run it again.
     patience: Duration,
     handle: FollowHandle,
-    orders: mpsc::UnboundedReceiver<Order>,
+    orders: Orders,
     /// What the session did not answer yet, in order.
-    asked: VecDeque<Asked>,
+    asked: VecDeque<Order>,
 }
 
 #[derive(Debug)]
 pub enum Followed {
-    Update(Update),
+    Update(Box<Update>),
+    /// The session answered something that was asked. The updates before show
+    /// what it did.
+    Answered(Delivery),
     /// The connection is lost. Updates go on once it is back.
     Lost,
-    /// Its user went to another session. A UI follows it there, unless another
-    /// process runs it. Otherwise nothing follows.
+    /// Its UIs show another session next. Nothing follows.
     Moved(Moved),
     /// Its process ended. Updates go on only if it restarts.
     Ended(Ended),
+}
+
+/// An answer on its way to whoever asked, who gets it once this is dropped. Drop
+/// it after the updates that came before are applied.
+#[derive(Debug)]
+pub struct Delivery(Option<(Answers, Reply)>);
+
+impl Delivery {
+    #[doc(hidden)]
+    pub fn new(answers: Answers, reply: Reply) -> Self {
+        Self(Some((answers, reply)))
+    }
+}
+
+impl Drop for Delivery {
+    fn drop(&mut self) {
+        if let Some((answers, reply)) = self.0.take() {
+            answers.done(reply);
+        }
+    }
+}
+
+impl From<Update> for Followed {
+    fn from(mut update: Update) -> Self {
+        if let Some(moved) = update.moved.take() {
+            return Self::Moved(moved);
+        }
+        match update.ended.take() {
+            Some(ended) => Self::Ended(ended),
+            None => Self::Update(Box::new(update)),
+        }
+    }
 }
 
 /// What a follower does while it follows. Everything reaches the session in
@@ -76,29 +108,85 @@ pub enum Followed {
 /// [`Follow::next`] and there is one.
 #[derive(Clone)]
 pub struct FollowHandle {
-    /// The session that the caller sees.
     session: String,
     orders: mpsc::UnboundedSender<Order>,
     /// The ID of the last request.
     sequence: Arc<AtomicU64>,
 }
 
-enum Order {
-    Act(Asked),
-    Forget(u64),
-    Present(Viewer),
-    Earlier(Earlier),
-    StartOver,
+/// What the clones of a [`FollowHandle`] say, for whoever talks to the session.
+#[doc(hidden)]
+pub struct Orders {
+    said: mpsc::UnboundedReceiver<Order>,
+    /// What waits for a connection.
+    waiting: VecDeque<Order>,
 }
 
-struct Asked {
-    id: u64,
-    session: String,
-    action: Action,
-    key: Option<String>,
-    answers: mpsc::UnboundedSender<Answered>,
-    /// The session may have heard it.
-    said: bool,
+impl Orders {
+    /// Cancel safe.
+    async fn next(&mut self) -> Option<Order> {
+        match self.waiting.pop_front() {
+            Some(order) => Some(order),
+            None => self.said.recv().await,
+        }
+    }
+
+    /// Returns once something else is said, which then waits. Cancel safe.
+    async fn more(&mut self) {
+        let order = self.said.recv().await;
+        self.waiting.extend(order);
+    }
+
+    /// What was said already.
+    pub fn take(&mut self) -> Option<Order> {
+        let waiting = self.waiting.pop_front();
+        waiting.or_else(|| self.said.try_recv().ok())
+    }
+}
+
+/// One thing to say to the session.
+#[doc(hidden)]
+pub struct Order {
+    pub say: Say,
+    /// Who waits for the answer.
+    pub answers: Option<Answers>,
+}
+
+/// Where what comes back from an action goes. It hears that the session is out
+/// of reach when nobody answers.
+#[doc(hidden)]
+pub struct Answers(Option<Box<dyn FnMut(Answered) + Send>>);
+
+impl Answers {
+    fn new(hear: impl FnMut(Answered) + Send + 'static) -> Self {
+        Self(Some(Box::new(hear)))
+    }
+
+    pub fn part(&mut self, part: Value) {
+        if let Some(hear) = &mut self.0 {
+            hear(Answered::Part(part));
+        }
+    }
+
+    fn done(mut self, reply: Reply) {
+        if let Some(mut hear) = self.0.take() {
+            hear(Answered::Done(reply));
+        }
+    }
+}
+
+impl std::fmt::Debug for Answers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Answers")
+    }
+}
+
+impl Drop for Answers {
+    fn drop(&mut self) {
+        if let Some(mut hear) = self.0.take() {
+            hear(Answered::Done(Err(ControlError::Disconnected.into())));
+        }
+    }
 }
 
 /// What comes back from an [`Action`].
@@ -110,27 +198,34 @@ pub enum Answered {
     Done(Reply),
 }
 
-/// An action that the session was asked to do. Dropping it stops a call to a
-/// function. Everything else happens anyway.
-pub struct Doing {
+/// A function that the session was asked to call. Dropping this stops it.
+pub struct Calling {
     id: u64,
-    answers: mpsc::UnboundedReceiver<Answered>,
     orders: mpsc::UnboundedSender<Order>,
-    stops: bool,
+}
+
+impl Drop for Calling {
+    fn drop(&mut self) {
+        let say = Say::Forget { id: self.id };
+        let _ = self.orders.send(Order { say, answers: None });
+    }
+}
+
+/// An action that the session was asked to do. It happens without anybody
+/// waiting for it too, except for a function that is called.
+pub(crate) struct Doing {
+    answers: mpsc::UnboundedReceiver<Answered>,
+    _calling: Option<Calling>,
 }
 
 impl Doing {
     /// What comes next, until it is done. Cancel safe.
-    pub async fn next(&mut self) -> Answered {
+    pub(crate) async fn next(&mut self) -> Answered {
         let next = self.answers.recv().await;
-        let next = next.unwrap_or(Answered::Done(Err(ControlError::Disconnected.into())));
-        if matches!(next, Answered::Done(_)) {
-            self.stops = false;
-        }
-        next
+        next.unwrap_or(Answered::Done(Err(ControlError::Disconnected.into())))
     }
 
-    pub(crate) async fn done(mut self) -> Reply {
+    async fn done(mut self) -> Reply {
         loop {
             if let Answered::Done(reply) = self.next().await {
                 return reply;
@@ -139,49 +234,45 @@ impl Doing {
     }
 }
 
-impl Drop for Doing {
-    fn drop(&mut self) {
-        if self.stops {
-            let _ = self.orders.send(Order::Forget(self.id));
-        }
+impl Order {
+    /// Whether it is the request `id`.
+    fn asks(&self, id: u64) -> bool {
+        matches!(&self.say, Say::Act { id: own, .. } if *own == id)
     }
-}
 
-impl Asked {
     /// Whether the session can hear it twice and still does it once.
     fn repeats(&self) -> bool {
-        match &self.action {
-            Action::Call { .. } => false,
-            Action::Operation { operation } => {
-                operation.reads_saved() || matches!(**operation, Operation::Change(_))
-            }
-            _ => true,
-        }
-    }
-
-    fn say(&self) -> Say {
-        Say::Act {
-            id: self.id,
-            session: self.session.clone(),
-            action: self.action.clone(),
-            key: self.key.clone(),
+        match &self.say {
+            Say::Act { action, .. } => match action {
+                Action::Call { .. } => false,
+                Action::Operation { operation } => {
+                    operation.reads_saved() || matches!(**operation, Operation::Change(_))
+                }
+                _ => true,
+            },
+            _ => false,
         }
     }
 }
 
 impl FollowHandle {
-    /// The same for a caller that sees `session` now.
-    pub fn in_session(&self, session: &str) -> Self {
-        Self {
+    /// What a follower of `session` says, and where it arrives.
+    #[doc(hidden)]
+    fn new(session: &str) -> (Self, Orders) {
+        let (orders, said) = mpsc::unbounded_channel();
+        let handle = Self {
             session: session.to_owned(),
-            ..self.clone()
-        }
+            orders,
+            sequence: Arc::default(),
+        };
+        let orders = Orders {
+            said,
+            waiting: VecDeque::new(),
+        };
+        (handle, orders)
     }
 
     /// Do what a user does, after everything asked before.
-    ///
-    /// When the session starts over meanwhile, a message goes to the one that
-    /// took its place. What is about the contents of the old one fails.
     pub fn act(
         &self,
         action: Action,
@@ -214,63 +305,94 @@ impl FollowHandle {
     }
 
     /// Call the function `smelt.<function>` of the session. An argument
-    /// `{"$callback": n}`, at any depth, is a function there, whose calls
-    /// arrive as parts. They have no result.
-    pub fn call_function(&self, function: String, args: Vec<Value>) -> Doing {
-        self.ask(Action::Call { function, args }, None)
+    /// `{"$callback": n}`, at any depth, is a function there. `hear` gets each
+    /// call of one as a part, which has no result, and then what the function
+    /// returned.
+    pub fn call_function(
+        &self,
+        function: String,
+        args: Vec<Value>,
+        hear: impl FnMut(Answered) + Send + 'static,
+    ) -> Calling {
+        let id = self.order(Action::Call { function, args }, None, Answers::new(hear));
+        Calling {
+            id,
+            orders: self.orders.clone(),
+        }
     }
 
     pub(crate) fn ask(&self, action: Action, key: Option<String>) -> Doing {
-        let (answers, answered) = mpsc::unbounded_channel();
-        let id = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
-        let stops = matches!(action, Action::Call { .. });
-        let _ = self.orders.send(Order::Act(Asked {
-            id,
-            session: self.session.clone(),
-            action,
-            key,
-            answers,
-            said: false,
-        }));
+        let (heard, answers) = mpsc::unbounded_channel();
+        let calls = matches!(action, Action::Call { .. });
+        let hear = move |answered| {
+            let _ = heard.send(answered);
+        };
+        let id = self.order(action, key, Answers::new(hear));
+        let orders = self.orders.clone();
         Doing {
-            id,
-            answers: answered,
-            orders: self.orders.clone(),
-            stops,
+            answers,
+            _calling: calls.then(|| Calling { id, orders }),
         }
+    }
+
+    /// Has the session do `action`. Returns the ID of the request.
+    fn order(&self, action: Action, key: Option<String>, answers: Answers) -> u64 {
+        let id = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
+        let session = self.session.clone();
+        let _ = self.orders.send(Order {
+            say: Say::Act {
+                id,
+                session,
+                action,
+                key,
+            },
+            answers: Some(answers),
+        });
+        id
+    }
+
+    fn say(&self, say: Say) {
+        let _ = self.orders.send(Order { say, answers: None });
     }
 
     /// Tell the session how the UI that follows is now.
     pub fn present(&self, viewer: Viewer) {
-        let _ = self.orders.send(Order::Present(viewer));
+        self.say(Say::Act {
+            id: 0,
+            session: self.session.clone(),
+            action: Action::Present { viewer },
+            key: None,
+        });
     }
 
-    /// See [`Follow::fetch_earlier`].
+    /// Bring the entries `earlier` with an update, once they can be read. The page
+    /// is empty if the transcript no longer has the one they come before.
     pub fn fetch_earlier(&self, earlier: Earlier) {
-        let _ = self.orders.send(Order::Earlier(earlier));
+        self.say(Say::Earlier(earlier));
     }
 
-    /// See [`Follow::start_over`].
+    /// Bring the transcript of the agent whose session is `agent` with the
+    /// updates too, from its start, and that of no other.
+    pub fn watch_agent(&self, agent: Option<String>) {
+        self.say(Say::Watch { agent });
+    }
+
+    /// Get everything again, after an update that did not apply.
     pub fn start_over(&self) {
-        let _ = self.orders.send(Order::StartOver);
+        self.say(Say::StartOver);
     }
 }
 
 impl Follow {
     pub(crate) fn new(client: Client, viewer: Option<Viewer>) -> Self {
-        let (orders, taken) = mpsc::unbounded_channel();
+        let (handle, orders) = FollowHandle::new(client.session());
         Self {
-            handle: FollowHandle {
-                session: client.session().to_owned(),
-                orders,
-                sequence: Arc::default(),
-            },
-            orders: taken,
+            handle,
+            orders,
             asked: VecDeque::new(),
             client,
-            cursor: None,
+            at: Following::default(),
             source: None,
-            before: None,
             starts_over: false,
             viewer,
             // Nobody waits for word that it is not connected yet.
@@ -284,41 +406,31 @@ impl Follow {
 
     pub(crate) async fn open(
         client: Client,
-        since: Option<Cursor>,
-        before: Option<u64>,
+        at: Following,
         viewer: Option<Viewer>,
     ) -> Result<Self, SessionError> {
-        let source = client
-            .updates(since.as_ref(), before, viewer.as_ref())
-            .await?;
+        let source = client.updates(at.clone(), viewer.clone()).await?;
         Ok(Self {
-            cursor: since,
+            at,
             source: Some(source),
-            before,
             lost: false,
             ..Self::new(client, viewer)
         })
     }
 
-    /// What the follower does meanwhile, from any task.
-    pub fn handle(&self) -> FollowHandle {
-        self.handle.in_session(self.client.session())
+    pub fn client(&self) -> &Client {
+        &self.client
     }
 
-    /// Follow the session of `client` from now on. It gets what was not sent
-    /// yet.
-    pub fn go_to(&mut self, client: Client) {
-        self.asked.clear();
-        self.client = client;
-        self.cursor = None;
-        self.source = None;
-        self.before = None;
-        self.starts_over = false;
-        self.lost = true;
-        self.over = false;
-        self.awaits_start = false;
-        self.missing = None;
-        self.patience = HANDOVER;
+    /// The UI that follows, if it is one.
+    pub fn viewer(&self) -> Option<&Viewer> {
+        self.viewer.as_ref()
+    }
+
+    /// What was said, for a test that answers it without a connection.
+    #[doc(hidden)]
+    pub fn into_orders(self) -> Orders {
+        self.orders
     }
 
     /// Wait for the session, which someone else starts, however long that takes.
@@ -326,64 +438,41 @@ impl Follow {
         self.awaits_start = true;
     }
 
-    /// Get everything again, after an update that did not apply.
-    pub fn start_over(&mut self) {
-        self.cursor = None;
-        self.before = None;
-        if let Some(source) = &mut self.source {
-            self.starts_over = true;
-            source.say(Say::StartOver);
-        }
-    }
-
-    /// Bring the entries `earlier` with an update, once they can be read. The page
-    /// is empty if the transcript no longer has the one they come before.
-    pub fn fetch_earlier(&mut self, earlier: Earlier) {
-        self.before = Some(earlier.before);
-        if let Some(source) = &mut self.source {
-            source.say(Say::Earlier(earlier));
-        }
+    /// What the follower does meanwhile, from any task.
+    pub fn handle(&self) -> FollowHandle {
+        self.handle.clone()
     }
 
     fn take_order(&mut self, order: Order) {
-        match order {
-            Order::Act(mut asked) => {
-                if let Some(source) = &mut self.source {
-                    source.say(asked.say());
-                    asked.said = true;
-                }
-                self.asked.push_back(asked);
+        self.at.say(&order.say);
+        match &order.say {
+            // A new connection says it by itself.
+            Say::Act {
+                action: Action::Present { viewer },
+                ..
+            } => self.viewer = Some(viewer.clone()),
+            Say::Forget { id } => {
+                let Some(asked) = self.asked.iter().position(|asked| asked.asks(*id)) else {
+                    return;
+                };
+                self.asked.remove(asked);
             }
-            Order::Forget(id) => {
-                self.asked.retain(|asked| asked.id != id);
-                if let Some(source) = &mut self.source {
-                    source.say(Say::Forget { id });
-                }
-            }
-            Order::Present(viewer) => {
-                self.viewer = Some(viewer.clone());
-                // A new connection says it by itself.
-                if let Some(source) = &mut self.source {
-                    source.say(Say::Act {
-                        id: 0,
-                        session: self.client.session().to_owned(),
-                        action: Action::Present { viewer },
-                        key: None,
-                    });
-                }
-            }
-            Order::Earlier(earlier) => self.fetch_earlier(earlier),
-            Order::StartOver => self.start_over(),
+            Say::StartOver => self.starts_over = self.source.is_some(),
+            _ => {}
+        }
+        if let Some(source) = &mut self.source {
+            source.say(order.say.clone());
+        }
+        if order.answers.is_some() {
+            self.asked.push_back(order);
         }
     }
 
-    /// Asks what waits for a connection, and again what the last one left
-    /// without an answer.
+    /// Asks again what the last connection left without an answer.
     fn ask_again(&mut self, source: &mut Stream) {
-        self.asked.retain(|asked| !asked.said || asked.repeats());
-        for asked in &mut self.asked {
-            source.say(asked.say());
-            asked.said = true;
+        self.asked.retain(Order::repeats);
+        for asked in &self.asked {
+            source.say(asked.say.clone());
         }
     }
 
@@ -392,8 +481,7 @@ impl Follow {
     async fn rest_until_start(&mut self) {
         let waited = self.missing.get_or_insert_with(Instant::now).elapsed();
         let rest = (waited / 10).clamp(START_SOONEST, START_LATEST);
-        if let Ok(Some(order)) = timeout(rest, self.orders.recv()).await {
-            self.take_order(order);
+        if timeout(rest, self.orders.more()).await.is_ok() {
             self.missing = None;
         }
     }
@@ -408,7 +496,7 @@ impl Follow {
             if let Some(source) = &mut self.source {
                 let next = tokio::select! {
                     biased;
-                    Some(order) = self.orders.recv() => {
+                    Some(order) = self.orders.next() => {
                         self.take_order(order);
                         continue;
                     }
@@ -420,15 +508,18 @@ impl Follow {
                         None => continue,
                     },
                     Next::Answer { id, reply } => {
-                        let asked = self.asked.iter().position(|asked| asked.id == id);
-                        if let Some(asked) = asked.and_then(|at| self.asked.remove(at)) {
-                            let _ = asked.answers.send(Answered::Done(reply));
-                        }
-                        continue;
+                        let asked = self.asked.iter().position(|asked| asked.asks(id));
+                        let asked = asked.and_then(|at| self.asked.remove(at));
+                        let Some(answers) = asked.and_then(|asked| asked.answers) else {
+                            continue;
+                        };
+                        let answered = Followed::Answered(Delivery::new(answers, reply));
+                        return Ok(Some(answered));
                     }
                     Next::Part { id, part } => {
-                        if let Some(asked) = self.asked.iter().find(|asked| asked.id == id) {
-                            let _ = asked.answers.send(Answered::Part(part));
+                        let asked = self.asked.iter_mut().find(|asked| asked.asks(id));
+                        if let Some(answers) = asked.and_then(|asked| asked.answers.as_mut()) {
+                            answers.part(part);
                         }
                         continue;
                     }
@@ -444,11 +535,8 @@ impl Follow {
                     }
                 }
             }
-            match self
-                .client
-                .updates(self.cursor.as_ref(), self.before, self.viewer.as_ref())
-                .await
-            {
+            let updates = self.client.updates(self.at.clone(), self.viewer.clone());
+            match updates.await {
                 Ok(mut source) => {
                     self.ask_again(&mut source);
                     self.source = Some(source);
@@ -488,26 +576,23 @@ impl Follow {
         }
         let update: Update = serde_json::from_value(value)
             .map_err(|error| format!("invalid session update: {error}"))?;
-        if let Some(moved) = update.moved {
-            if self.viewer.is_some() && !moved.elsewhere {
-                self.client = self.client.in_session(&moved.session);
-                self.cursor = None;
-                self.before = None;
-                self.starts_over = false;
-            } else {
+        let update = match Followed::from(update) {
+            Followed::Update(update) => update,
+            Followed::Moved(moved) => {
                 self.finish();
+                return Ok(Some(Followed::Moved(moved)));
             }
-            return Ok(Some(Followed::Moved(moved)));
-        }
-        if let Some(ended) = update.ended {
-            self.source = None;
-            self.lost = true;
-            self.patience = RESTART;
-            if !ended.restarts {
-                self.finish();
+            Followed::Ended(ended) => {
+                self.source = None;
+                self.lost = true;
+                self.patience = RESTART;
+                if !ended.restarts {
+                    self.finish();
+                }
+                return Ok(Some(Followed::Ended(ended)));
             }
-            return Ok(Some(Followed::Ended(ended)));
-        }
+            other => return Ok(Some(other)),
+        };
         if self.starts_over && !update.reset {
             return Ok(None);
         }
@@ -519,10 +604,7 @@ impl Follow {
             // It may have said so while the host was out of reach.
             false => HANDOVER,
         };
-        if update.reset || update.earlier.is_some() {
-            self.before = None;
-        }
-        self.cursor = Some(update.cursor.clone());
+        self.at.take(&update);
         Ok(Some(Followed::Update(update)))
     }
 

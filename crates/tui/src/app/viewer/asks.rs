@@ -9,47 +9,37 @@ use crate::app::TuiApp;
 use protocol::ask::{Approval, Ask, ToolRequest};
 use serde_json::{json, Value};
 use smelt_control::Action;
-use smelt_harness::session_host::dispatch::Origin;
-use smelt_transcript::transcript_model::ConfirmRequest;
+use smelt_core::part::Part;
+use smelt_core::signals::ConfirmRequested;
+use smelt_edit::ModalOwner;
+use smelt_transcript::transcript_model::ConfirmChoice;
+use std::rc::Rc;
 use std::sync::Arc;
 
 pub(super) enum Shown {
-    /// The approval in this app's registry.
-    Tool {
-        handle: u64,
-        call: Arc<ToolRequest>,
-    },
+    /// An approval, open or waiting for its turn.
+    Tool(Arc<ToolRequest>),
     Question,
     /// The session heard the user's answer, or is about to.
     Answered,
 }
 
 impl Viewer {
-    fn asked_by(&self, handle: u64) -> Option<(&String, &Arc<ToolRequest>)> {
-        self.asked.iter().find_map(|(request, shown)| match shown {
-            Shown::Tool { handle: own, call } if *own == handle => Some((request, call)),
-            _ => None,
-        })
-    }
-
     /// Sends `answer`. If it does not arrive, the session's state says that the
     /// request is still open.
     fn answer(&mut self, request: String, answer: Value) {
-        self.asked.insert(request.clone(), Shown::Answered);
+        self.known.asked.insert(request.clone(), Shown::Answered);
         let action = Action::Answer {
             request: request.clone(),
             answer,
         };
-        let what = super::status::What::of(&action);
-        let (key, acted) = self.session.act_named(action);
-        self.status.sent(key.clone(), what);
-        let reports = self.reports.clone();
-        tokio::spawn(async move {
-            let news = match acted.await {
-                Ok(acted) => News::Acted { key, acted },
-                Err(error) => News::Unanswered { request, error },
-            };
-            let _ = reports.send(news).await;
+        self.ask(action, move |key, acted| match acted {
+            Ok(acted) => News::Acted { key, acted },
+            Err(error) => News::Unanswered {
+                key,
+                request,
+                error,
+            },
         });
     }
 }
@@ -59,20 +49,16 @@ impl TuiApp {
         let Some(viewer) = self.viewer_mut() else {
             return;
         };
-        let known = std::mem::take(&mut viewer.asked);
+        let known = std::mem::take(&mut viewer.known.asked);
         let (kept, settled): (Vec<_>, Vec<_>) = known
             .into_iter()
             .partition(|(request, _)| asks.iter().any(|ask| ask.request() == request));
-        viewer.asked.extend(kept);
+        viewer.known.asked.extend(kept);
         for (request, shown) in settled {
             match shown {
-                Shown::Tool { handle, .. } => {
-                    self.overlays.open_approval = self
-                        .overlays
-                        .open_approval
-                        .take()
-                        .filter(|(_, open)| *open != handle);
-                    self.core.settle_confirm(handle, "elsewhere");
+                Shown::Tool(_) => {
+                    self.overlays.settle_approval(&request);
+                    self.core.announce_confirm(request, "elsewhere");
                 }
                 Shown::Question => self.with_lua(|lua| lua.hide_question(&request)),
                 Shown::Answered => {}
@@ -81,7 +67,7 @@ impl TuiApp {
         for ask in asks {
             if self
                 .viewer()
-                .is_none_or(|viewer| viewer.asked.contains_key(ask.request()))
+                .is_none_or(|viewer| viewer.known.asked.contains_key(ask.request()))
             {
                 continue;
             }
@@ -96,21 +82,13 @@ impl TuiApp {
         let shown = match ask {
             Ask::Tool { call, .. } => {
                 let call = Arc::<ToolRequest>::from(call);
-                let handle = self.core.confirms.wait(ConfirmRequest {
-                    invocation_id: protocol::InvocationId::new(0),
-                    call_id: String::new(),
-                    tool_name: call.tool.clone(),
-                    provider: None,
-                    native: None,
-                    args: call.args.clone(),
-                    access: call.access,
-                    summary: call.summary.clone(),
-                    request_id: 0,
-                });
                 self.overlays
                     .deferred_dialogs_mut()
-                    .push_confirm(handle, Origin::NativeSession);
-                Shown::Tool { handle, call }
+                    .push_confirm(Rc::new(ConfirmRequested {
+                        request: request.clone(),
+                        call: call.clone(),
+                    }));
+                Shown::Tool(call)
             }
             Ask::Question { name, data, .. } => {
                 let question = request.clone();
@@ -121,39 +99,76 @@ impl TuiApp {
             Ask::Change { .. } => return,
         };
         if let Some(viewer) = self.viewer_mut() {
-            viewer.asked.insert(request, shown);
+            viewer.known.asked.insert(request, shown);
         }
     }
 
-    pub(super) fn with_lua(&mut self, run: impl FnOnce(&smelt_core::lua::runtime::LuaExecution)) {
-        let lua = smelt_core::lua::LuaRuntime::execution(&self.lua);
-        crate::lua::scope_app(self, || run(&lua));
+    /// The call that approval `request` is about, while it is pending.
+    pub(crate) fn asked(&self, request: &str) -> Option<Arc<ToolRequest>> {
+        match self.viewer()?.known.asked.get(request)? {
+            Shown::Tool(call) => Some(call.clone()),
+            Shown::Question | Shown::Answered => None,
+        }
     }
 
-    /// What the session asks in approval `handle`.
-    pub(in crate::app) fn asked_elsewhere(&self, handle: u64) -> Option<Arc<ToolRequest>> {
-        Some(self.viewer()?.asked_by(handle)?.1.clone())
+    /// The modal `owner` closed. Without an answer to the approval that it asked
+    /// about, that is a no.
+    pub(in crate::app) fn release_approval(&mut self, owner: ModalOwner) {
+        let open = &mut self.overlays.open_approval;
+        if let Some((_, request)) = open.take_if(|(open, _)| *open == owner) {
+            self.answer_approval(&request, Approval::denied("the user closed the dialog"));
+        }
     }
 
-    /// Sends the user's decision on approval `handle` to the session.
-    pub(in crate::app) fn answer_elsewhere(&mut self, handle: u64, approval: Approval) -> bool {
+    /// Answers `request` from its open dialog. Returns false unless that dialog
+    /// can take an answer now.
+    pub(crate) fn answer_confirm(
+        &mut self,
+        request: &str,
+        choice: ConfirmChoice,
+        message: Option<String>,
+    ) -> bool {
+        let Some(owner) = self.ui.active_modal_owner() else {
+            return false;
+        };
+        let open = self.overlays.open_approval.as_ref();
+        if open.is_none_or(|(modal, open)| *modal != owner || open != request)
+            || self.dialog_keys_guarded()
+            || self.lua_candidate_loading()
+        {
+            return false;
+        }
+        let Some(call) = self.asked(request) else {
+            return false;
+        };
+        if matches!(choice, ConfirmChoice::SessionPath) && call.scope.is_none() {
+            return false;
+        }
+        self.answer_approval(request, Approval { choice, message })
+    }
+
+    /// Sends the user's decision on approval `request` to the session.
+    pub(in crate::app) fn answer_approval(&mut self, request: &str, approval: Approval) -> bool {
+        if self.asked(request).is_none() {
+            return false;
+        }
         let Some(viewer) = self.viewer_mut() else {
             return false;
         };
-        let Some(request) = viewer.asked_by(handle).map(|(request, _)| request.clone()) else {
-            return false;
-        };
-        viewer.answer(request, json!(approval));
-        self.core.settle_confirm(handle, approval.choice.as_str());
+        viewer.answer(request.to_owned(), json!(approval));
+        self.overlays.settle_approval(request);
+        self.core
+            .announce_confirm(request.to_owned(), approval.choice.as_str());
         true
     }
 
-    pub(super) fn answer_question(&mut self, request: &str, answer: Value) -> Result<(), String> {
-        let viewer = self.viewer_mut().ok_or("no session is shown")?;
-        if !matches!(viewer.asked.get(request), Some(Shown::Question)) {
-            return Err("the question is no longer pending".into());
+    /// Answers a question from its dialog, unless it is settled.
+    pub(crate) fn answer_question(&mut self, request: String, answer: Value) {
+        let Some(viewer) = self.viewer_mut() else {
+            return;
+        };
+        if matches!(viewer.known.asked.get(&request), Some(Shown::Question)) {
+            viewer.answer(request, answer);
         }
-        viewer.answer(request.to_owned(), answer);
-        Ok(())
     }
 }

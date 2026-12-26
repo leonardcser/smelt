@@ -29,7 +29,6 @@ model.list = nil
 ---@type fun(name: string): string?
 model.preferred = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Resolved pricing for the active model as `{ input, output, cache_read, cache_write, source }`. `source` is one of `"config override"`, `"models.dev"`, or `"none"`. Prices are USD per 1M tokens.
 ---@type fun(): table?
 model.pricing = nil
@@ -50,7 +49,6 @@ model.set_fast = nil
 ---@type fun(name: string, key: string?)
 model.set_preferred = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Return `{ current, requested, availability, reason?, providers, context_window }` for model selection. `availability` is `available`, `stale_catalog`, `unavailable`, `pending`, or `none`; unavailable reasons are stable snake-case strings. Each managed provider reports sanitized `authenticated`, `status`, `error`, `request_id`, `auth_revision`, and `desired_revision` fields. `context_window` reports the active model's context window probe as `{ status, error, desired_revision, observed_revision }`, where `status` is `ready`, `pending`, or `degraded`. No credential values are included.
 ---@type fun(): table
 model.status = nil

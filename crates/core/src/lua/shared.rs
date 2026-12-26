@@ -115,14 +115,6 @@ impl RegisteredCommand {
     }
 }
 
-pub struct RegisteredWinRenderer {
-    pub handle: LuaHandle,
-    pub dirty: bool,
-    /// Content width and window bounds used by the last render. A popup
-    /// can switch sides of its input without changing size.
-    pub rendered_geometry: Option<[u16; 5]>,
-}
-
 /// One tool registered with `smelt.tools.register`.
 pub struct RegisteredTool {
     /// The definition table as registered, for `smelt.tools.get`.
@@ -137,6 +129,7 @@ pub struct RegisteredTool {
     pub summary: Option<LuaHandle>,
     pub prepare: Option<LuaHandle>,
     pub preflight: Option<LuaHandle>,
+    pub draft_error: Option<LuaHandle>,
     pub preview: Option<LuaHandle>,
     pub preview_output: Option<LuaHandle>,
 }
@@ -261,14 +254,7 @@ pub struct LuaShared {
     /// Send+Sync mirror of `commands`' key set. Host code can recognize a
     /// command without touching the `!Send` Lua handler stored with it.
     pub command_names: crate::commands::CommandNames,
-    pub keymaps: Mutex<super::keymaps::Keymaps>,
-    /// Canonical single-token expansion for `<leader>` in keymap registrations.
-    /// Matches nvim's default leader (`\\`) unless user config sets another token.
-    pub keymap_leader: Mutex<String>,
-    /// Retained per-window render callbacks keyed by raw `WinId.0`. A callback
-    /// runs after registration, explicit invalidation, or a resolved size change;
-    /// its backing buffer remains authoritative between runs.
-    pub win_renderers: Mutex<HashMap<u64, RegisteredWinRenderer>>,
+    draining_commands: AtomicBool,
     /// Set when Lua may have changed what windows show, until the host
     /// schedules the frame that paints it.
     frame_requested: AtomicBool,
@@ -278,11 +264,6 @@ pub struct LuaShared {
     pub transcript_groups: Mutex<Registry<TranscriptGroupSpec>>,
     /// Default views that tool presentations declare, by tool name.
     pub transcript_tool_views: Mutex<HashMap<String, ViewState>>,
-    /// Transcript block roles bound to each vim block-motion key (`[u`, `]u`).
-    pub transcript_block_kinds: Mutex<HashMap<char, Vec<&'static str>>>,
-    /// Rows at the top of the transcript viewport that overlays cover; block
-    /// jumps and reveals keep their target below them.
-    pub transcript_top_inset: AtomicU64,
     pub callbacks: Mutex<HashMap<u64, LuaHandle>>,
     /// Callbacks registered for `smelt.engine.ask`. Separate from
     /// `callbacks` so auxiliary dispatch cannot accidentally fire a
@@ -375,8 +356,7 @@ pub struct LuaShared {
     /// the agent loop is live.
     phase: AtomicU8,
     generation_id: AtomicU64,
-    /// Services every generation of the session shares.
-    pub session: SessionServices,
+    pub services: PartServices,
 }
 
 pub(crate) struct ToolPreparation {
@@ -452,13 +432,12 @@ pub struct LaunchInputs {
     pub cli_command: Option<CommandArgs>,
 }
 
-/// Services owned by the session. Built once at launch and handed to every
-/// Lua generation; everything else on [`LuaShared`] belongs to one
+/// What every Lua generation of a session, or of a UI, shares. Built once at
+/// launch and handed to each; everything else on [`LuaShared`] belongs to one
 /// generation and starts empty.
 #[derive(Clone)]
-pub struct SessionServices {
+pub struct PartServices {
     pub usage: engine::quota::Reports,
-    /// Stable session service used by committed LSP calls.
     pub lsp: Arc<crate::lsp::LspManager>,
     pub messages: Arc<Mutex<crate::messages::Messages>>,
     /// Starts at `LUA_BUF_ID_BASE` so Lua-allocated `BufId`s never collide
@@ -488,14 +467,14 @@ pub struct SessionServices {
     frontend: Arc<Mutex<crate::FrontendKind>>,
 }
 
-impl Default for SessionServices {
+impl Default for PartServices {
     fn default() -> Self {
-        Self::for_frontend(crate::FrontendKind::Tui)
+        Self::for_frontend(crate::FrontendKind::Session)
     }
 }
 
-impl SessionServices {
-    /// Fresh services for a session hosted by `frontend`.
+impl PartServices {
+    /// Fresh services for the part that `frontend` names.
     pub fn for_frontend(frontend: crate::FrontendKind) -> Self {
         Self::in_workspace(
             frontend,
@@ -530,7 +509,7 @@ impl SessionServices {
 
 impl Default for LuaShared {
     fn default() -> Self {
-        Self::new(&SessionServices::default())
+        Self::new(&PartServices::default())
     }
 }
 
@@ -558,24 +537,20 @@ impl LuaShared {
             .collect()
     }
 
-    /// Registries for one generation of `session`. Session services are
+    /// Registries for one generation with `services`, which are
     /// shared; every other field starts empty.
-    pub fn new(session: &SessionServices) -> Self {
+    pub fn new(services: &PartServices) -> Self {
         Self {
-            session: session.clone(),
+            services: services.clone(),
             commands: Mutex::default(),
             command_names: Arc::new(Mutex::new(HashSet::new())),
-            keymaps: Mutex::default(),
-            keymap_leader: Mutex::new("\\".to_string()),
-            win_renderers: Mutex::new(HashMap::new()),
+            draining_commands: AtomicBool::new(false),
             frame_requested: AtomicBool::new(false),
             tools: Mutex::default(),
             tool_preparations: Mutex::new(HashMap::new()),
             transcript_renderer: Mutex::new(None),
             transcript_groups: Mutex::default(),
             transcript_tool_views: Mutex::new(HashMap::new()),
-            transcript_block_kinds: Mutex::new(HashMap::new()),
-            transcript_top_inset: AtomicU64::new(0),
             callbacks: Mutex::new(HashMap::new()),
             ask_callbacks: Mutex::new(HashMap::new()),
             scheduled_continuation: Mutex::new(None),
@@ -621,37 +596,22 @@ impl LuaShared {
         }
     }
 
+    /// Whether the caller may run the queued commands. A command that queues
+    /// another one returns to the drain that runs it, so the budget holds.
+    pub fn try_begin_command_drain(&self) -> bool {
+        !self.draining_commands.swap(true, Ordering::AcqRel)
+    }
+
+    pub fn end_command_drain(&self) {
+        self.draining_commands.store(false, Ordering::Release);
+    }
+
     /// Make `files` follow the rules and filters of this generation, once it
     /// is live.
     pub fn configure_file_search(&self, files: &mut crate::workspace_files::WorkspaceFiles) {
         if self.is_live() {
             files.configure(&lock(&self.file_rules).user, self.hooks.file_filter.ids());
         }
-    }
-
-    /// Marks the renderer of window `win` dirty and requests the frame that
-    /// repaints it. Returns `false` when the window has no renderer.
-    pub fn invalidate_win_renderer(&self, win: u64) -> bool {
-        let found = self.win_renderers.lock().is_ok_and(|mut renderers| {
-            renderers
-                .get_mut(&win)
-                .map(|renderer| renderer.dirty = true)
-                .is_some()
-        });
-        if found {
-            self.request_frame();
-        }
-        found
-    }
-
-    /// Marks every renderer dirty and requests the frame that repaints them.
-    pub fn invalidate_win_renderers(&self) {
-        if let Ok(mut renderers) = self.win_renderers.lock() {
-            for renderer in renderers.values_mut() {
-                renderer.dirty = true;
-            }
-        }
-        self.request_frame();
     }
 
     /// Ask for a frame: Lua may have changed what windows show. Renderer
@@ -671,7 +631,7 @@ impl LuaShared {
     /// alone, so how much one pump runs does not depend on machine load.
     pub fn set_pump_time(&self, time: Option<std::time::Duration>) {
         *self
-            .session
+            .services
             .pump_time
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = time;
@@ -679,7 +639,7 @@ impl LuaShared {
 
     pub fn begin_work(self: &Arc<Self>) -> LuaWorkGuard {
         let pump_time = *self
-            .session
+            .services
             .pump_time
             .lock()
             .unwrap_or_else(|error| error.into_inner());
@@ -722,7 +682,7 @@ impl LuaShared {
 
     pub fn set_clock(&self, clock: Arc<dyn protocol::clock::Clock>) {
         *self
-            .session
+            .services
             .clock
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = clock;
@@ -731,7 +691,7 @@ impl LuaShared {
     pub fn clock(&self) -> Arc<dyn protocol::clock::Clock> {
         Arc::clone(
             &self
-                .session
+                .services
                 .clock
                 .lock()
                 .unwrap_or_else(|error| error.into_inner()),
@@ -739,11 +699,11 @@ impl LuaShared {
     }
 
     pub(crate) fn lua_handle_ledger(&self) -> Arc<LuaHandleLedger> {
-        Arc::clone(&self.session.lua_handle_ledger)
+        Arc::clone(&self.services.lua_handle_ledger)
     }
 
     pub fn lua_handles_live(&self) -> u64 {
-        self.session.lua_handle_ledger.live()
+        self.services.lua_handle_ledger.live()
     }
 
     pub fn generation_id(&self) -> u64 {
@@ -773,7 +733,7 @@ impl LuaShared {
     /// values parsed against them, as the session's launch inputs. The first
     /// call wins.
     pub(crate) fn freeze_launch_inputs(&self) {
-        let _ = self.session.launch.set(self.declared_launch_inputs());
+        let _ = self.services.launch.set(self.declared_launch_inputs());
     }
 
     /// This generation's own early-phase declarations.
@@ -792,7 +752,7 @@ impl LuaShared {
     /// generation still declares; the others read their declared default.
     /// Returns whether the early files declared something else.
     pub(crate) fn install_launch_inputs(&self) -> bool {
-        let Some(launch) = self.session.launch.get() else {
+        let Some(launch) = self.services.launch.get() else {
             return false;
         };
         let declared = self.declared_launch_inputs();
@@ -813,11 +773,11 @@ impl LuaShared {
         changed
     }
 
-    pub fn set_candidate_skills(&self, skills: Arc<crate::skills::SkillLoader>) {
+    pub fn set_candidate_skills(&self, skills: Option<Arc<crate::skills::SkillLoader>>) {
         *self
             .candidate_skills
             .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(skills);
+            .unwrap_or_else(|error| error.into_inner()) = skills;
     }
 
     pub fn candidate_skills(&self) -> Option<Arc<crate::skills::SkillLoader>> {
@@ -873,7 +833,7 @@ impl LuaShared {
 
     /// Appends `notice` to the message log.
     pub fn log_notice(&self, notice: &Notice) {
-        if let Ok(mut messages) = self.session.messages.lock() {
+        if let Ok(mut messages) = self.services.messages.lock() {
             messages.append(notice.kind, notice.source.clone(), notice.body.clone());
         }
     }
@@ -978,17 +938,17 @@ impl LuaShared {
     }
 
     pub fn frontend(&self) -> crate::FrontendKind {
-        *lock(&self.session.frontend)
+        *lock(&self.services.frontend)
     }
 
     /// Decide what this process is, before `init.lua` can ask.
     pub fn set_frontend(&self, frontend: crate::FrontendKind) {
-        *lock(&self.session.frontend) = frontend;
+        *lock(&self.services.frontend) = frontend;
     }
 
     /// The files and processes the session works on.
     pub fn workspace(&self) -> Arc<dyn smelt_tools::workspace::Workspace> {
-        Arc::clone(&self.session.workspace)
+        Arc::clone(&self.services.workspace)
     }
 
     pub fn authorize_workspace_change(
@@ -1103,17 +1063,15 @@ impl LuaShared {
         self.kill_children();
         lock(&self.commands).clear();
         lock(&self.command_names).clear();
-        lock(&self.keymaps).clear();
-        lock(&self.win_renderers).clear();
         lock(&self.tools).clear();
         lock(&self.tool_preparations).clear();
         *lock(&self.transcript_renderer) = None;
         // Transcript caches built from this generation's renderer and groups
         // must not match the next generation's.
-        self.session
+        self.services
             .transcript_renderer_generation
             .fetch_add(1, Ordering::AcqRel);
-        self.session
+        self.services
             .transcript_groups_generation
             .fetch_add(1, Ordering::AcqRel);
         lock(&self.callbacks).clear();
@@ -1155,7 +1113,7 @@ impl LuaShared {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .has_pending_commands()
-            || self.session.usage.redeeming()
+            || self.services.usage.redeeming()
     }
 
     pub fn has_pending_task_events(&self) -> bool {
@@ -1171,11 +1129,11 @@ impl LuaShared {
                 .is_empty()
     }
 
-    /// Whether host work a task waits for is still running. Once this is
-    /// false, every finished job's payload is visible to
+    /// How many tasks wait for host work that still runs. Once there are none,
+    /// every finished job's payload is visible to
     /// `has_pending_task_events`.
-    pub fn has_work_in_flight(&self) -> bool {
-        self.jobs_in_flight.load(Ordering::Acquire) > 0
+    pub fn work_in_flight(&self) -> usize {
+        self.jobs_in_flight.load(Ordering::Acquire)
     }
 
     pub fn waker(&self) -> &Waker {
@@ -1389,20 +1347,6 @@ impl LuaResumeSink {
         self.spawn_with(task_id, async move {
             let payload = work.await;
             move |lua: &mlua::Lua| crate::lua::value::from_json(lua, &payload)
-        });
-    }
-
-    /// Run `work` on the async runtime and resolve `task_id`, which
-    /// `internal.await` waits for.
-    pub fn spawn_result<F>(self, task_id: u64, work: F)
-    where
-        F: Future<Output = Result<serde_json::Value, String>> + Send + 'static,
-    {
-        self.spawn_resolve(task_id, async move {
-            match work.await {
-                Ok(value) => serde_json::json!({ "value": value }),
-                Err(error) => serde_json::json!({ "err": error }),
-            }
         });
     }
 

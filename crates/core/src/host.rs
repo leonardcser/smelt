@@ -1,14 +1,16 @@
 //! Scoped Core and session access for Lua bindings.
 //!
-//! A frontend lends its `Core`, and the session it runs, to Lua only for the
+//! A part of smelt lends its `Core`, and its session, to Lua only for the
 //! dynamic extent of one Lua entry. The scoped slot carries the borrow
 //! lifetime, so callbacks cannot retain host authority or alias an ordinary
 //! Rust borrow.
 
-use super::runtime::Core;
+use crate::busy::BusyToken;
 use crate::lua::ask::AskRequest;
 use crate::messages::Notice;
-use crate::runtime_state::ActiveModel;
+use crate::runtime_state::{ActiveModel, RuntimeState};
+use crate::{Core, SessionCore};
+use protocol::ReasoningEffort;
 use scoped_tls_hkt::scoped_thread_local;
 use smelt_control::wire::{Operation, Reply};
 use std::future::Future;
@@ -22,9 +24,21 @@ use std::pin::Pin;
 pub trait LuaHost {
     fn with_core(&mut self, callback: &mut dyn FnMut(&mut Core));
 
+    /// Lends the core of the session that this process runs. Hosts that run
+    /// none return `false` without calling `callback`.
+    fn with_session_core(&mut self, _callback: &mut dyn FnMut(&mut SessionCore)) -> bool {
+        false
+    }
+
     /// Lends the session this host runs. Hosts without one, such as a bare
     /// `Core`, return `false` without calling `callback`.
     fn with_session(&mut self, _callback: &mut dyn FnMut(&mut dyn LuaSession)) -> bool {
+        false
+    }
+
+    /// Lends the part of smelt this host is. Hosts that are neither a session
+    /// nor a UI return `false` without calling `callback`.
+    fn with_part(&mut self, _callback: &mut dyn FnMut(&mut dyn LuaPart)) -> bool {
         false
     }
 
@@ -39,11 +53,12 @@ impl LuaHost for Core {
     }
 }
 
-mod change;
-pub use change::{apply_controlled, apply_local, Review, SessionOps};
 pub use protocol::session::{
     ControlError, SessionChange, SessionError, SubmissionState, TurnAnswer, TurnPause,
 };
+
+mod part;
+pub use part::{ExitStatus, LuaPart};
 
 mod info;
 pub use info::{SessionInfo, WorktreeInfo};
@@ -75,52 +90,61 @@ impl PendingReply {
     }
 }
 
-/// What Lua may read and do in the session a frontend runs, the same under
-/// every frontend.
+/// What Lua may read and do in the session of the part of smelt that it runs in:
+/// the session itself, or a UI that shows it.
 pub trait LuaSession {
     fn session_id(&self) -> String;
 
     fn status(&self) -> SessionStatus;
 
-    fn info(&mut self) -> SessionInfo;
+    /// `None` in a UI that the session did not tell yet.
+    fn info(&mut self) -> Option<SessionInfo>;
 
     /// Runs an operation as another process could, under the authority of the
     /// running task.
     fn call(&mut self, operation: Operation) -> PendingReply;
 
-    /// The machine of the session, unless it is that of this process.
-    fn host(&self) -> Option<smelt_control::Host> {
-        None
-    }
-
     /// Changes the session under the authority of the running task.
-    fn change(&mut self, change: SessionChange) -> Result<(), String> {
-        crate::lua::apply_change(self.operations(), change)
-    }
+    fn change(&mut self, change: SessionChange) -> Result<(), String>;
 
+    fn engine_state(&self) -> EngineState;
+
+    fn modes(&self) -> crate::modes::Modes;
+
+    fn queue_command(&mut self, command: crate::lua::Invocation) -> Result<(), String>;
+
+    /// Stops the turn or other work, or gives queued messages back first.
+    fn cancel_work(&mut self);
+
+    /// Rewinds to the user turn at `history_index` and puts its text back in
+    /// the prompt.
+    fn rewind_to(&mut self, history_index: usize);
+
+    /// The command that shows the session again, if there is something to show.
+    fn resume_argv(&self) -> Option<Vec<String>>;
+
+    /// Changes when the active turn ends or is replaced, or work is cancelled.
+    fn turn_epoch(&self) -> String;
+
+    /// Where the session runs, with what Lua may do only there or only from
+    /// elsewhere.
+    fn home(&mut self) -> SessionHome<'_>;
+}
+
+pub enum SessionHome<'a> {
+    /// This process runs it.
+    Here(&'a mut dyn LuaRunningSession),
+    /// Another process does, and this one is a UI that shows it.
+    Elsewhere(SessionElsewhere<'a>),
+}
+
+/// What Lua may do in the session that this process runs.
+pub trait LuaRunningSession {
     /// What happens in the session from now on.
     fn observe(&self) -> smelt_control::Observer;
 
-    /// Settles the question or approval `request` with the user's answer.
-    fn answer(&mut self, request: &str, answer: serde_json::Value) -> Result<(), String>;
-
-    /// Starts the function `smelt.<path>` of a session in another process, whose
-    /// result is the array of its results.
-    fn call_elsewhere(
-        &mut self,
-        path: String,
-        _args: Vec<serde_json::Value>,
-    ) -> Result<smelt_control::Doing, String> {
-        Err(format!(
-            "smelt.{path}: this process runs the session itself"
-        ))
-    }
-
     /// Tells the model about an event, starting a turn if idle.
     fn deliver(&mut self, note: protocol::HistoryNote) -> Result<(), String>;
-
-    fn queue_command(&mut self, command: crate::lua::Invocation) -> Result<(), String>;
-    fn operations(&mut self) -> &mut dyn SessionOps;
 
     /// The messages the next request sends.
     fn model_messages(&self) -> Result<Vec<protocol::Message>, String>;
@@ -135,9 +159,6 @@ pub trait LuaSession {
         tokens_before: Option<u32>,
     ) -> bool;
 
-    /// Changes when the active turn ends or is replaced, or work is cancelled.
-    fn turn_epoch(&self) -> String;
-
     /// Sends an auxiliary request. Without `system`, it inherits the
     /// session's system prompt, tools and reasoning effort, and its history
     /// when `request.messages` is empty.
@@ -145,22 +166,23 @@ pub trait LuaSession {
 
     /// Shows that the session's context is being recalculated, as while
     /// compacting, until the returned work is removed.
-    fn begin_context_recalculation(&mut self, label: String) -> Box<dyn ContextWork>;
+    fn begin_context_recalculation(&mut self, label: String) -> BusyToken;
 
     /// Shows the summary a compaction is writing, or clears it.
     fn set_compaction_preview(&mut self, summary: Option<String>);
 }
 
-/// A unit of session work a frontend may show, and may end on its own.
-/// Dropping it ends the work.
-pub trait ContextWork {
-    fn alive(&self) -> bool;
-
-    /// Ends the work; returns whether it was still alive.
-    fn remove(&self) -> bool;
+/// What a UI has of the session it shows.
+pub struct SessionElsewhere<'a> {
+    pub line: &'a smelt_control::FollowHandle,
+    /// Its machine, unless it is this one.
+    pub host: Option<smelt_control::Host>,
+    /// Whether it does something besides a turn.
+    pub is_busy: bool,
 }
 
 /// Live status for status bars and plugins.
+#[derive(Clone)]
 pub struct SessionStatus {
     pub active_model: Option<ActiveModel>,
     pub cost: f64,
@@ -169,6 +191,10 @@ pub struct SessionStatus {
     pub mode_pending: bool,
     pub reasoning: String,
     pub reasoning_pending: bool,
+    /// The efforts that a user steps through, in order.
+    pub reasoning_cycle: Vec<ReasoningEffort>,
+    /// Accelerated inference is on, for models that support it.
+    pub fast_mode: bool,
     pub context_recalculating: bool,
     pub context_tokens: Option<u32>,
     pub context_window: Option<u32>,
@@ -177,22 +203,56 @@ pub struct SessionStatus {
 }
 
 impl SessionStatus {
-    /// The status a frontend without pending configuration reports.
-    pub fn read(core: &Core, session: &smelt_session::Session) -> Self {
-        let context_tokens = session.display_context_tokens();
+    /// The status of a session that starts with `config`.
+    pub fn configured(config: &RuntimeState) -> Self {
         Self {
-            active_model: core.config.active_model().cloned(),
-            cost: session.session_cost_usd,
-            mode: core.config.mode.as_str().to_owned(),
+            active_model: config.active_model().cloned(),
+            cost: 0.0,
+            mode: config.mode.as_str().to_owned(),
             mode_pending: false,
-            reasoning: core.config.reasoning_effort.label().to_owned(),
+            reasoning: config.reasoning_effort.label().to_owned(),
+            reasoning_pending: false,
+            reasoning_cycle: config.reasoning_cycle.clone(),
+            fast_mode: config.settings.fast_mode,
+            context_recalculating: false,
+            context_tokens: None,
+            context_window: config.context_window,
+            context_stale: false,
+        }
+    }
+
+    /// The status of a new session that works like this one.
+    pub fn starts_over(self) -> Self {
+        Self {
+            cost: 0.0,
+            mode_pending: false,
             reasoning_pending: false,
             context_recalculating: false,
-            context_tokens,
-            context_window: core.config.context_window,
-            context_stale: context_tokens.is_some()
-                && session.display_context_tokens_stale(&core.config.context_token_identity()),
+            context_tokens: None,
+            context_stale: false,
+            ..self
         }
+    }
+
+    /// The status of `session` without what waits for the next turn.
+    pub fn read(config: &RuntimeState, session: &smelt_session::Session) -> Self {
+        let configured = Self::configured(config);
+        let context_tokens = session.display_context_tokens();
+        Self {
+            cost: session.session_cost_usd,
+            fast_mode: session.fast_mode.unwrap_or(configured.fast_mode),
+            context_tokens,
+            context_stale: context_tokens.is_some()
+                && session.display_context_tokens_stale(&config.context_token_identity()),
+            ..configured
+        }
+    }
+
+    /// The status of the session lent to Lua, or without one, what the config
+    /// says.
+    pub(crate) fn current() -> Option<Self> {
+        try_with_session(|session| session.status())
+            .or_else(|| try_with_core(|core| Self::configured(&core.config)))
     }
 }
 
@@ -208,6 +268,8 @@ pub struct EngineState {
     /// The custom command the paused turn runs for.
     pub command: Option<String>,
 }
+
+const RUNS_IN_SESSION: &str = "only a session can do this";
 
 scoped_thread_local!(static mut HOST: for<'a> &'a mut dyn LuaHost);
 
@@ -255,6 +317,28 @@ pub fn with_core<R>(callback: impl FnOnce(&mut Core) -> R) -> mlua::Result<R> {
     try_with_core(callback).ok_or_else(|| mlua::Error::runtime("no host is running"))
 }
 
+/// Borrow the core of the session that this process runs, or return `None`
+/// outside a Lua entry or under a host that runs none.
+pub fn try_with_session_core<R>(callback: impl FnOnce(&mut SessionCore) -> R) -> Option<R> {
+    let mut callback = Some(callback);
+    let mut result = None;
+    try_with_host(|host| {
+        host.with_session_core(&mut |core| {
+            let callback = callback
+                .take()
+                .expect("Lua session core callback ran more than once");
+            result = Some(callback(core));
+        });
+    });
+    result
+}
+
+/// Borrow the core of the session that this process runs, or fail when it
+/// runs none.
+pub fn with_session_core<R>(callback: impl FnOnce(&mut SessionCore) -> R) -> mlua::Result<R> {
+    try_with_session_core(callback).ok_or_else(|| mlua::Error::runtime(RUNS_IN_SESSION))
+}
+
 /// Borrow the session currently lent to Lua, or return `None` outside a Lua
 /// entry or under a host without a session.
 pub fn try_with_session<R>(callback: impl FnOnce(&mut dyn LuaSession) -> R) -> Option<R> {
@@ -271,9 +355,51 @@ pub fn try_with_session<R>(callback: impl FnOnce(&mut dyn LuaSession) -> R) -> O
     result
 }
 
+/// Borrow the part of smelt currently lent to Lua, or return `None` outside a
+/// Lua entry or under a host that is none.
+pub fn try_with_part<R>(callback: impl FnOnce(&mut dyn LuaPart) -> R) -> Option<R> {
+    let mut callback = Some(callback);
+    let mut result = None;
+    try_with_host(|host| {
+        host.with_part(&mut |part| {
+            let callback = callback
+                .take()
+                .expect("Lua part callback ran more than once");
+            result = Some(callback(part));
+        });
+    });
+    result
+}
+
+/// Borrow the part of smelt currently lent to Lua, or fail when none is.
+pub fn with_part<R>(callback: impl FnOnce(&mut dyn LuaPart) -> R) -> mlua::Result<R> {
+    try_with_part(callback)
+        .ok_or_else(|| mlua::Error::runtime("this needs a running session or terminal UI"))
+}
+
 /// Borrow the session currently lent to Lua, or fail when none is.
 pub fn with_session<R>(callback: impl FnOnce(&mut dyn LuaSession) -> R) -> mlua::Result<R> {
     try_with_session(callback).ok_or_else(|| mlua::Error::runtime("no session is running"))
+}
+
+/// Borrow the session currently lent to Lua, or fail when this process runs
+/// none.
+pub fn with_running_session<R>(
+    callback: impl FnOnce(&mut dyn LuaRunningSession) -> R,
+) -> mlua::Result<R> {
+    with_session(|session| match session.home() {
+        SessionHome::Here(session) => Ok(callback(session)),
+        SessionHome::Elsewhere(_) => Err(mlua::Error::runtime(RUNS_IN_SESSION)),
+    })?
+}
+
+/// Borrow what the UI lent to Lua has of its session. `None` if this process
+/// runs the session itself, or has none.
+pub fn try_with_session_elsewhere<R>(callback: impl FnOnce(SessionElsewhere) -> R) -> Option<R> {
+    try_with_session(|session| match session.home() {
+        SessionHome::Here(_) => None,
+        SessionHome::Elsewhere(session) => Some(callback(session)),
+    })?
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 use super::{
     default_message_limit, Action, Image, SessionChange, SessionError, SubmissionId, View, Viewer,
 };
-use protocol::feed::{Cursor, Earlier};
+use protocol::feed::{Cursor, Earlier, Update};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use strum::VariantNames;
@@ -42,6 +42,9 @@ pub enum Operation {
         /// See [`Earlier::through`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         through: Option<u64>,
+        /// Send the transcript of this agent too.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<Watched>,
         /// The caller is a UI in front of a user. The session counts on it for
         /// as long as it follows.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -186,15 +189,84 @@ pub struct Envelope {
 }
 pub type Reply = Result<Value, SessionError>;
 
+/// An agent whose transcript a follower gets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Watched {
+    /// The session of the agent.
+    pub session: String,
+    /// What the follower has seen of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Cursor>,
+}
+
+/// What a follower has and asks for, which decides what the session sends it
+/// next. Both ends of a connection keep it.
+#[derive(Clone, Debug, Default)]
+pub struct Following {
+    /// What it has seen.
+    pub since: Option<Cursor>,
+    /// The entries that it asks for.
+    pub earlier: Option<Earlier>,
+    /// The agent that it watches.
+    pub agent: Option<Watched>,
+}
+
+impl Following {
+    /// The follower says `say`. Returns whether that changes what it gets next.
+    pub fn say(&mut self, say: &Say) -> bool {
+        match say {
+            Say::Act { .. } | Say::Forget { .. } => return false,
+            Say::Earlier(earlier) => self.earlier = Some(*earlier),
+            Say::Watch { agent } => {
+                self.agent = agent.clone().map(|session| Watched {
+                    session,
+                    since: None,
+                });
+            }
+            Say::StartOver => {
+                self.since = None;
+                self.earlier = None;
+            }
+        }
+        true
+    }
+
+    /// The follower gets `update`.
+    pub fn take(&mut self, update: &Update) {
+        self.since = Some(update.cursor.clone());
+        if update.reset || update.earlier.is_some() {
+            self.earlier = None;
+        }
+        if let (Some(watched), Some(update)) = (&mut self.agent, &update.agent) {
+            if watched.session == update.session {
+                watched.since = Some(update.cursor.clone());
+            }
+        }
+    }
+
+    /// Asks for what comes next.
+    pub fn next(self, viewer: Option<Viewer>) -> Operation {
+        Operation::Follow {
+            since: self.since,
+            before: self.earlier.map(|earlier| earlier.before),
+            through: self.earlier.and_then(|earlier| earlier.through),
+            agent: self.agent,
+            viewer,
+        }
+    }
+}
+
 /// What a follower says on the connection that shows it the session.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "say", rename_all = "snake_case")]
 pub enum Say {
-    /// Do what its user did in `session`. An [`Answer`] comes back once it is
-    /// done, which may be after those to later ones.
+    /// Do what its user did. An [`Answer`] comes back once it is done, which
+    /// may be after those to later ones.
     Act {
         #[serde(default)]
         id: u64,
+        /// COMPAT(act-session): only sessions of 0.12 read it.
+        #[serde(default)]
         session: String,
         action: Action,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -205,6 +277,12 @@ pub enum Say {
     Forget { id: u64 },
     /// Send entries that come before the ones it has.
     Earlier(Earlier),
+    /// Send the transcript of the agent whose session is `agent` too, from its
+    /// start, in place of the one of any other.
+    Watch {
+        #[serde(default)]
+        agent: Option<String>,
+    },
     /// Send everything again.
     StartOver,
 }

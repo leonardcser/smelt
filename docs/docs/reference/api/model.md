@@ -58,8 +58,6 @@ smelt.model.pricing(): table?
 
 Resolved pricing for the active model as `{ input, output, cache_read, cache_write, source }`. `source` is one of `"config override"`, `"models.dev"`, or `"none"`. Prices are USD per 1M tokens.
 
-**UI only:** It raises in headless mode.
-
 ## `smelt.model.set`
 
 ```lua
@@ -97,6 +95,4 @@ smelt.model.status(): table
 ```
 
 Return `{ current, requested, availability, reason?, providers, context_window }` for model selection. `availability` is `available`, `stale_catalog`, `unavailable`, `pending`, or `none`; unavailable reasons are stable snake-case strings. Each managed provider reports sanitized `authenticated`, `status`, `error`, `request_id`, `auth_revision`, and `desired_revision` fields. `context_window` reports the active model's context window probe as `{ status, error, desired_revision, observed_revision }`, where `status` is `ready`, `pending`, or `degraded`. No credential values are included.
-
-**UI only:** It raises in headless mode.
 

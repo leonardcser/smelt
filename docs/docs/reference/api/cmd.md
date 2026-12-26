@@ -17,7 +17,7 @@ smelt.cmd.command_line: smelt.Reg
 
 Remove the default command input, search input and navigation bindings with `smelt.cmd.command_line:remove()`.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.Reg`](types.md#smeltreg)
 
@@ -29,7 +29,7 @@ smelt.cmd.ex(text: string): nil
 
 Schedule a terminal Ex command after this callback. Pass the text after `:`, for example `close` or `!git log`. Only local UI code can submit Ex commands.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 

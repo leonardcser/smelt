@@ -4,6 +4,7 @@ use super::*;
 fn read_sandbox_bash_writes_temp_files_and_explains_blocked_writes() {
     let mut app = TestApp::builder().build();
     let available: bool = app
+        .session
         .eval_lua("return smelt.sandbox.status().available")
         .unwrap();
     if !available {
@@ -81,6 +82,7 @@ fn sandboxed_bash_cannot_see_protected_paths_or_credentials_until_full_access() 
     .unwrap();
     let mut app = TestApp::builder().with_config_dir(config.path()).build();
     let available: bool = app
+        .session
         .eval_lua("return smelt.sandbox.status().available")
         .unwrap();
     if !available {
@@ -96,7 +98,7 @@ fn sandboxed_bash_cannot_see_protected_paths_or_credentials_until_full_access() 
     std::fs::create_dir(&secrets).unwrap();
     std::fs::write(secrets.join("token"), "hunter2").unwrap();
     std::fs::write(home.path().join("notes"), "visible").unwrap();
-    app.run_lua_result(&format!(
+    app.run_config_lua(&format!(
         "smelt.permissions.paths({{ [{:?}] = \"ask\" }})",
         secrets.display().to_string()
     ))
@@ -163,6 +165,7 @@ fn sandboxed_bash_cannot_see_protected_paths_or_credentials_until_full_access() 
 fn plugin_tool_commands_run_in_the_sandbox_of_their_call() {
     let mut app = TestApp::builder().build();
     let available: bool = app
+        .session
         .eval_lua("return smelt.sandbox.status().available")
         .unwrap();
     if !available {
@@ -177,7 +180,7 @@ fn plugin_tool_commands_run_in_the_sandbox_of_their_call() {
     let secret = home.path().join("token");
     std::fs::write(&secret, "hunter2").unwrap();
     let written = home.path().join("written");
-    app.run_lua_result(&format!(
+    app.run_config_lua(&format!(
         r#"
         smelt.permissions.paths({{ [{secret:?}] = "ask" }})
         for name, sandbox in pairs({{ confined = true, unconfined = false }}) do

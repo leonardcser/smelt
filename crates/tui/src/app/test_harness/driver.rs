@@ -47,6 +47,7 @@ impl TestApp {
     /// delta for this event into [`Self::last_alloc_delta`].
     pub fn feed_one(&mut self, ev: SourceEvent) {
         let (a0, b0) = smelt_perf::alloc::thread_snapshot();
+        self.sync();
         {
             match ev {
                 SourceEvent::Term(ev) => {
@@ -60,30 +61,32 @@ impl TestApp {
                     }
                 }
                 SourceEvent::Engine { event } => {
-                    self.tui
-                        .dispatch_engine_event_in_render_loop_to(*event, &mut std::io::sink());
+                    self.session.dispatch_engine_event(*event);
                 }
                 SourceEvent::Tick(ms) => {
                     self.clock.advance(Duration::from_millis(ms));
                 }
                 SourceEvent::LuaWakeup => {
-                    self.tui.flush_lua_callbacks();
-                    self.tui.drive_lua_tasks();
+                    for part in self.parts() {
+                        part.flush_lua_callbacks();
+                        part.drive_lua_tasks();
+                    }
                 }
                 SourceEvent::ExecOutput(line) => {
-                    self.tui.append_exec_output(line);
+                    self.session.conversation.append_exec_output(line);
                 }
                 SourceEvent::ExecDone(_) => {
-                    self.tui.finish_exec(None);
-                    self.tui.overlays.finish_execution();
+                    self.session.conversation.finish_exec(None);
                 }
                 SourceEvent::Resize { width, height } => {
                     self.tui.handle_resize(width, height);
                 }
             }
-            self.tui.pump_lua();
-            self.tui.drain_idle_work();
-            self.tui.drain_signals_pending();
+            for part in self.parts() {
+                part.pump_lua();
+                part.drain_idle_work();
+                part.drain_signals_pending();
+            }
         }
         self.drain_cmd();
         let (a1, b1) = smelt_perf::alloc::thread_snapshot();
@@ -116,7 +119,7 @@ impl TestApp {
     }
 
     /// Allocation delta captured by the most recent [`Self::feed_one`].
-    pub fn last_alloc_delta(&self) -> Option<AllocDelta> {
+    pub(crate) fn last_alloc_delta(&self) -> Option<AllocDelta> {
         self.last_alloc
     }
 
@@ -124,8 +127,8 @@ impl TestApp {
     /// pipeline production uses (`TuiApp::render_normal`). The caller is
     /// responsible for terminal setup (raw mode, alternate screen).
     pub fn render(&mut self) {
-        self.tui.render_normal();
-        self.settle_transcript_loads(&mut std::io::stdout());
+        self.render_normal_to(&mut smelt_term::Output);
+        self.settle_previews(&mut std::io::stdout());
     }
 
     /// Render variant that exercises the full projection pipeline (layout,
@@ -144,36 +147,19 @@ impl TestApp {
 
     /// [`Self::render_silent`] without its layout checks, for timed code: users
     /// never pay for those.
-    pub fn render_unchecked(&mut self) {
+    pub(crate) fn render_unchecked(&mut self) {
         let mut sink = std::io::sink();
-        self.tui.render_normal_to(&mut sink);
-        self.settle_transcript_loads(&mut sink);
+        self.render_normal_to(&mut sink);
+        self.settle_previews(&mut sink);
     }
 
-    /// Render exactly one production frame without waiting for asynchronous
-    /// transcript window loads. Tests use this to inspect the viewport users see
-    /// while a sparse seek is still pending.
-    pub fn render_unsettled_silent(&mut self) -> crate::smelt_edit::SnapshotFrame {
-        self.tui.render_normal_to(&mut std::io::sink());
+    /// Render exactly one production frame, also while a session preview is
+    /// being read.
+    pub fn render_unsettled_silent(&mut self) -> smelt_edit::SnapshotFrame {
+        self.render_normal_to(&mut std::io::sink());
         self.assert_render_layout_invariants();
         self.assert_prompt_cursor_projection();
         self.tui.ui.flushed_snapshot()
-    }
-
-    /// Type each char of `keys` with one production frame after it, without
-    /// waiting for asynchronous transcript window loads, as keys reach the app
-    /// while background loads are still in flight.
-    pub fn type_unsettled(&mut self, keys: &str) {
-        for key in keys.chars() {
-            self.type_char(key);
-            self.render_unsettled_silent();
-        }
-    }
-
-    /// Deliver background transcript window loads until none is in flight, then
-    /// render the settled frame.
-    pub fn settle_window_loads(&mut self) {
-        self.render_silent();
     }
 
     /// Render one frame and return the resulting `SnapshotFrame`. Used
@@ -181,24 +167,24 @@ impl TestApp {
     /// compositor snapshot buffer as a side effect of composing layers, so
     /// `flushed_snapshot()` captures that exact frame without running a second,
     /// callback-free UI render. ANSI bytes are written to a sink so tests stay quiet.
-    pub fn render_to_frame(&mut self) -> crate::smelt_edit::SnapshotFrame {
+    pub fn render_to_frame(&mut self) -> smelt_edit::SnapshotFrame {
         let mut sink = std::io::sink();
-        self.tui.render_normal_to(&mut sink);
-        self.settle_transcript_loads(&mut sink);
+        self.render_normal_to(&mut sink);
+        self.settle_previews(&mut sink);
         self.tui.ui.flushed_snapshot()
     }
 
     /// Run Lua animations against the virtual wall clock. The harness
     /// otherwise freezes `smelt.time.now_ms` at 0 for snapshot determinism.
-    pub fn animate_with_virtual_clock(&mut self) {
+    pub(crate) fn animate_with_virtual_clock(&mut self) {
         self.run_lua_result("smelt.time.now_ms = function() return _G.animation_now or 0 end")
             .unwrap();
     }
 
     /// Advance the virtual clock by `ms`, publish it to Lua animations, fire the
-    /// timers that came due and render one frame without waiting for transcript
-    /// window loads.
-    pub fn advance_animation(&mut self, ms: u64) -> crate::smelt_edit::SnapshotFrame {
+    /// timers that came due and render one frame without waiting for session
+    /// previews.
+    pub fn advance_animation(&mut self, ms: u64) -> smelt_edit::SnapshotFrame {
         self.feed_one(SourceEvent::Tick(ms));
         self.tui
             .lua
@@ -216,13 +202,13 @@ impl TestApp {
 
     /// Style of the working indicator's dot: the cell after the prompt bar's
     /// left edge on the first rule row of `frame`.
-    pub fn working_dot_style(&self, frame: &crate::smelt_edit::SnapshotFrame) -> Option<String> {
+    pub(crate) fn working_dot_style(&self, frame: &smelt_edit::SnapshotFrame) -> Option<String> {
         self.bar_cell_style(frame, 2)
     }
 
     /// Text of the cells painted with `group`'s background in a fresh frame,
     /// one line per screen row that has any, so tests assert what the user sees.
-    pub fn highlighted_text(&mut self, group: &str) -> Vec<String> {
+    pub(crate) fn highlighted_text(&mut self, group: &str) -> Vec<String> {
         let bg = self.tui.ui.theme().get(group).bg;
         assert!(bg.is_some(), "highlight group {group} has no background");
         let frame = self.render_to_frame();
@@ -256,7 +242,7 @@ impl TestApp {
 
     /// Screen `(column, row)` where `needle` starts on the last frame row
     /// that shows it.
-    pub fn screen_position(&mut self, needle: &str) -> Option<(u16, u16)> {
+    pub(crate) fn screen_position(&mut self, needle: &str) -> Option<(u16, u16)> {
         let frame = self.render_to_frame();
         frame.rows.iter().enumerate().rev().find_map(|(y, row)| {
             let byte = row.find(needle)?;
@@ -267,9 +253,9 @@ impl TestApp {
 
     /// Style of the cell at `col` on the status bar of `frame`, which draws in
     /// the layout's gap row above the prompt.
-    pub fn bar_cell_style(
+    pub(crate) fn bar_cell_style(
         &self,
-        frame: &crate::smelt_edit::SnapshotFrame,
+        frame: &smelt_edit::SnapshotFrame,
         col: usize,
     ) -> Option<String> {
         let row = usize::from(
@@ -291,7 +277,7 @@ impl TestApp {
     /// Top row of the scrollbar thumb painted in the last flushed frame,
     /// relative to `track.start`. Thumb cells carry the theme's
     /// `SmeltScrollbarThumb` background.
-    pub fn painted_scrollbar_thumb_top(
+    pub(crate) fn painted_scrollbar_thumb_top(
         &self,
         col: u16,
         track: std::ops::Range<u16>,
@@ -307,76 +293,43 @@ impl TestApp {
         })
     }
 
-    fn settle_transcript_loads(&mut self, out: &mut impl std::io::Write) {
+    fn settle_previews(&mut self, out: &mut impl std::io::Write) {
         let deadline = super::wait_deadline();
-        while self.background_load_is_pending() {
-            super::assert_before(deadline, "background transcript loads to settle");
+        while self.tui.session_preview.is_reading() {
+            super::assert_before(deadline, "session previews to settle");
             self.deliver_app_event(out);
         }
-    }
-
-    /// Deliver one background result, if a load is in flight, and render the
-    /// frame it schedules, as the event loop does when a load lands between
-    /// keys.
-    pub fn deliver_load_step(&mut self) {
-        if self.background_load_is_pending() {
-            self.deliver_app_event(&mut std::io::sink());
-        }
-    }
-
-    fn background_load_is_pending(&self) -> bool {
-        self.tui.conversation.transcript().window_load_is_pending()
-            || self.tui.session_preview_is_pending()
     }
 
     fn deliver_app_event(&mut self, out: &mut impl std::io::Write) {
         let deadline = super::wait_deadline();
         let event = loop {
-            if let Some(event) = self.tui.platform.try_recv_app_event() {
+            if let Ok(event) = self.tui.events.try_recv() {
                 break event;
             }
-            super::assert_before(deadline, "background transcript load progress");
+            super::assert_before(deadline, "a session preview to be read");
             std::thread::sleep(super::POLL_INTERVAL);
         };
-        self.tui.handle_app_event(event);
+        self.tui.handle_event(event);
         if self.tui.frame_scheduler.has_pending() {
             self.tui.render_normal_to(out);
         }
     }
 
     /// The frame last presented to the terminal.
-    pub(crate) fn presented_frame(&self) -> crate::smelt_edit::SnapshotFrame {
+    pub(crate) fn presented_frame(&self) -> smelt_edit::SnapshotFrame {
         self.tui.ui.flushed_snapshot()
     }
 
-    /// Feed `events` through the event and compositor paths used by the main
-    /// loop, recording both pre-response transient frames and the normal
-    /// frame produced after every event-loop turn.
-    pub fn run_scripted_render_loop(
+    /// Renders a frame, and one more after each of `events`.
+    pub(crate) fn frames_of(
         &mut self,
         events: impl IntoIterator<Item = SourceEvent>,
-    ) -> Vec<RenderLoopFrame> {
-        let mut frames = vec![RenderLoopFrame {
-            kind: RenderLoopFrameKind::Normal,
-            snapshot: self.render_to_frame(),
-        }];
+    ) -> Vec<smelt_edit::SnapshotFrame> {
+        let mut frames = vec![self.render_to_frame()];
         for event in events {
-            if let SourceEvent::Engine { event } = &event {
-                if self
-                    .tui
-                    .render_transient_frame_before_engine_event_to(event, &mut std::io::sink())
-                {
-                    frames.push(RenderLoopFrame {
-                        kind: RenderLoopFrameKind::Transient,
-                        snapshot: self.presented_frame(),
-                    });
-                }
-            }
             self.feed_one(event);
-            frames.push(RenderLoopFrame {
-                kind: RenderLoopFrameKind::Normal,
-                snapshot: self.render_to_frame(),
-            });
+            frames.push(self.render_to_frame());
         }
         frames
     }
@@ -388,12 +341,16 @@ impl TestApp {
         self.tui.handle_resize(width, height);
     }
 
+    /// Renders one frame of the UI, with what the session did meanwhile.
     pub(crate) fn render_normal_to<W: std::io::Write>(&mut self, out: &mut W) {
+        self.sync();
         self.tui.render_normal_to(out);
     }
 
     pub(crate) fn dispatch_engine_event(&mut self, event: EngineEvent) -> bool {
-        self.tui.dispatch_engine_event(event)
+        let goes_on = self.session.dispatch_engine_event(event);
+        self.sync();
+        goes_on
     }
 
     fn dispatch_term(&mut self, ev: Event) {
@@ -408,7 +365,7 @@ impl TestApp {
 
     /// Feed terminal events that arrive in one read, as a burst of keys may:
     /// the render loop dispatches them all, then reports window events once.
-    pub fn feed_batch<I>(&mut self, events: I)
+    pub(crate) fn feed_batch<I>(&mut self, events: I)
     where
         I: IntoIterator<Item = Event>,
     {
@@ -417,7 +374,8 @@ impl TestApp {
         }
         self.tui.deliver_window_events();
         self.tui.pump_lua();
-        self.tui.drain_idle_work();
+        self.tui.poll_lifecycle();
+        self.sync();
         self.drain_cmd();
     }
 
@@ -446,10 +404,19 @@ impl TestApp {
         }
     }
 
+    /// Types each char of `s` before the session answers any of them.
+    pub(crate) fn type_at_once(&mut self, s: &str) {
+        self.feed_batch(
+            s.chars()
+                .map(|c| key_press(KeyCode::Char(c), KeyModifiers::NONE)),
+        );
+    }
+
     /// Let the moment pass in which a dialog the agent opened ignores keys.
     pub fn pass_dialog_key_guard(&mut self) {
-        self.clock
-            .advance(Duration::from_millis(crate::app::DIALOG_KEY_GUARD_MS));
+        self.clock.advance(Duration::from_millis(
+            crate::app::dialog::DIALOG_KEY_GUARD_MS,
+        ));
     }
 
     pub fn press(&mut self, code: KeyCode) {
@@ -460,14 +427,17 @@ impl TestApp {
         self.feed_one(SourceEvent::Term(key_press(code, mods)));
     }
 
-    pub fn inject_engine(&self, ev: EngineEvent) -> Result<(), Box<EngineEvent>> {
+    pub(crate) fn inject_engine(&self, ev: EngineEvent) -> Result<(), Box<EngineEvent>> {
         let Some(injector) = self.output_injector.as_ref() else {
             return Err(Box::new(ev));
         };
         injector.send(ev)
     }
 
-    pub fn inject_host_call(&self, call: engine::HostCall) -> Result<(), Box<engine::HostCall>> {
+    pub(crate) fn inject_host_call(
+        &self,
+        call: engine::HostCall,
+    ) -> Result<(), Box<engine::HostCall>> {
         let Some(injector) = self.output_injector.as_ref() else {
             return Err(Box::new(call));
         };
@@ -477,11 +447,12 @@ impl TestApp {
     pub(crate) fn try_receive_engine_output(
         &mut self,
     ) -> Result<engine::EngineOutput, tokio::sync::mpsc::error::TryRecvError> {
-        self.tui.core.engine.try_recv_output()
+        self.session.core.engine.try_recv_output()
     }
 
     /// Drain `UiCommand`s buffered on the engine channel into the action log.
     pub(super) fn drain_cmd(&mut self) {
+        self.sync();
         self.wait_for_writer_startup();
         let Some(cmd_rx) = self.cmd_rx.as_mut() else {
             return;
@@ -493,7 +464,7 @@ impl TestApp {
 
     /// Takes every `UiCommand` sent to the engine since the last drain, whether
     /// still buffered on the channel or already moved into the action log.
-    pub fn drain_engine_sends(&mut self) -> Vec<UiCommand> {
+    pub(crate) fn drain_engine_sends(&mut self) -> Vec<UiCommand> {
         self.drain_cmd();
         let mut out = Vec::new();
         for action in std::mem::take(&mut self.actions) {
@@ -509,7 +480,7 @@ impl TestApp {
         &self.actions
     }
 
-    pub fn clear_actions(&mut self) {
+    pub(crate) fn clear_actions(&mut self) {
         self.actions.clear();
     }
 
@@ -546,8 +517,8 @@ impl TestApp {
             active_modal: self.tui.ui.active_modal(),
             picker_count: self.picker_count(),
             prompt_text,
-            queued_inputs: self.tui.queued_texts(),
-            agent_running: self.tui.agent_is_running(),
+            queued_inputs: self.queued_texts(),
+            agent_running: self.session.agent_is_running(),
             term_focused: self.tui.screen.focused(),
             quit_requested: self.quit,
             notification: self.notification_win(),

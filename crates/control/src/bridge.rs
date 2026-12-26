@@ -1,12 +1,12 @@
 //! Serves the sessions of a host over JSON-RPC, to a client on any machine.
 use crate::outbox::{Outbox, Queue};
 use crate::remote::{CONFIRM, JOINS, PART, PROTOCOL_VERSION};
-use crate::wire::{Operation, Say, Started};
+use crate::wire::{Following, Operation, Say, Started, Watched};
 use crate::{
-    Answered, Client, ControlError, Doing, EventStream, Follow, FollowHandle, Followed, Host,
-    SessionError, Start, UsageQuery, Viewer, Watch,
+    follow::Doing, Answered, Client, ControlError, EventStream, Follow, FollowHandle, Followed,
+    Host, SessionError, Start, UsageQuery, Viewer, Watch,
 };
-use protocol::feed::{Cursor, Update};
+use protocol::feed::{Cursor, Earlier, Update};
 use rpc::ndjson::{Frame, FrameReader, FrameWriter};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -174,6 +174,8 @@ struct Subscribe {
     since: Option<Cursor>,
     /// Send the entries before this one first.
     before: Option<u64>,
+    /// Send the transcript of this agent too.
+    agent: Option<Watched>,
     /// The controller is a UI in front of a user.
     viewer: Option<Viewer>,
 }
@@ -200,7 +202,12 @@ impl Subscription {
             client = client.from_session(caller);
         }
         if params.updates {
-            let follow = Follow::open(client, params.since, params.before, params.viewer);
+            let at = Following {
+                since: params.since,
+                earlier: params.before.map(Earlier::before),
+                agent: params.agent,
+            };
+            let follow = Follow::open(client, at, params.viewer);
             return Ok(Self::Updates(Box::new(follow.await.map_err(failure)?)));
         }
         if params.events {
@@ -233,6 +240,8 @@ impl Subscription {
                         json!({ "update": Update { ended: Some(ended), ..Update::default() } }),
                         false,
                     ),
+                    // Whoever asked passes the answer on.
+                    Ok(Some(Followed::Answered(_))) => continue,
                     // It looks for the session by itself.
                     Ok(Some(Followed::Lost)) => continue,
                     Ok(None) => closed(None),
@@ -306,7 +315,7 @@ fn say(
     params["say"] = name.into();
     let say = match Say::deserialize(params) {
         Ok(say) => say,
-        Err(_) if !matches!(name, "act" | "earlier" | "start_over") => return None,
+        Err(_) if !matches!(name, "act" | "earlier" | "watch" | "start_over") => return None,
         Err(error) => return Some(Err(rpc::RpcError::invalid_params(error.to_string()))),
     };
     let request = running.get(&subscription);
@@ -315,17 +324,11 @@ fn say(
         return Some(Err(rpc::RpcError::invalid_params(error)));
     };
     match say {
-        Say::Act {
-            session,
-            action,
-            key,
-            ..
-        } => {
-            return Some(Ok(Some(handle.in_session(&session).ask(action, key))));
-        }
+        Say::Act { action, key, .. } => return Some(Ok(Some(handle.ask(action, key)))),
         // It cancels the request instead.
         Say::Forget { .. } => return None,
         Say::Earlier(earlier) => handle.fetch_earlier(earlier),
+        Say::Watch { agent } => handle.watch_agent(agent),
         Say::StartOver => handle.start_over(),
     }
     Some(Ok(None))

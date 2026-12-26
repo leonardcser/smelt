@@ -1,7 +1,6 @@
 //! Credential checks for the active model.
 
-use crate::managed_models::ManagedModels;
-use crate::runtime_state::{ActiveModel, ModelAvailability, ModelUnavailableReason, RuntimeState};
+use crate::runtime_state::{ModelAvailability, ModelUnavailableReason, RuntimeState};
 
 /// Reason an API-key env lookup failed; carries enough context for the
 /// caller to surface a user-facing error.
@@ -50,33 +49,6 @@ pub fn lookup_api_key(
             var: key_env.to_string(),
         }),
     }
-}
-
-/// The credential problem that stops `model` from running, if any: a managed
-/// provider without a login, or a missing static API key.
-pub fn auth_error(model: &ActiveModel, managed_models: &ManagedModels) -> Option<String> {
-    if let Some(provider) = smelt_llm::auth::AuthProvider::from_provider_type(&model.provider_type)
-    {
-        return (!managed_models.provider(provider).authenticated)
-            .then(|| format!("not logged in to managed provider {provider:?}"));
-    }
-    lookup_api_key(&model.api_key_env, |name| std::env::var(name))
-        .err()
-        .map(|error| error.message())
-}
-
-/// Check the active model's credentials and mark it unavailable when they are
-/// missing. Returns the problem found.
-pub fn mark_missing_credentials(
-    runtime: &mut RuntimeState,
-    managed_models: &ManagedModels,
-) -> Option<String> {
-    let active = runtime.active_model_mut()?;
-    let error = auth_error(active, managed_models)?;
-    active.availability = ModelAvailability::Unavailable {
-        reason: ModelUnavailableReason::MissingCredentials,
-    };
-    Some(error)
 }
 
 /// The active model with its credentials. A model that lacked credentials
@@ -180,31 +152,5 @@ mod tests {
         .message();
         assert!(msg.contains("WEIRD_KEY"));
         assert!(msg.contains("non-Unicode"));
-    }
-
-    fn model(provider_type: &str, api_key_env: &str) -> ActiveModel {
-        ActiveModel::from_resolved(&crate::config::ResolvedModel {
-            key: "p/m".into(),
-            provider_name: "p".into(),
-            model_name: "m".into(),
-            display_name: None,
-            api_base: "https://example.invalid/v1".into(),
-            api_key_env: api_key_env.into(),
-            provider_type: provider_type.into(),
-            config: protocol::ModelConfig::default(),
-            catalog: protocol::ModelCatalogMetadata::default(),
-            agent: None,
-        })
-    }
-
-    #[test]
-    fn auth_error_is_reported_only_for_models_that_need_a_missing_key() {
-        let managed = ManagedModels::empty();
-        let missing = "SMELT_TEST_CREDENTIALS_MISSING_KEY_71D0A4";
-        assert!(std::env::var(missing).is_err());
-
-        assert_eq!(auth_error(&model("openai-compatible", ""), &managed), None);
-        let error = auth_error(&model("openai-compatible", missing), &managed);
-        assert!(error.is_some_and(|message| message.contains(missing)));
     }
 }

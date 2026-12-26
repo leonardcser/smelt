@@ -8,7 +8,6 @@ expression: out.events
       "id": "[session_id]"
     }
   },
-  "Ready",
   {
     "HistoryUpdated": {
       "turn_id": 1,

@@ -95,7 +95,7 @@ Types: [`smelt.process.SpawnBgOpts`](process.md#smeltprocessspawnbgopts)
 smelt.process.stop(id: string): nil
 ```
 
-Request a stop and return immediately. The job leaves `list()` but stays in `list({ finished = true })`. A failed or unanswered request triggers an error notification. No effect without a host.
+Request a stop and return immediately. The job leaves `list()` but stays in `list({ finished = true })`. A failed or unanswered request triggers an error notification. No effect without a session.
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 

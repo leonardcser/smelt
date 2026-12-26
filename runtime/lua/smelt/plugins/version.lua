@@ -1,7 +1,7 @@
 -- /version - the running smelt build and whether a newer release is known.
 --
 -- The version matches `smelt --version` (both read `smelt.build.display`,
--- the canonical identity built by crates/tui/build.rs from `git describe`);
+-- the canonical identity built by build.rs from `git describe`);
 -- the build target and commit date complete what a bug report needs, and
 -- `y` copies all of it.
 

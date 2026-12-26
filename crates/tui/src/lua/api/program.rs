@@ -4,18 +4,18 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::lua::LuaShared;
-use crate::smelt_edit::WinEvent;
 use lua_doc_derive::{LuaAlias, LuaOpts};
 use mlua::prelude::*;
 use smelt_core::lua::doc::{record_class, Tier};
 use smelt_core::lua::lua_type::{LuaCallback, LuaClassDecl, LuaClassField, LuaType};
 use smelt_core::lua::module::LuaMod;
 use smelt_core::lua::reg::{LuaReg, RegistrationScope};
+use smelt_edit::WinEvent;
 
 /// Options accepted by `smelt.program.new(argv, opts?)`.
 #[derive(Debug, Default, LuaOpts)]
 #[lua(name = "smelt.program.NewOpts")]
-pub struct LuaProgramOpts {
+pub(crate) struct LuaProgramOpts {
     /// Keep the window and its program across `/reload`: the reloaded config calls `new` with the same name while it loads, and gets them back.
     pub name: Option<String>,
     /// Directory to run in, relative to the session cwd. Defaults to it.
@@ -27,8 +27,8 @@ pub struct LuaProgramOpts {
 /// Lua-side handle for a program and its window. It tells how the program
 /// ended even once the window is closed.
 #[derive(Clone)]
-pub struct LuaProgram {
-    win: crate::smelt_edit::WinId,
+pub(crate) struct LuaProgram {
+    win: smelt_edit::WinId,
     terminal: Arc<smelt_pty::Terminal>,
 }
 
@@ -40,7 +40,7 @@ impl LuaType for LuaProgram {
 
 #[derive(Clone, Copy, Debug, LuaAlias)]
 #[lua(name = "smelt.program.Event")]
-pub enum LuaProgramEvent {
+pub(crate) enum LuaProgramEvent {
     /// The program ended; see `program:status()`. Its window shows the output.
     Exit,
     /// The program changed its title; see `program:title()`.

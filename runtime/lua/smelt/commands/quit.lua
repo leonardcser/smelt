@@ -11,17 +11,19 @@ smelt.quit_check("processes", function()
   if count > 0 then return count .. (count == 1 and " command running" or " commands running") end
 end)
 
-smelt.quit_check("programs", function()
-  local count = #smelt.program.list()
-  if count > 0 then return count .. (count == 1 and " program running in a window" or " programs running in windows") end
-end)
+if smelt.frontend.shows_ui() then
+  smelt.quit_check("programs", function()
+    local count = #smelt.program.list()
+    if count > 0 then return count .. (count == 1 and " program running in a window" or " programs running in windows") end
+  end)
 
-smelt.quit_check("stash", function()
-  if smelt.prompt.has_stash() then return "a stashed prompt" end
-end)
+  smelt.quit_check("stash", function()
+    if smelt.prompt.has_stash() then return "a stashed prompt" end
+  end)
+end
 
 local function quit()
-  if __smelt_internal.prompt.confirm_quit() then smelt.quit() end
+  if __smelt_internal.lifecycle.confirm_quit() then smelt.quit() end
 end
 
 smelt.cmd.register("exit",  quit, { description = "exit the app" })

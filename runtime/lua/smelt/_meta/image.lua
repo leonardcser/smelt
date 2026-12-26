@@ -21,7 +21,7 @@ image.display_snapshot = nil
 ---@type fun(p: string): string
 image.label_from_path = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- UI only: It raises in the session, such as in a tool.
 --- Make an image to show from a `data:` URL, such as `smelt.image.read_as_data_url` returns. `label` is the name to show for it.
 ---@see smelt.image.read_as_data_url
 ---@type fun(data_url: string, label: string): smelt.image.Image

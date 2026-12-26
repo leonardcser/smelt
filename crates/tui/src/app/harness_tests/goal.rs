@@ -8,7 +8,12 @@ fn assert_only_history_updates(app: &TestApp) {
     for action in app.actions() {
         if let Action::EngineSend(cmd) = action {
             assert!(
-                matches!(cmd.as_ref(), protocol::UiCommand::AppendHistoryItem { .. }),
+                matches!(
+                    cmd.as_ref(),
+                    // The title of the session follows its first prompt.
+                    protocol::UiCommand::AppendHistoryItem { .. }
+                        | protocol::UiCommand::EngineAsk(_)
+                ),
                 "goal control sent an unexpected engine command: {cmd:?}"
             );
         }
@@ -75,7 +80,9 @@ fn goal_controls_apply_while_agent_is_running_without_changing_queued_messages()
             app.wait_for_turn_dispatch();
             app.feed_one(SourceEvent::Tick(0));
             if matches!(arg, "resume" | "auto on") {
-                assert!(app.run_lua(r#"require("smelt.goal").pause()"#));
+                assert!(app
+                    .run_session_lua(r#"require("smelt.goal").pause()"#)
+                    .is_ok());
             }
             let turn_id = app.current_turn_id().expect("goal starts a turn");
             app.type_text("follow-up request");
@@ -91,9 +98,10 @@ fn goal_controls_apply_while_agent_is_running_without_changing_queued_messages()
                 "/goal {arg} ({modifiers:?}) must leave existing queued messages alone"
             );
             assert!(
-                app.run_lua(&format!(
+                app.run_session_lua(&format!(
                     r#"local current = require("smelt.goal").current(); assert({check})"#
-                )),
+                ))
+                .is_ok(),
                 "/goal {arg} ({modifiers:?})"
             );
             assert!(
@@ -117,18 +125,25 @@ fn clear_goal_tool_removes_goal_and_context_without_interrupting_turn() {
         app.feed_one(SourceEvent::Tick(0));
         let turn_id = app.current_turn_id().expect("goal starts a turn");
         match state {
-            "paused" => assert!(app.run_lua(r#"require("smelt.goal").pause()"#)),
-            "blocked" => assert!(app.run_lua(r#"require("smelt.goal").block("waiting")"#)),
-            "done" => assert!(app.run_lua(r#"require("smelt.goal").complete()"#)),
-            "absent" => assert!(app.run_lua(r#"require("smelt.goal").clear()"#)),
+            "paused" => assert!(app
+                .run_session_lua(r#"require("smelt.goal").pause()"#)
+                .is_ok()),
+            "blocked" => assert!(app
+                .run_session_lua(r#"require("smelt.goal").block("waiting")"#)
+                .is_ok()),
+            "done" => assert!(app
+                .run_session_lua(r#"require("smelt.goal").complete()"#)
+                .is_ok()),
+            "absent" => assert!(app
+                .run_session_lua(r#"require("smelt.goal").clear()"#)
+                .is_ok()),
             _ => {}
         }
         app.type_text("follow-up request");
         app.press(KeyCode::Enter);
         app.clear_actions();
 
-        smelt_harness::session_host::tools::dispatch(
-            &mut app.tui,
+        app.session.dispatch_tool(
             1,
             protocol::InvocationId::new(1),
             "clear-goal".into(),
@@ -155,14 +170,16 @@ fn clear_goal_tool_removes_goal_and_context_without_interrupting_turn() {
         assert_eq!(app.current_turn_id(), Some(turn_id));
         assert!(app.agent_running());
         assert_eq!(app.state().queued_inputs, vec!["follow-up request"]);
-        assert!(app.run_lua(
-            r#"
+        assert!(app
+            .run_session_lua(
+                r#"
                 local goal = require("smelt.goal")
                 assert(goal.current() == nil)
                 assert(goal.status_text() == nil)
                 assert(goal.auto_continue_request() == nil)
             "#,
-        ));
+            )
+            .is_ok());
         let frame = app.render_to_frame();
         assert!(!frame.rows[0].contains(" GOAL "), "{}", frame.text());
         assert!(!frame.rows[0].contains(" PAUSED "), "{}", frame.text());
@@ -176,7 +193,9 @@ fn clear_goal_tool_removes_goal_and_context_without_interrupting_turn() {
         assert!(json["sessions"][session_id.as_str()].is_null());
         assert!(json["context_notes"][session_id.as_str()].is_null());
         app.reload_lua();
-        assert!(app.run_lua(r#"assert(require("smelt.goal").current() == nil)"#));
+        assert!(app
+            .run_session_lua(r#"assert(require("smelt.goal").current() == nil)"#)
+            .is_ok());
     }
 }
 
@@ -187,8 +206,7 @@ fn call_goal_tool(app: &mut TestApp, name: &str, args: serde_json::Value) -> (St
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
-    smelt_harness::session_host::tools::dispatch(
-        &mut app.tui,
+    app.session.dispatch_tool(
         1,
         protocol::InvocationId::new(1),
         "goal-tool".into(),
@@ -214,7 +232,8 @@ fn call_goal_tool(app: &mut TestApp, name: &str, args: serde_json::Value) -> (St
 fn progress_preserves_auto_continue_until_verified_completion() {
     use serde_json::json;
     let mut app = goal_builder().build();
-    assert!(app.run_lua(r#"assert(require("smelt.goal").create("verify replays"))"#));
+    app.run_session_lua(r#"assert(require("smelt.goal").create("verify replays"))"#)
+        .unwrap();
     for (name, args) in [
         ("update_goal", json!({})),
         (
@@ -245,14 +264,16 @@ fn progress_preserves_auto_continue_until_verified_completion() {
     ] {
         assert!(call_goal_tool(&mut app, name, args).1, "{name}");
     }
-    assert!(app.run_lua(
+    app.run_session_lua(
         r#"
         local goal = require("smelt.goal").current()
         assert(goal.state == "active" and goal.auto_continue and not goal.progress)
-    "#
-    ));
+    "#,
+    )
+    .unwrap();
     assert!(!call_goal_tool(&mut app, "update_goal", json!({"progress":"Pass B"})).1);
-    assert!(app.run_lua(r#"assert(require("smelt.goal").auto_continue_request())"#));
+    app.run_session_lua(r#"assert(require("smelt.goal").auto_continue_request())"#)
+        .unwrap();
     assert!(
         !call_goal_tool(
             &mut app,
@@ -261,13 +282,14 @@ fn progress_preserves_auto_continue_until_verified_completion() {
         )
         .1
     );
-    assert!(app.run_lua(
+    app.run_session_lua(
         r#"
         local goal = require("smelt.goal").current()
         assert(goal.state == "done" and not goal.auto_continue and goal.progress.label == "Pass B")
         assert(goal.reason == "All replays passed")
-    "#
-    ));
+    "#,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -277,34 +299,39 @@ fn agent_resume_restores_original_mode_only_for_agent_blocks() {
     let block = json!({"state":"blocked", "reason":"Missing replay"});
     let resume = json!({"state":"active", "reason":"Replay restored"});
     for auto in [true, false] {
-        assert!(app.run_lua(&format!(
+        app.run_session_lua(&format!(
             r#"assert(require("smelt.goal").create("verify", {{ auto_continue = {auto} }}))"#
-        )));
+        ))
+        .unwrap();
         assert!(!call_goal_tool(&mut app, "set_goal_state", block.clone()).1);
         assert!(!call_goal_tool(&mut app, "update_goal", json!({"progress":"Pass B"})).1);
         app.reload_lua();
-        assert!(app.run_lua(r#"assert(not require("smelt.goal").auto_continue_request())"#));
+        app.run_session_lua(r#"assert(not require("smelt.goal").auto_continue_request())"#)
+            .unwrap();
         assert!(!call_goal_tool(&mut app, "set_goal_state", resume.clone()).1);
-        assert!(app.run_lua(&format!(
+        app.run_session_lua(&format!(
             r#"
             local goal = require("smelt.goal").current()
             assert(goal.state == "active" and goal.auto_continue == {auto} and not goal.reason)
         "#
-        )));
+        ))
+        .unwrap();
     }
     for command in ["pause", "block user request"] {
         assert!(!call_goal_tool(&mut app, "set_goal_state", block.clone()).1);
-        assert!(app.run_lua(&format!(r#"require("smelt.goal").command("{command}")"#)));
+        app.run_session_lua(&format!(r#"require("smelt.goal").command("{command}")"#))
+            .unwrap();
         assert!(call_goal_tool(&mut app, "set_goal_state", block.clone()).1);
         assert!(call_goal_tool(&mut app, "set_goal_state", resume.clone()).1);
-        assert!(app.run_lua(
+        app.run_session_lua(
             r#"
             local goal = require("smelt.goal")
             assert(not goal.auto_continue_request())
             goal.command("resume")
             assert(goal.auto_continue_request())
-        "#
-        ));
+        "#,
+        )
+        .unwrap();
     }
 }
 
@@ -315,11 +342,10 @@ fn clear_goal_prevents_pending_auto_continuation() {
     app.press(KeyCode::Enter);
     app.wait_for_turn_dispatch();
     app.feed_one(SourceEvent::Tick(0));
-    app.discard_turn(crate::app::TurnEnd::Complete);
+    app.discard_turn(smelt_harness::session::turn::TurnEnd::Complete);
     app.wait_for_turn_dispatch();
 
-    smelt_harness::session_host::tools::dispatch(
-        &mut app.tui,
+    app.session.dispatch_tool(
         1,
         protocol::InvocationId::new(1),
         "clear-goal".into(),
@@ -335,7 +361,9 @@ fn clear_goal_prevents_pending_auto_continuation() {
         .drain_engine_sends()
         .iter()
         .any(|cmd| matches!(cmd, protocol::UiCommand::StartTurn(_))));
-    assert!(app.run_lua(r#"assert(require("smelt.goal").create("new goal"))"#));
+    assert!(app
+        .run_session_lua(r#"assert(require("smelt.goal").create("new goal"))"#)
+        .is_ok());
 }
 
 #[test]
@@ -384,7 +412,7 @@ fn goal_creation_while_running_waits_until_its_queued_request_is_consumed() {
                 assert_eq!(app.current_turn_id(), Some(turn_id));
             } else {
                 assert_only_history_updates(&app);
-                app.discard_turn(crate::app::TurnEnd::Complete);
+                app.discard_turn(smelt_harness::session::turn::TurnEnd::Complete);
                 app.wait_for_turn_dispatch();
                 assert_ne!(app.current_turn_id(), Some(turn_id));
                 assert!(app.drain_engine_sends().iter().any(|cmd| matches!(
@@ -417,12 +445,14 @@ fn lua_goal_renders_top_banner_not_statusline() {
     let mut app = goal_builder().build();
     app.set_terminal_size(60, 16);
 
-    assert!(app.run_lua(
-        r#"
+    assert!(app
+        .run_session_lua(
+            r#"
             local goal = require("smelt.goal")
             assert(goal.create("finish the dedicated goal banner", { auto_continue = false }))
         "#,
-    ));
+        )
+        .is_ok());
 
     let frame = app.render_to_frame();
     assert!(
@@ -451,12 +481,14 @@ fn lua_goal_banner_is_fully_selectable() {
     let mut app = goal_builder().build();
     app.set_terminal_size(48, 16);
 
-    assert!(app.run_lua(
-        r#"
+    assert!(app
+        .run_session_lua(
+            r#"
             local goal = require("smelt.goal")
             assert(goal.create("copy every cell in the top bar", { auto_continue = false }))
         "#,
-    ));
+        )
+        .is_ok());
     app.render_silent();
 
     let win_id = app
@@ -479,14 +511,16 @@ fn lua_goal_state_writes_nested_session_updates_immediately() {
     let mut app = goal_builder().build();
     let session_id = app.session_snapshot().id.clone();
 
-    assert!(app.run_lua(
-        r#"
+    assert!(app
+        .run_session_lua(
+            r#"
             local goal = require("smelt.goal")
             assert(goal.create("persist goal state updates", { auto_continue = true }))
             assert(goal.update_status({ progress = "1/2" }))
             assert(goal.block("waiting for persisted blocker"))
         "#,
-    ));
+        )
+        .is_ok());
 
     let state_path = app.session_storage_root().join("plugins").join("goal.json");
     let raw = std::fs::read_to_string(&state_path).unwrap_or_else(|err| {
@@ -508,28 +542,34 @@ fn lua_goal_state_restores_for_same_resumed_session_id() {
     let session_id = {
         let mut app = goal_builder().with_runtime_home(runtime.path()).build();
         let session_id = app.session_snapshot().id.clone();
-        assert!(app.run_lua(
-            r#"
+        assert!(app
+            .run_session_lua(
+                r#"
                 local goal = require("smelt.goal")
                 assert(goal.create("restore persisted goal on resume", { auto_continue = false }))
                 assert(goal.update_status({ progress = "saved" }))
             "#,
-        ));
+            )
+            .is_ok());
         session_id
     };
 
-    let mut resumed = goal_builder().with_runtime_home(runtime.path()).build();
-    resumed.set_session_id_for_harness(session_id);
+    let mut resumed = goal_builder()
+        .with_runtime_home(runtime.path())
+        .with_session_id(session_id)
+        .build();
 
-    assert!(resumed.run_lua(
-        r#"
+    assert!(resumed
+        .run_session_lua(
+            r#"
             local current = assert(require("smelt.goal").current())
             assert(current.objective == "restore persisted goal on resume")
             assert(current.state == "active")
             assert(current.auto_continue == false)
             assert(current.progress.label == "saved")
         "#,
-    ));
+        )
+        .is_ok());
 }
 
 #[test]
@@ -537,13 +577,13 @@ fn lua_goal_banner_keeps_progress_visible_with_long_objective() {
     let mut app = goal_builder().build();
     app.set_terminal_size(48, 16);
 
-    assert!(app.run_lua(
+    assert!(app.run_session_lua(
         r#"
             local goal = require("smelt.goal")
             assert(goal.create("finish a very long objective that would otherwise hide the stage label", { auto_continue = true }))
             assert(goal.update_status({ progress = "Step 1/3, diagnosing" }))
         "#,
-    ));
+    ).is_ok());
 
     let frame = app.render_to_frame();
     assert!(
@@ -564,12 +604,14 @@ fn lua_goal_banner_preserves_mode_when_fixed_chrome_overflows() {
     let mut app = goal_builder().build();
     app.set_terminal_size(10, 16);
 
-    assert!(app.run_lua(
-        r#"
+    assert!(app
+        .run_session_lua(
+            r#"
             local goal = require("smelt.goal")
             assert(goal.create("tiny", { auto_continue = false }))
         "#,
-    ));
+        )
+        .is_ok());
 
     let frame = app.render_to_frame();
     assert_eq!(
@@ -590,12 +632,14 @@ fn lua_goal_banner_stays_above_transcript_scroll_pill() {
     let mut app = goal_builder().build();
     app.set_terminal_size(60, 16);
 
-    assert!(app.run_lua(
-        r#"
+    assert!(app
+        .run_session_lua(
+            r#"
             local goal = require("smelt.goal")
             assert(goal.create("keep the banner visible", { auto_continue = false }))
         "#,
-    ));
+        )
+        .is_ok());
     app.push_transcript_block(smelt_transcript::transcript_model::Block::User {
         text: "earlier user message".into(),
         image_labels: Vec::new(),
@@ -608,7 +652,9 @@ fn lua_goal_banner_stays_above_transcript_scroll_pill() {
         });
     }
     app.render_silent();
-    assert!(app.run_lua(r#"smelt.transcript.win:reveal(31, { cursor = true })"#));
+    assert!(app
+        .run_lua_result(r#"smelt.transcript.win:reveal(31, { cursor = true })"#)
+        .is_ok());
 
     let frame = app.render_to_frame();
     assert!(
@@ -628,12 +674,12 @@ fn lua_goal_banner_uses_status_labels_and_unicode_ellipsis() {
     let mut app = goal_builder().build();
     app.set_terminal_size(36, 16);
 
-    assert!(app.run_lua(
+    assert!(app.run_session_lua(
         r#"
             local goal = require("smelt.goal")
             assert(goal.create("finish a very long objective that must be truncated", { auto_continue = true }))
         "#,
-    ));
+    ).is_ok());
     let frame = app.render_to_frame();
     assert!(
         frame.rows[0].starts_with(" GOAL "),
@@ -647,7 +693,9 @@ fn lua_goal_banner_uses_status_labels_and_unicode_ellipsis() {
         frame.text()
     );
 
-    assert!(app.run_lua(r#"assert(require("smelt.goal").pause())"#));
+    assert!(app
+        .run_session_lua(r#"assert(require("smelt.goal").pause())"#)
+        .is_ok());
     let frame = app.render_to_frame();
     assert!(
         frame.rows[0].starts_with(" PAUSED "),
@@ -660,7 +708,9 @@ fn lua_goal_banner_uses_status_labels_and_unicode_ellipsis() {
         frame.text()
     );
 
-    assert!(app.run_lua(r#"assert(require("smelt.goal").block("waiting"))"#));
+    assert!(app
+        .run_session_lua(r#"assert(require("smelt.goal").block("waiting"))"#)
+        .is_ok());
     let frame = app.render_to_frame();
     assert!(
         frame.rows[0].contains("waiting"),
@@ -690,24 +740,23 @@ fn lua_command_continuation_carries_last_turn_elapsed_without_using_queue() {
     assert!(app.agent_running());
     let _ = app.drain_engine_sends();
     app.feed_one(SourceEvent::Tick(750));
-    app.discard_turn(crate::app::TurnEnd::Complete);
+    app.discard_turn(smelt_harness::session::turn::TurnEnd::Complete);
     app.wait_for_turn_dispatch();
     let token = app
         .conversation_probe()
-        .runtime
         .turns
         .continuation
         .expect("completed turn continuation token");
     app.feed_one(SourceEvent::Tick(1200));
 
-    assert!(app.run_lua(&format!(
+    assert!(app.run_session_lua(&format!(
         r#"
             assert(smelt.engine.submit_command({{ name = "goal", body = "continue body", display = "goal continue", continuation_token = {} }}) == false)
             assert(smelt.engine.submit_command({{ name = "goal", body = "continue body", display = "goal continue", continuation_token = {} }}))
         "#,
         token + 1,
         token
-    )));
+    )).is_ok());
 
     app.wait_for_turn_dispatch();
     assert!(app.queue_is_empty());
@@ -727,7 +776,7 @@ fn lua_command_continuation_carries_last_turn_elapsed_without_using_queue() {
 fn lua_goal_module_persists_and_updates_session_goal() {
     let mut app = TestApp::builder().build();
 
-    assert!(app.run_lua(
+    assert!(app.run_session_lua(
         r#"
             require("smelt.plugins.goal")
             local goal = require("smelt.goal")
@@ -758,15 +807,16 @@ fn lua_goal_module_persists_and_updates_session_goal() {
             goal.clear()
             assert(goal.current() == nil)
         "#,
-    ));
+    ).is_ok());
 }
 
 #[test]
 fn lua_goal_tools_separate_progress_from_lifecycle_changes() {
     let mut app = TestApp::builder().build();
 
-    assert!(app.run_lua(r#"require("smelt.goal").setup()"#));
-    let tools = app.lua_probe().tool_defs(protocol::Audience::INTERACTIVE);
+    app.run_session_lua(r#"require("smelt.goal").setup()"#)
+        .unwrap();
+    let tools = app.session.lua.tool_defs(protocol::Audience::INTERACTIVE);
     let get = tools
         .iter()
         .find(|tool| tool.name == "get_goal")
@@ -823,7 +873,7 @@ fn lua_goal_auto_continue_scheduled_during_turn_starts_when_idle() {
     let mut app = TestApp::builder().build();
     let _ = app.drain_engine_sends();
 
-    assert!(app.run_lua(
+    assert!(app.run_session_lua(
         r#"
             require("smelt.plugins.goal")
             local goal = require("smelt.goal")
@@ -840,20 +890,22 @@ fn lua_goal_auto_continue_scheduled_during_turn_starts_when_idle() {
             goal.schedule_auto_continue(42)
             _G.__goal_now_ms = 1300
         "#,
-    ));
+    ).is_ok());
 
     app.feed_one(SourceEvent::Tick(1300));
     app.tick_timers();
-    assert!(app.run_lua(
-        r#"
+    assert!(app
+        .run_session_lua(
+            r#"
         assert(_G.__goal_submit == nil)
         _G.__goal_running = false
         _G.__goal_now_ms = 1600
     "#
-    ));
+        )
+        .is_ok());
     app.feed_one(SourceEvent::Tick(300));
     app.tick_timers();
-    assert!(app.run_lua(
+    assert!(app.run_session_lua(
         r##"
             assert(_G.__goal_submit.name == "goal")
             assert(_G.__goal_submit.display == "goal continue")
@@ -867,5 +919,5 @@ fn lua_goal_auto_continue_scheduled_during_turn_starts_when_idle() {
             assert(_G.__goal_submit.body:find("call set_goal_state with state=done", 1, true))
             assert(_G.__goal_submit.body:find("call set_goal_state with state=blocked", 1, true))
         "##,
-    ));
+    ).is_ok());
 }

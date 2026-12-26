@@ -59,21 +59,7 @@ fn fixture(root: &Path, count: usize, workload: Workload) -> String {
             ..Default::default()
         });
     }
-    let records = transcript
-        .history
-        .block_records()
-        .into_iter()
-        .enumerate()
-        .map(|(index, record)| {
-            smelt_transcript::transcript_model::transcript_block_row_with_block_idx(
-                index,
-                index as u64,
-                &record,
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .expect("encode quit fixture transcript");
-    commit_session_fixture(root, &session, records);
+    commit_session_fixture(root, &session, &transcript.history);
     session.id
 }
 

@@ -1,8 +1,11 @@
 use super::test_harness::*;
-use crate::app::{history::HistoryDeltaKind, AppFocus};
-use crate::smelt_edit::{VimMode, WinId};
+use crate::app::AppFocus;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 use protocol::{AgentMode, EngineEvent};
+use smelt_core::part::Part as _;
+use smelt_edit::{VimMode, WinId};
+use smelt_harness::lifecycle::Configured as _;
+use smelt_harness::session::history::HistoryDeltaKind;
 use std::time::Duration;
 
 fn wait_for_frame(app: &mut TestApp, text: &str) -> String {
@@ -26,9 +29,7 @@ fn wait_for_frame(app: &mut TestApp, text: &str) -> String {
 fn wait_until(app: &mut TestApp, what: &str, mut done: impl FnMut(&mut TestApp) -> bool) -> String {
     let deadline = wait_deadline();
     while !done(app) {
-        while let Some(event) = app.try_recv_app_event() {
-            app.handle_app_event(event);
-        }
+        while app.step_app_event() {}
         app.settle_lua();
         let frame = app.render_to_frame().text();
         assert!(
@@ -72,6 +73,7 @@ mod process_status;
 #[cfg(unix)]
 mod program_windows;
 mod prompt;
+mod prompt_queue;
 mod resize;
 mod resources;
 mod resume;
@@ -79,14 +81,14 @@ mod row_presentation;
 mod sandbox;
 mod scroll_geometry;
 mod search;
+mod session;
 mod session_context;
 mod settings;
-mod standalone;
 mod streaming;
+mod subcommand;
 mod theme;
 mod titles;
 mod tool_drafts;
-mod transcript_details;
 mod transcript_folds;
 mod transcript_navigation;
 mod transcript_scroll;
@@ -136,12 +138,6 @@ fn replacement_from_decision(
             protocol::history_to_messages(&history)
         }
         other => panic!("{context}: expected replacement, got {other:?}"),
-    }
-}
-
-fn drive_lua_tasks(app: &mut TestApp) {
-    for _ in 0..4 {
-        app.feed_one(SourceEvent::LuaWakeup);
     }
 }
 
@@ -289,13 +285,12 @@ fn drag_transcript_text(
         assert!(first_row <= last_row, "transcript drag range is inverted");
 
         let screen_position = |local_row: usize, byte_col: usize| {
-            let absolute_row = materialized
-                .map_or(local_row as crate::smelt_edit::RowIndex, |rows| {
-                    rows.absolute_row(local_row as crate::smelt_edit::RowIndex)
-                });
+            let absolute_row = materialized.map_or(local_row as smelt_edit::RowIndex, |rows| {
+                rows.absolute_row(local_row as smelt_edit::RowIndex)
+            });
             let viewport_row = absolute_row.saturating_sub(scroll_top);
             assert!(
-                viewport_row < crate::smelt_edit::RowIndex::from(viewport.rect.height),
+                viewport_row < smelt_edit::RowIndex::from(viewport.rect.height),
                 "transcript row {absolute_row} is outside the viewport"
             );
             (
@@ -352,24 +347,21 @@ fn drag_transcript_text(
     selected_rows
 }
 
-fn transcript_row_cursor_row(app: &TestApp) -> crate::smelt_edit::RowIndex {
+fn transcript_row_cursor_row(app: &TestApp) -> smelt_edit::RowIndex {
     app.transcript_window()
         .row_cursor
         .expect("row-document transcript cursor")
         .row
 }
 
-fn transcript_total_rows(app: &TestApp) -> crate::smelt_edit::RowIndex {
+fn transcript_total_rows(app: &TestApp) -> smelt_edit::RowIndex {
     app.transcript_window()
         .viewport
         .map(|viewport| viewport.total_rows)
         .unwrap_or_default()
 }
 
-fn execute_transcript_viewer_command(
-    app: &mut TestApp,
-    command: crate::smelt_edit::DocumentCommand,
-) {
+fn execute_transcript_viewer_command(app: &mut TestApp, command: smelt_edit::DocumentCommand) {
     let viewport_rows = app
         .transcript_window()
         .viewport
@@ -384,7 +376,7 @@ fn execute_transcript_viewer_command(
     );
 }
 
-fn seek_transcript_viewport_to_row(app: &mut TestApp, row: crate::smelt_edit::RowIndex) {
+fn seek_transcript_viewport_to_row(app: &mut TestApp, row: smelt_edit::RowIndex) {
     let before = app.transcript_window().scroll_top;
     app.record_transcript_scroll_intent(
         "test_seek",
@@ -395,10 +387,7 @@ fn seek_transcript_viewport_to_row(app: &mut TestApp, row: crate::smelt_edit::Ro
     app.render_silent();
 }
 
-fn pin_transcript_top_to_line_containing(
-    app: &mut TestApp,
-    needle: &str,
-) -> crate::smelt_edit::RowIndex {
+fn pin_transcript_top_to_line_containing(app: &mut TestApp, needle: &str) -> smelt_edit::RowIndex {
     for row in 0..transcript_total_rows(app) {
         seek_transcript_viewport_to_row(app, row);
         if transcript_viewport_top_line(app).contains(needle) {
@@ -427,9 +416,9 @@ fn pin_transcript_viewport_to_line_containing(app: &mut TestApp, needle: &str) {
     );
 }
 
-fn move_transcript_cursor_to_row(app: &mut TestApp, row: crate::smelt_edit::RowIndex) {
-    let command = crate::smelt_edit::DocumentCommand::Move {
-        motion: crate::smelt_edit::Motion::BufferStart,
+fn move_transcript_cursor_to_row(app: &mut TestApp, row: smelt_edit::RowIndex) {
+    let command = smelt_edit::DocumentCommand::Move {
+        motion: smelt_edit::Motion::BufferStart,
         count: Some(row as usize + 1),
     };
     execute_transcript_viewer_command(app, command);
@@ -482,9 +471,9 @@ fn read_overlay_title(app: &TestApp, name: &str) -> Option<String> {
 // Find the single anonymous paint id (no name binding) currently
 // registered. Used by paint-reload tests to track the throwaway
 // slot across `/reload` without needing Lua-side reflection.
-fn find_anon_paint(app: &TestApp) -> crate::smelt_edit::layout::PaintId {
+fn find_anon_paint(app: &TestApp) -> smelt_edit::layout::PaintId {
     let reg = app.paint_registry_probe();
-    let named: std::collections::HashSet<crate::smelt_edit::layout::PaintId> = ["probe.named"]
+    let named: std::collections::HashSet<smelt_edit::layout::PaintId> = ["probe.named"]
         .iter()
         .filter_map(|n| reg.id_by_name(n))
         .collect();

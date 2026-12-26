@@ -27,9 +27,9 @@ use protocol::{
     ReasoningBlock, ReasoningKind, TokenUsage, ToolOutcome,
 };
 use serde::{Deserialize, Serialize};
+use smelt_edit::VimMode;
 use std::collections::{BTreeMap, HashMap};
 use tui::app::test_harness::{Action, AllocBudget, SourceEvent, TestApp};
-use tui::smelt_edit::VimMode;
 
 pub type Input = Scenario;
 

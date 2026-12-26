@@ -110,17 +110,10 @@ local function recent_colors(times)
   return colors
 end
 
--- Wire the `--resume` CLI flag (declared in `smelt/early/resume.lua`) to a
--- startup action: nil = no flag, "" = open picker, else = load that session.
+-- `--resume` without an ID (declared in `smelt/early/resume.lua`) opens the
+-- picker. With an ID, smelt starts with that session.
 smelt.events.on("ready", function(ctx)
-  if ctx.kind ~= "launch" then return end
-  local v = smelt.cli.get("resume")
-  if v == nil then return end
-  if v == "" then
-    smelt.cmd.run("resume")
-  else
-    __smelt_internal.sessions.__load_now(v)
-  end
+  if ctx.kind == "launch" and smelt.cli.get("resume") == "" then smelt.cmd.run("resume") end
 end)
 
 -- True while the session list loads, so repeated triggers open one picker.

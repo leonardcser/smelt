@@ -178,16 +178,6 @@ pub(crate) fn load_json<T: serde::de::DeserializeOwned>(
     Ok(serde_json::from_slice(&load(conn, cell)?)?)
 }
 
-/// Encodes plain text as a document holding one JSON string, so long text shares
-/// blobs with the JSON bodies that contain the same string.
-pub(crate) fn store_text(conn: &Connection, row: RowKey, text: &str) -> Result<Vec<u8>> {
-    store_json(conn, row, &text)
-}
-
-pub(crate) fn load_text(conn: &Connection, cell: &[u8]) -> Result<String> {
-    load_json(conn, cell)
-}
-
 /// Drops the blob references of the rows of `owner` keyed at or after `from`,
 /// adding the blobs they held to `released`.
 pub(crate) fn release_from(
@@ -386,15 +376,11 @@ mod tests {
         let output = "output ".repeat(SPLIT_MIN_BYTES);
         let body = serde_json::to_vec(&serde_json::json!({ "tool": output })).unwrap();
         let first = store(&conn, row(0), &body).unwrap();
-        store_text(
-            &conn,
-            RowKey {
-                owner: Owner::Transcript,
-                ..row(0)
-            },
-            &output,
-        )
-        .unwrap();
+        let transcript = RowKey {
+            owner: Owner::Transcript,
+            ..row(0)
+        };
+        store_json(&conn, transcript, &output).unwrap();
         assert_eq!(blob_count(&conn), 1);
         assert!(first.len() < 64, "split cell keeps only the skeleton");
 
@@ -412,11 +398,11 @@ mod tests {
     }
 
     #[test]
-    fn text_documents_round_trip() {
+    fn json_documents_round_trip() {
         let (_dir, conn) = database();
         for text in ["", "plain", &"line\n\"quoted\"\t".repeat(SPLIT_MIN_BYTES)] {
-            let cell = store_text(&conn, row(0), text).unwrap();
-            assert_eq!(load_text(&conn, &cell).unwrap(), text);
+            let cell = store_json(&conn, row(0), &text).unwrap();
+            assert_eq!(load_json::<String>(&conn, &cell).unwrap(), text);
         }
     }
 

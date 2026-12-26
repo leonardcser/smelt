@@ -121,7 +121,7 @@ fn cmdline_completion_renders_prompt_style_list_above_cmdline() {
 
     let picker_rect = app
         .ui_probe()
-        .paint_rect(crate::smelt_edit::PaintId::from(leaf))
+        .paint_rect(smelt_edit::PaintId::from(leaf))
         .expect("picker rect");
     let cmdline = app
         .ui_probe()
@@ -129,7 +129,7 @@ fn cmdline_completion_renders_prompt_style_list_above_cmdline() {
         .expect("cmdline win");
     let cmdline_rect = app
         .ui_probe()
-        .paint_rect(crate::smelt_edit::PaintId::from(cmdline))
+        .paint_rect(smelt_edit::PaintId::from(cmdline))
         .expect("cmdline rect");
     assert_eq!(picker_rect.y + picker_rect.height, cmdline_rect.y);
 }

@@ -25,7 +25,7 @@ fn project(paths: &[&str]) -> (tempfile::TempDir, TestApp) {
     }
     let mut app = TestApp::builder().with_cwd(dir.path()).build();
     app.set_terminal_size(120, 30);
-    app.run_lua_result(LISTED).unwrap();
+    app.run_session_lua(LISTED).unwrap();
     (dir, app)
 }
 
@@ -46,7 +46,7 @@ fn file_rules_apply_to_searches_as_soon_as_they_change() {
         "docs/site/a.html",
         "node_modules/pkg/a.js",
     ]);
-    app.run_lua_result(
+    app.run_session_lua(
         r#"
         expect("a.rs a.snap docs/site/a.html")
         local rules = smelt.files.rules({
@@ -74,7 +74,7 @@ fn file_rules_apply_to_searches_as_soon_as_they_change() {
 #[test]
 fn recent_picks_stay_first_when_rules_change() {
     let (_dir, mut app) = project(&["a.rs", "b.rs", "c.snap"]);
-    app.run_lua_result(
+    app.run_session_lua(
         r#"
         local function first() return smelt.files.search("", { include_dirs = false }).items[1].path end
         assert(first() == "a.rs")
@@ -93,7 +93,7 @@ fn file_rules_show_what_git_ignores_but_not_in_git_searches() {
     std::fs::write(dir.path().join(".gitignore"), ".env\nout/\n").unwrap();
     git(dir.path(), &["init", "-q"]);
     git(dir.path(), &["add", "a.rs", "a.snap"]);
-    app.run_lua_result(
+    app.run_session_lua(
         r#"
         expect(".gitignore a.rs a.snap")
         smelt.files.rules({ [".env"] = "show", ["out/docs"] = "show", ["*.snap"] = "skip" })
@@ -109,7 +109,7 @@ fn file_rules_show_what_git_ignores_but_not_in_git_searches() {
 #[test]
 fn file_filters_judge_each_path_once_until_they_change() {
     let (_dir, mut app) = project(&["a.rs", "b.rs", "old/a.rs", "old/deep/b.rs", "old.rs"]);
-    app.run_lua_result(
+    app.run_session_lua(
         r#"
         seen = {}
         local old = smelt.files.filter(function(file)
@@ -136,7 +136,7 @@ fn file_filters_judge_each_path_once_until_they_change() {
 #[test]
 fn a_failing_file_filter_hides_nothing_and_reports_once() {
     let (_dir, mut app) = project(&["a.rs", "b.rs"]);
-    app.run_lua_result(
+    app.run_session_lua(
         r#"
         smelt.files.filter(function(file)
           smelt.files.search("", {})
@@ -156,7 +156,7 @@ fn a_failing_file_filter_hides_nothing_and_reports_once() {
 #[test]
 fn file_finder_and_content_search_list_what_rules_and_filters_leave() {
     let (_dir, mut app) = project(&["keep.rs", "skipped.snap", "hidden.rs"]);
-    app.run_lua_result(
+    app.run_config_lua(
         r#"
         smelt.files.rules({ ["*.snap"] = "skip" })
         smelt.files.filter(function(file) return file.path ~= "hidden.rs" end)
@@ -187,7 +187,7 @@ fn file_finder_and_content_search_list_what_rules_and_filters_leave() {
 #[test]
 fn agent_searches_follow_their_own_rules() {
     let (_dir, mut app) = project(&["a.rs", "a.snap", "target/a.o", ".git/a"]);
-    app.run_lua_result(
+    app.run_session_lua(
         r#"
         require("smelt.plugins.glob")
         smelt.files.rules({ ["*.rs"] = "skip" })

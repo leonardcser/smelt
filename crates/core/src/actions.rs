@@ -21,7 +21,7 @@ pub enum Effect {
 /// Something an action changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
-    /// A process `Core::processes` lists, by ID.
+    /// A process `SessionCore::processes` lists, by ID.
     Process(String),
     /// Agent `id` of session `parent`.
     Agent { parent: String, id: String },
@@ -135,7 +135,7 @@ fn predicted_agent(mut info: AgentInfo, effect: Option<Effect>) -> AgentInfo {
     info
 }
 
-impl crate::Core {
+impl crate::SessionCore {
     /// Agent `agent` as the user sees it, with what pending actions predict.
     pub fn agent_view(&self, agent: &crate::agents::Agent) -> AgentInfo {
         let effect = self

@@ -1,4 +1,4 @@
-//! `smelt.frontend` - query which frontend (TUI vs headless) is running.
+//! `smelt.frontend` - what kind of process Lua runs in.
 
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
@@ -11,13 +11,13 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         lua,
         smelt,
         "frontend",
-        "Query whether the frontend can prompt a user (TUI vs headless).",
+        "What kind of process this Lua runs in: one that runs the session, or a UI.",
         Tier::Host,
     )?;
     let session_shared = Arc::clone(shared);
     m.fn_(
         "runs_session",
-        "Return `true` when this process runs the session, `false` in a UI that shows a session of another process. Plugins that act for the agent, such as a hook on every turn, belong where the session runs. Valid from the first line of `init.lua`.",
+        "Return `true` when this process runs the session, `false` in a UI and in a subcommand such as `smelt diff`. Plugins that act for the agent, such as a hook on every turn, belong where the session runs. Valid from the first line of `init.lua`.",
         &[],
         move |_, ()| -> LuaResult<bool> { Ok(session_shared.frontend().runs_session()) },
     )?;

@@ -7,12 +7,14 @@
 ---@class smelt.ui
 local ui = {}
 
+--- UI only: It raises in the session, such as in a tool.
 --- Declare layout stages and their possible part names at module load. Give
 --- the host if it accepts presentation rules. `ui.source` wrappers can
 --- rearrange `ctx.parts`, delegate with `ctx.next()` or insert slots.
 ---@type fun(target: string, stages: table<string, string[]>, host?: smelt.ui.Host|string[]): fun(name: string, opts: smelt.ui.Composition): smelt.ui.Node?
 ui.composer = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Configure the next open of a named host. See `ui.slots()` for supported
 --- options. `"*"` defaults apply only to hosts supporting each option.
 --- Picker `window` options merge by property, not by style attribute.
@@ -20,92 +22,109 @@ ui.composer = nil
 ---@type fun(name: string, opts: smelt.ui.PresentationOpts): smelt.Reg
 ui.configure = nil
 
---- Tier: Host - Available in every runtime, including headless mode.
 --- Advertise a lazy slot and its default panels. Returns the target name.
 ---@type fun(target: string, opts?: smelt.ui.DeclareOpts): string
 ui.declare = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Wrap a subtree in a border, title and padding. Natural size is the child's demand plus the frame; the child fills the inset area when the parent grows. Frames nest.
 ---@type fun(node: smelt.ui.Node, opts: smelt.ui.FrameOpts?): smelt.ui.Node
 ui.frame = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Lay nodes out left to right.
 ---@type fun(items: smelt.ui.Column[], opts: smelt.ui.BoxOpts?): smelt.ui.Node
 ui.hbox = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Invalidate the retained main layout so its composer runs during the next frame. Use this after changing closed-over state that affects layout structure or constraints.
 ---@type fun(): nil
 ui.invalidate = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Wrap a Win or Paint handle into a leaf node. Wrap the leaf in `smelt.ui.frame` for a border, title or padding.
 ---@see smelt.ui.frame
 ---@type fun(win_or_paint: any, opts: smelt.ui.LeafOpts?): smelt.ui.Node
 ui.leaf = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Return a node's live Win and Paint handles in declaration order, without duplicates. Frames are not leaves. Useful for wiring interaction and invalidation across a composed view.
 ---@type fun(node: smelt.ui.Node): (smelt.win.Win | smelt.paint.Paint)[]
 ui.leaves = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Measure a node against a width and height budget and return its natural width and height, using the same natural sizes, window wrapping and frames as the compositor. Does not paint or run retained renderers. Give Paint leaves a `size`; a Paint without one has no natural size.
 ---@type fun(node: smelt.ui.Node, width: integer, height: integer): integer, integer
 ui.measure = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Aligned progress rows for `buf:set_lines`. Each ratio is a fraction of 1.
 --- Width counts bar cells, excluding labels, values and optional notes.
 ---@type fun(rows: { label: string, ratio: number, value: string, note?: string }[], width?: integer): smelt.Span[][]
 ui.meters = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Resolve presentation for a host. Returns a new table with `defaults`,
 --- wildcard preferences, then the named view's preferences in that order.
 ---@type fun(name?: string, defaults?: table): table
 ui.presentation = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Draw a horizontal bar as styled spans. The ratio is clamped to 0..1.
 ---@type fun(ratio: number, opts?: smelt.ui.ProgressOpts): smelt.Span[]
 ui.progress = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Name a subtree of the screen layout for overlays. The region follows its outer bounds through resize and recomposition without changing its size. Each name may occur once in the mounted screen. The default layout marks `prompt` (input and its chrome, excluding the auxiliary row) and `workspace` (the area for pages and shell output).
 ---@type fun(name: string, node: smelt.ui.Node): smelt.ui.Node
 ui.region = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Hide earlier sources and the built-in until the returned registration is removed.
 ---@type fun(target: string, name: string): smelt.Reg
 ui.remove = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Wait until the user stops typing or closes their view, then return `request(ask)`.
---- Build windows inside the callback. Each `ask(spec)` opens a blocking dialog
+--- Build windows inside the callback. Each `ask(spec)` opens a dialog
 --- and waits for its result. Call it once per page. Other questions and approvals
 --- of the agent wait until the request returns.
 ---@type fun(request: fun(ask: fun(spec: smelt.dialog.Spec): any): any): any
 ui.request = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Create a selection shared by panels. Pass the first result as `on_select`
 --- to a slot or dialog. Call the second with the selected item, or nil to
 --- clear it. A new subscriber receives the latest value immediately.
 ---@type fun(): (fun(fn: fun(item: any)): smelt.Reg, fun(item: any))
 ui.selection = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Open a named view using `ui.configure` preferences. Build windows in panel
 --- factories so the view can open in a screen slot without taking focus.
 ---@type fun(spec: smelt.dialog.Spec): smelt.dialog.Dialog
 ui.show = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Create a shareable natural-size handle for `smelt.ui.leaf(target, { size = sizer })`. The initial size is `(w, h)`, default `(0, 0)`. `sizer:set_size(w, h)` resizes every leaf using it on the next frame; `sizer:size()` returns the current size.
 ---@type fun(w: integer?, h: integer?): smelt.ui.Sizer
 ui.sizer = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Declare a vertical stack of contributions in a screen, overlay or dialog.
 --- An empty slot takes no space in a box. Optional host panels use the same
 --- named factories as dialogs.
 ---@type fun(target: string, opts?: smelt.ui.SlotOpts): smelt.ui.Node
 ui.slot = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- List targets and supported presentation options, including lazy layouts.
 --- A destination accepts viewers via `placement`. Pending registrations may
 --- appear before the host declares its capabilities.
 ---@type fun(): { name: string, structural: boolean, destination: boolean, options: string[] }[]
 ui.slots = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Add or replace a panel. Panels sort by `order`, then registration time.
 --- Built-ins use 10, 20, ...; new names go last. Wrapping `ctx.next()` inherits
 --- order and height. Returning `nil` or raising an error falls back to the
@@ -119,32 +138,39 @@ ui.slots = nil
 ---@type fun(target: string, name: string, fn: fun(ctx: smelt.ui.SourceContext): smelt.win.Win|smelt.ui.Node|nil, opts?: smelt.ui.SourceOpts): smelt.Reg
 ui.source = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Inspect sources in declared order without invoking any factories. `depth`
 --- counts registered layers. Structural sources advertise all possible parts,
 --- even before first use. Some may be absent in a specific layout.
 ---@type fun(target: string): { name: string, builtin: boolean, hidden: boolean, order?: number, depth: integer, structural: boolean, parts?: string[] }[]
 ui.sources = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Render non-negative samples as a string, one cell per value, scaled to the peak.
 ---@type fun(values: number[]): string
 ui.sparkline = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Create a retained split handle independent of its children. `axis` is `"horizontal"` (side by side) or `"vertical"` (stacked). Call `split:layout(first, second)` in composers; rebuilding the children keeps the sizing. Handle methods inspect, restore, reset, resize or equalize this exact split. `win:resize("width" | "height", delta)` targets the nearest enclosing split on that axis.
 ---@type fun(axis: string, opts: smelt.ui.SplitOpts?): smelt.ui.Split
 ui.split = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Build a read-only window from plain text, markdown, styled lines or a live buffer.
 ---@type fun(opts: smelt.ui.TextOpts?): smelt.win.Win
 ui.text = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Style a frame title like the built-in windows.
 ---@type fun(title: string|table, opts?: smelt.ui.TitleOpts): table|string|nil
 ui.title = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Stack nodes top to bottom.
 ---@type fun(items: smelt.ui.Row[], opts: smelt.ui.BoxOpts?): smelt.ui.Node
 ui.vbox = nil
 
+--- UI only: It raises in the session, such as in a tool.
 --- Snapshot mounted windows, including windows outside named slots. `target`
 --- and `source` identify the panel factory when present. Look up bindings for
 --- each scope with `smelt.keymap.list({ scope = name })`.

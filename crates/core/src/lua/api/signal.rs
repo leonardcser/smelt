@@ -207,13 +207,12 @@ pub(super) fn subscription(
     handle: LuaHandle,
     generation: u64,
 ) -> impl FnOnce() -> bool + 'static {
-    let handler = crate::signals::SubscriberKind::Lua(std::rc::Rc::new(handle));
+    let handler = std::rc::Rc::new(handle);
     let subscribed = with_signals(lua, |signals| {
         names
             .into_iter()
             .filter_map(|name| {
-                let id =
-                    signals.subscribe_kind_for_generation(&name, handler.clone(), generation)?;
+                let id = signals.subscribe_for_generation(&name, handler.clone(), generation)?;
                 Some((name, id))
             })
             .collect::<Vec<_>>()

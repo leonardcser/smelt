@@ -830,11 +830,11 @@ mod tests {
     use super::*;
 
     fn setup() -> (MarkdownStream, BlockHistory) {
-        (MarkdownStream::new(), BlockHistory::new())
+        (MarkdownStream::new(), BlockHistory::default())
     }
 
     fn thinking_setup() -> (MarkdownStream, BlockHistory) {
-        (MarkdownStream::thinking(), BlockHistory::new())
+        (MarkdownStream::thinking(), BlockHistory::default())
     }
 
     fn text_at(history: &BlockHistory, index: usize) -> String {
@@ -857,7 +857,7 @@ mod tests {
         one_char_chunks: bool,
     ) -> Vec<Block> {
         let mut stream = MarkdownStream::with_kind(kind);
-        let mut history = BlockHistory::new();
+        let mut history = BlockHistory::default();
         if one_char_chunks {
             let mut encoded = [0; 4];
             for ch in input.chars() {
@@ -867,7 +867,7 @@ mod tests {
             stream.append(&mut history, input);
         }
         stream.flush(&mut history);
-        (0..history.window().len())
+        (0..history.blocks().len())
             .map(|index| history.block_at(index).expect("finalized block").clone())
             .collect()
     }
@@ -885,7 +885,7 @@ mod tests {
             .expect("continuation patch is retained")
             .collect::<Vec<_>>();
         assert_eq!(patches.len(), 1);
-        let id = history.window().last().copied().expect("stream block");
+        let id = history.blocks().last().copied().expect("stream block");
         assert_eq!(
             patches[0].operations,
             vec![crate::transcript_model::TranscriptPatchOperation::Append {
@@ -906,10 +906,10 @@ mod tests {
 
         for kind in [MarkdownStreamKind::Text, MarkdownStreamKind::Thinking] {
             let mut stream = MarkdownStream::with_kind(kind);
-            let mut history = BlockHistory::new();
+            let mut history = BlockHistory::default();
             let source = "```rust\ncafé 東京\n```   ";
             stream.append(&mut history, source);
-            let id = history.window().last().copied().unwrap();
+            let id = history.blocks().last().copied().unwrap();
             let content = history.content(id, ContentChannel::Primary).unwrap();
             let content_id = content.id();
             let start = content.len();
@@ -948,9 +948,9 @@ mod tests {
     fn finalizing_non_prefix_text_still_rewrites_trimmed_content() {
         for kind in [MarkdownStreamKind::Text, MarkdownStreamKind::Thinking] {
             let mut stream = MarkdownStream::with_kind(kind);
-            let mut history = BlockHistory::new();
+            let mut history = BlockHistory::default();
             stream.append(&mut history, "  café 東京  ");
-            let id = history.window().last().copied().unwrap();
+            let id = history.blocks().last().copied().unwrap();
             let content_id = history
                 .content(id, crate::transcript_model::ContentChannel::Primary)
                 .unwrap()
@@ -1004,7 +1004,7 @@ mod tests {
         let (mut stream, mut history) = setup();
         for chunk in ["`", "`", "`", "rust"] {
             stream.append(&mut history, chunk);
-            assert_eq!(history.window().len(), 0);
+            assert_eq!(history.blocks().len(), 0);
         }
         stream.append(&mut history, "\nfn main()");
         assert_eq!(text_at(&history, 0), "```rust\nfn main()");
@@ -1092,7 +1092,7 @@ mod tests {
     fn failed_opening_fence_releases_text() {
         let (mut stream, mut history) = setup();
         stream.append(&mut history, "``");
-        assert_eq!(history.window().len(), 0);
+        assert_eq!(history.blocks().len(), 0);
         stream.append(&mut history, "x");
         assert_eq!(text_at(&history, 0), "``x");
     }
@@ -1134,7 +1134,7 @@ mod tests {
         stream.append(&mut history, "first paragraph\n\nsecond paragraph");
         stream.flush(&mut history);
 
-        assert_eq!(history.window().len(), 1);
+        assert_eq!(history.blocks().len(), 1);
         assert_eq!(
             thinking_at(&history, 0),
             "first paragraph\n\nsecond paragraph"
@@ -1159,7 +1159,7 @@ mod tests {
         );
         stream.flush(&mut history);
 
-        assert_eq!(history.window().len(), 2);
+        assert_eq!(history.blocks().len(), 2);
         assert_eq!(
             thinking_at(&history, 0),
             "first paragraph\n\nsecond paragraph"
@@ -1220,12 +1220,12 @@ mod tests {
     fn streaming_thinking_title_does_not_preview_as_previous_paragraph() {
         let (mut stream, mut history) = thinking_setup();
         stream.append(&mut history, "previous sentence.\n**Assessing");
-        assert_eq!(history.window().len(), 1);
+        assert_eq!(history.blocks().len(), 1);
         assert_eq!(thinking_at(&history, 0), "previous sentence.");
 
         stream.append(&mut history, " directory exclusions**\nbody");
         stream.flush(&mut history);
-        assert_eq!(history.window().len(), 2);
+        assert_eq!(history.blocks().len(), 2);
         assert_eq!(
             thinking_at(&history, 1),
             "**Assessing directory exclusions**\nbody"
@@ -1255,13 +1255,13 @@ mod tests {
     fn table_header_delimiter_and_partial_row_are_held_until_resolved() {
         let (mut stream, mut history) = setup();
         stream.append(&mut history, "| a | b |");
-        assert_eq!(history.window().len(), 0);
+        assert_eq!(history.blocks().len(), 0);
         for chunk in ["\n|", "---", "|", "---", "|   ", "\n|"] {
             stream.append(&mut history, chunk);
-            assert_eq!(history.window().len(), 0);
+            assert_eq!(history.blocks().len(), 0);
         }
         stream.append(&mut history, " 1 | 2 |");
-        assert_eq!(history.window().len(), 0);
+        assert_eq!(history.blocks().len(), 0);
         stream.append(&mut history, "\n");
         assert_eq!(text_at(&history, 0), "| a | b |\n|---|---|   \n| 1 | 2 |");
     }

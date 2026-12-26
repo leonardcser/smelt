@@ -15,9 +15,7 @@ Functions of `smelt` itself, such as reloading, restarting and spawning tasks.
 smelt.detach(session: string?): nil
 ```
 
-Close this UI and keep the session running in the background. `smelt --resume <id>` shows it again, in any terminal. From then on, closing its UI leaves the session running too. With `session`, the ID of another one, the UI shows that session next, started if it is not running. Raises an error if the session runs in this terminal's own process, as with `--ephemeral` and on Windows, and in a Lua subcommand.
-
-**UI only:** It raises in headless mode.
+Close this UI and keep the session running in the background. `smelt --resume <id>` shows it again, in any terminal. From then on, closing its UI leaves the session running too. With `session`, the ID of another one, the UI shows that session next, started if it is not running. Raises an error in a Lua subcommand.
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
@@ -58,7 +56,7 @@ smelt.focus(): string
 
 Return which top-level pane currently has focus: `"transcript"` or `"prompt"`.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 ## `smelt.guard`
 
@@ -87,7 +85,7 @@ smelt.headerline: smelt.bar.Bar
 The strip above the transcript, a `smelt.bar.Bar`. It takes rows only
 while some source shows an item.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.bar.Bar`](bar.md#smeltbarbar)
 
@@ -111,6 +109,8 @@ smelt.ns(name: string): integer
 
 Look up or allocate a stable namespace id for `name`. Namespaces scope `buf:mark` / `buf:clear_ns` calls so plugins can repaint their region without disturbing others.
 
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
+
 ## `smelt.phase`
 
 ```lua
@@ -126,8 +126,6 @@ smelt.quit(opts: smelt.QuitOpts?): nil
 ```
 
 Close smelt after the current handler returns. The session ends with it, unless another UI shows the session. In a session that UIs of other processes show, end the session and close them.
-
-**UI only:** It raises in headless mode.
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
@@ -145,8 +143,6 @@ Reuse a name to override a check, including `turn`, `processes` or `stash`.
 Remove the registration to restore the previous check, or pass `nil` to disable it.
 For work that would be lost, use `smelt.unsaved_check`.
 
-**UI only:** It raises in headless mode.
-
 Types: [`smelt.Reg`](types.md#smeltreg)
 
 ## `smelt.reload`
@@ -158,8 +154,6 @@ smelt.reload(opts: smelt.ReloadOpts?): boolean
 Read the Lua config again, and what the agent starts with, such as AGENTS.md, skills and `--system-prompt`. The new config loads in a fresh Lua runtime and replaces commands, keymaps, tools, hooks, timers, signals, providers, settings and UI resources only once it loaded without error.
 
 It reloads both the session and the UIs on its machine, or the UI that calls it. A UI reloads as soon as no dialog is open, also during a turn. The session waits until the turn ends. `{ now = true }` reloads it before the turn's next model request, when no question waits for an answer. A native agent such as Claude Code cannot stop there, so its session waits all the same. Returns `true` when this call queued a new reload and `false` when one was already pending.
-
-**UI only:** It raises in headless mode.
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
@@ -176,8 +170,6 @@ Restart the session in a new process and show it again. The new process runs the
 A running turn goes on in the new process: smelt restarts before the turn's next model request, once no command, agent, approval or question it waits for is left. A native agent such as Claude Code cannot stop there, so smelt restarts at the end of its turn. `{ now = true }` restarts at once and cancels the turn. Queued messages, the unsent prompt and the stash stay, and background commands that do not notify on completion run again; everything else that runs stops.
 
 The exit-time `unload` event sees `reason == "restart"`. The new process keeps the command-line flags this one started with, except the message, `--prompt-file`, `-C`, `--worktree` and `--resume`; `--model`, `--mode` and `--reasoning-effort` keep their current values. Returns a `Reg` that withdraws a restart still waiting for the turn. Raises an error while there is unsaved work (see `smelt.unsaved_check`), in a session that is not saved (`--ephemeral`) or in a Lua subcommand.
-
-**UI only:** It raises in headless mode.
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
@@ -214,7 +206,7 @@ Bottom bar. Sources in display order: `slug` (worktree or session),
 `vim_pending`, `perf` (frame timing), `notice`, `hints` and `cursor`.
 Set `row = 2` or higher to add rows.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.bar.Bar`](bar.md#smeltbarbar)
 
@@ -230,8 +222,6 @@ Quitting then takes a second request, as with `smelt.quit_check`. Lua
 reloads, workspace changes and `smelt.restart()` fail with the reason, and
 upgrades wait to restart. Remove the registration or pass `nil` to disable
 the check.
-
-**UI only:** It raises in headless mode.
 
 Types: [`smelt.Reg`](types.md#smeltreg)
 

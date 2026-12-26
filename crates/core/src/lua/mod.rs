@@ -8,10 +8,10 @@ pub mod command_line;
 mod control;
 pub mod doc;
 pub mod event_stream;
+pub mod generation;
 pub mod hooks;
 pub mod index;
 mod kept_diffs;
-pub mod keymaps;
 mod load_error;
 pub mod lua_type;
 pub mod module;
@@ -32,29 +32,32 @@ pub mod watchers;
 /// Maximum scheduled commands awaiting a frontend's next Lua pump.
 pub const MAX_PENDING_LUA_COMMANDS: usize = 256;
 
-pub use control::{apply_to as apply_change, require_local};
+pub use control::require_local;
 pub use permission::PermissionContext;
 pub use reg::LuaReg;
 
 pub use command_line::{CommandArgs, CommandSpec, FlagKind, FlagSpec, FlagValue, Operand};
+pub use generation::{
+    BringUpKind, CandidateInputs, LuaBringUpError, LuaCandidate, LuaController, LuaDesiredState,
+    LuaGeneration, LuaLoadManifest, PartRuntime,
+};
 pub use hooks::HookRegistry;
 pub(crate) use runtime::tool_summary;
 pub use runtime::{
-    args_summary, ensure_builtins_extracted, init_lua_path, load_bootstrap_chunks, ApiCaller,
-    Audience, GenerationLoad, Invocation, LoadSource, LuaLoadFailureLocation, LuaRuntime,
-    PermissionCheck, PermissionTarget, OPTIONAL_PLUGINS,
+    args_summary, ensure_builtins_extracted, ApiCaller, Audience, GenerationLoad, Invocation,
+    LoadSource, LuaLoadFailureLocation, LuaRuntime, PermissionTarget, OPTIONAL_PLUGINS,
 };
 pub use shared::{
     AskCallbacks, CommandBusyBehavior, Hooks, LaunchInputs, LuaResumeSink, LuaShared, LuaWorkGuard,
-    Phase, RegisteredCommand, RegisteredTool, RegisteredWinRenderer, SessionServices, ToolAccess,
-    ToolWatchdog, TranscriptGroupBucket, TranscriptGroupFieldMatch, TranscriptGroupSelector,
-    TranscriptGroupSpec, Wakeup, LUA_BUF_ID_BASE, LUA_WORK_BATCH, MAX_LUA_WORK_PER_PUMP,
+    PartServices, Phase, RegisteredCommand, RegisteredTool, ToolAccess, ToolWatchdog,
+    TranscriptGroupBucket, TranscriptGroupFieldMatch, TranscriptGroupSelector, TranscriptGroupSpec,
+    Wakeup, LUA_BUF_ID_BASE, LUA_WORK_BATCH, MAX_LUA_WORK_PER_PUMP,
 };
 pub(crate) use task::step_task_owned;
 pub use task::{
     controlled, current_command_queue_target, current_command_sent_at_ms, current_task_cancel,
-    current_task_scope, current_tool_invocation, with_control, with_task_cancel, with_task_scope,
-    CommandReply, LuaTaskRuntime, TaskCompletion, TaskDriveOutput, TaskEvent, TaskScope, ToolEnv,
+    current_task_scope, current_tool_invocation, with_control, with_task_scope, CommandReply,
+    LuaTaskRuntime, TaskCompletion, TaskDriveOutput, TaskEvent, TaskScope, ToolEnv,
     ToolEvaluationRequest, ToolInvocationContext,
 };
 

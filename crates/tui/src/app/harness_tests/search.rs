@@ -29,159 +29,72 @@ fn search_preview_handles_keep_their_identity_across_edits_and_reject_stale_upda
     "#,
     )
     .unwrap();
-    wait_for_search_query(&mut app, "second");
+    assert_searched(&mut app, "second");
 }
 
-fn sparse_display_only_search_app() -> TestApp {
-    const COUNT: u64 = 1000;
-    sparse_search_app(COUNT, |idx| match idx {
-        20 => "early needle".to_string(),
-        idx if idx == COUNT - 1 => "tail needle".to_string(),
-        _ => format!("block {idx}"),
-    })
-}
-
-/// A resumed session of `count` stored blocks with `content(idx)` text, of
-/// which only the newest load with the tail.
-fn sparse_search_app(count: u64, content: impl Fn(u64) -> String) -> TestApp {
+/// A saved session with `content(idx)` in each of `count` blocks. The UI gets
+/// the ones up to `FAR_BLOCK` only when it asks for them, and the session reads
+/// them from the store, since it is too large to keep in memory.
+fn saved_search_app(count: u64, content: impl Fn(u64) -> String) -> TestApp {
+    let mut source = smelt_transcript::content::transcript::Transcript::new();
+    for idx in 0..count {
+        let mut content = content(idx);
+        if idx == FAR_BLOCK {
+            content += &" filler".repeat(160_000);
+        }
+        source.push(smelt_core::Block::Text {
+            content: content.into(),
+        });
+    }
     let mut app = TestApp::builder().with_vim(true).build();
     app.set_terminal_size(80, 16);
-    let session_id = app.session_snapshot().id.clone();
-    let mut session =
-        smelt_session::Session::new(app.core_probe().env.pid(), app.core_probe().env.cwd());
-    session.id = session_id.clone();
-    session.history = (0..count)
-        .map(|idx| protocol::HistoryItem::user(protocol::Content::text(format!("item {idx}"))))
-        .collect();
-    let records = (0..count)
-        .map(|idx| test_block_record(idx, &content(idx)))
-        .collect::<Vec<_>>();
-    let mut commit = smelt_session::full_commit(&session).unwrap();
-    commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
-        0, records,
-    ));
-    let sessions = app.core_probe().sessions.clone();
-    sessions
-        .store()
-        .writer(&session_id)
-        .unwrap()
-        .commit(&smelt_session::store_identity(&session), &commit)
-        .unwrap();
-    assert!(app.resume_session(&session_id));
+    app.resume_saved(&source.history.block_records());
+    assert!(!app
+        .tui
+        .transcript
+        .history()
+        .contains(smelt_core::BlockId::new(FAR_BLOCK)));
     app.focus_transcript();
     app.configure_transcript_vim(true, VimMode::Normal);
     app.render_silent();
     app
 }
 
-fn wait_for_live_search(app: &mut TestApp) {
-    let deadline = smelt_test_support::wait::deadline();
-    loop {
-        if app
-            .overlays_probe()
-            .search_session()
-            .and_then(|session| session.current_range())
-            .is_some()
-        {
-            return;
-        }
-        if let Some(event) = app.try_recv_app_event() {
-            app.handle_app_event(event);
-            app.render_silent();
-            continue;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "live transcript search did not complete"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
+const FAR_BLOCK: u64 = 100;
+
+fn two_needles_app() -> TestApp {
+    const COUNT: u64 = 1000;
+    saved_search_app(COUNT, |idx| match idx {
+        20 => "early needle".to_string(),
+        idx if idx == COUNT - 1 => "tail needle".to_string(),
+        _ => format!("block {idx}"),
+    })
 }
 
-fn wait_for_search_query(app: &mut TestApp, query: &str) {
-    let deadline = smelt_test_support::wait::deadline();
-    loop {
-        if app
-            .overlays_probe()
-            .search_session()
-            .is_some_and(|session| session.query == query)
-        {
-            return;
-        }
-        if let Some(event) = app.try_recv_app_event() {
-            app.handle_app_event(event);
-            app.render_silent();
-            continue;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "live transcript search for {query:?} did not complete"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
-}
-
-/// Deliver events until no transcript search waits for a window load.
-fn settle_search(app: &mut TestApp) {
-    let deadline = smelt_test_support::wait::deadline();
-    loop {
-        app.render_silent();
-        if app.tui.pending_transcript_search.is_none()
-            && !app.tui.conversation.transcript().window_load_is_pending()
-        {
-            return;
-        }
-        if let Some(event) = app.try_recv_app_event() {
-            app.handle_app_event(event);
-            continue;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "deferred transcript search did not settle"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
-}
-
-fn drain_app_events_for(app: &mut TestApp, duration: std::time::Duration) {
-    let deadline = std::time::Instant::now() + duration;
-    while std::time::Instant::now() < deadline {
-        if let Some(event) = app.try_recv_app_event() {
-            app.handle_app_event(event);
-            app.render_silent();
-        } else {
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-    }
-}
-
-/// Take the worker result out of the queue without letting the app apply it yet.
-fn take_search_result(app: &mut TestApp, query: &str) -> crate::app::AppEvent {
-    let deadline = smelt_test_support::wait::deadline();
-    loop {
-        match app.try_recv_app_event() {
-            Some(event) if matches!(&event, crate::app::AppEvent::TranscriptSearchCompleted(result) if result.query == query) => {
-                return event
-            }
-            Some(event) => app.handle_app_event(event),
-            None => std::thread::sleep(Duration::from_millis(2)),
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "no result for {query:?}"
-        );
-    }
-}
-
-fn pending_search_result(app: &mut TestApp) -> crate::app::AppEvent {
-    app.type_char('/');
-    app.type_text("needle");
-    take_search_result(app, "needle")
+fn assert_searched(app: &mut TestApp, query: &str) {
+    app.render_silent();
+    let session = app.overlays_probe().search_session();
+    assert_eq!(session.map(|session| &*session.query), Some(query));
 }
 
 #[test]
-fn interrupted_tool_turn_in_a_sparse_transcript_saves() {
-    let mut app = sparse_display_only_search_app();
+fn a_new_session_drops_a_search_that_waits_for_earlier_entries() {
+    let mut app = two_needles_app();
+    app.tui.search_from_cursor(
+        crate::app::TRANSCRIPT_WIN,
+        crate::app::search::SearchDirection::Backward,
+        "early needle".into(),
+    );
+    assert!(app.tui.transcript.seek.is_waiting());
+    app.reset_session();
+    app.render_silent();
+    assert!(!app.tui.transcript.seek.is_waiting());
+    assert!(app.overlays_probe().search_session().is_none());
+}
+
+#[test]
+fn an_interrupted_tool_turn_in_a_resumed_session_saves() {
+    let mut app = two_needles_app();
     app.focus_prompt();
     app.type_text("first turn");
     app.press(KeyCode::Enter);
@@ -209,28 +122,20 @@ fn interrupted_tool_turn_in_a_sparse_transcript_saves() {
     assert!(!app.session_is_read_only());
     assert!(app.state().queued_inputs.is_empty());
 
-    app.set_session_title(
-        "Writable sparse interrupt".into(),
-        "writable-sparse-interrupt".into(),
-        None,
-    );
+    app.set_session_title("Interrupted title".into(), "interrupted-title".into(), None);
     let deadline = smelt_test_support::wait::deadline();
     while app.session_document_has_unflushed_work() {
         assert!(
             std::time::Instant::now() < deadline,
             "deferred save never finished"
         );
-        app.tui.save_session_and_flush();
+        app.session.save_session_and_flush();
         app.render_silent();
-        drain_app_events_for(&mut app, std::time::Duration::from_millis(10));
     }
     let id = app.session_snapshot().id.clone();
-    let reader = app.tui.core.sessions.reader(&id).unwrap();
+    let reader = app.session.core.sessions.reader(&id).unwrap();
     let state = reader.state().unwrap();
-    assert_eq!(
-        state.metadata.title.as_deref(),
-        Some("Writable sparse interrupt")
-    );
+    assert_eq!(state.metadata.title.as_deref(), Some("Interrupted title"));
     let history = reader
         .history_range(0, state.head.history_len.get())
         .unwrap();
@@ -245,12 +150,12 @@ fn transcript_search_places_cursor_at_start_of_matched_grapheme() {
         content: "prefix 👩\u{200d}💻 suffix".into(),
     });
     app.render_silent();
-    app.tui.submit_search(
+    app.tui.search_from_cursor(
         crate::app::TRANSCRIPT_WIN,
         crate::app::search::SearchDirection::Forward,
         "💻".into(),
     );
-    settle_search(&mut app);
+    app.render_silent();
     let range = app
         .overlays_probe()
         .search_session()
@@ -276,7 +181,7 @@ fn transcript_search_renders_and_edits_unicode_by_grapheme() {
     app.render_silent();
     app.type_char('/');
     app.type_text(input);
-    wait_for_search_query(&mut app, input);
+    assert_searched(&mut app, input);
 
     let frame = app.render_to_frame().text();
     for grapheme in ["e\u{301}", "👩\u{200d}💻", "9\u{fe0f}", "🇨🇦"] {
@@ -290,31 +195,12 @@ fn transcript_search_renders_and_edits_unicode_by_grapheme() {
     app.press(KeyCode::Left);
     app.press(KeyCode::Backspace);
     app.press(KeyCode::Delete);
-    wait_for_search_query(&mut app, "e\u{301}👩\u{200d}💻");
+    assert_searched(&mut app, "e\u{301}👩\u{200d}💻");
 
     assert!(app
         .overlays_probe()
         .search_session()
         .is_some_and(|session| session.query == "e\u{301}👩\u{200d}💻"));
-}
-
-fn test_block_record(block_idx: u64, content: &str) -> smelt_store::StoredTranscriptBlock {
-    let block = smelt_core::Block::Text {
-        content: content.to_string().into(),
-    };
-    let record = smelt_core::TranscriptBlockRecord {
-        content_hash: block.content_hash(),
-        block,
-        origin: Some(smelt_core::BlockOrigin::History(block_idx as usize)),
-        tool_state: None,
-        tool_render_revision: 0,
-    };
-    smelt_transcript::transcript_model::transcript_block_row_with_block_idx(
-        block_idx as usize,
-        block_idx,
-        &record,
-    )
-    .unwrap()
 }
 
 #[test]
@@ -398,19 +284,19 @@ fn transcript_search_paste_and_history_changes_preview_live() {
 }
 
 #[test]
-fn transcript_search_previews_unloaded_match_before_enter() {
-    let mut app = sparse_display_only_search_app();
+fn transcript_search_previews_a_match_in_earlier_entries_before_enter() {
+    let mut app = two_needles_app();
     app.type_char('G');
     app.type_char('/');
     app.type_text("early needle");
 
-    wait_for_live_search(&mut app);
+    app.render_silent();
     assert!(app.state().cmdline_open);
     let matched = app
         .overlays_probe()
         .search_session()
         .and_then(|session| session.current_range())
-        .expect("unloaded live search preview");
+        .expect("live search preview");
     let row = app
         .transcript_rows_and_breaks_range(matched.start.row, 1)
         .into_text_rows()
@@ -421,7 +307,7 @@ fn transcript_search_previews_unloaded_match_before_enter() {
 
 #[test]
 fn transcript_search_no_match_clears_preview_and_restores_original_anchor() {
-    let mut app = sparse_display_only_search_app();
+    let mut app = two_needles_app();
     app.type_char('g');
     app.type_char('g');
     app.render_silent();
@@ -430,15 +316,15 @@ fn transcript_search_no_match_clears_preview_and_restores_original_anchor() {
 
     app.type_char('/');
     app.type_text("tail needle");
-    wait_for_live_search(&mut app);
+    app.render_silent();
     assert_ne!(transcript_row_cursor_row(&app), original_row);
 
     for _ in 0.."tail needle".len() {
         app.press(KeyCode::Backspace);
     }
     app.type_text("absent query");
-    wait_for_search_query(&mut app, "absent query");
-    settle_search(&mut app);
+    assert_searched(&mut app, "absent query");
+    app.render_silent();
 
     let session = app
         .overlays_probe()
@@ -448,124 +334,6 @@ fn transcript_search_no_match_clears_preview_and_restores_original_anchor() {
     assert_eq!(transcript_row_cursor_row(&app), original_row);
     assert_eq!(app.transcript_window().scroll_top, original_scroll_top);
     assert!(app.state().cmdline_open);
-}
-
-#[test]
-fn transcript_search_no_match_during_window_loads_restores_original_anchor() {
-    let mut app = sparse_display_only_search_app();
-    app.type_char('g');
-    app.type_char('g');
-    app.render_silent();
-    let original_row = transcript_row_cursor_row(&app);
-    let original_scroll_top = app.transcript_window().scroll_top;
-
-    app.type_char('/');
-    app.type_text("tail needle");
-    wait_for_live_search(&mut app);
-    for _ in 0.."tail needle".len() {
-        app.press(KeyCode::Backspace);
-    }
-    // The emptied query restores the original rows, which start loading.
-    app.render_unsettled_silent();
-    app.type_text("absent query");
-
-    // Hold the window load back so the miss lands while the original rows load.
-    let mut held = Vec::new();
-    let deadline = smelt_test_support::wait::deadline();
-    while app
-        .overlays_probe()
-        .search_session()
-        .is_none_or(|session| session.query != "absent query")
-    {
-        match app.try_recv_app_event() {
-            Some(event @ crate::app::AppEvent::TranscriptWindowLoaded(_)) => held.push(event),
-            Some(event) => app.handle_app_event(event),
-            None => {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "no-match search did not complete"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
-        }
-    }
-    assert!(app.tui.conversation.transcript().window_load_is_pending());
-
-    for event in held {
-        app.handle_app_event(event);
-    }
-    settle_search(&mut app);
-
-    assert!(app.tui.pending_transcript_search.is_none());
-    assert_eq!(transcript_row_cursor_row(&app), original_row);
-    assert_eq!(app.transcript_window().scroll_top, original_scroll_top);
-    assert!(app.state().cmdline_open);
-}
-
-#[test]
-fn transcript_search_ignores_results_for_an_older_query() {
-    let mut app = sparse_display_only_search_app();
-    app.type_char('G');
-    let stale = pending_search_result(&mut app);
-    for _ in "needle".chars() {
-        app.press(KeyCode::Backspace);
-    }
-    app.type_text("early needle");
-
-    app.handle_app_event(stale);
-    assert!(app.overlays_probe().search_session().is_none());
-    app.press(KeyCode::Enter);
-    wait_for_live_search(&mut app);
-    let matched = app
-        .overlays_probe()
-        .search_session()
-        .and_then(|session| session.current_range())
-        .expect("latest live search result");
-    let row = app
-        .transcript_rows_and_breaks_range(matched.start.row, 1)
-        .into_text_rows()
-        .pop()
-        .unwrap_or_default();
-    assert!(
-        row.contains("early needle"),
-        "stale search moved to {row:?}"
-    );
-}
-
-#[test]
-fn transcript_search_session_switch_discards_pending_results() {
-    let mut app = sparse_display_only_search_app();
-    let stale = pending_search_result(&mut app);
-    let previous_id = app.session_snapshot().id.clone();
-    let replacement =
-        smelt_session::Session::new(app.core_probe().env.pid(), app.core_probe().env.cwd());
-
-    app.load_session(replacement);
-    assert_ne!(app.session_snapshot().id, previous_id);
-    app.handle_app_event(stale);
-    assert!(app.overlays_probe().search_session().is_none());
-}
-
-#[test]
-fn transcript_search_rewind_cancels_pending_results() {
-    let mut app = sparse_display_only_search_app();
-    let stale = pending_search_result(&mut app);
-
-    app.rewind_to_history_index(Some(100), false);
-    app.handle_app_event(stale);
-    assert!(app.overlays_probe().search_session().is_none());
-}
-
-#[test]
-fn transcript_search_session_close_cancels_pending_results() {
-    let mut app = sparse_display_only_search_app();
-    let stale = pending_search_result(&mut app);
-    let previous_id = app.session_snapshot().id.clone();
-
-    app.reset_session();
-    assert_ne!(app.session_snapshot().id, previous_id);
-    app.handle_app_event(stale);
-    assert!(app.overlays_probe().search_session().is_none());
 }
 
 #[test]
@@ -604,14 +372,14 @@ fn transcript_search_opens_status_input_and_repeats_matches() {
 }
 
 #[test]
-fn transcript_search_repeat_reaches_unloaded_sparse_matches() {
-    let mut app = sparse_display_only_search_app();
+fn transcript_search_repeat_reaches_matches_in_earlier_entries() {
+    let mut app = two_needles_app();
     app.type_char('G');
 
     app.type_char('/');
     app.type_text("needle");
     app.press(KeyCode::Enter);
-    wait_for_live_search(&mut app);
+    app.render_silent();
 
     let tail_match = app
         .overlays_probe()
@@ -651,14 +419,14 @@ fn transcript_search_repeat_reaches_unloaded_sparse_matches() {
 }
 
 #[test]
-fn transcript_search_reverse_repeat_reaches_unloaded_sparse_matches() {
-    let mut app = sparse_display_only_search_app();
+fn transcript_search_reverse_repeat_reaches_matches_in_earlier_entries() {
+    let mut app = two_needles_app();
     app.type_char('G');
 
     app.type_char('/');
     app.type_text("needle");
     app.press(KeyCode::Enter);
-    wait_for_live_search(&mut app);
+    app.render_silent();
     let tail_match = app
         .overlays_probe()
         .search_session()
@@ -688,8 +456,8 @@ fn transcript_search_reverse_repeat_reaches_unloaded_sparse_matches() {
 }
 
 #[test]
-fn transcript_search_reverse_repeat_returns_to_cached_sparse_match() {
-    let mut app = sparse_display_only_search_app();
+fn transcript_search_reverse_repeat_returns_to_the_earlier_match() {
+    let mut app = two_needles_app();
     app.type_char('g');
     app.type_char('g');
     app.render_silent();
@@ -697,7 +465,7 @@ fn transcript_search_reverse_repeat_returns_to_cached_sparse_match() {
     app.type_char('/');
     app.type_text("needle");
     app.press(KeyCode::Enter);
-    wait_for_live_search(&mut app);
+    app.render_silent();
     let early_match = app
         .overlays_probe()
         .search_session()
@@ -735,7 +503,7 @@ fn transcript_search_reverse_repeat_returns_to_cached_sparse_match() {
         .unwrap_or_default();
     assert!(
         row.contains("early needle"),
-        "cached reverse repeat did not reveal early match: {row:?}"
+        "reverse repeat did not reveal early match: {row:?}"
     );
 }
 
@@ -807,7 +575,7 @@ fn transcript_search_jump_keeps_match_above_bottom_overlay() {
     let viewport_rows = app
         .transcript_window()
         .viewport
-        .map(|v| v.rect.height as crate::smelt_edit::RowIndex)
+        .map(|v| v.rect.height as smelt_edit::RowIndex)
         .unwrap_or(1);
     assert_eq!(transcript_row_cursor_row(&app), match_row);
     assert_eq!(
@@ -847,7 +615,7 @@ fn transcript_reveal_api_keeps_cursor_above_bottom_padding() {
     let viewport_rows = app
         .transcript_window()
         .viewport
-        .map(|v| v.rect.height as crate::smelt_edit::RowIndex)
+        .map(|v| v.rect.height as smelt_edit::RowIndex)
         .unwrap_or(1);
     assert_eq!(transcript_row_cursor_row(&app), 90);
     assert_eq!(
@@ -1365,7 +1133,7 @@ fn transcript_search_keeps_top_pill_on_the_viewport_top_message() {
     let query = "answer 020 line 5";
     for end in 1..=query.len() {
         app.type_char(query.as_bytes()[end - 1] as char);
-        wait_for_search_query(&mut app, &query[..end]);
+        assert_searched(&mut app, &query[..end]);
         app.render_silent();
         let preview = top_scroll_pill_label(&app);
         app.render_silent();
@@ -1416,29 +1184,28 @@ fn current_needle(app: &mut TestApp) -> u64 {
         .unwrap_or_else(|| panic!("match row without a needle: {row:?}"))
 }
 
-/// A sparse session whose every block holds one numbered needle, searched
+/// A saved session whose every block holds one numbered needle, searched
 /// from the tail so the search starts at the newest block.
 fn every_block_matches_app(count: u64) -> TestApp {
-    let mut app = sparse_search_app(count, |idx| format!("needle {idx:03}"));
+    let mut app = saved_search_app(count, |idx| format!("needle {idx:03}"));
     app.type_char('G');
     app.type_char('?');
     app.type_text("needle");
     app.press(KeyCode::Enter);
-    wait_for_live_search(&mut app);
-    settle_search(&mut app);
+    app.render_silent();
     app
 }
 
 #[test]
-fn transcript_search_repeats_visit_every_sparse_match_in_order_and_wrap() {
-    const COUNT: u64 = 200;
+fn transcript_search_repeats_visit_every_match_in_order_and_wrap() {
+    const COUNT: u64 = 400;
     for (key, step) in [('N', 1), ('n', COUNT - 1)] {
         let mut app = every_block_matches_app(COUNT);
         let mut expected = current_needle(&mut app);
         assert_eq!(expected, COUNT - 1, "? starts at the newest match");
         for press in 0..COUNT + 3 {
             app.type_char(key);
-            settle_search(&mut app);
+            app.render_silent();
             expected = (expected + step) % COUNT;
             assert_eq!(current_needle(&mut app), expected, "{key} press {press}");
         }
@@ -1446,59 +1213,21 @@ fn transcript_search_repeats_visit_every_sparse_match_in_order_and_wrap() {
 }
 
 #[test]
-fn transcript_search_star_skips_current_word_when_another_load_is_pending() {
-    let mut app = sparse_search_app(1000, |idx| match idx {
-        20 => "distant".into(),
-        998 | 999 => format!("needle {idx:03}"),
-        _ => format!("block {idx}"),
-    });
-    app.type_char('G');
-    app.type_char('0');
-    app.tui.submit_search(
-        crate::app::TRANSCRIPT_WIN,
-        crate::app::search::SearchDirection::Forward,
-        "distant".into(),
-    );
-    assert!(app.tui.conversation.transcript().window_load_is_pending());
-    app.type_unsettled("*");
-    settle_search(&mut app);
-    assert_eq!(current_needle(&mut app), 998);
-}
-
-#[test]
-fn transcript_search_queues_reverse_after_the_first_unloaded_match() {
-    let mut app = sparse_search_app(1000, |idx| match idx {
+fn keys_typed_while_a_search_waits_for_earlier_entries_follow_it() {
+    let mut app = saved_search_app(1000, |idx| match idx {
         20 | 21 => format!("needle {idx:03}"),
         _ => format!("block {idx}"),
     });
     app.type_char('G');
-    app.tui.submit_search(
+    app.tui.search_from_cursor(
         crate::app::TRANSCRIPT_WIN,
         crate::app::search::SearchDirection::Forward,
         "needle".into(),
     );
-    assert!(app.tui.conversation.transcript().window_load_is_pending());
-    app.type_unsettled("N");
-    settle_search(&mut app);
+    assert!(app.tui.transcript.seek.is_waiting());
+    app.type_at_once("N");
+    app.render_silent();
     assert_eq!(current_needle(&mut app), 21);
-}
-
-#[test]
-fn transcript_search_repeats_pressed_during_window_loads_each_move_one_match() {
-    const COUNT: u64 = 1000;
-    let mut app = every_block_matches_app(COUNT);
-    let mut expected = COUNT - 1;
-    let mut waited_on_load = false;
-    while expected >= 5 {
-        for _ in 0..5 {
-            app.type_unsettled("n");
-            waited_on_load |= app.tui.conversation.transcript().window_load_is_pending();
-        }
-        expected -= 5;
-        settle_search(&mut app);
-        assert_eq!(current_needle(&mut app), expected);
-    }
-    assert!(waited_on_load, "the walk never waited on a window load");
 }
 
 /// The transcript rows that a forward and a backward search for `query` from
@@ -1556,8 +1285,8 @@ fn unsaved_transcript_search_finds_rendered_text_and_blocks_never_saved() {
 }
 
 #[test]
-fn transcript_search_without_a_readable_store_finds_the_loaded_blocks() {
-    let mut app = sparse_search_app(1000, |idx| match idx {
+fn transcript_search_without_a_readable_store_finds_the_entries_it_has() {
+    let mut app = saved_search_app(1000, |idx| match idx {
         20 => "early needle".to_string(),
         990 => "loaded needle".to_string(),
         _ => format!("block {idx}"),
@@ -1568,13 +1297,18 @@ fn transcript_search_without_a_readable_store_finds_the_loaded_blocks() {
     std::fs::remove_file(&database).unwrap();
     std::fs::create_dir(&database).unwrap();
     assert!(store.reader(&session_id).is_err());
+    let known = |app: &TestApp| {
+        let history = app.tui.transcript.history();
+        history.contains(smelt_core::BlockId::new(20))
+    };
+    assert!(!known(&app));
 
     for row in transcript_search_rows(&mut app, "needle") {
-        let row = row.expect("the loaded block matches");
+        let row = row.expect("an entry matches");
         assert!(row.contains("loaded needle"), "matched {row:?}");
     }
 
     app.type_char('/');
     app.type_text("loaded nee");
-    wait_for_live_search(&mut app);
+    app.render_silent();
 }

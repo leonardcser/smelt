@@ -1,10 +1,10 @@
-//! Host-tier Lua API bindings (TUI and headless).
+//! The Lua API that a session and a UI share.
 
 pub(crate) mod agent;
 mod auth;
+mod build;
 mod builtins;
 pub(crate) mod cli;
-mod clipboard;
 mod cmd;
 mod delivery;
 mod diff;
@@ -28,6 +28,7 @@ pub mod mode;
 mod notebook;
 mod notify;
 mod os;
+mod part;
 mod path;
 mod perf;
 pub(crate) mod permissions;
@@ -36,12 +37,14 @@ mod process;
 mod provider;
 mod question;
 pub mod reasoning;
+pub mod references;
 mod reg;
 mod remote;
 mod rpc;
 pub(crate) mod sandbox;
 mod session;
 mod sessions;
+mod settings;
 mod shell;
 mod signal;
 mod skills;
@@ -59,8 +62,10 @@ pub(crate) mod tools;
 mod transcript;
 mod transcript_groups;
 mod trust;
+mod work;
 mod workspace;
 
+use crate::lua::doc::{record_module_doc, ApiVisibility};
 use mlua::prelude::*;
 use std::sync::Arc;
 
@@ -68,7 +73,6 @@ use std::sync::Arc;
 pub fn register_host_api(
     lua: &Lua,
     smelt: &mlua::Table,
-    _smelt_keymap: &mlua::Table,
     shared: &Arc<crate::lua::LuaShared>,
     paths: &super::runtime::LuaLoadPaths,
 ) -> LuaResult<()> {
@@ -76,6 +80,13 @@ pub fn register_host_api(
     let cache_root = &paths.cache_root;
     crate::lua::option_class::register(lua, &crate::lua::module::internal_api_root(lua)?)?;
     crate::lua::reg::register_class_doc();
+    record_module_doc(
+        "smelt",
+        "Functions of `smelt` itself, such as reloading, restarting and spawning tasks.",
+        ApiVisibility::Public,
+    );
+    build::register(lua, smelt)?;
+    part::register(lua, smelt)?;
     agent::register(lua, smelt, shared)?;
     engine::register(lua, smelt, shared)?;
     session::register(lua, smelt)?;
@@ -84,7 +95,6 @@ pub fn register_host_api(
     builtins::register(lua, smelt, shared)?;
     time::register(lua, smelt, shared)?;
     cli::register(lua, smelt, shared)?;
-    clipboard::register(lua, smelt)?;
     cmd::register(lua, smelt, shared)?;
     document::register(lua, smelt, shared)?;
     diff::register(lua, smelt, shared)?;
@@ -112,6 +122,7 @@ pub fn register_host_api(
     path::register(lua, smelt, shared, paths)?;
     perf::register(lua, smelt)?;
     permissions::register(lua, smelt, shared)?;
+    work::register(lua, smelt)?;
     workspace::register(lua, smelt)?;
     model::register(lua, smelt)?;
     // After `permissions`: modes use its `Access` type.
@@ -128,7 +139,9 @@ pub fn register_host_api(
     sqlite::register(lua, smelt, shared, state_root)?;
     state::register(lua, smelt, state_root)?;
     task::register(lua, smelt, shared)?;
+    settings::register(lua, smelt, shared)?;
     text::register(lua, smelt)?;
+    references::register(lua, smelt)?;
     timer::register(lua, smelt, shared)?;
     tools::register(lua, smelt, shared)?;
     transcript::register(lua, smelt, shared)?;

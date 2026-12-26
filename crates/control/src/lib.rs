@@ -32,8 +32,8 @@
 //! let mut mirror = Mirror::default();
 //! while let Some(next) = follow.next().await? {
 //!     let Followed::Update(update) = next else { continue };
-//!     if mirror.apply(update).is_err() {
-//!         follow.start_over();
+//!     if mirror.apply(*update).is_err() {
+//!         follow.handle().start_over();
 //!     }
 //!     println!("{} entries", mirror.entries().len());
 //! }
@@ -58,11 +58,12 @@ mod reception;
 mod remote;
 #[cfg_attr(not(unix), path = "shared_unsupported.rs")]
 mod shared;
-#[cfg_attr(not(unix), path = "socket_unsupported.rs")]
 mod socket;
 mod start;
 mod store;
 mod stream;
+#[doc(hidden)]
+pub mod transport;
 mod viewer;
 mod watch;
 #[doc(hidden)]
@@ -73,9 +74,11 @@ pub use approval::{public_key, sign};
 pub use bridge::serve;
 pub use client::{Client, CommandInfo, Decision, EventStream, Receipt, Request, Submission};
 use door::Door;
-pub use follow::{Answered, Doing, Follow, FollowHandle, Followed};
+pub use follow::{Answered, Calling, Delivery, Follow, FollowHandle, Followed};
+#[doc(hidden)]
+pub use follow::{Answers, Order, Orders};
 pub use guest::{accept, share, GuestName};
-pub use host::Host;
+pub use host::{Host, HOST_IDLE_EXIT};
 pub use inspection::*;
 pub use local::Here;
 pub use program::Program;

@@ -178,11 +178,10 @@ fn markdown_stream(text: &str, cuts: &[u16], thinking: bool) {
         }
         stream.flush(&mut history);
         history
-            .window()
+            .blocks()
             .iter()
-            .enumerate()
-            .map(|(index, id)| {
-                let block = history.block_at(index).expect("finalized block");
+            .map(|id| {
+                let block = history.block(*id).expect("finalized block");
                 (block.raw_text(), block.clone(), history.status(*id))
             })
             .collect::<Vec<_>>()
@@ -605,7 +604,7 @@ fn edit_diff(file: &str, old: &str, new: &str, anchor: &str) {
 
 fn file_refs(text: &str) {
     let mut end = 0;
-    for file_ref in smelt_core::file_ref::parse_at_file_refs(text) {
+    for file_ref in smelt_harness::session::file_ref::parse_at_file_refs(text) {
         assert!(end <= file_ref.end, "@file references out of order");
         end = file_ref.end;
         let before = text

@@ -247,39 +247,27 @@ end
 
 local function provider_panel(view)
   local provider, title = usage_provider()
-  local key = provider and actions.account(provider)
-  local entry = key and actions.get(key)
+  local account = provider and actions.account(provider)
+  local entry = account and actions.get(account)
   local closed = false
-  local shown_credits = entry and entry.report and entry.report.reset_credits
   local refresh_view
 
-  local function callback(next_entry)
+  local function show()
     if closed then return end
-    entry = next_entry
-    if entry and entry.report then shown_credits = entry.report.reset_credits end
+    entry = actions.get(account)
     refresh_view()
   end
 
-  local function sync_scope()
-    if not provider or closed then return end
-    local current = actions.account(provider)
-    if current == key then return end
-    actions.unsubscribe(key, callback)
-    shown_credits = nil
-    key = current
-    actions.subscribe(key, callback)
-    callback(actions.get(key))
+  local function refresh_usage()
+    if account and not closed then actions.refresh(account, true) end
   end
 
-  local function refresh_usage()
-    sync_scope()
-    if key and not closed then actions.refresh(key, true) end
+  local function shown_credits()
+    return entry and entry.report and entry.report.reset_credits
   end
 
   local function reset_count(credit_id)
-    local current = key and actions.get(key)
-    local credits = current and current.fresh and current.report.reset_credits or nil
-    for _, choice in ipairs(reset_choices(credits)) do
+    for _, choice in ipairs(reset_choices(entry.fresh and shown_credits())) do
       if choice.id == credit_id then return choice.count end
     end
     return 0
@@ -288,22 +276,20 @@ local function provider_panel(view)
   local function available_choices()
     if not entry or not entry.fresh then return {} end
     local out = {}
-    for _, choice in ipairs(reset_choices(shown_credits)) do
+    for _, choice in ipairs(reset_choices(shown_credits())) do
       if choice.count > 0 then out[#out + 1] = choice end
     end
     return out
   end
 
   local function confirm_reset(choice)
-    sync_scope()
     local credit_id = choice.id
     local count = reset_count(credit_id)
     if count <= 0 then
       smelt.notify.info("no usage limit resets are available", "usage")
       return
     end
-    local confirmation_key = key
-    local scope = key.scope
+    local scope = account.scope
     local lines = { { { text = string.format("use 1 of %d %s %ss?", count, title, choice.label), style = { bold = true } } } }
     for sentence in tostring(choice.description or ""):gmatch("[^\n]+") do
       lines[#lines + 1] = { { text = sentence, style = MUTED } }
@@ -318,17 +304,12 @@ local function provider_panel(view)
       },
       on_submit = function(value)
         if value ~= "redeem" or closed then return end
-        sync_scope()
-        if key ~= confirmation_key or reset_count(credit_id) <= 0 then
+        if account.scope ~= scope or reset_count(credit_id) <= 0 then
           smelt.notify.info("usage changed - refresh usage before using a reset", "usage")
-          actions.refresh(key)
+          actions.refresh(account)
           return
         end
-        actions.redeem(key, credit_id, function(request_id)
-          return smelt.auth.redeem_usage_reset(provider, {
-            scope = scope, request_id = request_id, credit_id = credit_id,
-          })
-        end, function(message, err)
+        actions.redeem(account, credit_id, function(message, err)
           if message then smelt.notify.info(message, "usage")
           else smelt.notify.error(err or "Reset unavailable - try again later.", "usage") end
           refresh_usage()
@@ -400,7 +381,7 @@ local function provider_panel(view)
         { text = entry.error, style = { fg = "ErrorMsg" } },
       }
     end
-    local resets = reset_rows(shown_credits, width, label_w)
+    local resets = reset_rows(shown_credits(), width, label_w)
     if #resets > 0 then
       lines[#lines + 1] = row_kit.blank()
       lines[#lines + 1] = row_kit.section("resets", width)
@@ -415,17 +396,13 @@ local function provider_panel(view)
   view.provider = panel
   smelt.reg.new(function()
     closed = true
-    if key then actions.unsubscribe(key, callback) end
+    if account then actions.unsubscribe(account, show) end
     if view.provider == panel then view.provider = nil end
   end)
-  if key then
-    actions.subscribe(key, callback)
-    actions.refresh(key)
-    smelt.timer.every(1000, function()
-      sync_scope()
-      callback(actions.get(key))
-      if entry.due then actions.refresh(key) end
-    end)
+  if account then
+    actions.subscribe(account, show)
+    actions.refresh(account)
+    smelt.timer.every(1000, function() actions.refresh(account) end)
   end
   return win
 end

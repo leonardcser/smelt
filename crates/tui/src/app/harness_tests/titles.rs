@@ -62,7 +62,7 @@ fn cancelled_title_request_does_not_fallback_to_submitted_text() {
 #[test]
 fn rewind_restores_session_title_snapshot() {
     let mut app = TestApp::builder().build();
-    app.replace_history_for_harness(vec![
+    app.replace_history(vec![
         protocol::HistoryItem::user(protocol::Content::text("First task")),
         protocol::HistoryItem::Assistant(protocol::AssistantStep::terminal(
             Some(protocol::Content::text("done")),
@@ -106,10 +106,13 @@ fn loading_a_session_shows_its_label() {
 #[test]
 fn rewind_to_start_clears_session_title_snapshot() {
     let mut app = TestApp::builder().build();
-    app.replace_history_for_harness(vec![protocol::HistoryItem::user(protocol::Content::text(
-        "First task",
-    ))]);
-    app.set_session_title("First task".into(), "first-task".into(), Some(1));
+    app.start_submitted_turn("First task");
+    let history_count = app.session_history().len();
+    app.set_session_title(
+        "First task".into(),
+        "first-task".into(),
+        Some(history_count),
+    );
 
     app.rewind_to_start();
 
@@ -150,7 +153,7 @@ fn first_title_request_uses_the_submitted_text_not_context_notes() {
 #[test]
 fn title_request_after_rewind_includes_the_submitted_text() {
     let mut app = TestApp::builder().build();
-    app.replace_history_for_harness(vec![protocol::HistoryItem::user(protocol::Content::text(
+    app.replace_history(vec![protocol::HistoryItem::user(protocol::Content::text(
         "First task",
     ))]);
     publish_history_delta(&mut app, HistoryDeltaKind::Rewound);

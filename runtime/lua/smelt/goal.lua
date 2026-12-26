@@ -655,7 +655,7 @@ function M.setup()
   if setup_done then return end
   setup_done = true
   smelt.signal.new("goal", session_goal(), { home = "session" })
-  register_headerline()
+  if smelt.frontend.shows_ui() then register_headerline() end
   if not smelt.frontend.runs_session() then return end
   register_tools()
   sync_context_note()

@@ -11,7 +11,7 @@ Each notice adds its full body to `smelt.messages`. The optional `source` tags t
 
 The TUI emits `notice` for every occurrence, even when history folds repeats. Handlers receive `{ kind, source, body, sticky, scope, operation?, session_id? }`. The bundled controller displays a one-line toast. Call `smelt.notify.toasts:remove()` to replace it with your own `smelt.events.on("notice", handler)`. This does not change logging. `smelt.messages.append` only logs.
 
-`notice_invalidated` reports `{ scope, operation?, session_id? }` on workspace or session replacement, session loading (`session_loading`), turn start (`turn`), or recovery of a specific `operation`. Match both operation and session id for persistence errors. `docked_dialog` is a boolean state signal. `input_activity` fires before dispatch of non-Esc keys in the main UI.
+`notice_invalidated` reports `{ scope, operation?, session_id? }` on workspace or session replacement, turn start (`turn`), or recovery of a specific `operation`. Match both operation and session id for persistence errors. `docked_dialog` is a boolean state signal. `input_activity` fires before dispatch of non-Esc keys in the main UI.
 
 ## `smelt.notify.error`
 
@@ -46,7 +46,7 @@ smelt.notify.toasts: smelt.Reg
 Remove the bundled toast controller with `smelt.notify.toasts:remove()`.
 Subscribe to `notice` and `notice_invalidated` to supply a different UI.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.Reg`](types.md#smeltreg)
 

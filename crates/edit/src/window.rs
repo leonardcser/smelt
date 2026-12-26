@@ -374,7 +374,6 @@ pub struct ScrollbarState {
     max_scroll_top: RowIndex,
     /// Rows of the document above the first one the window holds.
     rows_above: RowIndex,
-    display_scroll_top: Option<RowIndex>,
     drag_fraction: Option<(u64, u64)>,
 }
 
@@ -386,7 +385,6 @@ impl ScrollbarState {
             viewport_rows,
             max_scroll_top: tail_scroll_top(total_rows, viewport_rows),
             rows_above: 0,
-            display_scroll_top: None,
             drag_fraction: None,
         })
     }
@@ -407,23 +405,10 @@ impl ScrollbarState {
         )
     }
 
-    /// A thumb position fraction as a fraction of the rows the window holds.
-    /// Rows above them count as the first one.
-    pub fn held_fraction(&self, (numerator, denominator): (u64, u64)) -> (u64, u64) {
-        if self.rows_above == 0 {
-            return (numerator, denominator);
-        }
-        let all = u128::from(self.max_scroll_top.saturating_add(self.rows_above));
-        let row = u128::from(numerator.min(denominator)) * all / u128::from(denominator.max(1));
-        let held = (row as RowIndex).saturating_sub(self.rows_above);
-        (held, self.max_scroll_top.max(1))
-    }
-
     /// Metrics of the thumb as painted. A drag pointer owns the thumb, so row
-    /// estimate refinements of virtual documents cannot move it mid-drag. A
-    /// pending seek comes next, then the committed scroll.
-    pub fn display_metrics(&self, committed_scroll_top: RowIndex) -> ViewportMetrics {
-        let mut metrics = self.metrics(self.display_scroll_top.unwrap_or(committed_scroll_top));
+    /// estimate refinements of virtual documents cannot move it mid-drag.
+    pub fn display_metrics(&self, scroll_top: RowIndex) -> ViewportMetrics {
+        let mut metrics = self.metrics(scroll_top);
         if let Some((numerator, denominator)) = self.drag_fraction {
             metrics.thumb_top = metrics.thumb_top_for_fraction(numerator, denominator);
         }
@@ -436,10 +421,6 @@ impl ScrollbarState {
 
     pub fn set_rows_above(&mut self, rows: RowIndex) {
         self.rows_above = rows;
-    }
-
-    pub fn set_display_scroll_top(&mut self, scroll_top: Option<RowIndex>) {
-        self.display_scroll_top = scroll_top;
     }
 
     pub(crate) fn contains(&self, rect: Rect, x: u16, y: u16) -> bool {
@@ -853,10 +834,6 @@ impl WindowSurface {
 
     pub fn is_readonly_text(self) -> bool {
         matches!(self.kind, WindowSurfaceKind::ReadonlyText)
-    }
-
-    pub fn is_screen(self) -> bool {
-        matches!(self.kind, WindowSurfaceKind::Screen)
     }
 
     pub fn accepts_wheel_scroll(self) -> bool {
@@ -1679,19 +1656,6 @@ impl Window {
 
     pub(crate) fn prepared_viewport_height(&self) -> Option<u16> {
         self.prepared_viewport_height
-    }
-
-    /// Override only the painted scrollbar position. The committed content
-    /// viewport remains at `scroll_top`, allowing asynchronous documents to
-    /// show pointer progress without exposing unmaterialized rows.
-    pub fn set_scrollbar_display_scroll_top(&mut self, scroll_top: Option<RowIndex>) {
-        if let Some(scrollbar) = self
-            .viewport
-            .as_mut()
-            .and_then(|viewport| viewport.scrollbar.as_mut())
-        {
-            scrollbar.set_display_scroll_top(scroll_top);
-        }
     }
 
     /// Counts `rows` of the document above the ones this window holds in its
@@ -4886,19 +4850,6 @@ mod tests {
     }
 
     #[test]
-    fn scrollbar_display_position_is_independent_from_committed_scroll() {
-        let mut bar = ScrollbarState::new(0, 1_000, 10).expect("overflowing scrollbar");
-        let committed = bar.display_metrics(100).thumb_top;
-        bar.set_display_scroll_top(Some(700));
-        let pending = bar.display_metrics(100).thumb_top;
-
-        assert!(pending > committed);
-        assert_eq!(bar.metrics(100).thumb_top, committed);
-        bar.set_display_scroll_top(None);
-        assert_eq!(bar.display_metrics(100).thumb_top, committed);
-    }
-
-    #[test]
     fn scrollbar_counts_the_rows_above_those_the_window_holds() {
         let mut bar = ScrollbarState::new(0, 100, 10).expect("overflowing scrollbar");
         let all = ScrollbarState::new(0, 1_000, 10).expect("overflowing scrollbar");
@@ -4910,9 +4861,6 @@ mod tests {
             assert_eq!(held.thumb_size, whole.thumb_size);
             assert_eq!(held.scroll_pct, whole.scroll_pct);
         }
-        assert_eq!(bar.held_fraction((1, 2)), (0, 90));
-        assert_eq!(bar.held_fraction((945, 990)), (45, 90));
-        assert_eq!(bar.held_fraction((9, 9)), (90, 90));
     }
 
     #[test]
@@ -5095,7 +5043,7 @@ mod tests {
             kind: KeyEventKind::Press,
             state: KeyEventState::empty(),
         };
-        let mut clipboard = Clipboard::null();
+        let mut clipboard = Clipboard::internal();
         // One 'k' keeps us in the bottom region (scroll_top == max_scroll == 9),
         // so tail mode should still be active.
         w.handle_key(&mut buf, k, &mut clipboard, std::time::Instant::now());
@@ -6138,7 +6086,7 @@ mod tests {
         let mut w = make_win();
         w.configure(|c| c.vim_enabled = true);
         w.set_vim_mode(VimMode::Normal);
-        let mut clipboard = Clipboard::null();
+        let mut clipboard = Clipboard::internal();
         for (key, text, highlighted) in [
             ('v', "abcdef ghij", Some(0..1)),
             ('l', "abcdef ghij", Some(0..2)),

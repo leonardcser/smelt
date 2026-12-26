@@ -404,7 +404,7 @@ impl ProviderClient {
                     .usage
                     .completion_tokens
                     .and_then(|tokens| crate::tokens_per_sec(tokens, elapsed));
-                ChatResponse::from_parsed_with_metadata(
+                ChatResponse::from_parsed(
                     parsed,
                     tokens_per_sec,
                     ChatResponseMetadata {

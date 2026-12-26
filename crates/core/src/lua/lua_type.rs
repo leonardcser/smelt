@@ -202,6 +202,7 @@ macro_rules! impl_lua_type_tuple_single {
 }
 
 impl_lua_type_tuple_single!(
+    super::index::LuaIndex,
     bool,
     i8,
     i16,

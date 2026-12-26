@@ -18,7 +18,7 @@ use std::sync::Arc;
 /// Which side of a cell a color paints, for `smelt.theme.rgb`.
 #[derive(Clone, Copy, Debug, LuaAlias)]
 #[lua(name = "smelt.theme.Layer")]
-pub enum LuaColorLayer {
+pub(crate) enum LuaColorLayer {
     /// The glyph color. A missing color is the terminal's default foreground.
     Fg,
     /// The cell background. A missing color is the terminal's default background.

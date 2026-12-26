@@ -18,7 +18,7 @@ use crate::storybook::args;
 
 // These stories render permission requests; they never run the command.
 fn set_sandbox_available(ctx: &mut AppStoryCtx, available: bool) {
-    ctx.run_lua(&format!(
+    ctx.run_config_lua(&format!(
         "smelt.sandbox.status = function() return {{ available = {available} }} end"
     ));
 }
@@ -125,7 +125,7 @@ app_story!(bash_long_command_summary_wraps, |ctx| {
 
 app_story!(workspace_add_permission_dialog, |ctx| {
     ctx.set_viewport(80, 22);
-    ctx.run_lua("require('smelt.plugins.workspace')");
+    ctx.run_config_lua("require('smelt.plugins.workspace')");
     ctx.write_workspace_file("../backend/main.rs", "fn main() {}\n");
     ctx.request_permission(
         "workspace",
@@ -296,7 +296,7 @@ app_story!(edit_file_permission_dialog_multiline_diff, |ctx| {
 
 app_story!(notebook_edit_permission_dialog_with_diff, |ctx| {
     ctx.set_viewport(80, 28);
-    ctx.run_lua("require('smelt.plugins.notebook')");
+    ctx.run_config_lua("require('smelt.plugins.notebook')");
     // Prepare a read snapshot of a two-cell notebook for the cell-level diff.
     let nb_json = r##"{
       "nbformat": 4,
@@ -329,7 +329,7 @@ app_story!(notebook_edit_permission_dialog_with_diff, |ctx| {
 
 app_story!(notebook_edit_permission_dialog_insert_cell, |ctx| {
     ctx.set_viewport(80, 22);
-    ctx.run_lua("require('smelt.plugins.notebook')");
+    ctx.run_config_lua("require('smelt.plugins.notebook')");
     let nb_json = r##"{
       "nbformat": 4,
       "nbformat_minor": 5,

@@ -509,7 +509,7 @@ pub struct DockedSurfaceConfig {
     pub min_height: Option<Constraint>,
     pub max_height: Option<Constraint>,
     pub resize: ResizeConfig,
-    pub blocks_agent: bool,
+    pub for_agent: bool,
 }
 
 /// UI-owned root container with stable identity and modal association.
@@ -1419,7 +1419,7 @@ impl Ui {
     ) -> (ContainerId, ModalId) {
         let id = ContainerId(self.next_docked_surface_id);
         self.next_docked_surface_id = self.next_docked_surface_id.wrapping_add(1);
-        let modal = self.open_modal(leaves, config.blocks_agent, ModalOwner::Docked(id));
+        let modal = self.open_modal(leaves, config.for_agent, ModalOwner::Docked(id));
         self.docked_surfaces.push((
             id,
             DockedSurface {
@@ -1555,14 +1555,14 @@ impl Ui {
         Some(self.docked_surfaces.remove(index).1)
     }
 
-    fn open_modal(&mut self, leaves: Vec<WinId>, blocks_agent: bool, owner: ModalOwner) -> ModalId {
+    fn open_modal(&mut self, leaves: Vec<WinId>, for_agent: bool, owner: ModalOwner) -> ModalId {
         let id = ModalId(self.next_modal_id);
         self.next_modal_id += 1;
         self.modals.push((
             id,
             modal::Modal {
                 leaves,
-                blocks_agent,
+                for_agent,
                 owner,
             },
         ));
@@ -1649,13 +1649,13 @@ impl Ui {
             .find_map(|(id, modal)| modal.contains(win).then_some(*id))
     }
 
-    pub fn modal_blocks_agent(&self, id: ModalId) -> bool {
-        self.modal(id).is_some_and(|modal| modal.blocks_agent)
+    pub fn modal_is_for_agent(&self, id: ModalId) -> bool {
+        self.modal(id).is_some_and(|modal| modal.for_agent)
     }
 
-    pub fn active_modal_blocks_agent(&self) -> bool {
+    pub fn active_modal_is_for_agent(&self) -> bool {
         self.active_modal()
-            .is_some_and(|id| self.modal_blocks_agent(id))
+            .is_some_and(|id| self.modal_is_for_agent(id))
     }
 
     pub fn active_modal_owner(&self) -> Option<ModalOwner> {
@@ -1714,10 +1714,10 @@ impl Ui {
     }
 
     fn sync_overlay_modal(&mut self, overlay: OverlayId) {
-        let Some((is_modal, blocks_agent, leaves)) = self.overlay(overlay).map(|value| {
+        let Some((is_modal, for_agent, leaves)) = self.overlay(overlay).map(|value| {
             (
                 value.modal,
-                value.blocks_agent,
+                value.for_agent,
                 value
                     .layout
                     .leaves_in_order()
@@ -1733,12 +1733,12 @@ impl Ui {
             (true, Some(id)) => {
                 if let Some(modal) = self.modal_mut(id) {
                     modal.leaves = leaves;
-                    modal.blocks_agent = blocks_agent;
+                    modal.for_agent = for_agent;
                 }
             }
             (true, None) => {
                 if !leaves.is_empty() {
-                    self.open_modal(leaves, blocks_agent, ModalOwner::Overlay(overlay));
+                    self.open_modal(leaves, for_agent, ModalOwner::Overlay(overlay));
                 }
             }
             (false, Some(id)) => {
@@ -1776,7 +1776,7 @@ impl Ui {
         let id = OverlayId(self.next_overlay_id);
         self.next_overlay_id += 1;
         let modal = overlay.modal;
-        let blocks_agent = overlay.blocks_agent;
+        let for_agent = overlay.for_agent;
         let leaves = overlay
             .layout
             .leaves_in_order()
@@ -1788,7 +1788,7 @@ impl Ui {
         }
         self.overlays.push((id, overlay));
         if modal && !leaves.is_empty() {
-            self.open_modal(leaves, blocks_agent, ModalOwner::Overlay(id));
+            self.open_modal(leaves, for_agent, ModalOwner::Overlay(id));
             self.focus_active_modal();
         }
         id
@@ -5567,7 +5567,7 @@ mod tests {
                 min_height: None,
                 max_height: None,
                 resize: ResizeConfig::none(),
-                blocks_agent: false,
+                for_agent: false,
             },
         );
 
@@ -5621,7 +5621,7 @@ mod tests {
                 min_height: None,
                 max_height: None,
                 resize: ResizeConfig::none(),
-                blocks_agent: false,
+                for_agent: false,
             },
         );
 
@@ -5654,7 +5654,7 @@ mod tests {
                 min_height: None,
                 max_height: None,
                 resize: ResizeConfig::none(),
-                blocks_agent: false,
+                for_agent: false,
             },
         );
 

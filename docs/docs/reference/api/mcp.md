@@ -15,7 +15,7 @@ Config-time MCP server registration. Unknown fields raise errors.
 smelt.mcp.list(): table
 ```
 
-Snapshot every declared MCP server. Each row is `{ name, description, server_info, config, status, tool_count, tools, skipped_tools }` where `description` is the configured human summary, `server_info` is `{ name, version, instructions }?`, `status` is `{ kind = "disabled"|"connecting"|"connected"|"error", since_ms?, error?, at_ms? }`, `tools` contains `{ server, name, qualified_name, description, schema }` rows, and `skipped_tools` contains `{ name, reason }` rows for tools smelt cannot offer to a model. Lifecycle reads are sync - safe to call from a status renderer or keymap.
+Snapshot every declared MCP server. Each row is `{ name, description, server_info, config, status, tool_count, tools, skipped_tools }` where `description` is the configured human summary, `server_info` is `{ name, version, instructions }?`, `status` is `{ kind = "disabled"|"connecting"|"connected"|"error", since_ms?, error?, at_ms? }`, `tools` contains `{ server, name, qualified_name, description, schema }` rows, and `skipped_tools` contains `{ name, reason }` rows for tools smelt cannot offer to a model.
 
 ## `smelt.mcp.register`
 
@@ -30,10 +30,10 @@ Types: [`smelt.mcp.Config`](mcp.md#smeltmcpconfig), [`smelt.Reg`](types.md#smelt
 ## `smelt.mcp.status`
 
 ```lua
-smelt.mcp.status(name: string): string?
+smelt.mcp.status(name: string?): any
 ```
 
-Return the lifecycle status for server `name`: `"disabled"`, `"connecting"`, `"connected"`, or `"error"`. Returns `nil` when no server with that name is declared.
+Return the lifecycle status for server `name`: `"disabled"`, `"connecting"`, `"connected"`, or `"error"`. Returns `nil` when no server with that name is declared. Without a name, return the status of every server by name. Safe to call from a status renderer or keymap.
 
 ## `smelt.mcp.tools`
 

@@ -21,6 +21,15 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Confirm dialog primitives - preview dispatch and choice resolution.",
         Tier::UiHost,
     )?;
+    LuaMod::extend(lua, smelt.get("question")?, "smelt.question", Tier::UiHost)
+        .private_live_only_fn(
+            "__answer",
+            &["request", "answer"],
+            |lua, (request, answer): (String, LuaValue)| -> LuaResult<()> {
+                let answer = smelt_core::lua::value::to_json(lua, &answer)?;
+                crate::lua::with_app(|app| app.answer_question(request, answer))
+            },
+        )?;
 
     record_class(LuaClassDecl {
         name: "smelt.confirm.Request",
@@ -28,7 +37,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         doc: "One pending permission request. Only the opener receives this handle.",
         fields: smelt_core::class_methods! {
             "smelt.confirm.Request";
-            "info" => fn() -> mlua::Table, "A fresh copy of this request's snapshot: `handle_id`, `tool_name`, `summary`, `args`, `access`, `path`, `intent`, `protected` and `scope`. Later requests do not change it.",
+            "info" => fn() -> mlua::Table, "A fresh copy of this request's snapshot: `request`, `tool_name`, `summary`, `args`, `access`, `path`, `intent`, `protected` and `scope`. Later requests do not change it.",
             "preview" => fn(width: Option<u16>) -> Option<LuaBuf>, "Render a read-only tool preview at the given width or terminal width. Nil if unavailable or stale.",
             "resolve" => fn(decision: String, message: Option<String>) -> bool, "Decide once from the active blocking modal: `yes`, `no`, `session`, or `session_path` when a scope exists. False if invalid, guarded, covered, or stale.",
         },
@@ -42,8 +51,7 @@ impl mlua::UserData for LuaRequest {
         methods.add_method(
             "preview",
             |lua, this, width: Option<u16>| -> LuaResult<Option<LuaBuf>> {
-                let pending =
-                    crate::lua::with_app(|app| app.core.confirms.get(this.0.handle_id).is_some())?;
+                let pending = crate::lua::with_app(|app| app.asked(&this.0.request).is_some())?;
                 let Some(preview) = this.0.call.preview.as_ref().filter(|_| pending) else {
                     return Ok(None);
                 };
@@ -96,7 +104,7 @@ impl mlua::UserData for LuaRequest {
                 let Some(choice) = ConfirmChoice::parse(&decision) else {
                     return Ok(false);
                 };
-                crate::lua::with_app(|app| app.answer_confirm(this.0.handle_id, choice, message))
+                crate::lua::with_app(|app| app.answer_confirm(&this.0.request, choice, message))
             },
         );
     }

@@ -211,6 +211,8 @@ pub trait DisplayDocument {
         marks
     }
 
+    /// The next match from `origin` on, around the ends of the document: one
+    /// that starts there or after it, or before it when not `forward`.
     fn search_next_match(
         &mut self,
         query: &str,
@@ -592,7 +594,7 @@ fn first_backward_match(
             };
             if max_pos.is_some_and(|pos| {
                 range.start.row > pos.row
-                    || (range.start.row == pos.row && range.start.byte_col > pos.byte_col)
+                    || (range.start.row == pos.row && range.start.byte_col >= pos.byte_col)
             }) {
                 continue;
             }

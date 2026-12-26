@@ -20,7 +20,7 @@ Cancellation and supersession guard returned by `smelt.guard`.
 
 ## `smelt.QuitOpts`
 
-The generation that owns this VM, independent of any scoped terminal host. Options of `smelt.quit`.
+Options of `smelt.quit`.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |

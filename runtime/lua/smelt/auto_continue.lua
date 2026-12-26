@@ -204,7 +204,7 @@ local function arm(delay)
     local state = smelt.engine.state()
     if not current(scheduled, state) or not can_continue(state) then
       clear_pending()
-    elseif idle.busy_reason() or (not state.paused and #smelt.prompt.queued() > 0) then
+    elseif idle.busy_reason() then
       -- Keep the same continuation while a process, dialog, or draft temporarily owns idle time.
       arm(250)
     elseif now_ms() < scheduled.at_ms then

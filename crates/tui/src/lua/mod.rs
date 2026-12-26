@@ -5,11 +5,8 @@
 
 pub(crate) mod api;
 pub(crate) use api::vim::LuaVimMode;
-pub use api::{
-    is_release_build, API_VERSION, BUILD_SHA, BUILD_TAG, BUILD_TARGET, DISPLAY,
-    SOURCE_BUILD_VERSION,
-};
 pub mod app_ref;
+pub(crate) mod keymaps;
 pub(crate) mod paint;
 pub(crate) mod parse;
 mod tasks;
@@ -21,276 +18,12 @@ pub(crate) use smelt_core::lua::LuaHandle;
 
 use mlua::prelude::*;
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-/// Format a `crossterm::KeyEvent` into an nvim-style chord string
-/// (`<C-g>`, `<S-Tab>`, `<M-x>`, `<D-z>` for Cmd, printable `j`, etc).
-/// The result is the lookup key for `smelt.keymap.set`. Returns `None` for unrecognized chords.
-pub(crate) fn chord_string(key: crossterm::event::KeyEvent) -> Option<String> {
-    use crossterm::event::{KeyCode, KeyModifiers as M};
-    let mods = key.modifiers;
-    let has_ctrl = mods.contains(M::CONTROL);
-    let has_alt = mods.contains(M::ALT);
-    let has_super = mods.contains(M::SUPER);
-    // Terminals report Shift-Tab as `BackTab`, with or without the modifier.
-    let has_shift = mods.contains(M::SHIFT) || key.code == KeyCode::BackTab;
-    let base = match key.code {
-        // Shift folds into a letter: some terminals report Shift+z as `z`.
-        KeyCode::Char(c) if has_shift => c.to_uppercase().to_string(),
-        KeyCode::Char(c) => c.to_string(),
-        KeyCode::Tab => "Tab".to_string(),
-        KeyCode::BackTab => "Tab".to_string(),
-        KeyCode::Enter => "CR".to_string(),
-        KeyCode::Esc => "Esc".to_string(),
-        KeyCode::Backspace => "BS".to_string(),
-        KeyCode::Delete => "Del".to_string(),
-        KeyCode::Up => "Up".to_string(),
-        KeyCode::Down => "Down".to_string(),
-        KeyCode::Left => "Left".to_string(),
-        KeyCode::Right => "Right".to_string(),
-        KeyCode::Home => "Home".to_string(),
-        KeyCode::End => "End".to_string(),
-        KeyCode::PageUp => "PageUp".to_string(),
-        KeyCode::PageDown => "PageDown".to_string(),
-        KeyCode::F(n) => format!("F{n}"),
-        KeyCode::Insert => "Insert".to_string(),
-        _ => return None,
-    };
-    let is_named = !matches!(key.code, KeyCode::Char(_));
-    if !has_ctrl && !has_alt && !has_super && !is_named {
-        // Plain printable char - no angle-bracket wrap.
-        return Some(base);
-    }
-    let mut prefix = String::new();
-    if has_ctrl {
-        prefix.push_str("C-");
-    }
-    if has_alt {
-        prefix.push_str("M-");
-    }
-    if has_super {
-        prefix.push_str("D-");
-    }
-    if has_shift && is_named {
-        prefix.push_str("S-");
-    }
-    Some(format!("<{prefix}{base}>"))
-}
-
-fn key_modifier(name: &str) -> Option<crossterm::event::KeyModifiers> {
-    use crossterm::event::KeyModifiers;
-    match name.to_ascii_lowercase().as_str() {
-        "ctrl" | "c" => Some(KeyModifiers::CONTROL),
-        "alt" | "a" | "meta" | "m" => Some(KeyModifiers::ALT),
-        "cmd" | "super" | "d" => Some(KeyModifiers::SUPER),
-        "shift" | "s" => Some(KeyModifiers::SHIFT),
-        _ => None,
-    }
-}
-
-/// Parse a plugin key spec into a [`crate::smelt_edit::KeyBind`].
-/// Accepts shorthand (`"c-j"`, `"s-tab"`, `"enter"`) and canonical bracket form
-/// (`"<C-r>"`, `"<S-Tab>"`). Modifiers separate with `-`; case-insensitive.
-/// Returns `None` for unknown keys.
-pub(crate) fn parse_keybind(spec: &str) -> Option<crate::smelt_edit::KeyBind> {
-    use crossterm::event::{KeyCode, KeyModifiers};
-    let raw = spec.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    let raw = raw
-        .strip_prefix('<')
-        .and_then(|s| s.strip_suffix('>'))
-        .unwrap_or(raw);
-    let parts = if raw == "-" {
-        None
-    } else if let Some(prefix) = raw.strip_suffix("--") {
-        Some((prefix, "-"))
-    } else {
-        raw.rsplit_once('-')
-    };
-    let (mods, name) = match parts {
-        Some((prefix, name)) => {
-            let mut mods = KeyModifiers::NONE;
-            for part in prefix.split('-') {
-                mods |= key_modifier(part)?;
-            }
-            (mods, name)
-        }
-        None => (KeyModifiers::NONE, raw),
-    };
-    let code = match name.to_ascii_lowercase().as_str() {
-        "bs" | "backspace" => KeyCode::Backspace,
-        "tab" => {
-            if mods.contains(KeyModifiers::SHIFT) {
-                return Some(crate::smelt_edit::KeyBind::new(
-                    KeyCode::BackTab,
-                    mods - KeyModifiers::SHIFT,
-                ));
-            }
-            KeyCode::Tab
-        }
-        "del" | "delete" => KeyCode::Delete,
-        "enter" | "return" | "cr" => KeyCode::Enter,
-        "esc" | "escape" => KeyCode::Esc,
-        "space" => KeyCode::Char(' '),
-        "lt" => KeyCode::Char('<'),
-        "up" => KeyCode::Up,
-        "down" => KeyCode::Down,
-        "left" => KeyCode::Left,
-        "right" => KeyCode::Right,
-        "home" => KeyCode::Home,
-        "end" => KeyCode::End,
-        "pageup" | "pgup" => KeyCode::PageUp,
-        "pagedown" | "pgdn" => KeyCode::PageDown,
-        s if s.len() > 1 && s.starts_with('f') && s[1..].chars().all(|c| c.is_ascii_digit()) => {
-            let n: u8 = s[1..].parse().ok()?;
-            if !(1..=12).contains(&n) {
-                return None;
-            }
-            KeyCode::F(n)
-        }
-        s if s.chars().count() == 1 => KeyCode::Char(name.chars().next().unwrap()),
-        _ => return None,
-    };
-    Some(crate::smelt_edit::KeyBind::new(code, mods))
-}
-
-/// Normalize a mode string to the canonical single-char form (`"n"`, `"i"`, `"v"`, `"t"`, `""`).
-/// Accepts long names, short names, `"any"`, and `"*"`. Case-insensitive.
-/// Returns `None` for unknown input.
-pub(crate) fn normalize_mode(mode: &str) -> Option<String> {
-    smelt_core::lua::keymaps::mode_char(mode).map(str::to_string)
-}
-
-/// Canonicalize a chord string to the nvim angle-bracket form `chord_string` produces.
-/// Accepts shorthand and already-canonical input. Returns `None` for unknown keys.
-pub(crate) fn canonicalize_chord(chord: &str) -> Option<String> {
-    use crossterm::event::KeyEvent;
-    let kb = parse_keybind(chord)?;
-    chord_string(KeyEvent::new(kb.code, kb.mods))
-}
-
-/// Canonicalize a chord sequence (one or more tokens: `<...>` or single printable chars)
-/// and expand `<leader>` tokens to `leader` when provided.
-pub(crate) fn canonicalize_chord_sequence_with_leader(
-    input: &str,
-    leader: Option<&str>,
-) -> Option<String> {
-    if !input.contains('<') {
-        if let Some(single) = canonicalize_chord(input) {
-            return Some(single);
-        }
-        // Malformed modifier shorthand is not a sequence of literal characters.
-        if input
-            .trim()
-            .split_once('-')
-            .is_some_and(|(prefix, _)| key_modifier(prefix).is_some())
-        {
-            return None;
-        }
-    }
-    let tokens = tokenize_chord_spec(input)?;
-    let mut out = String::new();
-    for tok in tokens {
-        if tok.eq_ignore_ascii_case("<leader>") {
-            out.push_str(leader?);
-        } else {
-            let canonical = canonicalize_chord(&tok)?;
-            out.push_str(&canonical);
-        }
-    }
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
-    }
-}
-
-/// Format a canonical chord sequence as a short hint label, the form tips and
-/// footers use: `<C-r>` is `ctrl+r`, `<M-S-Tab>` is `alt+shift+tab` and `<CR>`
-/// is `enter`. Plain characters run together, so `cc` stays `cc`; named keys
-/// are separated by spaces.
-pub(crate) fn label_chord_sequence(chord: &str) -> String {
-    let mut out = String::new();
-    let mut last_plain = false;
-    for token in smelt_core::keymap::chord_tokens(chord) {
-        let bracketed = token
-            .strip_prefix('<')
-            .and_then(|inner| inner.strip_suffix('>'))
-            .filter(|inner| !inner.is_empty());
-        let (label, plain) = match bracketed {
-            Some(inner) => (label_key(inner), false),
-            None if token == " " => ("space".to_string(), false),
-            None => (token.to_string(), true),
-        };
-        let joins_previous = out.is_empty() || plain && last_plain;
-        if !joins_previous {
-            out.push(' ');
-        }
-        out.push_str(&label);
-        last_plain = plain;
-    }
-    out
-}
-
-/// Label one bracketed key such as `C-M-x` or `PageUp`.
-fn label_key(inner: &str) -> String {
-    let mut rest = inner;
-    let mut out = String::new();
-    while rest.len() > 2 && rest.as_bytes()[1] == b'-' {
-        let modifier = match &rest[..1] {
-            "C" => "ctrl+",
-            "M" => "alt+",
-            "D" => "cmd+",
-            "S" => "shift+",
-            _ => break,
-        };
-        out.push_str(modifier);
-        rest = &rest[2..];
-    }
-    let base = match rest {
-        "CR" => "enter".to_string(),
-        "BS" => "backspace".to_string(),
-        "Del" => "delete".to_string(),
-        "PageUp" => "pgup".to_string(),
-        "PageDown" => "pgdn".to_string(),
-        " " => "space".to_string(),
-        other if other.chars().count() > 1 => other.to_ascii_lowercase(),
-        other => other.to_string(),
-    };
-    out.push_str(&base);
-    out
-}
-
-/// Canonicalize a single leader key. `<leader>` is not accepted here because
-/// leader expansion is only meaningful in registered keymap sequences.
-pub(crate) fn canonicalize_leader(input: &str) -> Option<String> {
-    if input.trim().eq_ignore_ascii_case("<leader>") {
-        return None;
-    }
-    canonicalize_chord(input)
-}
-
-/// Split a chord-spec into individual tokens (`<...>` or single printable chars).
-/// Whitespace between tokens is allowed. Returns `None` if the input is malformed.
-fn tokenize_chord_spec(input: &str) -> Option<Vec<String>> {
-    let mut tokens = Vec::new();
-    for token in smelt_core::keymap::chord_tokens(input) {
-        if token.trim().is_empty() {
-            continue;
-        }
-        if token.starts_with('<') && (token.len() < 3 || !token.ends_with('>')) {
-            return None;
-        }
-        tokens.push(token.to_string());
-    }
-    if tokens.is_empty() {
-        None
-    } else {
-        Some(tokens)
-    }
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 /// Stash a Lua callable in `shared.callbacks` under a fresh u64 id.
@@ -302,7 +35,7 @@ pub(crate) fn register_callback_handle(
 ) -> mlua::Result<u64> {
     let handle = smelt_core::lua::LuaHandle::from_func(lua, func)?;
     let id = shared
-        .session
+        .services
         .next_callback_id
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut cbs) = shared.callbacks.lock() {
@@ -314,9 +47,9 @@ pub(crate) fn register_callback_handle(
 /// Drop the Lua handle displaced by a `win_set_keymap` / `win_clear_*` call, if any.
 pub(crate) fn drop_displaced_lua_handle(
     app: &mut crate::app::TuiApp,
-    displaced: Option<crate::smelt_edit::Callback>,
+    displaced: Option<smelt_edit::Callback>,
 ) {
-    if let Some(crate::smelt_edit::Callback::Lua(crate::smelt_edit::LuaHandle(old))) = displaced {
+    if let Some(smelt_edit::Callback::Lua(smelt_edit::LuaHandle(old))) = displaced {
         app.release_lua_callbacks([old]);
     }
 }
@@ -324,9 +57,9 @@ pub(crate) fn drop_displaced_lua_handle(
 /// Callback invocation queued while `&mut Ui` is held.
 /// Drained by `TuiApp` after the UI call returns, with the frontend host in scope.
 pub(crate) struct PendingInvocation {
-    pub(crate) handle: crate::smelt_edit::LuaHandle,
-    pub(crate) win: crate::smelt_edit::WinId,
-    pub(crate) payload: crate::smelt_edit::Payload,
+    pub(crate) handle: smelt_edit::LuaHandle,
+    pub(crate) win: smelt_edit::WinId,
+    pub(crate) payload: smelt_edit::Payload,
 }
 
 struct TranscriptViewWatcher {
@@ -387,15 +120,33 @@ impl TranscriptViewWatchers {
 
 pub(crate) use smelt_core::lua::{LuaWorkGuard, LUA_WORK_BATCH};
 
+/// The callback that renders a window.
+pub(crate) struct WinRenderer {
+    pub(crate) handle: LuaHandle,
+    pub(crate) dirty: bool,
+    /// Content width and window bounds used by the last render. A popup
+    /// can switch sides of its input without changing size.
+    pub(crate) rendered_geometry: Option<[u16; 5]>,
+}
+
 /// TUI-specific state shared by Lua callbacks and the app loop.
 pub(crate) struct LuaShared {
     pub(crate) core: Arc<smelt_core::lua::LuaShared>,
     pub(crate) pending_invocations: Mutex<std::collections::VecDeque<PendingInvocation>>,
     pending_commands: Mutex<std::collections::VecDeque<DeferredCommand>>,
-    command_drain_active: AtomicBool,
     layout_refresh_pending: AtomicBool,
-    pending_focus: Mutex<Option<crate::smelt_edit::WinId>>,
+    pending_focus: Mutex<Option<smelt_edit::WinId>>,
     pub(crate) transcript_view_watchers: Arc<TranscriptViewWatchers>,
+    keymaps: Mutex<crate::keymap::Keymaps>,
+    /// Retained render callbacks of windows. A callback runs after
+    /// registration, explicit invalidation, or a resolved size change; its
+    /// backing buffer remains authoritative between runs.
+    win_renderers: Mutex<HashMap<smelt_edit::WinId, WinRenderer>>,
+    /// Transcript block roles bound to each vim block-motion key (`[u`, `]u`).
+    transcript_block_kinds: Mutex<HashMap<char, Vec<&'static str>>>,
+    /// Rows at the top of the transcript viewport that overlays cover; block
+    /// jumps and reveals keep their target below them.
+    transcript_top_inset: AtomicU64,
     /// Last terminal title declaration made while this generation was a
     /// candidate. `Some(None)` means clear the title at commit.
     pub(crate) staged_terminal_title: Mutex<Option<Option<String>>>,
@@ -435,20 +186,76 @@ impl LuaShared {
             core,
             pending_invocations: Mutex::new(std::collections::VecDeque::new()),
             pending_commands: Mutex::new(std::collections::VecDeque::new()),
-            command_drain_active: AtomicBool::new(false),
             layout_refresh_pending: AtomicBool::new(false),
             pending_focus: Mutex::new(None),
             transcript_view_watchers: Arc::new(TranscriptViewWatchers::default()),
+            keymaps: Mutex::default(),
+            win_renderers: Mutex::default(),
+            transcript_block_kinds: Mutex::default(),
+            transcript_top_inset: AtomicU64::new(0),
             staged_terminal_title: Mutex::new(None),
             appearance: Mutex::default(),
         }
     }
 
-    pub(crate) fn bind_window_lifetimes(&self, ui: &mut crate::smelt_edit::Ui) {
-        let owner = Arc::downgrade(&self.core);
+    pub(crate) fn keymaps(&self) -> MutexGuard<'_, crate::keymap::Keymaps> {
+        lock(&self.keymaps)
+    }
+
+    pub(crate) fn win_renderers(&self) -> MutexGuard<'_, HashMap<smelt_edit::WinId, WinRenderer>> {
+        lock(&self.win_renderers)
+    }
+
+    /// Marks the renderer of window `win` dirty and requests the frame that
+    /// repaints it. Returns `false` when the window has no renderer.
+    pub(crate) fn invalidate_win_renderer(&self, win: smelt_edit::WinId) -> bool {
+        let mut renderers = self.win_renderers();
+        let Some(renderer) = renderers.get_mut(&win) else {
+            return false;
+        };
+        renderer.dirty = true;
+        self.request_frame();
+        true
+    }
+
+    /// Marks every renderer dirty and requests the frame that repaints them.
+    pub(crate) fn invalidate_win_renderers(&self) {
+        for renderer in self.win_renderers().values_mut() {
+            renderer.dirty = true;
+        }
+        self.request_frame();
+    }
+
+    /// Bind the block-motion key `kind` to transcript blocks of `roles`; none
+    /// removes the binding.
+    pub(crate) fn set_transcript_block_kind(&self, kind: char, roles: Vec<&'static str>) {
+        let mut kinds = lock(&self.transcript_block_kinds);
+        if roles.is_empty() {
+            kinds.remove(&kind);
+        } else {
+            kinds.insert(kind, roles);
+        }
+    }
+
+    /// Transcript block roles bound to the block-motion key `kind`.
+    pub(crate) fn transcript_block_roles(&self, kind: char) -> Option<Vec<&'static str>> {
+        lock(&self.transcript_block_kinds).get(&kind).cloned()
+    }
+
+    pub(crate) fn set_transcript_top_inset(&self, rows: u64) {
+        self.transcript_top_inset.store(rows, Ordering::Release);
+    }
+
+    /// Rows at the top of the transcript viewport that overlays cover.
+    pub(crate) fn transcript_top_inset(&self) -> u64 {
+        self.transcript_top_inset.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn bind_window_lifetimes(self: &Arc<Self>, ui: &mut smelt_edit::Ui) {
+        let owner = Arc::downgrade(self);
         ui.on_window_removed(move |win| {
             if let Some(shared) = owner.upgrade() {
-                shared.win_renderers.lock().unwrap().remove(&win.0);
+                shared.win_renderers().remove(&win);
             }
         });
     }
@@ -505,14 +312,6 @@ impl LuaShared {
         self.core.begin_work()
     }
 
-    pub(crate) fn try_begin_command_drain(&self) -> bool {
-        !self.command_drain_active.swap(true, Ordering::AcqRel)
-    }
-
-    pub(crate) fn end_command_drain(&self) {
-        self.command_drain_active.store(false, Ordering::Release);
-    }
-
     pub(crate) fn request_layout_refresh(&self) {
         self.layout_refresh_pending.store(true, Ordering::Release);
     }
@@ -525,38 +324,15 @@ impl LuaShared {
         self.layout_refresh_pending.load(Ordering::Acquire)
     }
 
-    pub(crate) fn request_focus_after_layout(&self, win: crate::smelt_edit::WinId) {
+    pub(crate) fn request_focus_after_layout(&self, win: smelt_edit::WinId) {
         if let Ok(mut pending) = self.pending_focus.lock() {
             *pending = Some(win);
         }
     }
 
-    pub(crate) fn take_focus_after_layout(&self) -> Option<crate::smelt_edit::WinId> {
+    pub(crate) fn take_focus_after_layout(&self) -> Option<smelt_edit::WinId> {
         self.pending_focus.lock().ok()?.take()
     }
-
-    /// Clone the inner `Arc<smelt_core::lua::LuaShared>` for core API modules.
-    pub(crate) fn core_arc(&self) -> Arc<smelt_core::lua::LuaShared> {
-        Arc::clone(&self.core)
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct LuaLoadManifest {
-    pub roots: Vec<std::path::PathBuf>,
-    pub files: smelt_core::lua::runtime::LoadedFiles,
-    pub target_cwd: Option<std::path::PathBuf>,
-}
-
-#[derive(Clone)]
-pub struct ModeDeclarations {
-    pub cycle: Vec<protocol::AgentMode>,
-}
-
-#[derive(Clone)]
-pub struct LuaDesiredState {
-    pub config: smelt_core::config::Config,
-    pub modes: ModeDeclarations,
 }
 
 /// VM-facing TUI runtime handle used while the owning app is mutably lent to Lua.
@@ -576,21 +352,6 @@ impl std::ops::Deref for LuaExecution {
 impl LuaExecution {
     pub(super) fn shared(&self) -> &LuaShared {
         &self.shared
-    }
-
-    pub(crate) fn snapshot_desired_state(&self) -> Result<LuaDesiredState, String> {
-        if let Some(error) = self.core.load_error() {
-            return Err(error.to_string());
-        }
-        Ok(collect_desired_state(&self.core))
-    }
-
-    pub(crate) fn fire_ask_event(&self, event: &protocol::EngineEvent) {
-        if let Err(error) =
-            smelt_core::lua::ask::dispatch_callbacks(&self.shared, &self.core.lua, event)
-        {
-            self.core.record_error(format!("ask callback: {error}"));
-        }
     }
 
     pub(crate) fn defer_dialog(&self) -> bool {
@@ -634,21 +395,13 @@ impl LuaExecution {
         if let Some(arg) = arg {
             fields.push(("arg", arg.to_owned()));
         }
-        api::keymap::run_action(&self.core.lua, &self.shared.core, "ex", &fields).unwrap_or_else(
+        api::keymap::run_action(&self.core.lua, &self.shared, "ex", &fields).unwrap_or_else(
             |error| {
                 self.core.record_error(format!(":{name}: {error}"));
                 // An error must not fall through to the default close action.
                 true
             },
         )
-    }
-
-    /// Why a reload would lose work, or `None`: see `smelt.unsaved_check`.
-    pub(crate) fn unsaved_reason(&self) -> Option<String> {
-        unsaved_reason(&self.core.lua).unwrap_or_else(|error| {
-            self.core.record_error(format!("unsaved work: {error}"));
-            None
-        })
     }
 
     /// Call `function` of the `smelt.editor` module, which returns whether
@@ -670,7 +423,7 @@ impl LuaExecution {
     pub(crate) fn confirm_quit(&self) -> bool {
         let result = smelt_core::lua::module::internal_api_function(
             &self.core.lua,
-            "smelt.prompt",
+            "smelt.lifecycle",
             "confirm_quit",
         )
         .and_then(|confirm| confirm.call::<bool>(()));
@@ -684,7 +437,7 @@ impl LuaExecution {
     pub(crate) fn quit_armed(&self) -> bool {
         let result = smelt_core::lua::module::internal_api_function(
             &self.core.lua,
-            "smelt.prompt",
+            "smelt.lifecycle",
             "quit_armed",
         )
         .and_then(|armed| armed.call::<bool>(()));
@@ -692,25 +445,6 @@ impl LuaExecution {
             self.core.record_error(format!("quit: {error}"));
             false
         })
-    }
-
-    /// Why a controller, which cannot confirm, may not quit now. A broken
-    /// check counts as a reason.
-    pub(crate) fn quit_reason(&self) -> Option<String> {
-        let result = smelt_core::lua::module::internal_api_function(
-            &self.core.lua,
-            "smelt.prompt",
-            "quit_reason",
-        )
-        .and_then(|reason| reason.call::<Option<String>>(()));
-        result.unwrap_or_else(|error| {
-            self.core.record_error(format!("quit: {error}"));
-            Some("a broken check".into())
-        })
-    }
-
-    pub(crate) fn mode_note(&self, name: &str) -> String {
-        mode_note(&self.core, name)
     }
 }
 
@@ -734,23 +468,9 @@ impl std::ops::DerefMut for LuaRuntime {
     }
 }
 
-/// Register host-capable bindings that still live in the frontend crate.
-/// No TUI shared state or UI-only namespaces are created.
-pub fn register_host_extensions(runtime: &mut smelt_core::lua::LuaRuntime) {
-    if runtime.load_error.is_none() {
-        let result = (|| -> mlua::Result<()> {
-            let smelt = runtime.lua.globals().get("smelt")?;
-            let keymap = runtime.lua.globals().get("smelt_keymap")?;
-            api::register_host_extensions(&runtime.lua, &smelt, &keymap, runtime.shared())
-        })();
-        if let Err(error) = result {
-            runtime.load_error = Some(error.to_string());
-        }
-    }
-}
-
 /// Collect what `module` has and `other` lacks, below `path`. Tables without a
-/// metatable are modules; anything else that is not a function is a value.
+/// metatable or a list are modules; anything else that is not a function is a
+/// value.
 fn missing_names(
     path: &str,
     module: &mlua::Table,
@@ -773,7 +493,7 @@ fn missing_names(
         match value {
             // Another name of the module, as `smelt.here` is.
             mlua::Value::Table(child) if child == *module => {}
-            mlua::Value::Table(child) if child.metatable().is_none() => {
+            mlua::Value::Table(child) if child.metatable().is_none() && child.raw_len() == 0 => {
                 let existing = existing.as_table().cloned();
                 missing_names(&path, &child, existing, out)?;
             }
@@ -788,8 +508,8 @@ fn missing_names(
 impl LuaRuntime {
     /// Attach TUI bindings to the VM that evaluated launch-time CLI declarations.
     pub fn from_core(core: smelt_core::lua::LuaRuntime) -> Self {
-        let shared = Arc::new(LuaShared::with_core(Arc::clone(core.shared())));
-        Self::with_core(core, shared, false)
+        let shared = LuaShared::with_core(Arc::clone(core.shared()));
+        Self::with_shared(core, shared)
     }
 
     /// Build an isolated fixture runtime and register the `smelt` global.
@@ -798,7 +518,14 @@ impl LuaRuntime {
     /// Production startup uses [`LuaRuntime::from_core`] and loads the UI
     /// bootstrap from an actual application scope.
     pub fn new() -> Self {
-        Self::with_shared(Arc::new(LuaShared::default()))
+        let mut runtime = Self::from_core(smelt_core::lua::LuaRuntime::new());
+        if runtime.load_error.is_none() {
+            let lua = runtime.core.lua.clone();
+            smelt_core::lua::doc::with_ui_host_declarations(&lua, || {
+                runtime.core.load_full_bootstrap()
+            });
+        }
+        runtime
     }
 
     /// Load bundled declarations in an isolated fixture. UI listeners remain
@@ -809,108 +536,44 @@ impl LuaRuntime {
         smelt_core::lua::doc::with_ui_host_declarations(&lua, || self.core.load_autoload());
     }
 
-    pub fn new_for_runtime(
-        env: &smelt_core::env::RuntimeEnv,
-        frontend: smelt_core::FrontendKind,
-        runtime_override: Option<std::path::PathBuf>,
-        project_cwd: Option<std::path::PathBuf>,
-    ) -> Self {
-        let shared = Arc::new(LuaShared::with_core(Arc::new(
-            smelt_core::lua::LuaShared::new(&smelt_core::lua::SessionServices::for_frontend(
-                frontend,
-            )),
-        )));
-        let core = smelt_core::lua::LuaRuntime::with_shared_for_runtime(
-            shared.core_arc(),
-            env,
-            runtime_override,
-            project_cwd,
-        );
-        Self::with_core(core, shared, false)
-    }
-
-    fn with_shared(shared: Arc<LuaShared>) -> Self {
-        let core = smelt_core::lua::LuaRuntime::with_shared(shared.core_arc());
-        Self::with_core(core, shared, true)
-    }
-
-    fn with_core(
-        mut core: smelt_core::lua::LuaRuntime,
-        shared: Arc<LuaShared>,
-        load_bootstrap: bool,
-    ) -> Self {
+    fn with_shared(mut core: smelt_core::lua::LuaRuntime, shared: LuaShared) -> Self {
+        let shared = Arc::new(shared);
         if core.load_error.is_none() {
-            if let Err(error) = Self::register_api(&core.lua, &shared, core.load_paths()) {
+            if let Err(error) = Self::register_api(&core.lua, &shared) {
                 core.load_error = Some(error.to_string());
             }
         }
         if core.load_error.is_none() {
-            if load_bootstrap {
-                let lua = core.lua.clone();
-                smelt_core::lua::doc::with_ui_host_declarations(&lua, || {
-                    core.load_full_bootstrap()
-                });
-            } else {
-                core.enable_ui_bootstrap();
-            }
+            core.enable_ui_bootstrap();
         }
         Self { core, shared }
-    }
-
-    /// A fresh VM for the next generation: empty registries over this
-    /// session's services.
-    fn next_generation(&self, target_cwd: Option<&std::path::Path>) -> Self {
-        let core_shared = Arc::new(smelt_core::lua::LuaShared::new(&self.shared.session));
-        let shared = Arc::new(LuaShared {
-            appearance: Mutex::new(self.shared.appearance().next_generation()),
-            ..LuaShared::with_core(core_shared)
-        });
-        let core = self.core.next_generation(shared.core_arc(), target_cwd);
-        Self::with_core(core, shared, false)
-    }
-
-    /// Validate and clone all Lua-owned declarations in one coherent snapshot.
-    pub fn snapshot_desired_state(&self) -> Result<LuaDesiredState, String> {
-        if let Some(error) = self.load_error() {
-            return Err(error.to_string());
-        }
-        Ok(self.collect_desired_state())
-    }
-
-    fn collect_desired_state(&self) -> LuaDesiredState {
-        collect_desired_state(&self.core)
     }
 
     /// Register the full API surface (host + UiHost) and bundled bootstrap
     /// chunks without spinning up the full runtime state.
     /// Used by `gen-lua-docs` to harvest the doc registry.
     pub fn register_for_docs() -> mlua::Result<()> {
-        let shared = Arc::new(LuaShared::default());
-        let mut core = smelt_core::lua::LuaRuntime::with_shared(shared.core_arc());
-        Self::register_api(&core.lua, &shared, core.load_paths())?;
-        let lua = core.lua.clone();
-        smelt_core::lua::doc::with_ui_host_declarations(&lua, || core.load_full_bootstrap());
-        if let Some(error) = core.load_error() {
-            return Err(mlua::Error::external(error.to_string()));
+        match Self::new().load_error() {
+            Some(error) => Err(mlua::Error::external(error.to_string())),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// Public names a runtime without a terminal UI lacks, a function's ending
     /// in `()`. `gen-lua-docs` writes them for the headless stand-ins.
     pub fn ui_only_api() -> mlua::Result<Vec<String>> {
         let full = Self::new();
-        let mut headless = smelt_core::lua::LuaRuntime::new();
-        register_host_extensions(&mut headless);
-        headless.load_host_bootstrap();
-        if let Some(error) = full.load_error().or(headless.load_error()) {
+        let mut session = smelt_core::lua::LuaRuntime::new();
+        session.load_host_bootstrap();
+        let session = smelt_harness::session::lua::SessionLua::new(session);
+        if let Some(error) = full.load_error().or(session.load_error()) {
             return Err(mlua::Error::external(error.to_string()));
         }
         let mut out = Vec::new();
         missing_names(
             "smelt",
             &full.lua().globals().get("smelt")?,
-            headless.lua.globals().get("smelt")?,
+            session.lua.globals().get("smelt")?,
             &mut out,
         )?;
         out.sort();
@@ -934,272 +597,48 @@ impl LuaRuntime {
     /// Borrow the underlying `smelt_core` shared registry. Used by the
     /// main binary to read `cli_flag_specs` after `early.lua` runs and
     /// write back parsed `cli_flag_values`.
-    pub fn core_shared(&self) -> &Arc<smelt_core::lua::LuaShared> {
+    pub(crate) fn core_shared(&self) -> &Arc<smelt_core::lua::LuaShared> {
         &self.shared.core
     }
 
     pub(crate) fn lua(&self) -> &Lua {
         &self.core.lua
     }
-
-    pub fn into_core(self) -> smelt_core::lua::LuaRuntime {
-        self.core
-    }
-
-    /// Run every bundled `runtime/lua/smelt/early/*.lua` file. Call BEFORE
-    /// [`Self::load_early_init`] so user code can override flag declarations.
-    pub fn load_bundled_early(&mut self) {
-        self.core.load_bundled_early();
-    }
-
-    /// Evaluate `~/.config/smelt/early.lua` (if present). Call BEFORE
-    /// the autoload plugins so user opt-outs take effect.
-    pub fn load_early_init(&mut self) {
-        self.core.load_early_init();
-    }
-
-    /// Evaluate `.smelt/early.lua` (if present and the project is trusted).
-    /// Call BEFORE the autoload plugins load.
-    pub fn load_project_early_init(&mut self, cwd: &std::path::Path) {
-        self.core.load_project_early_init(cwd);
-    }
-
-    /// Preserve launch-only declarations for every generation of the session.
-    pub fn freeze_launch_inputs(&self) {
-        self.core.freeze_launch_inputs();
-    }
-
-    pub fn mode_names(&self) -> Vec<protocol::AgentMode> {
-        self.core.mode_names()
-    }
 }
 
-fn collect_desired_state(core: &smelt_core::lua::LuaRuntime) -> LuaDesiredState {
-    LuaDesiredState {
-        config: core.to_config(),
-        modes: ModeDeclarations {
-            cycle: core.mode_names(),
-        },
-    }
-}
-
-pub struct FailedLuaCandidate {
-    pub message: String,
-    pub location: smelt_core::lua::LuaLoadFailureLocation,
-}
-
-/// A Lua generation that has not loaded yet.
-///
-/// The caller runs [`Self::load`] inside one scoped frontend entry, so
-/// candidate scripts can use UiHost APIs without aliasing `TuiApp`'s committed
-/// [`LuaGeneration`]. Until activation the candidate gate refuses live-only
-/// APIs and external effects stay staged.
-pub struct LuaCandidate {
-    id: u64,
-    runtime: LuaRuntime,
-    state: Option<Result<smelt_core::lua::carried_state::CarriedState, String>>,
-    target_cwd: Option<std::path::PathBuf>,
-    source: smelt_core::lua::LoadSource,
-}
-
-impl LuaCandidate {
-    pub fn id(&self) -> u64 {
-        self.id
-    }
-
-    pub(crate) fn shared(&self) -> &Arc<LuaShared> {
-        self.runtime.shared()
-    }
-
-    pub fn load(mut self) -> Result<LuaGeneration, FailedLuaCandidate> {
-        let target_cwd = self.target_cwd.as_deref();
-        let load = smelt_core::lua::GenerationLoad {
-            cwd: target_cwd,
-            state: self
-                .state
-                .as_ref()
-                .map(|state| state.as_ref().map_err(String::as_str)),
-            source: self.source,
+impl smelt_core::lua::PartRuntime for LuaRuntime {
+    fn next_generation(&self, target_cwd: Option<&std::path::Path>) -> Self {
+        let core = self.core.next_generation(target_cwd);
+        let shared = LuaShared {
+            appearance: Mutex::new(self.shared.appearance().next_generation()),
+            ..LuaShared::with_core(Arc::clone(core.shared()))
         };
-        if let Some(message) = self.runtime.load_generation(load) {
-            let location = self.runtime.load_failure_location().cloned().unwrap_or(
-                smelt_core::lua::LuaLoadFailureLocation {
-                    phase: "load",
-                    path: None,
-                },
-            );
-            return Err(FailedLuaCandidate { message, location });
-        }
-        let desired =
-            self.runtime
-                .snapshot_desired_state()
-                .map_err(|message| FailedLuaCandidate {
-                    message,
-                    location: smelt_core::lua::LuaLoadFailureLocation {
-                        phase: "runtime_resolution",
-                        path: None,
-                    },
-                })?;
-        let manifest = LuaLoadManifest::discover(&self.runtime, target_cwd);
-        let warnings = self.runtime.take_load_warnings();
-        let project_trust = target_cwd.map_or(smelt_core::trust::TrustState::NoContent, |cwd| {
-            self.runtime.project_trust_state(cwd)
+        Self::with_shared(core, shared)
+    }
+
+    /// Bindings of actions their scope does not have: such a key does what it
+    /// would without the binding.
+    fn config_warnings(&self) -> Vec<String> {
+        let keymaps = self.shared.keymaps();
+        let unknown = keymaps.unknown_actions().into_iter().map(|row| {
+            let hint = row
+                .similar
+                .map(|name| format!("; did you mean `{name}`?"))
+                .unwrap_or_default();
+            format!(
+                "keymap `{}`: scope `{}` has no action `{}`{hint}",
+                crate::keymap::display_chord_sequence(row.chord),
+                row.scope,
+                row.action,
+            )
         });
-        Ok(LuaGeneration {
-            id: self.id,
-            runtime: self.runtime,
-            desired,
-            manifest,
-            project_trust,
-            warnings,
-        })
-    }
-}
-
-/// Inputs every candidate shares, whatever generation it replaces.
-pub struct CandidateInputs<'a> {
-    pub target_cwd: &'a std::path::Path,
-    pub skills: std::sync::Arc<smelt_core::skills::SkillLoader>,
-    pub wakeup: tokio::sync::mpsc::UnboundedSender<smelt_core::lua::Wakeup>,
-    pub source: smelt_core::lua::LoadSource,
-}
-
-pub struct LuaGeneration {
-    pub id: u64,
-    runtime: LuaRuntime,
-    desired: LuaDesiredState,
-    pub manifest: LuaLoadManifest,
-    pub project_trust: smelt_core::trust::TrustState,
-    warnings: Vec<String>,
-}
-
-impl LuaGeneration {
-    /// The generation a session holds until its first one commits: the VM
-    /// that ran the early phase before argv was parsed, with nothing else
-    /// loaded. It retires like any other.
-    pub fn early(runtime: LuaRuntime, target_cwd: Option<&std::path::Path>) -> Self {
-        let manifest = LuaLoadManifest::discover(&runtime, target_cwd);
-        let desired = runtime.collect_desired_state();
-        Self {
-            id: 0,
-            runtime,
-            desired,
-            manifest,
-            project_trust: smelt_core::trust::TrustState::NoContent,
-            warnings: Vec::new(),
-        }
+        unknown.collect()
     }
 
-    /// The next generation's candidate, on a fresh VM that runs its early
-    /// files itself. `state` seeds its `smelt.state` from this generation's
-    /// snapshot, or names why the snapshot failed.
-    pub fn next_candidate(
-        &self,
-        inputs: CandidateInputs<'_>,
-        state: Option<Result<smelt_core::lua::carried_state::CarriedState, String>>,
-    ) -> LuaCandidate {
-        let id = self.id.wrapping_add(1);
-        let runtime = self.runtime.next_generation(Some(inputs.target_cwd));
-        runtime.core_shared().set_candidate_skills(inputs.skills);
-        runtime.shared().set_generation_id(id);
-        runtime.set_wakeup_sender(inputs.wakeup);
-        LuaCandidate {
-            id,
-            runtime,
-            state,
-            target_cwd: Some(inputs.target_cwd.to_path_buf()),
-            source: inputs.source,
-        }
-    }
-
-    pub fn desired(&self) -> &LuaDesiredState {
-        &self.desired
-    }
-
-    /// Install declarations reconstructed from the committed VM after a live
-    /// desired-state write. The caller evaluates the VM through a detached
-    /// execution handle while the frontend host is scoped.
-    pub fn install_desired_state(&mut self, desired: LuaDesiredState) {
-        self.desired = desired;
-    }
-
-    pub fn warnings(&self) -> &[String] {
-        &self.warnings
-    }
-
-    /// Start the filesystem watchers this candidate declared.
-    pub fn start_watchers(&self) -> Result<(), String> {
-        self.runtime.start_watchers()
-    }
-
-    pub fn activate(&self) {
-        self.runtime.activate();
-    }
-
-    pub fn retire(&self) {
-        self.runtime.retire();
-    }
-}
-
-impl std::ops::Deref for LuaGeneration {
-    type Target = LuaRuntime;
-
-    fn deref(&self) -> &Self::Target {
-        &self.runtime
-    }
-}
-
-impl std::ops::DerefMut for LuaGeneration {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.runtime
-    }
-}
-
-impl LuaLoadManifest {
-    fn discover(runtime: &LuaRuntime, target_cwd: Option<&std::path::Path>) -> Self {
-        Self {
-            roots: runtime.load_manifest_roots(target_cwd),
-            files: runtime.loaded_config_files(),
-            target_cwd: target_cwd.map(std::path::Path::to_path_buf),
-        }
-    }
-}
-
-pub(crate) fn unsaved_reason(lua: &mlua::Lua) -> mlua::Result<Option<String>> {
-    smelt_core::lua::module::internal_api_function(lua, "smelt.prompt", "unsaved_reason")?.call(())
-}
-
-fn mode_note(core: &smelt_core::lua::LuaRuntime, name: &str) -> String {
-    core.modes()
-        .get(name)
-        .map(|mode| mode.note.clone())
-        .unwrap_or_else(|| format!("now in {name} mode"))
-}
-
-/// The transcript block for a mode change: the mode named `name`, or the
-/// mode whose note is `note` when there is no name.
-pub(crate) fn mode_block(
-    core: &smelt_core::lua::LuaRuntime,
-    name: Option<&str>,
-    note: &str,
-) -> smelt_transcript::transcript_model::Block {
-    let modes = core.modes();
-    let mode = match name {
-        Some(name) => modes.get(name),
-        None => modes.iter().find(|mode| mode.note == note),
-    };
-    let text = match (name, mode) {
-        (Some(name), _) => format!("now in {name} mode"),
-        (None, Some(mode)) => format!("now in {} mode", mode.name.as_str()),
-        (None, None) => note.to_string(),
-    };
-    smelt_transcript::transcript_model::Block::Mode {
-        text,
-        icon: mode.map(|mode| mode.icon.clone()).unwrap_or_default(),
-        hl_group: mode.map_or_else(
-            || "SmeltModeDefault".to_string(),
-            |mode| mode.hl_group.clone(),
-        ),
+    fn retire(&self) {
+        self.shared.keymaps().clear();
+        self.shared.win_renderers().clear();
+        self.core.retire();
     }
 }
 
@@ -1211,32 +650,16 @@ impl Default for LuaRuntime {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn chord_labels_use_hint_names() {
-        let label = |chord: &str| super::label_chord_sequence(chord);
-        assert_eq!(label("<C-r>"), "ctrl+r");
-        assert_eq!(label("<M-S-Tab>"), "alt+shift+tab");
-        assert_eq!(
-            super::canonicalize_chord_sequence_with_leader("<S-Tab>", None).as_deref(),
-            Some("<S-Tab>")
-        );
-        assert_eq!(label("<CR>"), "enter");
-        assert_eq!(label("<PageDown>"), "pgdn");
-        assert_eq!(label("cc"), "cc");
-        assert_eq!(label("g<C-x>a"), "g ctrl+x a");
-        assert_eq!(label(" x"), "space x");
-    }
-
     use super::*;
+    use crate::keymap::{mode_char, Frame, Keymaps};
+    use crate::lua::keymaps::KeymapResult;
     use smelt_core::lua::{TaskDriveOutput, ToolCallIds, ToolEnv, ToolExecResult};
 
     /// The global scope, as a key in `vim_mode` looks it up.
-    fn global_frames(vim_mode: Option<&str>) -> [smelt_core::lua::keymaps::Frame<'static>; 1] {
-        [smelt_core::lua::keymaps::Frame {
+    fn global_frames(vim_mode: Option<&str>) -> [Frame<'static>; 1] {
+        [Frame {
             scope: "",
-            mode: vim_mode.map_or("", |mode| {
-                smelt_core::lua::keymaps::mode_char(mode).unwrap_or("n")
-            }),
+            mode: vim_mode.map_or("", |mode| mode_char(mode).unwrap_or("n")),
         }]
     }
 
@@ -1245,31 +668,15 @@ mod tests {
         chord: &str,
         vim_mode: Option<&str>,
         ctx: &[(&str, String)],
-    ) -> smelt_core::lua::runtime::KeymapResult {
-        rt.run_keymap(&global_frames(vim_mode), chord, ctx, &mut |_, _| None)
+    ) -> KeymapResult {
+        rt.execution()
+            .run_keymap(&global_frames(vim_mode), chord, ctx, &mut |_, _| None)
     }
     use smelt_transcript::content::block_layout::{
         BlockLayout, CapKeep, CapMarker, ContentRenderSpec, LuaLeaf, TextSpec,
     };
     use smelt_transcript::transcript_content::ContentId;
     use smelt_transcript::transcript_model::{Block, BlockId, ToolOutput, ToolState, ToolStatus};
-
-    #[test]
-    fn keybind_f_is_a_character_unless_followed_by_function_number() {
-        use crossterm::event::{KeyCode, KeyModifiers};
-        for (spec, code, mods) in [
-            ("f", KeyCode::Char('f'), KeyModifiers::NONE),
-            ("F", KeyCode::Char('F'), KeyModifiers::NONE),
-            ("ctrl-f", KeyCode::Char('f'), KeyModifiers::CONTROL),
-            ("<C-f>", KeyCode::Char('f'), KeyModifiers::CONTROL),
-            ("F12", KeyCode::F(12), KeyModifiers::NONE),
-            ("<S-Left>", KeyCode::Left, KeyModifiers::SHIFT),
-        ] {
-            let binding = parse_keybind(spec).expect(spec);
-            assert_eq!((binding.code, binding.mods), (code, mods), "{spec}");
-        }
-        assert!(parse_keybind("F13").is_none());
-    }
 
     /// Stub `smelt.notify.info` / `smelt.notify.error` to push into `_G.test_log` / `_G.test_err`.
     fn install_test_notify(rt: &LuaRuntime) {
@@ -1361,9 +768,9 @@ mod tests {
         let func: mlua::Function = rt.lua.load("test_cb").eval().unwrap();
         let id = rt.register_callback(func).unwrap();
         rt.invoke_callback(
-            crate::smelt_edit::LuaHandle(id),
-            crate::smelt_edit::WinId(0),
-            &crate::smelt_edit::Payload::Selection { index: 2 },
+            smelt_edit::LuaHandle(id),
+            smelt_edit::WinId(0),
+            &smelt_edit::Payload::Selection { index: 2 },
         );
         let recorded: u64 = rt.lua.load("return _G.recorded").eval().unwrap();
         assert_eq!(recorded, 3); // Selection is 0-indexed; Lua gets 1-based.
@@ -1384,9 +791,9 @@ mod tests {
         let func: mlua::Function = rt.lua.load("cb").eval().unwrap();
         let id = rt.register_callback(func).unwrap();
         rt.invoke_callback(
-            crate::smelt_edit::LuaHandle(id),
-            crate::smelt_edit::WinId(0),
-            &crate::smelt_edit::Payload::Text {
+            smelt_edit::LuaHandle(id),
+            smelt_edit::WinId(0),
+            &smelt_edit::Payload::Text {
                 content: std::sync::Arc::new("hi".into()),
             },
         );
@@ -1406,9 +813,9 @@ mod tests {
                 .register_callback(rt.lua.load(source).eval().unwrap())
                 .unwrap();
             rt.invoke_callback(
-                crate::smelt_edit::LuaHandle(id),
-                crate::smelt_edit::WinId(0),
-                &crate::smelt_edit::Payload::Text {
+                smelt_edit::LuaHandle(id),
+                smelt_edit::WinId(0),
+                &smelt_edit::Payload::Text {
                     content: content.clone(),
                 },
             );
@@ -1425,9 +832,9 @@ mod tests {
         let rt = LuaRuntime::new();
         // Nothing registered under id 9999 - should silently succeed.
         rt.invoke_callback(
-            crate::smelt_edit::LuaHandle(9999),
-            crate::smelt_edit::WinId(0),
-            &crate::smelt_edit::Payload::None,
+            smelt_edit::LuaHandle(9999),
+            smelt_edit::WinId(0),
+            &smelt_edit::Payload::None,
         );
     }
 
@@ -1454,81 +861,12 @@ mod tests {
 
         // Dropped handle must not fire.
         rt.invoke_callback(
-            crate::smelt_edit::LuaHandle(id),
-            crate::smelt_edit::WinId(0),
-            &crate::smelt_edit::Payload::None,
+            smelt_edit::LuaHandle(id),
+            smelt_edit::WinId(0),
+            &smelt_edit::Payload::None,
         );
         let fired: u64 = rt.lua.load("return _G.fired").eval().unwrap();
         assert_eq!(fired, 0);
-    }
-
-    /// `ask_response_dispatch` must only look at `ask_callbacks`. A non-ask
-    /// handler registered with the same id in the win/overlay/paint map
-    /// must NOT fire when an `EngineAskResponse` arrives with that id.
-    #[test]
-    fn ask_response_dispatch_ignores_non_ask_handles() {
-        let rt = LuaRuntime::new();
-        rt.lua
-            .load("_G.fired = 0; _G.cb = function() _G.fired = _G.fired + 1 end")
-            .exec()
-            .unwrap();
-        let func: mlua::Function = rt.lua.load("cb").eval().unwrap();
-        // Register in the main callbacks map (win/overlay/paint registry).
-        let id = rt.register_callback(func).unwrap();
-
-        // Synthesize an EngineAskResponse for the same id. The shared id
-        // counter means a real ask call would never collide with this id,
-        // but a buggy engine emitting a stale id used to fire the wrong
-        // handler - verify the ask path stays in its own lane.
-        let msg =
-            protocol::Message::assistant(Some(protocol::Content::text("synthetic")), None, None);
-        rt.execution()
-            .fire_ask_event(&protocol::EngineEvent::EngineAskResponse {
-                id,
-                message: Some(msg),
-                error: None,
-            });
-
-        let fired: u64 = rt.lua.load("return _G.fired").eval().unwrap();
-        assert_eq!(fired, 0, "non-ask handle must not fire on ask response");
-    }
-
-    #[test]
-    fn ask_delta_dispatch_streams_until_final_response() {
-        let rt = LuaRuntime::new();
-        rt.lua
-            .load("_G.delta = ''; _G.cb = function(d) _G.delta = _G.delta .. d end")
-            .exec()
-            .unwrap();
-        let func: mlua::Function = rt.lua.load("cb").eval().unwrap();
-        let handle = LuaHandle::from_func(&rt.lua, func).unwrap();
-        rt.shared.ask_callbacks.lock().unwrap().insert(
-            7,
-            smelt_core::lua::AskCallbacks {
-                response: None,
-                delta: Some(handle),
-                rejected: None,
-                guard: None,
-            },
-        );
-
-        let execution = rt.execution();
-        for delta in ["hel", "lo"] {
-            execution.fire_ask_event(&protocol::EngineEvent::EngineAskDelta {
-                id: 7,
-                delta: delta.into(),
-            });
-        }
-        let delta: String = rt.lua.load("return _G.delta").eval().unwrap();
-        assert_eq!(delta, "hello");
-
-        let msg = protocol::Message::assistant(Some(protocol::Content::text("hello")), None, None);
-        execution.fire_ask_event(&protocol::EngineEvent::EngineAskResponse {
-            id: 7,
-            message: Some(msg),
-            error: None,
-        });
-        assert!(rt.shared.ask_callbacks.lock().unwrap().is_empty());
     }
 
     // Theme role-mapping and error logic are tested in `lua::api::tests`.
@@ -1548,17 +886,11 @@ mod tests {
             .load("return smelt.build.version")
             .eval()
             .expect("eval");
-        assert_eq!(app, crate::lua::api::APP_VERSION);
+        assert_eq!(app, smelt_core::build_info::current().version);
         assert!(
             !app.is_empty() && app.chars().next().is_some_and(|c| c.is_ascii_digit()),
             "smelt.build.version should be the program version, got {app:?}"
         );
-        let target: String = rt
-            .lua
-            .load("return smelt.build.target")
-            .eval()
-            .expect("eval");
-        assert!(!target.is_empty(), "smelt.build.target should be non-empty");
     }
 
     #[test]
@@ -1743,13 +1075,11 @@ mod tests {
         );
 
         for (call, api) in [
-            ("return smelt.model.status()", "smelt.model.status"),
             (
                 "return smelt.transcript.watch_view(function() end)",
                 "smelt.transcript.watch_view",
             ),
             ("return smelt.buf.new()", "smelt.buf.new"),
-            ("return smelt.quit()", "smelt.quit"),
         ] {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 runtime.lua.load(call).exec()
@@ -1770,203 +1100,10 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn headless_notebook_tool_applies_edits_with_the_core_host() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let cwd = root.path().join("workspace");
-        std::fs::create_dir_all(&cwd).expect("workspace");
-        let notebook_path = cwd.join("analysis.ipynb");
-        std::fs::write(
-            &notebook_path,
-            r#"{
-                "nbformat": 4,
-                "nbformat_minor": 5,
-                "metadata": {},
-                "cells": [{
-                    "cell_type": "code",
-                    "id": "first",
-                    "metadata": {},
-                    "execution_count": null,
-                    "outputs": [],
-                    "source": ["print('before')\n"]
-                }]
-            }"#,
-        )
-        .expect("notebook fixture");
-
-        let env = Arc::new(smelt_core::env::RuntimeEnv::scripted(
-            4242,
-            root.path().join("home"),
-            root.path().join("config"),
-            root.path().join("state"),
-            root.path().join("cache"),
-            root.path().join("data"),
-            root.path().join("runtime"),
-            cwd.clone(),
-            std::num::NonZeroUsize::new(1).unwrap(),
-        ));
-        let mut runtime = LuaRuntime::new_for_runtime(
-            &env,
-            smelt_core::FrontendKind::Headless,
-            None,
-            Some(cwd.clone()),
-        );
-        runtime.load_host_bootstrap();
-        runtime.load_host_autoload();
-        assert!(
-            runtime.load_error.is_none(),
-            "headless Lua startup failed: {:?}",
-            runtime.load_error
-        );
-        assert!(!runtime.tool_available_for("edit_notebook", protocol::Audience::HEADLESS));
-        runtime
-            .lua
-            .load("require('smelt.plugins.notebook')")
-            .exec()
-            .unwrap();
-        assert!(runtime.tool_available_for("edit_notebook", protocol::Audience::HEADLESS));
-
-        let config = smelt_core::config::Config {
-            providers: vec![smelt_core::config::ProviderConfig {
-                name: Some("test".into()),
-                provider_type: Some("openai".into()),
-                api_base: Some("http://example.invalid".into()),
-                api_key_env: Some("SMELT_TEST_KEY".into()),
-                models: vec![protocol::ModelConfig {
-                    name: Some("test-model".into()),
-                    tool_calling: Some(true),
-                    ..Default::default()
-                }],
-                agent: None,
-            }],
-            ..Default::default()
-        };
-        let models = config.resolve_models();
-        let state = smelt_core::resolve_runtime(smelt_core::RuntimeInputs {
-            config: &config,
-            startup: &smelt_core::StartupOverrides::default(),
-            available_models: &models,
-            registered_modes: &[],
-            selections: &smelt_core::RuntimeSelections::default(),
-            previous: None,
-        })
-        .expect("headless runtime state");
-        let (engine, _cmd_rx, _event_tx) = engine::EngineHandle::for_test();
-        let clock: Arc<dyn protocol::clock::Clock> = Arc::new(protocol::clock::RealClock);
-        let mut core = smelt_core::Core::new(
-            state,
-            engine,
-            clock,
-            Arc::clone(&env),
-            smelt_core::CoreOptions::new(
-                runtime.shared(),
-                smelt_worktree::project_context(&env.cwd(), None),
-                smelt_core::prompt_inputs::PromptInputs::for_runtime(&env),
-            ),
-        );
-
-        core.permissions
-            .allow("headless_probe", protocol::Access::Read);
-        let (model_count, permission_listed): (usize, bool) =
-            smelt_core::host::scope_core(&mut core, || {
-                runtime
-                    .lua
-                    .load(
-                        r#"
-                        return #smelt.model.list(),
-                            smelt.permissions.allowed({ tool = "headless_probe" }, "read")
-                        "#,
-                    )
-                    .eval()
-                    .expect("inspect runtime state from the headless Core host")
-            });
-        assert_eq!(model_count, 1);
-        assert!(permission_listed);
-
-        // Mirror the end-user flow: read_file records the notebook before the
-        // write tool's staleness preflight permits an edit.
-        let observed = core
-            .workspace
-            .read(&notebook_path, None)
-            .expect("observe notebook");
-        let revision = observed.revision;
-        let observed = observed.into_text().expect("notebook is text");
-        core.files.record_read(
-            &notebook_path.to_string_lossy(),
-            observed.clone(),
-            (0, observed.len()),
-            revision,
-        );
-
-        let args = std::collections::HashMap::from([
-            (
-                "notebook_path".into(),
-                serde_json::Value::String(notebook_path.to_string_lossy().into_owned()),
-            ),
-            ("cell_number".into(), serde_json::json!(0)),
-            ("edit_mode".into(), serde_json::json!("replace")),
-            ("new_source".into(), serde_json::json!("print('after')\n")),
-        ]);
-        let started = smelt_core::host::scope_core(&mut core, || {
-            runtime.execute_tool(
-                "edit_notebook",
-                &args,
-                smelt_core::lua::ToolCallIds {
-                    invocation_id: protocol::InvocationId::new(1),
-                    request_id: 1,
-                    call_id: "notebook-call",
-                },
-                smelt_core::lua::ToolEnv {
-                    mode: protocol::AgentMode::parse("write").unwrap(),
-                    session_id: "headless-test",
-                    artifact_dir: root.path(),
-                },
-                std::time::Instant::now(),
-            )
-        });
-        if let smelt_core::lua::ToolExecResult::Immediate(protocol::ToolOutcome {
-            content,
-            is_error,
-            ..
-        }) = started
-        {
-            panic!("headless notebook tool completed immediately: is_error={is_error}, content={content}");
-        }
-
-        let deadline = smelt_test_support::wait::deadline();
-        let mut completion = None;
-        while std::time::Instant::now() < deadline && completion.is_none() {
-            let outputs = smelt_core::host::scope_core(&mut core, || {
-                runtime.pump_task_events();
-                runtime.drive_tasks(std::time::Instant::now())
-            });
-            completion = outputs.into_iter().find_map(|output| match output {
-                smelt_core::lua::TaskDriveOutput::ToolComplete {
-                    outcome:
-                        protocol::ToolOutcome {
-                            content, is_error, ..
-                        },
-                    ..
-                } => Some((content, is_error)),
-                _ => None,
-            });
-            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-        }
-
-        let (content, is_error) = completion.expect("headless notebook tool completion");
-        assert!(!is_error, "headless notebook edit failed: {content}");
-        let edited: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(&notebook_path).expect("edited notebook"),
-        )
-        .expect("valid edited notebook JSON");
-        assert_eq!(
-            edited["cells"][0]["source"],
-            serde_json::json!(["print('after')\n", ""])
-        );
-    }
-
     #[test]
     fn next_generation_shares_the_session_clock() {
+        use smelt_core::lua::PartRuntime as _;
+
         let runtime = LuaRuntime::new();
         let wall_time = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_000_123);
         let clock = Arc::new(protocol::clock::VirtualClock::new(
@@ -3342,22 +2479,6 @@ mod tests {
     }
 
     #[test]
-    fn session_context_note_requires_frontend_host() {
-        let rt = LuaRuntime::new();
-        let error = rt
-            .lua
-            .load("smelt.session.context_note('goal', 'hello')")
-            .exec()
-            .expect_err("live session mutation must require a terminal UI entry");
-        assert!(
-            error
-                .to_string()
-                .contains("smelt.session.context_note requires an active terminal UI"),
-            "unexpected error: {error}"
-        );
-    }
-
-    #[test]
     fn autoload_registers_process_detach_keymap() {
         let mut rt = LuaRuntime::new();
         rt.load_autoload();
@@ -3438,7 +2559,7 @@ mod tests {
                     rejects("requires an active terminal UI", smelt.prompt.cursor)
                     local buf = smelt.buf.new()
                     rejects("requires an active terminal UI", buf.set_readonly, buf, true)
-                    rejects("no host is running", smelt.clipboard.write, "text")
+                    rejects("no host is running", smelt.work.busy, "indexing")
                     smelt.process.stop("missing")
                     "#,
                 )
@@ -3953,6 +3074,7 @@ mod tests {
                     smelt.build.version = "0.6.2"
                     smelt.build.display = "v0.6.2"
                     smelt.build.release = true
+                    smelt.frontend.shows_ui = function() return true end
                     smelt.os.exe_path = function() return "/opt/smelt/bin/smelt" end
                     _G.stores = {{ last_version = {{ version = "0.6.2" }}, restart = {{}} }}
                     smelt.state.persistent = function(name)
@@ -3985,21 +3107,16 @@ mod tests {
                       return {{ remove = function() _G.restart_poll_ms = nil end }}
                     end
                     _G.idle = {{
-                      turn = false, busy = false, modal = false, focused = false, idle_ms = 0,
-                      prompt = "", programs = {{}}, queued = {{}}, signals = {{}}, jobs = {{}},
+                      turn = false, busy = false, focused = false, idle_ms = 0, signals = {{}}, jobs = {{}},
                     }}
                     smelt.process.list = function() return _G.idle.jobs end
                     smelt.engine.state = function() return {{ turn_active = _G.idle.turn }} end
                     smelt.work = {{ is_busy = function() return _G.idle.busy end }}
-                    smelt.prompt.is_modal = function() return _G.idle.modal end
-                    smelt.prompt.text = function() return _G.idle.prompt end
-                    smelt.prompt.queued = function() return _G.idle.queued end
-                    smelt.program.list = function() return _G.idle.programs end
                     smelt.signal.get = function(name)
                       if name == "terminal_focused" then return _G.idle.focused end
                       return _G.idle.signals[name]
                     end
-                    smelt.terminal.idle_ms = function() return _G.idle.idle_ms end
+                    __smelt_internal.viewers.idle_ms = function() return _G.idle.idle_ms end
                     smelt.cli.config_args = function() return {{ "--config", "/home/u/work", "--lua", "x = 1" }} end
                     _G.restarts = 0
                     smelt.restart = function(opts)
@@ -4066,6 +3183,9 @@ mod tests {
                     _G.cli_calls = {{}}
                 "#
             ))
+            .set_environment(
+                smelt_core::lua::module::bundled_chunk_environment(&rt.lua).unwrap(),
+            )
             .exec()
             .expect("load upgrade plugin");
     }
@@ -4121,18 +3241,15 @@ mod tests {
         for busy in [
             "_G.idle.turn = true",
             "_G.idle.busy = true",
-            "_G.idle.modal = true",
             "_G.idle.signals.pending_interaction = 'question'",
             "_G.idle.jobs = { { id = 'proc_1', running = true, awaited = true } }",
-            "_G.idle.programs = { 'vim' }",
             "_G.idle.signals.running_agents = 2",
             "_G.idle.signals.auto_continue_status = { phase = 'scheduled' }",
         ] {
             rt.lua
                 .load(format!(
                     "local saved = _G.idle
-                     _G.idle = {{ turn = false, busy = false, modal = false, focused = false,
-                       idle_ms = 0, prompt = '', programs = {{}}, queued = {{}}, signals = {{}}, jobs = {{}} }}
+                     _G.idle = {{ turn = false, busy = false, focused = false, idle_ms = 0, signals = {{}}, jobs = {{}} }}
                      {busy}
                      _G.upgrade_restart_tick()
                      _G.idle = saved"
@@ -4142,13 +3259,10 @@ mod tests {
             assert!(cli_calls(&rt).is_empty(), "{busy}");
         }
 
-        // The new process gets the unsent prompt and what is queued, and runs
-        // servers again.
+        // The new process runs servers again.
         rt.lua
             .load(
-                "_G.idle.prompt = 'draft'
-                 _G.idle.queued = { 'next' }
-                 _G.idle.jobs = { { id = 'proc_1', running = true, awaited = false } }
+                "_G.idle.jobs = { { id = 'proc_1', running = true, awaited = false } }
                  _G.upgrade_restart_tick()",
             )
             .exec()
@@ -4301,7 +3415,7 @@ mod tests {
         let rt = LuaRuntime::new();
         load_upgrade_plugin(
             &rt,
-            "smelt.settings.autoupgrade = 'off'; _G.idle.turn = true; _G.idle.queued = { 'next' }",
+            "smelt.settings.autoupgrade = 'off'; _G.idle.turn = true",
         );
         assert!(rt.run_command("restart", None));
         assert_eq!(cli_calls(&rt), [CONFIG_CHECK]);
@@ -4952,7 +4066,6 @@ mod tests {
             )
             .exec()
             .expect("exec");
-        use smelt_core::lua::runtime::KeymapResult;
         assert_eq!(
             run_global(&rt, "<C-g>", Some("Normal"), &[]),
             KeymapResult::Consumed
@@ -4989,15 +4102,13 @@ mod tests {
 
         let shared = rt.shared.clone();
         assert!(shared.commands.lock().unwrap().contains("plug_cmd"));
-        let has_user_chord = |k: &smelt_core::lua::keymaps::Keymaps| {
-            k.effective("").iter().any(|row| row.chord == "<F9>")
-        };
-        assert!(has_user_chord(&shared.keymaps.lock().unwrap()));
+        let has_user_chord = |k: &Keymaps| k.effective("").iter().any(|row| row.chord == "<F9>");
+        assert!(has_user_chord(&shared.keymaps()));
 
-        rt.retire();
+        smelt_core::lua::PartRuntime::retire(&rt);
 
         assert!(!shared.commands.lock().unwrap().contains("plug_cmd"));
-        assert!(!has_user_chord(&shared.keymaps.lock().unwrap()));
+        assert!(!has_user_chord(&shared.keymaps()));
     }
 
     #[test]
@@ -5014,7 +4125,6 @@ mod tests {
             )
             .exec()
             .expect("exec");
-        use smelt_core::lua::runtime::KeymapResult;
         assert_eq!(
             run_global(&rt, "<C-h>", Some("Normal"), &[]),
             KeymapResult::Consumed
@@ -5025,194 +4135,6 @@ mod tests {
             KeymapResult::Consumed
         );
         assert_eq!(run_global(&rt, "<C-h>", None, &[]), KeymapResult::Consumed);
-    }
-
-    #[test]
-    fn chord_string_formats_nvim_style() {
-        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers as M};
-        let ev = |code, mods| KeyEvent::new(code, mods);
-        assert_eq!(
-            chord_string(ev(KeyCode::Char('j'), M::NONE)).as_deref(),
-            Some("j")
-        );
-        assert_eq!(
-            chord_string(ev(KeyCode::Char('g'), M::CONTROL)).as_deref(),
-            Some("<C-g>")
-        );
-        assert_eq!(
-            chord_string(ev(KeyCode::Tab, M::SHIFT)).as_deref(),
-            Some("<S-Tab>")
-        );
-        assert_eq!(
-            chord_string(ev(KeyCode::Esc, M::NONE)).as_deref(),
-            Some("<Esc>")
-        );
-        assert_eq!(
-            chord_string(ev(KeyCode::Char('x'), M::ALT)).as_deref(),
-            Some("<M-x>")
-        );
-        assert_eq!(
-            chord_string(ev(KeyCode::Char('z'), M::SUPER)).as_deref(),
-            Some("<D-z>")
-        );
-        // Terminals report Cmd+Shift+z as `z` or `Z` with shift.
-        for code in [KeyCode::Char('z'), KeyCode::Char('Z')] {
-            assert_eq!(
-                chord_string(ev(code, M::SUPER | M::SHIFT)).as_deref(),
-                Some("<D-Z>")
-            );
-        }
-        assert_eq!(
-            chord_string(ev(KeyCode::Char('a'), M::SHIFT)).as_deref(),
-            Some("A")
-        );
-        assert_eq!(canonicalize_chord("cmd-z").as_deref(), Some("<D-z>"));
-        assert_eq!(label_chord_sequence("<D-Z>"), "cmd+Z");
-    }
-
-    #[test]
-    fn parse_keybind_handles_names_and_modifiers() {
-        use crossterm::event::{KeyCode, KeyModifiers};
-        assert_eq!(
-            parse_keybind("enter"),
-            Some(crate::smelt_edit::KeyBind::new(
-                KeyCode::Enter,
-                KeyModifiers::NONE
-            ))
-        );
-        assert_eq!(
-            parse_keybind("esc"),
-            Some(crate::smelt_edit::KeyBind::new(
-                KeyCode::Esc,
-                KeyModifiers::NONE
-            ))
-        );
-        assert_eq!(
-            parse_keybind("c-j"),
-            Some(crate::smelt_edit::KeyBind::new(
-                KeyCode::Char('j'),
-                KeyModifiers::CONTROL
-            ))
-        );
-        assert_eq!(
-            parse_keybind("a-x"),
-            Some(crate::smelt_edit::KeyBind::new(
-                KeyCode::Char('x'),
-                KeyModifiers::ALT
-            ))
-        );
-        // shift-tab collapses to BackTab with SHIFT removed so crossterm event matches.
-        assert_eq!(
-            parse_keybind("s-tab"),
-            Some(crate::smelt_edit::KeyBind::new(
-                KeyCode::BackTab,
-                KeyModifiers::NONE
-            ))
-        );
-        assert_eq!(
-            parse_keybind("k"),
-            Some(crate::smelt_edit::KeyBind::new(
-                KeyCode::Char('k'),
-                KeyModifiers::NONE
-            ))
-        );
-        // Canonical bracket form also accepted.
-        assert_eq!(
-            parse_keybind("<Esc>"),
-            Some(crate::smelt_edit::KeyBind::new(
-                KeyCode::Esc,
-                KeyModifiers::NONE
-            ))
-        );
-        assert_eq!(
-            parse_keybind("<C-r>"),
-            Some(crate::smelt_edit::KeyBind::new(
-                KeyCode::Char('r'),
-                KeyModifiers::CONTROL
-            ))
-        );
-        assert_eq!(
-            parse_keybind("<S-Tab>"),
-            Some(crate::smelt_edit::KeyBind::new(
-                KeyCode::BackTab,
-                KeyModifiers::NONE
-            ))
-        );
-        assert_eq!(parse_keybind("bogus"), None);
-        assert_eq!(parse_keybind("ctrl-nope"), None);
-        assert_eq!(parse_keybind(""), None);
-    }
-
-    #[test]
-    fn hyphen_bindings_round_trip_with_modifiers() {
-        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers as M};
-        for (spec, mods) in [
-            ("-", M::NONE),
-            ("<->", M::NONE),
-            ("ctrl--", M::CONTROL),
-            ("<C-->", M::CONTROL),
-            ("alt--", M::ALT),
-            ("<C-M-->", M::CONTROL | M::ALT),
-        ] {
-            assert_eq!(
-                parse_keybind(spec),
-                Some(crate::smelt_edit::KeyBind::new(KeyCode::Char('-'), mods)),
-                "{spec}"
-            );
-            assert_eq!(
-                canonicalize_chord(spec),
-                chord_string(KeyEvent::new(KeyCode::Char('-'), mods))
-            );
-        }
-        for invalid in ["ctrl-", "--", "bogus--", "---"] {
-            assert_eq!(parse_keybind(invalid), None, "{invalid}");
-        }
-    }
-
-    #[test]
-    fn normalize_mode_accepts_long_and_short_names() {
-        assert_eq!(normalize_mode("n").as_deref(), Some("n"));
-        assert_eq!(normalize_mode("normal").as_deref(), Some("n"));
-        assert_eq!(normalize_mode("Normal").as_deref(), Some("n"));
-        assert_eq!(normalize_mode("INSERT").as_deref(), Some("i"));
-        assert_eq!(normalize_mode("visual").as_deref(), Some("v"));
-        assert_eq!(normalize_mode("").as_deref(), Some(""));
-        assert_eq!(normalize_mode("*").as_deref(), Some(""));
-        assert_eq!(normalize_mode("any").as_deref(), Some(""));
-        assert_eq!(normalize_mode("bogus"), None);
-    }
-
-    #[test]
-    fn canonicalize_chord_folds_all_supported_forms() {
-        assert_eq!(canonicalize_chord("c-r").as_deref(), Some("<C-r>"));
-        assert_eq!(canonicalize_chord("C-r").as_deref(), Some("<C-r>"));
-        assert_eq!(canonicalize_chord("<C-r>").as_deref(), Some("<C-r>"));
-        assert_eq!(canonicalize_chord("<c-r>").as_deref(), Some("<C-r>"));
-        assert_eq!(canonicalize_chord("enter").as_deref(), Some("<CR>"));
-        assert_eq!(canonicalize_chord("<Enter>").as_deref(), Some("<CR>"));
-        assert_eq!(canonicalize_chord("esc").as_deref(), Some("<Esc>"));
-        assert_eq!(canonicalize_chord("s-tab").as_deref(), Some("<S-Tab>"));
-        assert_eq!(canonicalize_chord("j").as_deref(), Some("j"));
-        assert_eq!(canonicalize_chord("bogus"), None);
-    }
-
-    #[test]
-    fn canonicalize_chord_sequence_expands_leader() {
-        assert_eq!(
-            canonicalize_chord_sequence_with_leader("<leader>r", Some(" ")).as_deref(),
-            Some(" r")
-        );
-        assert_eq!(
-            canonicalize_chord_sequence_with_leader("<Leader><C-r>", Some("\\")).as_deref(),
-            Some("\\<C-r>")
-        );
-        assert_eq!(
-            canonicalize_chord_sequence_with_leader("<leader>r", None),
-            None
-        );
-        assert_eq!(canonicalize_leader("<space>").as_deref(), Some(" "));
-        assert_eq!(smelt_core::keymap::display_chord_sequence(" r"), "<space>r");
-        assert_eq!(canonicalize_leader("<leader>"), None);
     }
 
     #[test]
@@ -5228,7 +4150,6 @@ mod tests {
             )
             .exec()
             .expect("exec");
-        use smelt_core::lua::runtime::KeymapResult;
         assert_eq!(
             run_global(&rt, " r", Some("Normal"), &[]),
             KeymapResult::Consumed
@@ -5399,7 +4320,6 @@ mod tests {
             )
             .exec()
             .expect("exec");
-        use smelt_core::lua::runtime::KeymapResult;
         assert_eq!(
             run_global(&rt, "<C-r>", Some("Normal"), &[]),
             KeymapResult::Consumed
@@ -5430,7 +4350,6 @@ mod tests {
             )
             .exec()
             .expect("exec");
-        use smelt_core::lua::runtime::KeymapResult;
         assert_eq!(
             run_global(&rt, "<Esc><Esc>", Some("Normal"), &[]),
             KeymapResult::Consumed
@@ -5460,19 +4379,43 @@ mod tests {
             )
             .exec()
             .expect("exec");
-        assert!(rt.chord_has_longer(&global_frames(Some("Normal")), "<Esc>"));
-        assert!(rt.chord_has_longer(&global_frames(Some("Normal")), "g"));
+        assert!(rt
+            .shared()
+            .keymaps()
+            .has_longer(&global_frames(Some("Normal")), "<Esc>"));
+        assert!(rt
+            .shared()
+            .keymaps()
+            .has_longer(&global_frames(Some("Normal")), "g"));
         // Exact sequences are not strict prefixes (they fire via `run_keymap`).
-        assert!(!rt.chord_has_longer(&global_frames(Some("Normal")), "<Esc><Esc>"));
-        assert!(!rt.chord_has_longer(&global_frames(Some("Normal")), "gd"));
-        assert!(!rt.chord_has_longer(&global_frames(Some("Normal")), "j"));
+        assert!(!rt
+            .shared()
+            .keymaps()
+            .has_longer(&global_frames(Some("Normal")), "<Esc><Esc>"));
+        assert!(!rt
+            .shared()
+            .keymaps()
+            .has_longer(&global_frames(Some("Normal")), "gd"));
+        assert!(!rt
+            .shared()
+            .keymaps()
+            .has_longer(&global_frames(Some("Normal")), "j"));
         // Mode-specific chord `gd` (Normal only) doesn't surface in Insert.
-        assert!(!rt.chord_has_longer(&global_frames(Some("Insert")), "g"));
+        assert!(!rt
+            .shared()
+            .keymaps()
+            .has_longer(&global_frames(Some("Insert")), "g"));
         // Global-mode chord surfaces in every mode.
-        assert!(rt.chord_has_longer(&global_frames(Some("Insert")), "<Esc>"));
+        assert!(rt
+            .shared()
+            .keymaps()
+            .has_longer(&global_frames(Some("Insert")), "<Esc>"));
         // Without vim only global-mode chords can fire, so only they pend.
-        assert!(!rt.chord_has_longer(&global_frames(None), "g"));
-        assert!(rt.chord_has_longer(&global_frames(None), "<Esc>"));
+        assert!(!rt.shared().keymaps().has_longer(&global_frames(None), "g"));
+        assert!(rt
+            .shared()
+            .keymaps()
+            .has_longer(&global_frames(None), "<Esc>"));
     }
 
     #[test]
@@ -5490,7 +4433,6 @@ mod tests {
             )
             .exec()
             .expect("exec");
-        use smelt_core::lua::runtime::KeymapResult;
         let ctx_pairs: Vec<(&str, String)> =
             vec![("vim_mode_at_chord_start", "insert".to_string())];
         assert_eq!(

@@ -18,7 +18,7 @@ use smelt_view::picture::Image;
 /// `end`.
 #[derive(Default, Debug, LuaOpts)]
 #[lua(name = "smelt.prompt.MarkOpts")]
-pub struct LuaPromptMarkOpts {
+pub(crate) struct LuaPromptMarkOpts {
     /// Text shown at `start` that is not part of the prompt. Newlines in it
     /// start rows of their own.
     pub virt_text: Option<String>,
@@ -33,7 +33,7 @@ pub struct LuaPromptMarkOpts {
 /// replaced with `text`.
 #[derive(Debug, LuaOpts)]
 #[lua(name = "smelt.prompt.Change")]
-pub struct LuaPromptChange {
+pub(crate) struct LuaPromptChange {
     /// Byte offset of `text()` where the range starts.
     pub start: i64,
     /// Exclusive end of the range; `start` for an insertion.
@@ -270,7 +270,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Move queued messages above the current draft. Steers return only if the engine hasn't used them. Returns `false` for an empty queue.",
         &[],
         |_, ()| -> LuaResult<bool> {
-            crate::lua::with_app(|app| app.drain_queued_inputs_into_prompt())
+            crate::lua::with_app(|app| app.unqueue())
         },
     )?;
     m.declaration_fn(
@@ -278,12 +278,14 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Return the queued prompts, oldest first, as `{ text, kind }` rows, including while execution is paused. `kind` is `request` for rows added to the current turn's next request, or `turn` for rows waiting for the next turn.",
         &[],
         |lua, ()| -> LuaResult<Vec<mlua::Table>> {
-            let rows = crate::lua::try_with_app(|app| app.queued_rows()).unwrap_or_default();
-            rows.into_iter()
-                .map(|row| {
+            let queued = crate::lua::try_with_app(|app| app.viewer().map(|viewer| viewer.queued()));
+            let queued = queued.flatten().unwrap_or_default();
+            queued
+                .into_iter()
+                .map(|input| {
                     let t = lua.create_table()?;
-                    t.set("text", row.text)?;
-                    t.set("kind", row.stage.as_str())?;
+                    t.set("text", input.text)?;
+                    t.set("kind", input.stage)?;
                     Ok(t)
                 })
                 .collect()

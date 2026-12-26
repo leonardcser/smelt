@@ -5,10 +5,10 @@
 
 mod slice;
 
-use crate::smelt_edit::layout::PaintId;
-use crate::smelt_edit::{DrawContext, Grid, GridSlice, Rect};
 use mlua::prelude::*;
+use smelt_edit::layout::PaintId;
 use smelt_edit::NamedSlots;
+use smelt_edit::{DrawContext, Grid, GridSlice, Rect};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -26,7 +26,7 @@ pub(crate) const PAINT_ID_BASE: u64 = 1u64 << 32;
 /// Resolved kind of a raw `u64` leaf id from an overlay `items[*].win` field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LeafKind {
-    Window(crate::smelt_edit::WinId),
+    Window(smelt_edit::WinId),
     Paint(PaintId),
 }
 
@@ -281,7 +281,7 @@ impl PaintTimeline {
 /// Where one window's content sat on a frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ScrollArea {
-    pub win: crate::smelt_edit::WinId,
+    pub win: smelt_edit::WinId,
     /// The window's text area.
     pub area: Rect,
     /// `(anchor id, screen row of the anchor's row 0)`, which is above the
@@ -364,7 +364,7 @@ pub(crate) struct FrameChanges {
     prev: Option<Arc<Grid>>,
     damage: Vec<Rect>,
     /// Each window whose text moved, its text area, and by how many rows up.
-    scrolls: Vec<(crate::smelt_edit::WinId, Rect, i32)>,
+    scrolls: Vec<(smelt_edit::WinId, Rect, i32)>,
 }
 
 /// Frame-wide values every paint callback sees in `ctx`.
@@ -383,7 +383,7 @@ pub(crate) struct PaintClock {
     pub cursor: Option<(u16, u16)>,
     /// Edges the pointer is dragging on the surface around this leaf. Set for
     /// each leaf, so frame paints never see it.
-    pub resizing: Option<crate::smelt_edit::ResizeEdges>,
+    pub resizing: Option<smelt_edit::ResizeEdges>,
 }
 
 /// Build the per-frame `ctx` table handed to the Lua paint callback.
@@ -584,7 +584,7 @@ mod tests {
         assert_eq!(first.damage, [Rect::new(0, 0, 4, 1)]);
 
         base.as_mut_slice()
-            .put_str(1, 0, "x", crate::smelt_edit::Style::default());
+            .put_str(1, 0, "x", smelt_edit::Style::default());
         let second = history.present(&base);
         let prev = second.prev.as_ref().expect("previous frame");
         assert_eq!(prev.cell(1, 0).symbol, ' ');
@@ -606,7 +606,7 @@ mod tests {
     fn history_takes_the_scroll_out_of_damage() {
         let content = |origin| {
             vec![ScrollArea {
-                win: crate::smelt_edit::WinId(1),
+                win: smelt_edit::WinId(1),
                 area: Rect::new(0, 0, 3, 3),
                 anchors: vec![(7, origin)],
             }]
@@ -615,7 +615,7 @@ mod tests {
             let mut grid = Grid::new(3, 3);
             for (y, line) in lines.iter().enumerate() {
                 grid.as_mut_slice()
-                    .put_str(0, y as u16, line, crate::smelt_edit::Style::default());
+                    .put_str(0, y as u16, line, smelt_edit::Style::default());
             }
             grid
         };
@@ -627,7 +627,7 @@ mod tests {
         let scrolled = history.present(&rows(["b", "c", "d"]));
         assert_eq!(
             scrolled.scrolls,
-            [(crate::smelt_edit::WinId(1), Rect::new(0, 0, 3, 3), 1)]
+            [(smelt_edit::WinId(1), Rect::new(0, 0, 3, 3), 1)]
         );
         assert_eq!(scrolled.damage, [Rect::new(0, 2, 3, 1)], "only the new row");
 

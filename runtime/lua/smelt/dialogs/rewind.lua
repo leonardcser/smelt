@@ -68,7 +68,8 @@ smelt.cmd.register("rewind", function(ctx)
         if restore_vim_insert then smelt.vim.set_mode("insert") end
         return
       else
-        smelt.session.rewind_to(action, { restore_vim_insert = restore_vim_insert })
+        if restore_vim_insert then smelt.vim.set_mode("insert") end
+        smelt.session.rewind_to(action)
         return
       end
     end

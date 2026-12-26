@@ -153,7 +153,7 @@ pub fn clear() {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct DurationRow {
     pub label: &'static str,
     pub count: usize,
@@ -167,7 +167,7 @@ pub struct DurationRow {
     pub self_us: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct ValueRow {
     pub label: &'static str,
     pub count: usize,
@@ -196,6 +196,20 @@ pub struct Snapshot {
     pub durations: Vec<DurationRow>,
     pub values: Vec<ValueRow>,
     pub allocs: Vec<AllocRow>,
+}
+
+impl Snapshot {
+    /// How long `label` took, all zero if it did not run.
+    pub fn duration(&self, label: &str) -> DurationRow {
+        let row = self.durations.iter().find(|row| row.label == label);
+        row.copied().unwrap_or_default()
+    }
+
+    /// What was recorded for `label`, all zero if nothing was.
+    pub fn value(&self, label: &str) -> ValueRow {
+        let row = self.values.iter().find(|row| row.label == label);
+        row.copied().unwrap_or_default()
+    }
 }
 
 fn duration_row(label: &'static str, span: &Span) -> DurationRow {

@@ -21,8 +21,8 @@ impl FromLua for LuaDialogOpenOpts {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LuaDockedDialog {
-    id: crate::smelt_edit::ContainerId,
-    modal: crate::smelt_edit::ModalId,
+    id: smelt_edit::ContainerId,
+    modal: smelt_edit::ModalId,
 }
 
 impl smelt_core::lua::lua_type::LuaType for LuaDockedDialog {
@@ -44,7 +44,7 @@ impl mlua::UserData for LuaDockedDialog {
             |lua, this, (name, actions): (String, Option<mlua::Table>)| {
                 super::keymap::install_scope(
                     lua,
-                    crate::smelt_edit::ScopeOwner::Modal(this.modal),
+                    smelt_edit::ScopeOwner::Modal(this.modal),
                     name,
                     actions,
                 )
@@ -77,10 +77,7 @@ impl mlua::UserData for LuaDialogReservation {
     }
 }
 
-fn optional_constraint(
-    opts: &mlua::Table,
-    key: &str,
-) -> LuaResult<Option<crate::smelt_edit::Constraint>> {
+fn optional_constraint(opts: &mlua::Table, key: &str) -> LuaResult<Option<smelt_edit::Constraint>> {
     let value = opts.get::<mlua::Value>(key)?;
     if matches!(value, mlua::Value::Nil) {
         return Ok(None);
@@ -114,7 +111,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         |lua, (win, scope, actions): (super::win::LuaWin, String, mlua::Table)| {
             super::keymap::install_scope(
                 lua,
-                crate::smelt_edit::ScopeOwner::Panel(win.id),
+                smelt_edit::ScopeOwner::Panel(win.id),
                 scope,
                 Some(actions),
             )
@@ -166,22 +163,15 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             let min_height = optional_constraint(&opts, "min_height")?;
             let max_height = optional_constraint(&opts, "max_height")?;
             let flag = |key| field::<Option<bool>, _>(&opts, key, "smelt.dialog");
-            let blocks_agent = flag("blocks_agent")?.unwrap_or(false);
+            let for_agent = flag("for_agent")?.unwrap_or(false);
             let resizable = flag("resizable")?.unwrap_or(true);
             let (id, modal) = crate::lua::with_app(|app| {
-                app.open_docked_dialog(
-                    layout,
-                    height,
-                    min_height,
-                    max_height,
-                    blocks_agent,
-                    resizable,
-                )
+                app.open_docked_dialog(layout, height, min_height, max_height, for_agent, resizable)
             })?
             .map_err(mlua::Error::external)?;
             super::overlay_layout::mount_layout(
                 lua,
-                crate::smelt_edit::ScopeOwner::Modal(modal),
+                smelt_edit::ScopeOwner::Modal(modal),
                 opts.get("cleanup")?,
             )?;
             Ok(LuaDockedDialog { id, modal })

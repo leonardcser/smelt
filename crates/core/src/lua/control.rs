@@ -1,6 +1,6 @@
 //! Control authority belongs to the executing task, not to a Lua argument.
 use super::task::{controlled, replace_control};
-use crate::host::{apply_controlled, apply_local, SessionChange, SessionOps};
+use crate::host::SessionChange;
 use mlua::prelude::*;
 
 pub fn require_local() -> LuaResult<()> {
@@ -42,18 +42,4 @@ pub(super) fn set(change: SessionChange) -> LuaResult<()> {
 pub(super) fn apply(change: SessionChange) -> Result<(), String> {
     crate::host::try_with_session(|session| session.change(change))
         .ok_or("no session is running")?
-}
-
-/// [`apply`] for a session its caller already holds.
-pub fn apply_to(session: &mut dyn SessionOps, change: SessionChange) -> Result<(), String> {
-    if !controlled() {
-        return apply_local(session, change);
-    }
-    match apply_controlled(session, change)? {
-        None => Ok(()),
-        Some(review) => Err(format!(
-            "requires approval; call sessions/{}",
-            review.method()
-        )),
-    }
 }

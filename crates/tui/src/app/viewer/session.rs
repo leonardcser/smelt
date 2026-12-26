@@ -1,50 +1,44 @@
 //! What Lua of this UI may do in the session it shows.
 
+use super::Viewer;
 use crate::app::{QueueStage, TuiApp};
-use serde_json::Value;
 use smelt_control::wire::Operation;
-use smelt_control::{Doing, Host, Observer, SessionChange};
+use smelt_control::{Action, SessionChange};
 use smelt_core::host::{
-    ContextWork, LuaSession, PendingReply, SessionInfo, SessionOps, SessionStatus,
+    EngineState, LuaSession, PendingReply, SessionElsewhere, SessionHome, SessionInfo,
+    SessionStatus,
 };
-use smelt_core::lua::{ask::AskRequest, Invocation};
-use smelt_harness::session_host::{lua::LuaAccess, SessionFrontend as _};
+use smelt_core::lua::Invocation;
+use smelt_core::modes::Modes;
 
-const ELSEWHERE: &str = "this runs in the session, not in a UI that shows it";
+/// Lends the session that an app shows to Lua.
+pub(crate) struct ViewerAccess<'a>(&'a mut TuiApp);
 
-/// Lends the session that `app` shows to Lua.
-pub(crate) struct ViewerAccess<'a>(pub(crate) &'a mut TuiApp);
+impl<'a> ViewerAccess<'a> {
+    pub(crate) fn of(app: &'a mut TuiApp) -> Option<Self> {
+        app.shows_session().then_some(Self(app))
+    }
 
-impl ViewerAccess<'_> {
-    fn viewer(&self) -> Result<&super::Viewer, String> {
-        Ok(self.0.viewer().ok_or(ELSEWHERE)?)
+    fn viewer(&self) -> &Viewer {
+        self.0.viewer().expect("the app shows a session")
     }
 }
 
 impl LuaSession for ViewerAccess<'_> {
     fn session_id(&self) -> String {
-        self.0.session_id()
+        self.viewer().session_id().to_owned()
     }
 
     fn status(&self) -> SessionStatus {
         self.0.session_status()
     }
 
-    fn info(&mut self) -> SessionInfo {
-        let shown = self.0.viewer().and_then(|viewer| viewer.info.clone());
-        shown.unwrap_or_else(|| LuaAccess(&mut *self.0).info())
+    fn info(&mut self) -> Option<SessionInfo> {
+        self.viewer().known.info.clone()
     }
 
     fn call(&mut self, operation: Operation) -> PendingReply {
-        match self.viewer() {
-            Ok(viewer) => PendingReply::waiting(viewer.session.call(operation)),
-            Err(error) => PendingReply::Ready(Err(error.into())),
-        }
-    }
-
-    fn host(&self) -> Option<Host> {
-        let host = self.0.viewer()?.client().host().clone();
-        (!host.is_here()).then_some(host)
+        PendingReply::waiting(self.viewer().line.session.call(operation))
     }
 
     fn change(&mut self, change: SessionChange) -> Result<(), String> {
@@ -52,20 +46,12 @@ impl LuaSession for ViewerAccess<'_> {
         Ok(())
     }
 
-    fn observe(&self) -> Observer {
-        self.0.conversation.runtime.observe()
+    fn engine_state(&self) -> EngineState {
+        self.viewer().engine_state()
     }
 
-    fn answer(&mut self, request: &str, answer: Value) -> Result<(), String> {
-        self.0.answer_question(request, answer)
-    }
-
-    fn call_elsewhere(&mut self, path: String, args: Vec<Value>) -> Result<Doing, String> {
-        Ok(self.viewer()?.session.call_function(path, args))
-    }
-
-    fn deliver(&mut self, _note: protocol::HistoryNote) -> Result<(), String> {
-        Err(ELSEWHERE.into())
+    fn modes(&self) -> Modes {
+        self.0.lua.modes()
     }
 
     fn queue_command(&mut self, command: Invocation) -> Result<(), String> {
@@ -76,31 +62,34 @@ impl LuaSession for ViewerAccess<'_> {
         self.0.lua.shared().queue_command(command)
     }
 
-    fn operations(&mut self) -> &mut dyn SessionOps {
-        self.0
+    fn cancel_work(&mut self) {
+        self.0.cancel_work();
     }
 
-    fn model_messages(&self) -> Result<Vec<protocol::Message>, String> {
-        Err(ELSEWHERE.into())
+    fn rewind_to(&mut self, history_index: usize) {
+        let action = Action::Rewind { history_index };
+        self.0.act_in_session("rewind the session", action);
     }
 
-    fn install_checkpoint(&mut self, _: String, _: String, _: usize, _: Option<u32>) -> bool {
-        false
+    fn resume_argv(&self) -> Option<Vec<String>> {
+        self.0.resume_argv()
     }
 
     fn turn_epoch(&self) -> String {
-        let status = self.0.viewer().and_then(super::Viewer::status);
-        let turn = status.and_then(|status| status.report.activity.turn);
+        let turn = self
+            .viewer()
+            .status()
+            .and_then(|status| status.report.activity.turn);
         turn.map(|turn| turn.to_string()).unwrap_or_default()
     }
 
-    fn ask(&mut self, _: Option<String>, _: AskRequest) -> Result<(), String> {
-        Err(ELSEWHERE.into())
+    fn home(&mut self) -> SessionHome<'_> {
+        let viewer = self.viewer();
+        let host = viewer.client().host();
+        SessionHome::Elsewhere(SessionElsewhere {
+            line: &viewer.line.session,
+            host: (!host.is_here()).then(|| host.clone()),
+            is_busy: self.0.session_is_busy(),
+        })
     }
-
-    fn begin_context_recalculation(&mut self, label: String) -> Box<dyn ContextWork> {
-        LuaAccess(&mut *self.0).begin_context_recalculation(label)
-    }
-
-    fn set_compaction_preview(&mut self, _: Option<String>) {}
 }

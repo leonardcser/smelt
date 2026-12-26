@@ -8,12 +8,11 @@ use history::Recall;
 
 use crate::app::QueueStage;
 use crate::keymap::TextAction;
-use crate::smelt_edit::AttachedText;
-use crate::smelt_edit::{UndoGroup, VimMode};
 use crate::text_edit::{self, ops, EditCtx, EditCtxRef, Outcome};
 use crossterm::event::Event;
-use protocol::Content;
 use smelt_core::attachment::Attachment;
+use smelt_edit::AttachedText;
+use smelt_edit::{UndoGroup, VimMode};
 
 pub(crate) use smelt_buffer::ATTACHMENT_MARKER;
 
@@ -21,7 +20,7 @@ pub(crate) use smelt_buffer::ATTACHMENT_MARKER;
 /// from `ui` alone, leaving the rest of `TuiApp` (notably `self.input`)
 /// independently borrowable at the call site. Replaces the
 /// `ui.win_and_buf_mut(...)` + manual struct-ctor pattern.
-pub(crate) fn prompt_ctx_mut(ui: &mut crate::smelt_edit::Ui) -> EditCtx<'_> {
+pub(crate) fn prompt_ctx_mut(ui: &mut smelt_edit::Ui) -> EditCtx<'_> {
     let (win, buf) = ui.win_and_buf_mut(crate::app::PROMPT_WIN, crate::app::PROMPT_EDIT_BUF);
     EditCtx {
         buf: buf.expect("prompt edit buffer"),
@@ -30,7 +29,7 @@ pub(crate) fn prompt_ctx_mut(ui: &mut crate::smelt_edit::Ui) -> EditCtx<'_> {
 }
 
 /// Read-only counterpart of [`prompt_ctx_mut`].
-pub(crate) fn prompt_ctx_ref(ui: &crate::smelt_edit::Ui) -> EditCtxRef<'_> {
+pub(crate) fn prompt_ctx_ref(ui: &smelt_edit::Ui) -> EditCtxRef<'_> {
     EditCtxRef {
         buf: ui
             .buf(crate::app::PROMPT_EDIT_BUF)
@@ -51,7 +50,7 @@ struct Stash {
     /// ends with the clear that set the draft aside, and returns with the
     /// text, so undo never mixes the draft with what was typed while it was
     /// stashed.
-    history: Option<crate::smelt_edit::UndoHistory>,
+    history: Option<smelt_edit::UndoHistory>,
 }
 
 /// The part of the prompt that a submit or a stash takes.
@@ -90,7 +89,7 @@ pub(crate) struct PromptState {
 pub(crate) enum Action {
     Redraw,
     Submit {
-        submission: PromptSubmission,
+        text: AttachedText,
         cut: PromptCut,
         stage: QueueStage,
     },
@@ -101,91 +100,6 @@ pub(crate) enum Action {
     PanColumns(isize),
     NotifyError(String),
     Noop,
-}
-
-pub(crate) struct PromptSubmission {
-    pub(crate) content: Content,
-    pub(crate) display: String,
-    pub(crate) replay: Option<PromptReplay>,
-}
-
-#[derive(Clone)]
-pub(crate) struct PromptReplay {
-    pub(crate) source: String,
-    pub(crate) attachments: Vec<Attachment>,
-    pub(crate) image_indices: Vec<usize>,
-}
-
-impl PromptReplay {
-    pub(crate) fn into_attached(self) -> AttachedText {
-        AttachedText::new(self.source, self.attachments)
-    }
-
-    pub(crate) fn image_placement(&self) -> protocol::history::ImagePlacement {
-        protocol::history::ImagePlacement {
-            source: self.source.clone(),
-            image_indices: self.image_indices.clone(),
-            labels: self
-                .attachments
-                .iter()
-                .map(|attachment| attachment.label().to_owned())
-                .collect(),
-        }
-    }
-}
-
-/// Text with its visible image labels turned back into markers.
-/// Images whose label is gone go at the end.
-pub(crate) fn attach_labelled(text: String, images: Vec<(String, String)>) -> AttachedText {
-    let images: Vec<_> = images
-        .into_iter()
-        .map(|(label, data_url)| Attachment::image(label, data_url))
-        .collect();
-    let (bound, unbound) = AttachedText::from_labelled(&text, &images);
-    let (mut text, mut attachments) = bound.into_parts();
-    for attachment in unbound {
-        if !text.is_empty() && !text.chars().last().is_some_and(char::is_whitespace) {
-            text.push(' ');
-        }
-        text.push(ATTACHMENT_MARKER);
-        attachments.push(attachment);
-    }
-    AttachedText::new(text, attachments)
-}
-
-/// The text and images of a submission as the prompt held them.
-pub(crate) fn rewound(
-    text: String,
-    images: Vec<(String, String)>,
-    placement: Option<protocol::history::ImagePlacement>,
-) -> AttachedText {
-    let exact = placement.and_then(|placement| {
-        (placement.source.matches(ATTACHMENT_MARKER).count() == placement.image_indices.len())
-            .then(|| {
-                // An image repeated under its label is one attachment.
-                let pool: Vec<_> = images
-                    .iter()
-                    .map(|(label, data_url)| Attachment::image(label.clone(), data_url.clone()))
-                    .collect();
-                placement
-                    .image_indices
-                    .iter()
-                    .enumerate()
-                    .map(|(marker, &index)| {
-                        let image = pool.get(index)?;
-                        let label = placement.label(marker, image.label());
-                        Some(if label == image.label() {
-                            image.clone()
-                        } else {
-                            Attachment::image(label.to_owned(), image.data_url().to_owned())
-                        })
-                    })
-                    .collect::<Option<Vec<_>>>()
-                    .map(|attachments| AttachedText::new(placement.source, attachments))
-            })
-            .flatten()
-    });
-    exact.unwrap_or_else(|| attach_labelled(text, images))
 }
 
 impl Default for PromptState {
@@ -216,7 +130,7 @@ impl PromptState {
         self.cwd = cwd;
     }
 
-    pub(crate) fn vim_enabled(&self, win: &crate::smelt_edit::Window) -> bool {
+    pub(crate) fn vim_enabled(&self, win: &smelt_edit::Window) -> bool {
         win.vim_enabled()
     }
 
@@ -226,14 +140,13 @@ impl PromptState {
     }
 
     /// Set this prompt window's vim mode and reset the in-flight key sequence.
-    pub(crate) fn set_vim_mode(&mut self, win: &mut crate::smelt_edit::Window, new: VimMode) {
+    pub(crate) fn set_vim_mode(&mut self, win: &mut smelt_edit::Window, new: VimMode) {
         if win.vim_enabled() {
             win.set_vim_mode(new);
         }
     }
 
-    /// Current vim mode for this prompt window.
-    pub(crate) fn vim_mode(&self, win: &crate::smelt_edit::Window) -> VimMode {
+    pub(crate) fn vim_mode(&self, win: &smelt_edit::Window) -> VimMode {
         win.vim_mode()
     }
 
@@ -259,7 +172,7 @@ impl PromptState {
         ctx.buf.text_mut().install(text, attachments);
         let source = ctx.buf.source();
         ctx.win
-            .set_cpos(crate::smelt_edit::text::snap_grapheme(source, cpos));
+            .set_cpos(smelt_edit::text::snap_grapheme(source, cpos));
         ctx.win.clear_selection_anchor();
         ctx.win.clear_vim_visual_anchor();
     }
@@ -373,27 +286,6 @@ impl PromptState {
         self.from_paste = false;
     }
 
-    /// Restore a removed range into an unchanged surviving prompt.
-    pub(crate) fn restore_removed_range(
-        &mut self,
-        ctx: &mut EditCtx<'_>,
-        start: usize,
-        removed: AttachedText,
-    ) {
-        text_edit::begin_undo_step(ctx);
-        let cpos = ctx.win.cpos();
-        let inserted = ctx.buf.text_mut().insert_attached(start, &removed);
-        let cpos = if cpos >= inserted.start {
-            cpos + inserted.len()
-        } else {
-            cpos
-        };
-        ctx.win
-            .set_cpos(smelt_buffer::text::snap_grapheme(ctx.buf.source(), cpos));
-        ctx.win.clear_selection_anchor();
-        ctx.win.clear_vim_visual_anchor();
-    }
-
     pub(crate) fn has_stash(&self) -> bool {
         self.stash.is_some()
     }
@@ -467,60 +359,6 @@ impl PromptState {
         });
     }
 
-    fn submission_from_range(
-        &self,
-        buf: &crate::smelt_edit::Buffer,
-        range: std::ops::Range<usize>,
-    ) -> PromptSubmission {
-        let source = buf.source();
-        let range = smelt_buffer::text::snapped_grapheme_range(source, range);
-        let start = range.start;
-        let selected = smelt_buffer::text::slice(source, range);
-        let mut marker_idx = smelt_buffer::text::slice(source, 0..start)
-            .chars()
-            .filter(|&c| c == ATTACHMENT_MARKER)
-            .count();
-        let mut text = String::new();
-        let mut display = String::new();
-        let mut images = Vec::new();
-        let mut attachments = Vec::new();
-        let mut image_indices = Vec::new();
-        // One image per distinct content: base64 payloads are large.
-        let mut seen = std::collections::HashMap::new();
-
-        for c in selected.chars() {
-            if c == ATTACHMENT_MARKER {
-                if let Some(attachment) = buf.attachments.get(marker_idx) {
-                    attachments.push(attachment.clone());
-                    display.push_str(&attachment.display_label());
-                    let index = *seen.entry(attachment.content_key()).or_insert_with(|| {
-                        images.push((
-                            attachment.label().to_string(),
-                            attachment.data_url().to_string(),
-                        ));
-                        images.len() - 1
-                    });
-                    image_indices.push(index);
-                }
-                marker_idx += 1;
-            } else {
-                text.push(c);
-                display.push(c);
-            }
-        }
-
-        let replay = (!attachments.is_empty()).then(|| PromptReplay {
-            source: selected.to_string(),
-            attachments,
-            image_indices,
-        });
-        PromptSubmission {
-            content: Content::with_images(text, images),
-            display,
-            replay,
-        }
-    }
-
     pub(crate) fn insert_image(&mut self, ctx: &mut EditCtx<'_>, label: String, data_url: String) {
         // Mirror `insert_char`: an active selection is replaced by the new
         // attachment. Without this, a stale `selection_anchor` survives the
@@ -532,13 +370,6 @@ impl PromptState {
         }
         let attachment = Attachment::image(label, data_url);
         self.insert_attachment(ctx, attachment);
-    }
-
-    /// Build submission `Content`. Duplicate image refs are deduplicated (base64 payloads are large).
-    #[cfg(test)]
-    pub(crate) fn build_content(&self, buf: &crate::smelt_edit::Buffer) -> Content {
-        self.submission_from_range(buf, 0..buf.source().len())
-            .content
     }
 
     /// What a submit or stash takes: the non-empty vim visual selection, or
@@ -559,9 +390,9 @@ impl PromptState {
         if start >= end {
             return None;
         }
-        let taken = start..end;
+        let taken = smelt_buffer::text::snapped_grapheme_range(ctx.buf.source(), start..end);
         let cut = if mode == VimMode::VisualLine {
-            crate::smelt_edit::vim::linewise_delete_range(ctx.buf.source(), taken.clone())
+            smelt_edit::vim::linewise_delete_range(ctx.buf.source(), taken.clone())
         } else {
             taken.clone()
         };
@@ -583,26 +414,10 @@ impl PromptState {
             };
         }
         Action::Submit {
-            submission: self.submission_from_range(ctx.buf, scope.taken),
+            text: AttachedText::slice_of(ctx.buf.source(), &ctx.buf.attachments, scope.taken),
             cut: scope.cut,
             stage,
         }
-    }
-
-    /// Submits `text` at `stage` as if it had been typed or, with `pasted`,
-    /// pasted into the prompt.
-    pub(crate) fn submit_text(
-        &mut self,
-        ctx: &mut EditCtx<'_>,
-        pasted: bool,
-        text: AttachedText,
-        stage: QueueStage,
-    ) -> Action {
-        let (text, attachments) = text.into_parts();
-        let cpos = text.len();
-        self.install_source(ctx, text, cpos, attachments);
-        self.from_paste = pasted;
-        self.submit_action(ctx, stage)
     }
 
     /// Whether what the prompt holds counts as pasted.
@@ -637,7 +452,7 @@ impl PromptState {
         ctx: &mut EditCtx<'_>,
         action: TextAction,
         history: Option<&mut History>,
-        clipboard: &mut crate::smelt_edit::Clipboard,
+        clipboard: &mut smelt_edit::Clipboard,
         now: std::time::Instant,
     ) -> Action {
         text_edit::begin_action(ctx, action, clipboard);
@@ -662,10 +477,10 @@ impl PromptState {
             }
             TextAction::DeleteWordBackward => {
                 let reaches_start = text_edit::selection_range(ctx.as_ref()).is_none()
-                    && crate::smelt_edit::text::word_backward_pos(
+                    && smelt_edit::text::word_backward_pos(
                         ctx.buf.source(),
                         ctx.win.cpos(),
-                        crate::smelt_edit::text::CharClass::Word,
+                        smelt_edit::text::CharClass::Word,
                     ) == 0;
                 if reaches_start && ctx.win.cpos() > 0 {
                     self.from_paste = false;
@@ -699,7 +514,7 @@ impl PromptState {
     fn backspace(
         &mut self,
         ctx: &mut EditCtx<'_>,
-        clipboard: &mut crate::smelt_edit::Clipboard,
+        clipboard: &mut smelt_edit::Clipboard,
         now: std::time::Instant,
     ) {
         let cpos = ctx.win.cpos();
@@ -731,7 +546,7 @@ impl PromptState {
         text_edit::begin_undo(ctx, UndoGroup::Own);
         ops::replace_selection_for_insert(ctx);
         let cpos = ctx.win.cpos();
-        let at_line_start = crate::smelt_edit::text::line_start(ctx.buf.source(), cpos) == cpos;
+        let at_line_start = smelt_edit::text::line_start(ctx.buf.source(), cpos) == cpos;
         if ops::insert_paste(ctx, data) && at_line_start {
             self.from_paste = true;
         }
@@ -777,7 +592,7 @@ impl PromptState {
         ctx: &mut EditCtx<'_>,
         ev: Event,
         history: Option<&mut History>,
-        clipboard: &mut crate::smelt_edit::Clipboard,
+        clipboard: &mut smelt_edit::Clipboard,
         now: std::time::Instant,
     ) -> Action {
         if matches!(ev, Event::Key(_) | Event::Paste(_)) {
@@ -913,8 +728,8 @@ mod tests {
     /// `&mut harness.buf` / `&mut harness.win` to methods that need them.
     pub(super) struct Harness {
         pub(super) state: PromptState,
-        pub(super) buf: crate::smelt_edit::Buffer,
-        pub(super) win: crate::smelt_edit::Window,
+        pub(super) buf: smelt_edit::Buffer,
+        pub(super) win: smelt_edit::Window,
     }
 
     impl std::ops::Deref for Harness {
@@ -934,22 +749,22 @@ mod tests {
             let state = PromptState::new();
             let parser =
                 std::sync::Arc::new(smelt_view::prompt_parser::PromptBufferParser::default());
-            let mut buf = crate::smelt_edit::Buffer::new(
+            let mut buf = smelt_edit::Buffer::new(
                 crate::app::PROMPT_EDIT_BUF,
-                crate::smelt_edit::BufCreateOpts::default(),
+                smelt_edit::BufCreateOpts::default(),
             );
             buf.set_parser(parser);
             buf.hold_attachments();
-            let win = crate::smelt_edit::Window::new(
+            let win = smelt_edit::Window::new(
                 crate::app::PROMPT_WIN,
                 crate::app::PROMPT_EDIT_BUF,
-                crate::smelt_edit::WindowConfig::default(),
+                smelt_edit::WindowConfig::default(),
             );
             Self { state, buf, win }
         }
 
         fn type_char(&mut self, c: char) -> Action {
-            let mut clip = crate::smelt_edit::Clipboard::null();
+            let mut clip = smelt_edit::Clipboard::internal();
             let mut ctx = EditCtx {
                 buf: &mut self.buf,
                 win: &mut self.win,
@@ -966,7 +781,7 @@ mod tests {
 
         fn test_action(&mut self, action: TextAction, mode: VimMode) -> Action {
             self.win.set_vim_mode(mode);
-            let mut clip = crate::smelt_edit::Clipboard::null();
+            let mut clip = smelt_edit::Clipboard::internal();
             let mut ctx = EditCtx {
                 buf: &mut self.buf,
                 win: &mut self.win,
@@ -1001,53 +816,6 @@ mod tests {
         assert_eq!(input.win.vim_state().visual_anchor_raw(), "e\u{301}".len());
     }
 
-    // ── rewind attachment restoration ────────────────────────────────────────
-
-    #[test]
-    fn rewind_restore_replaces_visible_attachment_label_with_marker() {
-        let (source, attachments) = attach_labelled(
-            "look [shot.png]".into(),
-            vec![("shot.png".into(), "data:image/png;base64,AAA".into())],
-        )
-        .into_parts();
-
-        assert_eq!(source, format!("look {ATTACHMENT_MARKER}"));
-        assert_eq!(attachments.len(), 1);
-    }
-
-    #[test]
-    fn rewind_restore_pairs_each_marker_with_the_image_of_its_label() {
-        let (source, attachments) = attach_labelled(
-            "[b.png] then [a.png]".into(),
-            vec![
-                ("a.png".into(), "data:image/png;base64,AAA".into()),
-                ("b.png".into(), "data:image/png;base64,BBB".into()),
-            ],
-        )
-        .into_parts();
-
-        assert_eq!(
-            source,
-            format!("{ATTACHMENT_MARKER} then {ATTACHMENT_MARKER}")
-        );
-        let labels: Vec<_> = attachments.iter().map(Attachment::label).collect();
-        assert_eq!(labels, ["b.png", "a.png"]);
-    }
-
-    #[test]
-    fn rewind_restore_replaces_complete_attachment_label_graphemes() {
-        for text in ["[shot.png]\u{301}", "\u{600}[shot.png]"] {
-            let (source, attachments) = attach_labelled(
-                text.into(),
-                vec![("shot.png".into(), "data:image/png;base64,AAA".into())],
-            )
-            .into_parts();
-
-            assert_eq!(source, ATTACHMENT_MARKER.to_string());
-            assert_eq!(attachments.len(), 1);
-        }
-    }
-
     #[test]
     fn editor_round_trip_keeps_the_images_whose_labels_remain() {
         let mut input = Harness::new();
@@ -1076,30 +844,6 @@ mod tests {
 
         ops::undo(&mut ctx);
         assert_eq!(ctx.buf.attachments.len(), 2);
-    }
-
-    #[test]
-    fn rewind_restore_keeps_attachment_when_text_lacks_label() {
-        let (source, attachments) = attach_labelled(
-            "look".into(),
-            vec![("shot.png".into(), "data:image/png;base64,AAA".into())],
-        )
-        .into_parts();
-
-        assert_eq!(source, format!("look {ATTACHMENT_MARKER}"));
-        assert_eq!(attachments.len(), 1);
-    }
-
-    #[test]
-    fn rewind_restore_matches_sanitized_display_label() {
-        let (source, attachments) = attach_labelled(
-            "look [bad�label]".into(),
-            vec![("bad\nlabel".into(), "data:image/png;base64,AAA".into())],
-        )
-        .into_parts();
-
-        assert_eq!(source, format!("look {ATTACHMENT_MARKER}"));
-        assert_eq!(attachments.len(), 1);
     }
 
     // ── from_paste behavior for shell escape prevention ───────────────────
@@ -1327,7 +1071,7 @@ mod tests {
         std::fs::write(&path, r#"<svg><text>relay</text></svg>"#).unwrap();
         let pasted = path.to_string_lossy().into_owned();
         let mut input = Harness::new();
-        let mut clipboard = crate::smelt_edit::Clipboard::null();
+        let mut clipboard = smelt_edit::Clipboard::internal();
         let mut ctx = EditCtx {
             buf: &mut input.buf,
             win: &mut input.win,
@@ -1347,25 +1091,6 @@ mod tests {
     }
 
     // ── Selection tests ─────────────────────────────────────────────────
-
-    #[test]
-    fn submission_ranges_never_split_grapheme_clusters() {
-        for grapheme in ["e\u{301}", "👩\u{200d}💻", "9\u{fe0f}", "🇨🇦"] {
-            let mut input = Harness::new();
-            input.buf.set_source(format!("a{grapheme}b"));
-            let inside = 1 + grapheme.chars().next().unwrap().len_utf8();
-
-            let head = input.state.submission_from_range(&input.buf, 0..inside);
-            assert_eq!(head.content.text_content(), "a", "{grapheme:?}");
-            assert_eq!(head.display, "a", "{grapheme:?}");
-
-            let tail = input
-                .state
-                .submission_from_range(&input.buf, inside..input.buf.source().len());
-            assert_eq!(tail.content.text_content(), format!("{grapheme}b"));
-            assert_eq!(tail.display, format!("{grapheme}b"));
-        }
-    }
 
     #[test]
     fn selected_submit_carries_only_selected_attachments() {
@@ -1391,32 +1116,11 @@ mod tests {
             QueueStage::Turn,
         );
 
-        let Action::Submit {
-            submission, cut, ..
-        } = action
-        else {
+        let Action::Submit { text, cut, .. } = action else {
             panic!("expected selected submit");
         };
-        assert_eq!(submission.display, "send [send.png]");
-        assert_eq!(
-            submission.replay.as_ref().unwrap().attachments,
-            vec![send.clone()]
-        );
-        match submission.content {
-            Content::Parts(parts) => {
-                assert!(matches!(
-                    &parts[0],
-                    protocol::ContentPart::Text { text } if text == "send "
-                ));
-                assert!(matches!(
-                    &parts[1],
-                    protocol::ContentPart::ImageUrl { label: Some(label), url }
-                        if label == "send.png" && url == "data:image/png;base64,SEND"
-                ));
-                assert_eq!(parts.len(), 2);
-            }
-            other => panic!("expected multipart content, got {other:?}"),
-        }
+        assert_eq!(text.labelled(), "send [send.png]");
+        assert_eq!(text.attachments(), std::slice::from_ref(&send));
         assert_eq!(input.buf.attachments, vec![keep.clone(), send]);
         input.state.apply_cut(
             &mut EditCtx {
@@ -1444,13 +1148,10 @@ mod tests {
             QueueStage::Turn,
         );
 
-        let Action::Submit {
-            submission, cut, ..
-        } = action
-        else {
+        let Action::Submit { text, cut, .. } = action else {
             panic!("expected whole prompt submit");
         };
-        assert_eq!(submission.content.text_content(), "alpha beta");
+        assert_eq!(text.text(), "alpha beta");
         assert!(matches!(cut, PromptCut::Clear));
         assert_eq!(input.buf.source(), "alpha beta");
     }
@@ -1545,14 +1246,14 @@ mod tests {
         let mut input = Harness::new();
         input.buf.set_source("hello".to_string());
         input.win.set_cpos(0);
-        input.test_action(TextAction::SelectRight, crate::smelt_edit::VimMode::Insert);
-        input.test_action(TextAction::SelectRight, crate::smelt_edit::VimMode::Insert);
+        input.test_action(TextAction::SelectRight, smelt_edit::VimMode::Insert);
+        input.test_action(TextAction::SelectRight, smelt_edit::VimMode::Insert);
         assert!(text_edit::selection_range(EditCtxRef {
             buf: &input.buf,
             win: &input.win
         })
         .is_some());
-        input.test_action(TextAction::MoveRight, crate::smelt_edit::VimMode::Insert);
+        input.test_action(TextAction::MoveRight, smelt_edit::VimMode::Insert);
         assert!(text_edit::selection_range(EditCtxRef {
             buf: &input.buf,
             win: &input.win
@@ -1566,7 +1267,7 @@ mod tests {
         input.buf.set_source("hello world".to_string());
         input.win.set_cpos(0);
         for _ in 0..5 {
-            input.test_action(TextAction::SelectRight, crate::smelt_edit::VimMode::Insert);
+            input.test_action(TextAction::SelectRight, smelt_edit::VimMode::Insert);
         }
         input.type_char('X');
         assert_eq!(input.buf.source(), "X world");
@@ -1576,7 +1277,7 @@ mod tests {
     #[test]
     fn kill_to_eol_with_selection() {
         let mut input = Harness::new();
-        let mut clip = crate::smelt_edit::Clipboard::null();
+        let mut clip = smelt_edit::Clipboard::internal();
         input.buf.set_source("hello world".to_string());
         input.win.set_cpos(0);
         for _ in 0..5 {
@@ -1630,7 +1331,7 @@ mod tests {
         let mut input = Harness::new();
         input.buf.set_source("hello".to_string());
         input.win.set_cpos(0);
-        input.test_action(TextAction::SelectRight, crate::smelt_edit::VimMode::Insert);
+        input.test_action(TextAction::SelectRight, smelt_edit::VimMode::Insert);
         assert!(text_edit::selection_range(EditCtxRef {
             buf: &input.buf,
             win: &input.win
@@ -1654,16 +1355,16 @@ mod tests {
         };
 
         let mut input = Harness::new();
-        let mut clipboard = crate::smelt_edit::Clipboard::null();
+        let mut clipboard = smelt_edit::Clipboard::internal();
         input.win.configure(|c| c.vim_enabled = true);
         input
             .state
-            .set_vim_mode(&mut input.win, crate::smelt_edit::VimMode::Insert);
+            .set_vim_mode(&mut input.win, smelt_edit::VimMode::Insert);
         input.buf.set_source("hello world".to_string());
         input.win.set_cpos(0);
         // Create a shift selection.
-        input.test_action(TextAction::SelectRight, crate::smelt_edit::VimMode::Insert);
-        input.test_action(TextAction::SelectRight, crate::smelt_edit::VimMode::Insert);
+        input.test_action(TextAction::SelectRight, smelt_edit::VimMode::Insert);
+        input.test_action(TextAction::SelectRight, smelt_edit::VimMode::Insert);
         assert!(text_edit::selection_range(EditCtxRef {
             buf: &input.buf,
             win: &input.win
@@ -1699,7 +1400,7 @@ mod tests {
         );
         assert_eq!(
             input.state.vim_mode(&input.win),
-            crate::smelt_edit::VimMode::Normal,
+            smelt_edit::VimMode::Normal,
             "Should be in normal mode"
         );
     }
@@ -1719,14 +1420,11 @@ mod tests {
     #[test]
     fn clipboard_key_paste_replaces_visual_selection_and_exits_visual() {
         let mut input = Harness::new();
-        let mut clipboard =
-            crate::smelt_edit::Clipboard::new(Box::new(ReadClipboard(Some("X".into()))));
+        let mut clipboard = smelt_edit::Clipboard::new(Box::new(ReadClipboard(Some("X".into()))));
         input.win.configure(|c| c.vim_enabled = true);
         input.buf.set_source("abc".to_string());
         input.win.set_cpos(1);
-        input
-            .win
-            .begin_visual(crate::smelt_edit::VimMode::Visual, 1);
+        input.win.begin_visual(smelt_edit::VimMode::Visual, 1);
 
         let action = input.state.run_text_action(
             &mut EditCtx {
@@ -1741,20 +1439,17 @@ mod tests {
 
         assert!(matches!(action, Action::Redraw));
         assert_eq!(input.buf.source(), "aXc");
-        assert_eq!(input.win.vim_mode(), crate::smelt_edit::VimMode::Normal);
+        assert_eq!(input.win.vim_mode(), smelt_edit::VimMode::Normal);
     }
 
     #[test]
     fn clipboard_key_paste_replaces_visual_line_selection_and_exits_visual() {
         let mut input = Harness::new();
-        let mut clipboard =
-            crate::smelt_edit::Clipboard::new(Box::new(ReadClipboard(Some("TWO".into()))));
+        let mut clipboard = smelt_edit::Clipboard::new(Box::new(ReadClipboard(Some("TWO".into()))));
         input.win.configure(|c| c.vim_enabled = true);
         input.buf.set_source("one\ntwo\nthree".to_string());
         input.win.set_cpos(4);
-        input
-            .win
-            .begin_visual(crate::smelt_edit::VimMode::VisualLine, 4);
+        input.win.begin_visual(smelt_edit::VimMode::VisualLine, 4);
 
         let action = input.state.run_text_action(
             &mut EditCtx {
@@ -1769,7 +1464,7 @@ mod tests {
 
         assert!(matches!(action, Action::Redraw));
         assert_eq!(input.buf.source(), "one\nTWO\nthree");
-        assert_eq!(input.win.vim_mode(), crate::smelt_edit::VimMode::Normal);
+        assert_eq!(input.win.vim_mode(), smelt_edit::VimMode::Normal);
     }
 
     /// With `system_clipboard` on, a sink whose `read()` returns stale external
@@ -1779,7 +1474,7 @@ mod tests {
     fn yank_with_system_clipboard_is_clobbered_by_stale_external_read() {
         let mut input = Harness::new();
         let mut clipboard =
-            crate::smelt_edit::Clipboard::new(Box::new(ReadClipboard(Some("OUTSIDE".into()))));
+            smelt_edit::Clipboard::new(Box::new(ReadClipboard(Some("OUTSIDE".into()))));
         input.buf.set_source("hello world".to_string());
         input.win.set_cpos(6); // after "hello "
         for action in [TextAction::KillToEndOfLine, TextAction::Yank] {
@@ -1799,13 +1494,13 @@ mod tests {
         assert_eq!(input.buf.source(), "hello OUTSIDE");
     }
 
-    /// A `NullSink` (what `system_clipboard = false` installs) reads `None`, so
+    /// A clipboard that `system_clipboard = false` keeps internal reads `None`, so
     /// the paste-sync never clobbers: `C-k` then `C-y` round-trips the internal
     /// kill ring regardless of what the OS clipboard holds.
     #[test]
     fn yank_with_null_sink_round_trips_internal_kill_ring() {
         let mut input = Harness::new();
-        let mut clipboard = crate::smelt_edit::Clipboard::null();
+        let mut clipboard = smelt_edit::Clipboard::internal();
         input.buf.set_source("hello world".to_string());
         input.win.set_cpos(6); // after "hello "
         for action in [TextAction::KillToEndOfLine, TextAction::Yank] {
@@ -1852,59 +1547,6 @@ mod tests {
             input.buf.attachments.is_empty(),
             "Attachment should be removed"
         );
-    }
-
-    // ── Attachment dedup within a single message ───────────────────────
-
-    /// Place two markers in the buffer that both carry `id`.
-    fn buf_with_two_markers(input: &mut Harness, id: Attachment) {
-        input.buf.text_mut().install(
-            format!("pre{m}mid{m}post", m = ATTACHMENT_MARKER),
-            vec![id.clone(), id],
-        );
-        input.win.set_cpos(input.buf.source().len());
-    }
-
-    #[test]
-    fn build_content_dedups_repeated_image_in_parts() {
-        let mut input = Harness::new();
-        let id = Attachment::image("img.png".into(), "data:image/png;base64,AAA".into());
-        buf_with_two_markers(&mut input, id);
-        let content = input.state.build_content(&input.buf);
-        assert_eq!(
-            content.image_count(),
-            1,
-            "repeated image should appear once in Content::Parts"
-        );
-    }
-
-    #[test]
-    fn build_content_preserves_distinct_images() {
-        let mut input = Harness::new();
-        let id1 = Attachment::image("a.png".into(), "data:image/png;base64,AAA".into());
-        let id2 = Attachment::image("b.png".into(), "data:image/png;base64,BBB".into());
-        input
-            .buf
-            .text_mut()
-            .install(format!("{m}{m}", m = ATTACHMENT_MARKER), vec![id1, id2]);
-        input.win.set_cpos(input.buf.source().len());
-        let content = input.state.build_content(&input.buf);
-        assert_eq!(content.image_count(), 2);
-    }
-
-    #[test]
-    fn build_content_dedups_interleaved_image_references() {
-        // Pattern: img A, img B, img A again. Parts should be [A, B].
-        let mut input = Harness::new();
-        let id_a = Attachment::image("a.png".into(), "data:image/png;base64,AAA".into());
-        let id_b = Attachment::image("b.png".into(), "data:image/png;base64,BBB".into());
-        input.buf.text_mut().install(
-            format!("{m}x{m}y{m}", m = ATTACHMENT_MARKER),
-            vec![id_a.clone(), id_b, id_a],
-        );
-        input.win.set_cpos(input.buf.source().len());
-        let content = input.state.build_content(&input.buf);
-        assert_eq!(content.image_count(), 2);
     }
 
     use crate::keymap::TextAction;
@@ -1976,10 +1618,7 @@ mod tests {
         input.buf.set_source(String::new());
         input.win.set_cpos(0);
         input.win.set_selection_anchor(Some(5808));
-        input.test_action(
-            TextAction::CopySelection,
-            crate::smelt_edit::VimMode::Insert,
-        );
+        input.test_action(TextAction::CopySelection, smelt_edit::VimMode::Insert);
     }
 
     #[test]

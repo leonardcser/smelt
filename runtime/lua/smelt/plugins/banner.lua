@@ -1,9 +1,9 @@
 -- Empty-state logo decoration + shutdown logo/resume-hint banner.
 --
 -- The splash is a non-focusable transcript decoration centered inside the
--- transcript on zero-message sessions; it tears down on the first turn. The fire
--- ignites at launch, and burns whenever the logo is pressed. On clean shutdown
--- the same logo + dimmed version + resume hint print to the scrollback.
+-- transcript while that is empty. The fire ignites at launch, and burns
+-- whenever the logo is pressed. On clean shutdown the same logo + dimmed
+-- version + resume hint print to the scrollback.
 --
 -- The version label is a real buffer so users can select / copy it. Art
 -- lives in `smelt.banner` - override `FIRE_PIXELS` / `WORDMARK_PIXELS` /
@@ -514,45 +514,29 @@ local function transcript_fits_banner()
 	return rect.height >= logo_h + FIRE_HEADROOM + label_h
 end
 
-local function turn_active()
-	local work_state = smelt.signal.get("work_state")
-	return work_state == "working" or work_state == "retrying" or work_state == "paused"
-end
-
--- Show the splash when the session is idle and empty, hide it otherwise.
--- `rebuild == true` reopens an open splash with the current subtitle lines;
--- event handlers pass their context table instead and keep it as is.
-local function refresh(rebuild)
-	if turn_active() or not smelt.transcript.is_empty() or not transcript_fits_banner() then
+-- Show the splash with the current subtitle lines while the transcript is
+-- empty.
+local function refresh()
+	if not smelt.transcript.is_empty() or not transcript_fits_banner() then
 		teardown()
 		return
 	end
-	if rebuild == true and state.decoration then
+	if state.decoration then
 		state.decoration:close()
 		state.decoration = nil
 	end
 	open_splash()
 end
 
-banner.on_subtitles_changed(function()
-	refresh(true)
-end)
+banner.on_subtitles_changed(refresh)
+smelt.signal.on("transcript_empty", refresh)
 
--- session_started covers /reset, /fork, /resume; input_submit covers
--- shell escapes (`!cmd`) and any input the user submits; work_state
--- covers every turn, from when it shows until it ends or is taken back;
--- history covers rewind / compaction / load. ready ensures the host
--- pointer is live before the first paint.
-smelt.events.on("session_started", refresh)
-smelt.events.on("input_submit", teardown)
-smelt.signal.on("work_state", refresh)
-smelt.events.on("history", refresh)
 smelt.events.on("ready", function(ctx)
 	-- The decoration is transcript-owned, so any transcript resize can make it fit
 	-- or stop fitting without needing screen-position bookkeeping.
 	local t = smelt.transcript.win
 	if t and t.on then
-		t:on("resized", function() refresh(true) end)
+		t:on("resized", refresh)
 	end
 	refresh()
 	if ctx.kind == "launch" and state.decoration then

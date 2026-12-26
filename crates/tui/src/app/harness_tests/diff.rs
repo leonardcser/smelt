@@ -48,9 +48,7 @@ fn diff_closed(app: &TestApp) -> bool {
 async fn wait_for_diff(app: &mut TestApp, done: impl Fn(&mut TestApp) -> bool) {
     let deadline = smelt_test_support::wait::deadline();
     loop {
-        while let Some(event) = app.try_recv_app_event() {
-            app.handle_app_event(event);
-        }
+        while app.step_app_event() {}
         app.feed_one(SourceEvent::LuaWakeup);
         app.tick_signals();
         paint_diff(app);
@@ -92,7 +90,7 @@ fn open_fixture(app: &mut TestApp, lines: usize) {
         smelt.git.diff = function() return {{ root = '.', diff = smelt.diff.parse(patch) }} end
         smelt.cmd.run('diff')
     "#)));
-    drive_lua_tasks(app);
+    app.drive_lua_tasks();
     let frame = app.render_to_frame().text();
     assert!(
         frame.contains("first.rs"),
@@ -100,7 +98,7 @@ fn open_fixture(app: &mut TestApp, lines: usize) {
         app.tui
             .lua
             .core_shared()
-            .session
+            .services
             .messages
             .lock()
             .unwrap()
@@ -300,7 +298,7 @@ async fn diff_switches_repositories_and_stages_only_in_the_selected_checkout() {
     });
     let mut app = TestApp::builder().with_cwd(&a).build();
     app.set_terminal_size(120, 30);
-    app.run_lua_result("assert(smelt.workspace.attach('../backend')); smelt.cmd.run('diff')")
+    app.run_config_lua("assert(smelt.workspace.attach('../backend')); smelt.cmd.run('diff')")
         .unwrap();
     wait_for_diff(&mut app, |app| {
         app.render_to_frame().text().contains("frontend_contents")
@@ -807,7 +805,7 @@ fn diff_split_drag_preserves_selection_and_scroll() {
         assert_eq!(app.ui_probe().win(win).unwrap().scroll_left, left);
     }
     app.type_char('r');
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     paint_diff(&mut app);
     assert_eq!(
         app.ui_probe()
@@ -897,7 +895,7 @@ fn diff_preview_order_matches_tree_and_scroll_moves_selection_forward() {
         smelt.git.diff = function() return {diff = smelt.diff.parse(table.concat(patches))} end
         smelt.cmd.run('diff')
     "#).unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     paint_diff(&mut app);
     let win = preview(&app);
     let sidebar = sidebar(&app);
@@ -969,7 +967,7 @@ fn open_folder_fixture(app: &mut TestApp) -> (WinId, WinId) {
     "#,
     )
     .unwrap();
-    drive_lua_tasks(app);
+    app.drive_lua_tasks();
     paint_diff(app);
     let files = sidebar(app);
     focus_pane(app, files);
@@ -1030,7 +1028,7 @@ fn diff_wheel_over_the_preview_keeps_a_file_list_selection() {
     wheel_preview_past(&mut app, win, 132);
     assert_eq!(app.ui_probe().win(files).unwrap().cursor_abs_row(), 3);
     app.type_char('s');
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.run_lua_result("assert(table.concat(staged, ' ') == '1-2', table.concat(staged, ' '))")
         .unwrap();
 }
@@ -1050,7 +1048,7 @@ fn diff_stage_after_scrolling_into_a_closed_folder_acts_on_the_highlighted_folde
     }
     assert_eq!(app.ui_probe().win(files).unwrap().cursor_abs_row(), 1);
     app.type_char('s');
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.run_lua_result("assert(table.concat(staged, ' ') == '1-3', table.concat(staged, ' '))")
         .unwrap();
 }
@@ -1120,7 +1118,7 @@ fn open_sidebar_motion_fixture(app: &mut TestApp) -> WinId {
         smelt.git.diff = function() return {diff = smelt.diff.parse(table.concat(patches))} end
         smelt.cmd.run('diff')
     "#).unwrap();
-    drive_lua_tasks(app);
+    app.drive_lua_tasks();
     paint_diff(app);
     let sidebar = sidebar(app);
     focus_pane(app, sidebar);
@@ -1259,7 +1257,7 @@ fn diff_sidebar_wheel_carries_selection_and_preview_along() {
         smelt.git.diff = function() return {diff = smelt.diff.parse(table.concat(patches))} end
         smelt.cmd.run('diff')
     "#).unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     paint_diff(&mut app);
     let sidebar = sidebar(&app);
     focus_pane(&mut app, sidebar);
@@ -1444,7 +1442,7 @@ async fn diff_snapshot_updates_only_on_explicit_refresh() {
             .row_source()
             .unwrap(),
     );
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.tick_signals();
     paint_diff(&mut app);
     let frame = app.render_to_frame().text();
@@ -1596,7 +1594,7 @@ fn diff_sidebar_has_neutral_names_colored_status_and_green_red_counts() {
         smelt.git.diff = function() return {diff = smelt.diff.parse(patch)} end
         smelt.cmd.run('diff')
     "#).unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     paint_diff(&mut app);
     let sidebar = sidebar(&app);
     let lines = app
@@ -1663,7 +1661,7 @@ fn diff_sidebar_keeps_tree_layout_and_ctrl_w_switches_panes() {
         smelt.git.diff = function() return {diff = smelt.diff.parse(patch)} end
         smelt.cmd.run('diff')
     "#).unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     paint_diff(&mut app);
     let sidebar = sidebar(&app);
     let source = Arc::clone(app.ui_probe().win(sidebar).unwrap().row_source().unwrap());
@@ -1824,7 +1822,7 @@ async fn diff_fugitive_keys_move_entries_advance_in_section_and_preserve_worktre
     assert!(app.ui_probe().win(win).unwrap().row_source().is_none());
     let index = git(&["diff", "--cached"]);
     app.type_text("--s");
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     paint_diff(&mut app);
     assert_eq!(
         git(&["diff", "--cached"]),
@@ -1850,14 +1848,14 @@ async fn diff_fugitive_keys_move_entries_advance_in_section_and_preserve_worktre
     assert!(git(&["diff", "--cached", "--name-only"]).is_empty());
     assert!(app.render_to_frame().text().contains("nothing staged"));
     app.type_char('-');
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert!(git(&["diff", "--cached", "--name-only"]).is_empty());
 
     app.press_mod(KeyCode::Char('k'), KeyModifiers::CONTROL);
     paint_diff(&mut app);
     assert!(selected_header(&app).contains("c.rs"));
     app.type_char('u');
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert!(
         git(&["diff", "--cached", "--name-only"]).is_empty(),
         "u on unstaged is inert"
@@ -2146,7 +2144,7 @@ fn open_folder_click_fixture(app: &mut TestApp) -> WinId {
         smelt.git.diff = function() return { diff = smelt.diff.parse(patch) } end
         smelt.cmd.run('diff')
     "#).unwrap();
-    drive_lua_tasks(app);
+    app.drive_lua_tasks();
     paint_diff(app);
     let preview = preview(app);
     focus_pane(app, preview);
@@ -2174,7 +2172,7 @@ fn diff_tree_passive_preview_sync_keeps_folders_collapsed() {
         assert_eq!(app.ui_probe().win(sidebar).unwrap().cursor_abs_row(), 1);
     }
     app.type_char('r');
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     paint_diff(&mut app);
     let refreshed = app.ui_probe().win(sidebar).unwrap().row_source().unwrap();
     assert!(!Arc::ptr_eq(&source, refreshed));
@@ -2292,7 +2290,7 @@ fn diff_tree_consecutive_folder_clicks_work_after_projection_changes() {
         smelt.git.diff = function() return {diff = smelt.diff.parse(table.concat(patches))} end
         smelt.cmd.run('diff')
     "#).unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     paint_diff(&mut app);
     let sidebar = sidebar(&app);
     let source = Arc::clone(app.ui_probe().win(sidebar).unwrap().row_source().unwrap());
@@ -2400,7 +2398,7 @@ fn diff_tree_folder_click_cancels_when_its_target_changes() {
             "outside" => event.column += rect.width,
             "refresh" => {
                 app.type_char('r');
-                drive_lua_tasks(&mut app);
+                app.drive_lua_tasks();
             }
             "resize" => app.set_terminal_size(120, 30),
             "focus" => switch_pane(&mut app),
@@ -2435,7 +2433,7 @@ fn diff_tree_folder_click_cancels_when_its_target_changes() {
 fn diff_tree_mouse_folders_keyboard_navigation_and_explicit_file_reveal() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(110, 28);
-    app.run_lua_result(r#"
+    app.run_config_lua(r#"
         local patch = 'diff --git a/src/z.rs b/src/z.rs\n@@ -0,0 +1,60 @@\n'
             .. string.rep('+let value = 42;\n', 60)
             .. 'diff --git a/src/nested/a.lua b/src/nested/a.lua\n@@ -0,0 +1,2 @@\n+local value = "hello"\n+return value\n'
@@ -2444,7 +2442,7 @@ fn diff_tree_mouse_folders_keyboard_navigation_and_explicit_file_reveal() {
         smelt.git.diff = function() return { diff = smelt.diff.parse(patch) } end
         smelt.cmd.run('diff')
     "#).unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.render_silent();
     app.dispatch_ui_window_events(false);
     let sidebar = sidebar(&app);
@@ -2571,7 +2569,7 @@ fn diff_scrolled_tree_click_targets_the_visible_file() {
     "#,
     )
     .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     paint_diff(&mut app);
     let sidebar = sidebar(&app);
     let row = show_tree_row(&mut app, sidebar, 73);
@@ -2593,7 +2591,7 @@ fn diff_source_rows_have_syntax_foregrounds_over_diff_backgrounds() {
             'diff --git a/main.rs b/main.rs\n@@ -1 +1 @@\n-let answer = 41;\n+let answer = "界";\n') } end
         smelt.cmd.run('diff')
     "#).unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.wait_for_document("smelt.diff.status.preview", Duration::from_secs(5));
     let window = app.ui_probe().win(preview(&app)).unwrap();
     let source = Arc::clone(window.row_source().unwrap());
@@ -2682,7 +2680,7 @@ fn diff_full_width_backgrounds_markers_and_inline_changes_survive_pan_and_theme(
             'diff --git a/src/main.rs b/src/main.rs\n@@ -1 +1 @@\n-\tlet message = "hello 界 old world";\n+\tlet message = "hello 界 new world";\n')} end
         smelt.cmd.run('diff')
     "#).unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.wait_for_document("smelt.diff.status.preview", Duration::from_secs(5));
     // `L` pans the patch only where it has focus.
     let win = preview(&app);
@@ -2814,7 +2812,7 @@ fn diff_visual_copy_crosses_materialized_rows_and_esc_leaves_selection_first() {
     assert_eq!(app.ui_probe().win(win).unwrap().scroll_top(), scroll);
     app.type_char('y');
     assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
+        app.tui.clipboard.kill_ring.current().text(),
         (0..48)
             .map(|_| "abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789")
             .collect::<Vec<_>>()
@@ -2834,7 +2832,7 @@ fn diff_preview_index_keys_act_on_hunks_but_not_through_pending_vim_input() {
     open_fixture(&mut app, 100);
     let win = preview(&app);
     focus_pane(&mut app, win);
-    app.run_lua_result(
+    app.run_config_lua(
         r#"
         index_actions = {}
         smelt.git.stage = function(_, sel, action)
@@ -2852,7 +2850,7 @@ fn diff_preview_index_keys_act_on_hunks_but_not_through_pending_vim_input() {
         for key in ['s', 'u', '-'] {
             app.type_text(&format!("{prefix}{key}"));
             paint_diff(&mut app);
-            drive_lua_tasks(&mut app);
+            app.drive_lua_tasks();
             assert_eq!(actions(&mut app), "", "{prefix}{key} changed the index");
             let window = app.ui_probe().win(win).unwrap();
             assert_eq!(window.vim_mode(), VimMode::Normal);
@@ -2863,7 +2861,7 @@ fn diff_preview_index_keys_act_on_hunks_but_not_through_pending_vim_input() {
     }
     for visual in ["v", "V"] {
         app.type_text(&format!("{visual}js"));
-        drive_lua_tasks(&mut app);
+        app.drive_lua_tasks();
         assert_eq!(
             app.ui_probe().win(win).unwrap().vim_mode(),
             VimMode::Normal,
@@ -2872,7 +2870,7 @@ fn diff_preview_index_keys_act_on_hunks_but_not_through_pending_vim_input() {
     }
     for key in ['s', 'u', '-'] {
         app.type_char(key);
-        drive_lua_tasks(&mut app);
+        app.drive_lua_tasks();
     }
     assert_eq!(
         actions(&mut app),
@@ -2922,7 +2920,7 @@ fn diff_closing_and_reload_release_native_documents() {
     );
     let scratch = app.ui_probe().win(preview(&app)).unwrap().buf;
     app.type_char('q');
-    assert!(app.run_lua("collectgarbage('collect')"));
+    assert!(app.run_config_lua("collectgarbage('collect')").is_ok());
     assert!(source.upgrade().is_none(), "closed document retained");
     assert!(
         app.ui_probe().buf(scratch).is_none(),
@@ -3003,15 +3001,17 @@ fn native_document_windows_share_storage_not_viewports_and_detach_cleanly() {
 fn diff_context_fold_expands_and_resize_keeps_virtual_projection() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(100, 24);
-    assert!(app.run_lua(
-        r#"
+    assert!(app
+        .run_config_lua(
+            r#"
         local patch = 'diff --git a/fold.rs b/fold.rs\n@@ -1,101 +1,101 @@\n'
           .. string.rep(' context\n', 100) .. '-old\n+new\n'
         smelt.git.diff = function() return { diff = smelt.diff.parse(patch) } end
         smelt.cmd.run('diff')
     "#
-    ));
-    drive_lua_tasks(&mut app);
+        )
+        .is_ok());
+    app.drive_lua_tasks();
     let frame = app.render_to_frame().text();
     assert!(frame.contains("▶ 94 unchanged lines"), "{frame}");
     let win = preview(&app);
@@ -3173,7 +3173,7 @@ fn diff_ctrl_j_k_show_prefetched_syntax_on_the_first_neighbor_frame() {
     "#,
     )
     .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     paint_diff(&mut app);
     app.press_mod(KeyCode::Char('j'), KeyModifiers::CONTROL);
     paint_diff(&mut app);
@@ -3344,7 +3344,7 @@ fn diff_refresh_failure_keeps_the_previous_snapshot_visible() {
     app.run_lua_result("smelt.git.diff = function() return nil, 'refresh unavailable' end")
         .unwrap();
     app.type_char('r');
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     let frame = app.render_to_frame().text();
     assert!(
         frame.contains("first.rs"),
@@ -3364,7 +3364,7 @@ fn diff_refresh_failure_keeps_the_previous_snapshot_visible() {
 fn diff_refresh_preserves_expanded_context_and_source_position() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(110, 28);
-    app.run_lua_result(
+    app.run_config_lua(
         r#"
         local patch = 'diff --git a/fold.rs b/fold.rs\n@@ -1,101 +1,101 @@\n'
             .. string.rep(' context\n', 100) .. '-old\n+new\n'
@@ -3373,7 +3373,7 @@ fn diff_refresh_preserves_expanded_context_and_source_position() {
     "#,
     )
     .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     let win = preview(&app);
     focus_pane(&mut app, win);
     app.type_text("6G");
@@ -3381,7 +3381,7 @@ fn diff_refresh_preserves_expanded_context_and_source_position() {
     app.type_text("40G");
     let before = app.ui_probe().win(win).unwrap().cursor_abs_row();
     app.type_char('r');
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.render_silent();
     let window = app.ui_probe().win(win).unwrap();
     assert_eq!(
@@ -3401,14 +3401,14 @@ fn diff_refresh_preserves_hunk_added_deleted_and_no_newline_rows() {
         smelt.git.diff = function() return {diff = smelt.diff.parse(patch)} end
         smelt.cmd.run('diff')
     "#).unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     let win = preview(&app);
     focus_pane(&mut app, win);
     for row in 0..7 {
         app.type_text(&format!("{}G", row + 1));
         assert_eq!(app.ui_probe().win(win).unwrap().cursor_abs_row(), row);
         app.type_char('r');
-        drive_lua_tasks(&mut app);
+        app.drive_lua_tasks();
         app.render_silent();
         assert_eq!(
             app.ui_probe().win(win).unwrap().cursor_abs_row(),
@@ -3488,10 +3488,10 @@ fn native_documents_do_not_overwrite_a_shared_backing_buffer() {
 
 #[test]
 fn native_view_demand_tracks_mounts_and_copy_uses_each_window_width() {
-    use crate::smelt_edit::{DocPosition, DocRange};
     use smelt_buffer::document::{
         DocumentRow, DocumentSnapshot, DocumentViewport, RowSource, ViewId,
     };
+    use smelt_edit::{DocPosition, DocRange};
     use std::collections::HashMap;
     use std::sync::Mutex;
 
@@ -3583,7 +3583,7 @@ fn native_view_demand_tracks_mounts_and_copy_uses_each_window_width() {
                         byte_col: 0,
                     },
                 },
-                crate::smelt_edit::BlockMarkdown::default(),
+                smelt_edit::BlockMarkdown::default(),
             )
             .unwrap();
         assert_eq!(
@@ -3647,7 +3647,7 @@ fn diff_empty_error_and_close_while_loading() {
         smelt.cmd.run('diff')
     "#
     ));
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     let frame = app.render_to_frame().text();
     assert!(frame.contains("clean"), "{frame}");
     assert!(!frame.contains("empty"), "{frame}");
@@ -3663,7 +3663,7 @@ fn diff_empty_error_and_close_while_loading() {
         smelt.cmd.run('diff')
     "#
     ));
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert!(app
         .render_to_frame()
         .text()
@@ -3675,7 +3675,7 @@ fn diff_empty_error_and_close_while_loading() {
         smelt.cmd.run('diff')
     "#
     ));
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.press(KeyCode::Esc);
     app.feed_one(SourceEvent::Tick(20000));
     assert!(diff_closed(&app));
@@ -3685,7 +3685,7 @@ fn diff_empty_error_and_close_while_loading() {
 fn diff_lists_files_while_their_patches_load() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(100, 24);
-    app.run_lua_result(
+    app.run_config_lua(
         r#"
         local function file(name, body) return 'diff --git a/' .. name .. ' b/' .. name .. '\n' .. body end
         local first, second = '@@ -1 +1 @@\n-old\n+first line\n', '@@ -1 +1 @@\n-old\n+second line\n'
@@ -3701,17 +3701,17 @@ fn diff_lists_files_while_their_patches_load() {
     )
     .unwrap();
     let mut finish = |outcome: &str| {
-        app.run_lua_result("finish = nil; smelt.cmd.run('diff')")
+        app.run_config_lua("finish = nil; smelt.cmd.run('diff')")
             .unwrap();
         app.settle_lua();
         let listed = app.render_to_frame().text();
         assert!(listed.contains("a.rs") && listed.contains("b.rs"));
         assert!(listed.contains("loading") && !listed.contains("line"));
         app.type_char('j');
-        app.run_lua_result(&format!("finish = '{outcome}'"))
+        app.run_config_lua(&format!("finish = '{outcome}'"))
             .unwrap();
         app.feed_one(SourceEvent::Tick(20));
-        drive_lua_tasks(&mut app);
+        app.drive_lua_tasks();
         let cursor = app.ui_probe().win(sidebar(&app)).unwrap().cursor_abs_row();
         let frame = app.render_to_frame().text();
         app.type_char('q');
@@ -3768,7 +3768,7 @@ fn diff_many_file_tree_keeps_folder_frames_bounded() {
     "#,
     )
     .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     paint_diff(&mut app);
     let sidebar = sidebar(&app);
     for _ in 0..2 {
@@ -4035,7 +4035,7 @@ fn diff_viewer_benchmark() {
             smelt.git.diff = function() return {{ diff = diff }} end
             smelt.cmd.run('diff')
         "#)).unwrap();
-        drive_lua_tasks(&mut app);
+        app.drive_lua_tasks();
         paint_diff(&mut app);
         let load = start.elapsed();
         let win = preview(&app);
@@ -4345,7 +4345,7 @@ fn diff_interaction_benchmark() {
         patch_path.display().to_string()
     ))
     .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     paint_diff(&mut app);
     let win = preview(&app);
     let total = app
@@ -4580,7 +4580,7 @@ fn diff_preview_mouse_drag_paints_selection_and_copies() {
 
     app.mouse(MouseEventKind::Up(MouseButton::Left), end);
     assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
+        app.tui.clipboard.kill_ring.current().text(),
         format!("{}\n{line}\n{}", &line[2..], &line[..11])
     );
 }
@@ -4652,7 +4652,7 @@ fn diff_header_spans_configured_width_and_standalone_fills_screen() {
 
     app.type_char('q');
     assert!(app.run_lua("require('smelt.plugins.diff').open({ standalone = true })"));
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     let snapshot = app.render_to_frame();
     let frame = snapshot.text();
     assert!(
@@ -4672,7 +4672,7 @@ fn diff_full_screen_esc_quits_only_when_nothing_is_pending() {
     open_fixture(&mut app, 10);
     app.type_char('q');
     assert!(app.run_lua("require('smelt.plugins.diff').open({ standalone = true })"));
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.render_silent();
 
     app.type_char('V');
@@ -4700,7 +4700,7 @@ fn diff_discard_question_ends_when_the_cursor_moves() {
     open_fixture(&mut app, 10);
     app.type_char('q');
     assert!(app.run_lua("require('smelt.plugins.diff').open({ standalone = true })"));
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.render_silent();
     assert!(app.run_lua(
         "_G.discarded = 0; smelt.git.discard = function() _G.discarded = _G.discarded + 1; return true end"
@@ -4712,7 +4712,7 @@ fn diff_discard_question_ends_when_the_cursor_moves() {
     let frame = app.render_to_frame().text();
     assert!(!frame.contains("discard changes"), "{frame}");
     app.type_char('y');
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert!(app.run_lua("assert(_G.discarded == 0)"));
 }
 
@@ -5120,11 +5120,11 @@ async fn diff_q_closes_the_viewer_and_quits_a_standalone_run() {
         }
         wait_for_diff_section(&mut app, "unstaged 1").await;
         app.type_char('q');
-        drive_lua_tasks(&mut app);
+        app.drive_lua_tasks();
         app.settle_frame();
         assert!(diff_closed(&app), "standalone = {standalone}");
         assert_eq!(app.tui.quit_is_pending(), standalone);
-        assert_eq!(app.tui.quit_exit().map(|exit| exit.code), None);
+        assert_eq!(app.tui.exit_status().map(|exit| exit.code), None);
     }
 }
 
@@ -5217,7 +5217,7 @@ fn diff_refresh_updates_the_preview_with_a_folder_selected() {
     "#,
     )
     .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     paint_diff(&mut app);
     let files = sidebar(&app);
     app.type_char('k');
@@ -5227,7 +5227,7 @@ fn diff_refresh_updates_the_preview_with_a_folder_selected() {
 
     app.run_lua_result("replace_patch()").unwrap();
     app.type_char('r');
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     paint_diff(&mut app);
     let frame = app.render_to_frame().text();
     assert_eq!(app.ui_probe().win(files).unwrap().cursor_abs_row(), 1);

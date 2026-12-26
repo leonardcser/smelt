@@ -50,7 +50,7 @@ fn stream_text_then_tool_call(app: &mut TestApp) {
             called_at_ms: 0,
         },
     )));
-    app.tui.tick_runtime();
+    app.tick_runtime();
     app.drive_lua_tasks();
 }
 
@@ -480,8 +480,10 @@ fn hidden_catalog_model_stays_out_of_picker_but_can_be_selected_explicitly() {
     app.press(KeyCode::Esc);
     app.type_text("/model codex/gpt-6-astra");
     app.press(KeyCode::Enter);
+    app.drive_lua_tasks();
     assert_eq!(
-        app.core_probe()
+        app.session
+            .core
             .config
             .active_model()
             .map(|model| model.key.as_str()),
@@ -500,7 +502,8 @@ fn reasoning_slash_command_accepts_extended_levels() {
     ] {
         app.type_text(&format!("/reasoning {label}"));
         app.press(KeyCode::Enter);
-        assert_eq!(app.core_probe().config.reasoning_effort, expected);
+        app.drive_lua_tasks();
+        assert_eq!(app.session.core.config.reasoning_effort, expected);
     }
 }
 
@@ -835,14 +838,14 @@ fn command_timestamp_survives_queueing_and_coroutine_yields() {
             .with_wall_time(std::time::UNIX_EPOCH + Duration::from_millis(SENT_AT_MS))
             .build();
         let behavior = if busy == "idle" { "run" } else { busy };
-        assert!(app.run_lua(&format!(
+        assert!(app.run_session_lua(&format!(
             r#"
             smelt.cmd.register("delayed", function()
                 smelt.task.external(function(id) _G.command_wait_id = id end)
                 smelt.engine.submit_command({{ name = "delayed", body = "expanded body", display = "delayed" }})
             end, {{ busy = "{behavior}" }})
         "#
-        )));
+        )).is_ok());
         if busy != "idle" {
             app.start_turn(1);
         }
@@ -852,9 +855,14 @@ fn command_timestamp_survives_queueing_and_coroutine_yields() {
         if busy == "queue_command" {
             assert!(app.finish_turn());
         }
-        assert!(app.lua_int_global("command_wait_id").is_some(), "{busy}");
-        assert!(app.run_lua("smelt.task.resume(_G.command_wait_id, true)"));
-        drive_lua_tasks(&mut app);
+        assert!(
+            app.session.lua_int_global("command_wait_id").is_some(),
+            "{busy}"
+        );
+        assert!(app
+            .run_session_lua("smelt.task.resume(_G.command_wait_id, true)")
+            .is_ok());
+        app.drive_lua_tasks();
         if busy == "queue_request" {
             assert!(app.next_queued_input_starts_turn());
             app.feed_one(SourceEvent::Tick(60_000));
@@ -943,7 +951,7 @@ fn esc_esc_cancelling_web_search_does_not_report_an_error() {
 
     app.press(KeyCode::Esc);
     app.press(KeyCode::Esc);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
 
     assert_no_cancellation_error(&mut app);
 }
@@ -957,7 +965,7 @@ fn queued_submit_cancelling_web_search_does_not_report_an_error() {
     assert_eq!(app.queued_request_count(), 1);
 
     app.press(KeyCode::Enter);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
 
     assert_no_cancellation_error(&mut app);
 }
@@ -1021,54 +1029,12 @@ fn queued_request_stays_out_of_transcript_until_all_tools_finish() {
         transcript_blocks_before_ack + 1
     );
     assert!(app.render_to_frame().text().contains("queued follow-up"));
-    let history = app.conversation_probe().transcript().history();
-    assert!(history.window().iter().any(|id| matches!(
+    let history = app.conversation_probe().records().history();
+    assert!(history.blocks().iter().any(|id| matches!(
         history.block(*id),
         Some(smelt_core::Block::User { text, sent_at_ms: Some(1_742_567_823_000), .. })
             if text == "queued follow-up"
     )));
-}
-
-#[test]
-fn steering_waits_for_transcript_work_before_acknowledging_input() {
-    for cancel_before_apply in [false, true] {
-        let mut app = TestApp::builder().build();
-        app.start_submitted_turn("initial request");
-        let before = app.session_message_count();
-        app.type_text("keep this visible");
-        app.press_mod(KeyCode::Enter, KeyModifiers::CONTROL);
-        app.tui
-            .queue_engine_continuation(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
-                delta: "earlier output".into(),
-            }));
-        app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::Steered {
-            turn_id: app.current_turn_id().expect("active turn"),
-            ids: vec![app.sent_steer_id("keep this visible")],
-            delta: protocol::HistoryDelta::new(
-                before,
-                vec![
-                    protocol::HistoryItem::user(protocol::Content::text("keep this visible"))
-                        .with_sent_at_ms(1_742_567_823_000),
-                ],
-            ),
-        }));
-        assert_eq!(app.state().queued_inputs, vec!["keep this visible"]);
-        assert_eq!(app.session_message_count(), before);
-        if cancel_before_apply {
-            app.cancel();
-            assert!(app.state().queued_inputs.is_empty());
-            assert_eq!(app.state().prompt_text, "keep this visible");
-            assert_eq!(app.session_message_count(), before);
-            assert!(app.render_to_frame().text().contains("keep this visible"));
-        } else {
-            app.tui.apply_pending_transcript_work();
-            assert!(app.state().queued_inputs.is_empty());
-            assert_eq!(app.session_message_count(), before + 1);
-            let frame = app.render_to_frame().text();
-            assert!(frame.contains("keep this visible"), "{frame}");
-            assert!(frame.contains("earlier output"), "{frame}");
-        }
-    }
 }
 
 #[test]
@@ -1265,9 +1231,9 @@ fn rewind_steered_message_restores_input_and_preserves_prior_transcript() {
         let block_count = app.transcript_block_count();
         app.feed_one(SourceEvent::engine(appended));
         assert_eq!(app.transcript_block_count(), block_count);
-        let history = app.conversation_probe().transcript().history();
+        let history = app.conversation_probe().records().history();
         assert_eq!(
-            history.block_origin_at(history.window().len() - 1),
+            history.block_origin_at(history.blocks().len() - 1),
             Some(smelt_core::BlockOrigin::History(history_idx))
         );
         if rewind_state != "live" {
@@ -1284,7 +1250,7 @@ fn rewind_steered_message_restores_input_and_preserves_prior_transcript() {
         app.wait_for_lua_dialog();
         app.press(KeyCode::Up);
         app.press(KeyCode::Enter);
-        drive_lua_tasks(&mut app);
+        app.drive_lua_tasks();
         app.wait_for_rewind();
 
         let frame = app.render_to_frame().text();
@@ -1304,7 +1270,7 @@ fn engine_append_keeps_staged_user_row_and_links_each_new_user() {
     let mut items = app.session_history().to_vec();
     let initial_history_len = items.len();
     let initial_block_count = app.transcript_block_count();
-    let initial_block_id = app.conversation_probe().transcript().history().window()[0];
+    let initial_block_id = app.conversation_probe().records().history().blocks()[0];
     let command = protocol::HistoryItem::User {
         content: protocol::Content::text("expanded command prompt"),
         display: Some("/review".into()),
@@ -1322,9 +1288,9 @@ fn engine_append_keeps_staged_user_row_and_links_each_new_user() {
     app.feed_one(SourceEvent::engine(appended));
 
     assert_eq!(app.session_message_count(), initial_history_len + 2);
-    let history = app.conversation_probe().transcript().history();
-    assert_eq!(history.window().len(), initial_block_count + 2);
-    assert_eq!(history.window()[0], initial_block_id);
+    let history = app.conversation_probe().records().history();
+    assert_eq!(history.blocks().len(), initial_block_count + 2);
+    assert_eq!(history.blocks()[0], initial_block_id);
     for offset in 0..2 {
         assert_eq!(
             history.block_origin_at(initial_block_count + offset),
@@ -1334,11 +1300,11 @@ fn engine_append_keeps_staged_user_row_and_links_each_new_user() {
         );
     }
     assert!(matches!(
-        history.block(history.window()[initial_block_count]),
+        history.block(history.blocks()[initial_block_count]),
         Some(smelt_core::Block::User { text, command: true, sent_at_ms: Some(1_742_567_823_000), .. })
             if text == "/review"
     ));
-    app.rewind_to_history_index(Some(initial_history_len + 1), false);
+    app.rewind_to_history_index(initial_history_len + 1);
     app.wait_for_rewind();
     assert_eq!(app.state().prompt_text, "second follow-up");
     assert_eq!(app.session_message_count(), initial_history_len + 1);
@@ -1438,7 +1404,7 @@ fn stale_prompt_prediction_response_after_submit_is_ignored() {
 #[test]
 fn prompt_top_names_the_model_the_provider_runs() {
     let mut app = TestApp::builder().build();
-    let current = app.core_probe().config.available_models[0].clone();
+    let current = app.session.core.config.available_models[0].clone();
     let claude_code = |name: &str, resolved: &str| {
         let mut model = current.clone();
         model.key = format!("claude-code/{name}");
@@ -1544,7 +1510,7 @@ fn assert_transcript_is_pinned_to_bottom(app: &TestApp, action: &str) {
     let viewport = window.viewport.expect("transcript viewport");
     let expected_top = viewport
         .total_rows
-        .saturating_sub(crate::smelt_edit::RowIndex::from(viewport.rect.height));
+        .saturating_sub(smelt_edit::RowIndex::from(viewport.rect.height));
     assert_eq!(
         window.scroll_top(),
         expected_top,
@@ -1594,7 +1560,7 @@ fn pin_transcript_bottom_with_click(app: &mut TestApp) {
         clicked.scroll_top(),
         viewport
             .total_rows
-            .saturating_sub(crate::smelt_edit::RowIndex::from(viewport.rect.height)),
+            .saturating_sub(smelt_edit::RowIndex::from(viewport.rect.height)),
         "click setup moved the transcript away from the bottom"
     );
 }
@@ -1663,14 +1629,14 @@ fn queue_layout_reflow_preserves_retained_transcript_selection() {
     );
 
     let mut selection = before.document_view_state();
-    let anchor = crate::smelt_edit::DocPosition {
+    let anchor = smelt_edit::DocPosition {
         row: before.scroll_top().saturating_add(1),
         byte_col: 0,
     };
     // Retained row-selection endpoints must block tail restoration even while
     // document view is between projections.
     selection.active = false;
-    selection.cursor = crate::smelt_edit::DocPosition {
+    selection.cursor = smelt_edit::DocPosition {
         row: anchor.row.saturating_add(1),
         byte_col: 0,
     };
@@ -1794,11 +1760,11 @@ fn stale_prompt_prediction_response_after_custom_command_is_ignored() {
     );
     let prediction_id = ask_ids[0];
 
-    let cmd = crate::app::custom_commands::CustomCommand {
+    let cmd = smelt_harness::session::custom_commands::CustomCommand {
         name: "fuzz-custom".to_string(),
         display: "fuzz-custom".to_string(),
         body: "Run the focused test first".to_string(),
-        overrides: crate::app::custom_commands::CommandOverrides::default(),
+        overrides: smelt_harness::session::custom_commands::CommandOverrides::default(),
     };
     assert!(
         app.start_custom_command_turn(cmd),
@@ -1870,7 +1836,7 @@ fn prompt_docked_picker_does_not_get_tail_clobbered_on_first_render() {
     // Locate the prompt-docked picker overlay (the slash completer's
     // own picker is closed on Enter).
     let leaf = (1u32..50)
-        .map(crate::smelt_edit::OverlayId)
+        .map(smelt_edit::OverlayId)
         .filter_map(|id| app.ui_probe().overlay(id))
         .filter_map(|ov| ov.layout.leaves_in_order().into_iter().next())
         .map(|p| WinId(p.0))
@@ -1883,8 +1849,8 @@ fn prompt_docked_picker_does_not_get_tail_clobbered_on_first_render() {
         .viewport
         .map(|v| v.rect.height)
         .expect("picker leaf must have a viewport after render_normal");
-    let total_rows = buf.line_count() as crate::smelt_edit::RowIndex;
-    let max_scroll = total_rows.saturating_sub(viewport_rows as crate::smelt_edit::RowIndex);
+    let total_rows = buf.line_count() as smelt_edit::RowIndex;
+    let max_scroll = total_rows.saturating_sub(viewport_rows as smelt_edit::RowIndex);
     assert!(
         win.scroll_top() <= max_scroll,
         "picker scroll_top must stay within bounds on first render \
@@ -2036,14 +2002,15 @@ fn auto_unstash_respects_a_plugin_borrowing_the_prompt() {
 }
 
 #[test]
-fn quit_submitted_from_lua_during_a_turn_quits() {
+fn quit_submitted_from_lua_during_a_turn_takes_a_second_request() {
     let mut app = TestApp::builder().build();
     app.start_turn(1);
-
-    assert!(app.run_lua(r#"smelt.prompt.submit(":quit")"#));
-
-    assert!(app.tui.quit_is_pending());
-    assert!(!app.agent_running());
+    app.sync();
+    for quits in [false, true] {
+        app.run_lua_result(r#"smelt.prompt.submit(":quit")"#)
+            .unwrap();
+        assert_eq!(app.tui.quit_is_pending(), quits);
+    }
 }
 
 #[test]
@@ -2163,13 +2130,7 @@ fn prompt_top_bar_chrome_click_focuses_prompt_without_selecting() {
     assert_eq!(app.state().app_focus, AppFocus::Prompt);
     assert_eq!(app.ui_probe().focus(), Some(crate::app::PROMPT_WIN));
     assert!(!app.ui_probe().any_drag_active());
-    assert!(app
-        .core_probe()
-        .clipboard
-        .kill_ring
-        .current()
-        .text()
-        .is_empty());
+    assert!(app.tui.clipboard.kill_ring.current().text().is_empty());
 }
 
 #[test]
@@ -2197,10 +2158,7 @@ fn prompt_triple_click_event_pipeline_yanks_clicked_source_line() {
         })));
     }
 
-    assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
-        "second line"
-    );
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), "second line");
 }
 
 #[test]
@@ -2618,9 +2576,7 @@ fn cursor_on_attachment_turns_its_label_into_the_cursor() {
             let frame = app.tui.ui.flushed_snapshot();
             let styles: Vec<_> = (x..x + 9).map(|col| frame.style_at(col, y)).collect();
             let pill = |style: &Option<_>| {
-                style.is_some_and(|style: crate::smelt_edit::Style| {
-                    style.reverse && style.fg == accent
-                })
+                style.is_some_and(|style: smelt_edit::Style| style.reverse && style.fg == accent)
             };
             let all = styles.iter().all(pill);
             let none = !styles.iter().any(pill);
@@ -2661,7 +2617,7 @@ fn cursor_on_image_attachment_floats_its_picture_above_the_label() {
     app.type_text(" ok");
     app.render_silent();
     let baseline = app.tui.ui.overlay_count();
-    let red = Some(crate::smelt_edit::Color::Rgb { r: 255, g: 0, b: 0 });
+    let red = Some(smelt_edit::Color::Rgb { r: 255, g: 0, b: 0 });
     // The picture fills the two rows right above the label, from its column.
     let picture_above_label = |app: &mut TestApp| {
         let (x, y) = app.screen_position("[red.png]").expect("label on screen");
@@ -2907,7 +2863,7 @@ fn rewind_to_slash_text_then_enter_closes_picker() {
     app.wait_for_lua_dialog();
     app.press(KeyCode::Up);
     app.press(KeyCode::Enter);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.wait_for_rewind();
     app.render();
     assert_eq!(app.state().prompt_text, "/rwcmd");
@@ -4134,6 +4090,7 @@ fn autocomplete_ranks_only_workspace_matches_and_forgets_them_on_reset() {
     app.type_text("@his");
     app.press(KeyCode::Tab);
     assert_eq!(app.prompt_source(), "@lib/history.rs ");
+    app.press_mod(KeyCode::Char('u'), KeyModifiers::CONTROL);
     let before = app.session_id();
     app.reset_session();
     assert_ne!(app.session_id(), before, "reset failed: {:?}", app.toast());

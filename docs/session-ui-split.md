@@ -27,8 +27,9 @@ joins one that runs. `/clear`, `/resume` and `/detach` point the UI at another
 session or at none. Several UIs can show a session. Each has its own draft, scroll
 position and folds, and they share the queue.
 
-With `--ephemeral` and on Windows, one process does both. `--headless` needs no UI
-and [runs the session itself](session-boundary.md#two-ways-to-drive-the-harness).
+Two processes on one machine talk over a Unix socket, or a named pipe on Windows.
+`--headless` needs no UI and
+[runs the session itself](session-boundary.md#the-parts-of-smelt).
 
 ```mermaid
 flowchart LR
@@ -67,7 +68,10 @@ update that starts from nothing.
 - `reset` tells the client to forget everything first.
 - `parts` are small documents, each sent whole when it changes: `status`,
   `info`, `work`, `turn`, `queue`, `requests`, `commands` and `signals`, the
-  values that plugins share.
+  values that plugins share. What a Lua function such as `model.list` returns in the
+  session is a part too, so a UI answers it at once.
+- `events` tell what happened, such as the end of a turn or a notice. They change
+  nothing by themselves. What happened before anyone followed waits for the first one.
 - `transcript` changes entries by ID: `insert`, `put`, `append` and `remove`.
 - `cursor` names the state after the update. It is opaque.
 
@@ -92,8 +96,16 @@ that the store saves. That form already has to stay readable across versions, so
 the feed adds no second one. Text grows with `append`, so a long answer is not
 sent again for each word.
 
-A `reset` carries the latest entries. A client asks for older ones by page, and
-they stay in its hands from then on.
+A `reset` carries the latest entries. A client asks for older ones by page. The
+terminal UI gets the page before the ones it has as the view gets near it. A jump to the
+start or to a search match far back waits for its pages, and so do the keys typed meanwhile.
+
+Time that passes is no change. A tool call or an agent tells when it started, and each
+UI runs its own clock from there.
+
+A client can also watch the transcript of one agent that works for the session. It
+arrives in the same updates, with a cursor of its own. A saved session that nobody runs
+has no feed: its preview reads the store.
 
 ## Requests
 
@@ -104,7 +116,14 @@ session decides, and the result shows in the feed of every client.
 - What a UI's user does travels on the connection that shows the session, so it arrives
   in the order it was done. When the session starts over, the connection goes on with the
   next one, and so does a message typed meanwhile.
-- An action carries a key, so a retry after a lost connection does it once.
+- An action carries a key, so a retry after a lost connection does it once and gets the
+  same answer. A restart hands the answers over. What comes after the session was saved
+  for its end stays unanswered, and the UI sends it again to the process that goes on.
+  After a crash nothing is sent again: a message without an answer returns to the prompt.
+- An answer comes after an update that shows what the request did, so a UI never has to
+  guess. Until then it shows its own request as waiting, in one list that the updates
+  clear.
+- Input that a cancelled turn gives back returns to the UI that sent it.
 - The first answer to a request wins. It leaves `requests`, which closes the
   dialog in every UI.
 - Questions are data: a name, the fields to show and the choices. A UI that has
@@ -123,6 +142,9 @@ Both sides read the same config, each from its own machine, in its own Lua VM.
 | session | `tools.register`, `permissions`, `hooks`, `provider`                       | the registration is ignored       |
 | UI      | `keymap`, `theme`, `statusline`, `transcript.register_tool`, `ui.*`        | the registration is ignored       |
 | both    | commands, events, signals, timers, `settings`, plain Lua                   | each side has its own             |
+
+The VM of a session has no UI code: the modules of a UI are there by name, so that a
+config loads, and do nothing. In a UI, the same goes for what only acts for the agent.
 
 Plain Lua variables exist once per side, and a handler for an event runs on both.
 A plugin that acts for the agent does so where `smelt.frontend.runs_session()`,

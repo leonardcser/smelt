@@ -137,8 +137,9 @@ fn no_model_state_is_explicit_and_blocks_dispatch() {
     let mut app = TestApp::builder().with_vim(false).without_model().build();
     let initial_history_len = app.session_snapshot().history.len();
 
-    assert!(app.run_lua(
-        r#"
+    assert!(app
+        .run_session_lua(
+            r#"
             assert(smelt.signal.get("model") == nil)
             local status = smelt.model.status()
             assert(status.current == nil)
@@ -147,7 +148,8 @@ fn no_model_state_is_explicit_and_blocks_dispatch() {
             assert(smelt.model.config() == nil)
             assert(smelt.model.capabilities() == nil)
         "#,
-    ));
+        )
+        .is_ok());
 
     app.press(KeyCode::F(12));
     let frame = app.render_to_frame().text();
@@ -197,7 +199,8 @@ fn queued_input_is_retained_until_a_model_is_usable() {
 fn unavailable_model_is_reported_and_blocks_dispatch() {
     let mut app = TestApp::builder().build();
     let mut model = app
-        .core_probe()
+        .session
+        .core
         .config
         .active_model()
         .expect("test app has an active model")
@@ -205,10 +208,11 @@ fn unavailable_model_is_reported_and_blocks_dispatch() {
     model.availability = smelt_core::ModelAvailability::Unavailable {
         reason: smelt_core::ModelUnavailableReason::InvalidTransport,
     };
-    app.replace_active_model_for_harness(model);
+    app.replace_active_model(model);
 
-    assert!(app.run_lua(
-        r#"
+    assert!(app
+        .run_session_lua(
+            r#"
             assert(smelt.signal.get("model") == "test/test-model")
             local status = smelt.model.status()
             assert(status.current == "test/test-model")
@@ -216,7 +220,8 @@ fn unavailable_model_is_reported_and_blocks_dispatch() {
             assert(status.availability == "unavailable")
             assert(status.reason == "invalid_transport")
         "#,
-    ));
+        )
+        .is_ok());
 
     app.type_text("do not dispatch");
     app.press(KeyCode::Enter);
@@ -235,7 +240,7 @@ fn unavailable_model_is_reported_and_blocks_dispatch() {
 #[test]
 fn model_switch_marks_missing_credentials_unavailable() {
     let mut app = TestApp::builder().build();
-    let mut models = app.core_probe().config.available_models.clone();
+    let mut models = app.session.core.config.available_models.clone();
     models.push(smelt_core::config::ResolvedModel {
         key: "missing/credentials".into(),
         provider_name: "missing".into(),
@@ -253,16 +258,17 @@ fn model_switch_marks_missing_credentials_unavailable() {
     app.apply_model("missing/credentials", true);
 
     assert_eq!(
-        app.core_probe().recent.state_root(),
-        app.core_probe().env.state_dir()
+        app.session.core.recent.state_root(),
+        app.session.core.env.state_dir()
     );
-    let recent = app.core_probe().recent.load();
+    let recent = app.session.core.recent.load();
     assert_eq!(
         recent.selected_model.as_deref(),
         Some("missing/credentials")
     );
     assert!(matches!(
-        app.core_probe()
+        app.session
+            .core
             .config
             .active_model()
             .map(|model| &model.availability),
@@ -281,7 +287,7 @@ fn model_switch_marks_missing_credentials_unavailable() {
 }
 
 fn add_reasoning_capable_model(app: &mut TestApp) {
-    let default = app.core_probe().config.available_models[0].clone();
+    let default = app.session.core.config.available_models[0].clone();
     let mut capable = default.clone();
     capable.key = "openai/reasoning-model".into();
     capable.provider_name = "openai".into();
@@ -301,7 +307,7 @@ fn add_reasoning_capable_model(app: &mut TestApp) {
 }
 
 fn add_restricted_reasoning_model(app: &mut TestApp) {
-    let current = app.core_probe().config.available_models[0].clone();
+    let current = app.session.core.config.available_models[0].clone();
     let mut target = current.clone();
     target.key = "codex/restricted-model".into();
     target.provider_name = "codex".into();
@@ -316,7 +322,7 @@ fn add_restricted_reasoning_model(app: &mut TestApp) {
 }
 
 fn add_codex_gpt_5_6_sol_model(app: &mut TestApp) {
-    let current = app.core_probe().config.available_models[0].clone();
+    let current = app.session.core.config.available_models[0].clone();
     let mut target = current.clone();
     target.key = "codex/gpt-5.6-sol".into();
     target.provider_name = "codex".into();
@@ -335,7 +341,7 @@ fn add_codex_gpt_5_6_sol_model(app: &mut TestApp) {
 }
 
 fn add_codex_luna_models(app: &mut TestApp) {
-    let mut models = app.core_probe().config.available_models.clone();
+    let mut models = app.session.core.config.available_models.clone();
     let codex = models
         .iter()
         .find(|model| model.provider_type == "codex")
@@ -478,7 +484,7 @@ fn command_argument_callbacks_refresh_hints_and_allow_empty_choices() {
 #[test]
 fn model_completion_offers_models_listed_after_startup() {
     let mut app = TestApp::builder().with_vim(false).build();
-    let current = app.core_probe().config.available_models[0].clone();
+    let current = app.session.core.config.available_models[0].clone();
     let mut opus = current.clone();
     opus.key = "claude-code/claude-opus-4-8".into();
     opus.provider_name = "claude-code".into();
@@ -499,7 +505,7 @@ fn budget_reasoning_preserves_max_when_budgets_match() {
             protocol::ReasoningEffort::Low,
         ])
         .build();
-    let mut models = app.core_probe().config.available_models.clone();
+    let mut models = app.session.core.config.available_models.clone();
     let mut claude = models[0].clone();
     claude.key = "anthropic/claude-sonnet-4-5".into();
     claude.model_name = "claude-sonnet-4-5".into();
@@ -513,19 +519,19 @@ fn budget_reasoning_preserves_max_when_budgets_match() {
     app.press(KeyCode::Enter);
     let frame = app.render_to_frame().text();
     assert_eq!(
-        app.core_probe().config.reasoning_effort,
+        app.session.core.config.reasoning_effort,
         protocol::ReasoningEffort::Max,
         "{frame}"
     );
 
     app.press_mod(KeyCode::Char('t'), KeyModifiers::CONTROL);
     assert_eq!(
-        app.core_probe().config.reasoning_effort,
+        app.session.core.config.reasoning_effort,
         protocol::ReasoningEffort::Low
     );
     app.press_mod(KeyCode::Char('t'), KeyModifiers::CONTROL);
     assert_eq!(
-        app.core_probe().config.reasoning_effort,
+        app.session.core.config.reasoning_effort,
         protocol::ReasoningEffort::Max
     );
     assert!(!app.lua_messages_contain("not supported"));
@@ -560,12 +566,12 @@ fn reasoning_shortcut_skips_unsupported_configured_levels() {
 
     app.press_mod(KeyCode::Char('t'), KeyModifiers::CONTROL);
     assert_eq!(
-        app.core_probe().config.reasoning_effort,
+        app.session.core.config.reasoning_effort,
         protocol::ReasoningEffort::High
     );
     app.press_mod(KeyCode::Char('t'), KeyModifiers::CONTROL);
     assert_eq!(
-        app.core_probe().config.reasoning_effort,
+        app.session.core.config.reasoning_effort,
         protocol::ReasoningEffort::Low
     );
     assert!(!app.lua_messages_contain("not supported"));
@@ -575,7 +581,7 @@ fn reasoning_shortcut_skips_unsupported_configured_levels() {
 fn model_picker_accepts_first_result_on_open_and_after_clearing_search() {
     let mut app = TestApp::builder().with_vim(false).build();
     add_restricted_reasoning_model(&mut app);
-    let first = app.core_probe().config.available_models[0].key.clone();
+    let first = app.session.core.config.available_models[0].key.clone();
     for filter in [false, true] {
         app.type_text("/model codex/restricted-model");
         app.press(KeyCode::Enter);
@@ -589,7 +595,7 @@ fn model_picker_accepts_first_result_on_open_and_after_clearing_search() {
         }
         app.press(KeyCode::Enter);
         app.settle_lua();
-        assert_eq!(app.core_probe().config.active_model().unwrap().key, first);
+        assert_eq!(app.session.core.config.active_model().unwrap().key, first);
     }
 }
 
@@ -611,7 +617,7 @@ fn reasoning_picker_selects_supported_levels_and_marks_the_default() {
     app.settle_lua();
     let frame = app.render_to_frame().text();
     assert_eq!(
-        app.core_probe().config.reasoning_effort,
+        app.session.core.config.reasoning_effort,
         protocol::ReasoningEffort::High,
         "{frame}"
     );
@@ -621,7 +627,7 @@ fn reasoning_picker_selects_supported_levels_and_marks_the_default() {
     app.press(KeyCode::Enter);
     app.press(KeyCode::Esc);
     assert_eq!(
-        app.core_probe().config.reasoning_effort,
+        app.session.core.config.reasoning_effort,
         protocol::ReasoningEffort::High
     );
 
@@ -630,7 +636,7 @@ fn reasoning_picker_selects_supported_levels_and_marks_the_default() {
     app.press(KeyCode::Enter);
     app.settle_lua();
     assert_eq!(
-        app.core_probe().config.reasoning_effort,
+        app.session.core.config.reasoning_effort,
         protocol::ReasoningEffort::Low
     );
 }
@@ -649,7 +655,7 @@ fn unknown_reasoning_levels_are_not_advertised_but_allow_explicit_overrides() {
     app.press(KeyCode::Enter);
     app.press_mod(KeyCode::Char('t'), KeyModifiers::CONTROL);
     assert_eq!(
-        app.core_probe().config.reasoning_effort,
+        app.session.core.config.reasoning_effort,
         protocol::ReasoningEffort::Custom("persistent".into())
     );
     assert!(app.run_lua("assert(#smelt.reasoning.options().efforts == 0)"));
@@ -659,7 +665,7 @@ fn unknown_reasoning_levels_are_not_advertised_but_allow_explicit_overrides() {
 fn reasoning_choices_follow_the_model_not_the_provider() {
     let mut app = TestApp::builder().with_vim(false).build();
     add_restricted_reasoning_model(&mut app);
-    let mut models = app.core_probe().config.available_models.clone();
+    let mut models = app.session.core.config.available_models.clone();
     let mut claude = models[0].clone();
     claude.key = "copilot/claude-opus-4.6".into();
     claude.model_name = "claude-opus-4.6".into();
@@ -692,7 +698,7 @@ fn reasoning_choices_follow_the_model_not_the_provider() {
 #[test]
 fn reasoning_disabled_model_rejects_explicit_effort_and_does_not_cycle() {
     let mut app = TestApp::builder().with_vim(false).build();
-    let mut model = app.core_probe().config.available_models[0].clone();
+    let mut model = app.session.core.config.available_models[0].clone();
     model.config.supports_reasoning = Some(false);
     app.set_available_models(vec![model]);
     app.apply_model("test/test-model", false);
@@ -700,7 +706,7 @@ fn reasoning_disabled_model_rejects_explicit_effort_and_does_not_cycle() {
     app.press(KeyCode::Enter);
     app.press_mod(KeyCode::Char('t'), KeyModifiers::CONTROL);
     assert_eq!(
-        app.core_probe().config.reasoning_effort,
+        app.session.core.config.reasoning_effort,
         protocol::ReasoningEffort::Off
     );
     assert!(app.lua_messages_contain("not supported"));
@@ -738,7 +744,7 @@ fn bundled_title_ask_on_claude_code_uses_the_latest_haiku() {
         ),
     ] {
         let mut app = TestApp::builder().with_vim(false).build();
-        let current = app.core_probe().config.available_models[0].clone();
+        let current = app.session.core.config.available_models[0].clone();
         let mut opus = current.clone();
         opus.key = "claude-code/opus".into();
         opus.provider_name = "claude-code".into();
@@ -776,7 +782,7 @@ fn bundled_title_ask_on_claude_code_uses_the_latest_haiku() {
 fn bundled_btw_ask_on_claude_code_uses_the_active_model_unless_preferred() {
     for (preferred, expected) in [(None, "opus"), (Some("claude-code/haiku"), "haiku")] {
         let mut app = TestApp::builder().with_vim(false).build();
-        let mut opus = app.core_probe().config.available_models[0].clone();
+        let mut opus = app.session.core.config.available_models[0].clone();
         opus.key = "claude-code/opus".into();
         opus.provider_name = "claude-code".into();
         opus.model_name = "opus".into();
@@ -790,7 +796,9 @@ fn bundled_btw_ask_on_claude_code_uses_the_active_model_unless_preferred() {
         app.apply_model("claude-code/opus", false);
         let _ = app.drain_engine_sends();
         if let Some(key) = preferred {
-            assert!(app.run_lua(&format!("smelt.model.set_preferred(\"btw\", {key:?})")));
+            assert!(app
+                .run_session_lua(&format!("smelt.model.set_preferred(\"btw\", {key:?})"))
+                .is_ok());
         }
 
         app.run_lua_result("smelt.cmd.run('btw', {'what changed?'})")
@@ -815,7 +823,7 @@ fn bundled_title_ask_on_codex_uses_latest_luna_or_the_selected_model() {
     ] {
         let mut app = TestApp::builder().with_vim(false).build();
         add_codex_gpt_5_6_sol_model(&mut app);
-        let mut models = app.core_probe().config.available_models.clone();
+        let mut models = app.session.core.config.available_models.clone();
         models[1].key = format!("codex/{model_name}");
         models[1].model_name = model_name.into();
         app.set_available_models(models);
@@ -863,6 +871,7 @@ fn bundled_title_ask_on_codex_respects_the_preferred_model() {
     add_codex_luna_models(&mut app);
     app.apply_model("codex/gpt-5.6-sol", false);
     assert!(app.run_lua(r#"smelt.model.set_preferred("title", "test/test-model")"#));
+    app.drive_lua_tasks();
     let _ = app.drain_engine_sends();
 
     publish_input_submit(&mut app, "Name this session");
@@ -872,7 +881,7 @@ fn bundled_title_ask_on_codex_respects_the_preferred_model() {
         vec![("test-model".into(), protocol::ReasoningEffort::Off)]
     );
     assert_eq!(
-        app.core_probe().config.active_model().unwrap().model_name,
+        app.session.core.config.active_model().unwrap().model_name,
         "gpt-5.6-sol"
     );
 }
@@ -906,7 +915,7 @@ fn compaction_on_codex_runs_on_the_main_model() {
     app.apply_model("codex/gpt-5.6-sol", false);
     app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("u1")));
     app.push_assistant_text("a1");
-    app.set_context_token_baseline_for_harness(Some(500));
+    app.set_context_token_baseline(Some(500));
     let _ = app.drain_engine_sends();
 
     assert!(app.run_lua(r#"smelt.cmd.run("compact")"#));
@@ -1031,8 +1040,9 @@ fn model_switch_updates_reasoning_levels_for_active_provider() {
     let mut app = TestApp::builder().build();
     add_reasoning_capable_model(&mut app);
 
-    assert!(app.run_lua(
-        r#"
+    assert!(app
+        .run_session_lua(
+            r#"
         local levels = smelt.reasoning.cycle_list()
         assert(#levels == 0)
         smelt.model.set("openai/reasoning-model")
@@ -1046,7 +1056,8 @@ fn model_switch_updates_reasoning_levels_for_active_provider() {
         levels = smelt.reasoning.cycle_list()
         assert(#levels == 0)
         "#,
-    ));
+        )
+        .is_ok());
 }
 
 #[test]
@@ -1054,8 +1065,9 @@ fn model_switch_uses_provider_default_when_current_reasoning_is_unsupported() {
     let mut app = TestApp::builder().build();
     add_restricted_reasoning_model(&mut app);
 
-    assert!(app.run_lua(
-        r#"
+    assert!(app
+        .run_session_lua(
+            r#"
         smelt.reasoning.set("ultra")
         smelt.model.set("codex/restricted-model")
         assert(smelt.signal.get("reasoning") == "low")
@@ -1064,9 +1076,10 @@ fn model_switch_uses_provider_default_when_current_reasoning_is_unsupported() {
         assert(levels[1] == "low")
         assert(levels[2] == "high")
         "#,
-    ));
+        )
+        .is_ok());
     assert_eq!(
-        app.conversation_probe().applied_reasoning_effort,
+        *app.session.applied_reasoning_effort(),
         protocol::ReasoningEffort::Low
     );
     assert_eq!(
@@ -1087,13 +1100,13 @@ fn explicit_unsupported_reasoning_is_rejected_without_mutating_state() {
     add_restricted_reasoning_model(&mut app);
     app.apply_model("codex/restricted-model", false);
     assert_eq!(
-        app.core_probe().config.reasoning_effort,
+        app.session.core.config.reasoning_effort,
         protocol::ReasoningEffort::Low
     );
     let _ = app.drain_engine_sends();
 
     let error = app
-        .run_lua_result(r#"smelt.reasoning.set("ultra")"#)
+        .run_session_lua(r#"smelt.reasoning.set("ultra")"#)
         .expect_err("unsupported effort must fail");
 
     assert!(
@@ -1103,7 +1116,7 @@ fn explicit_unsupported_reasoning_is_rejected_without_mutating_state() {
         "unexpected error: {error}"
     );
     assert_eq!(
-        app.core_probe().config.reasoning_effort,
+        app.session.core.config.reasoning_effort,
         protocol::ReasoningEffort::Low
     );
     assert!(app.drain_engine_sends().iter().all(|command| !matches!(
@@ -1138,18 +1151,19 @@ fn model_switch_preserves_explicit_reasoning_cycle() {
 #[test]
 fn recent_model_persistence_failure_is_reported() {
     let mut app = TestApp::builder().build();
-    let mut model = app.core_probe().config.available_models[0].clone();
+    let mut model = app.session.core.config.available_models[0].clone();
     model.key = "test/alternate-model".into();
     model.model_name = "alternate-model".into();
-    let mut models = app.core_probe().config.available_models.clone();
+    let mut models = app.session.core.config.available_models.clone();
     models.push(model);
     app.set_available_models(models);
-    std::fs::create_dir_all(app.core_probe().recent.state_root().join("recent.lock")).unwrap();
+    std::fs::create_dir_all(app.session.core.recent.state_root().join("recent.lock")).unwrap();
 
     app.apply_model("test/alternate-model", true);
 
     assert_eq!(
-        app.core_probe()
+        app.session
+            .core
             .config
             .active_model()
             .map(|model| model.key.as_str()),
@@ -1165,7 +1179,7 @@ fn context_window_discovery_does_not_repeat_missing_credentials_error() {
     environment_guard.remove_var(KEY_ENV);
     let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
 
-    app.refresh_context_window_twice_for_harness(KEY_ENV);
+    app.refresh_context_window_twice(KEY_ENV);
 
     assert!(!app.lua_messages_contain("required for API authentication"));
 }
@@ -1176,7 +1190,7 @@ fn restored_static_credentials_recover_without_model_reselection() {
     let environment_guard = test_environment_guard();
     environment_guard.remove_var(KEY_ENV);
     let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
-    let mut models = app.core_probe().config.available_models.clone();
+    let mut models = app.session.core.config.available_models.clone();
     models.push(smelt_core::config::ResolvedModel {
         key: "restored/credentials".into(),
         provider_name: "restored".into(),
@@ -1192,7 +1206,8 @@ fn restored_static_credentials_recover_without_model_reselection() {
     app.set_available_models(models);
     app.apply_model("restored/credentials", true);
     assert!(matches!(
-        app.core_probe()
+        app.session
+            .core
             .config
             .active_model()
             .map(|model| &model.availability),
@@ -1210,7 +1225,8 @@ fn restored_static_credentials_recover_without_model_reselection() {
 
     assert!(app.state().agent_running);
     assert!(matches!(
-        app.core_probe()
+        app.session
+            .core
             .config
             .active_model()
             .map(|model| &model.availability),
@@ -1229,9 +1245,9 @@ fn default_engine_ask_recovers_when_static_credentials_are_restored() {
     let environment_guard = test_environment_guard();
     environment_guard.remove_var(KEY_ENV);
     let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
-    let mut active = app.core_probe().config.active_model().unwrap().clone();
+    let mut active = app.session.core.config.active_model().unwrap().clone();
     active.api_key_env = KEY_ENV.into();
-    app.replace_active_model_for_harness(active);
+    app.replace_active_model(active);
     let _ = app.drain_engine_sends();
 
     app.run_lua_task(
@@ -1243,7 +1259,7 @@ fn default_engine_ask_recovers_when_static_credentials_are_restored() {
     .unwrap();
     assert!(engine_ask_ids(app.drain_engine_sends()).is_empty());
     assert!(matches!(
-        app.core_probe().config.active_model().unwrap().availability,
+        app.session.core.config.active_model().unwrap().availability,
         smelt_core::ModelAvailability::Unavailable {
             reason: smelt_core::ModelUnavailableReason::MissingCredentials,
         }
@@ -1256,7 +1272,7 @@ fn default_engine_ask_recovers_when_static_credentials_are_restored() {
     .unwrap();
     assert_eq!(engine_ask_ids(app.drain_engine_sends()).len(), 1);
     assert_eq!(
-        app.core_probe().config.active_model().unwrap().availability,
+        app.session.core.config.active_model().unwrap().availability,
         smelt_core::ModelAvailability::Available
     );
 }
@@ -1265,25 +1281,20 @@ fn default_engine_ask_recovers_when_static_credentials_are_restored() {
 fn api_base_endpoint_warning_is_persistent_and_deduped() {
     let mut app = TestApp::builder().build();
     let mut model = app
-        .core_probe()
+        .session
+        .core
         .config
         .active_model()
         .expect("test app has an active model")
         .clone();
     model.provider_type = "openai-compatible".into();
     model.api_base = "https://api.cerebras.ai/v1/chat/completions".into();
-    app.replace_active_model_for_harness(model);
+    app.replace_active_model(model);
 
     app.warn_if_api_base_normalized();
     app.warn_if_api_base_normalized();
 
-    let messages = app
-        .lua_probe()
-        .core_shared()
-        .session
-        .messages
-        .lock()
-        .unwrap();
+    let messages = app.session.lua.shared().services.messages.lock().unwrap();
     let entries: Vec<_> = messages
         .entries()
         .iter()
@@ -1324,14 +1335,7 @@ fn keystroke_stays_within_default_alloc_budget() {
 #[test]
 fn skill_backed_commands_submit_plain_skill_body_and_focus() {
     let mut app = TestApp::builder().with_vim(false).build();
-    let loader = std::sync::Arc::new(smelt_core::skills::SkillLoader::load_for_runtime(
-        &[],
-        app.core_probe().env.home(),
-        app.core_probe().env.config_dir(),
-        app.core_probe().env.data_dir(),
-        &app.core_probe().env.cwd(),
-    ));
-    app.install_skill_loader_for_harness(loader);
+    app.read_skills();
     app.type_text("/reflect focus area");
     app.press(KeyCode::Enter);
     app.wait_for_turn_dispatch();
@@ -1370,11 +1374,13 @@ fn custom_command_with_non_scalar_description_still_registers() {
 
     let mut app = TestApp::builder().with_vim(false).build();
     let dir_lua = format!("{:?}", dir.path().display().to_string());
-    assert!(app.run_lua(&format!(
+    app.run_session_lua(&format!(
         "require('smelt.commands.custom_commands').register_dir({dir_lua})"
-    )));
+    ))
+    .unwrap();
     let command_registered = app
-        .lua_probe()
+        .session
+        .lua
         .shared()
         .commands
         .lock()
@@ -1386,7 +1392,7 @@ fn custom_command_with_non_scalar_description_still_registers() {
 fn register_gated_command(app: &mut TestApp) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("probe.md"), "Context: !`probe`").unwrap();
-    assert!(app.run_lua(&format!(
+    app.run_session_lua(&format!(
         r#"
         require('smelt.commands.custom_commands').register_dir({:?})
         smelt.process.run = function()
@@ -1395,7 +1401,8 @@ fn register_gated_command(app: &mut TestApp) -> tempfile::TempDir {
         end
         "#,
         dir.path().display().to_string()
-    )));
+    ))
+    .unwrap();
     dir
 }
 
@@ -1415,7 +1422,8 @@ fn rejected_custom_command_returns_to_prompt_without_blocking_the_queue() {
     app.type_text("next message");
     app.press(KeyCode::Enter);
     app.type_text("draft");
-    assert!(app.run_lua("smelt.task.resume(_G.probe_wait, true)"));
+    app.run_session_lua("smelt.task.resume(_G.probe_wait, true)")
+        .unwrap();
     app.drive_lua_tasks();
     assert_eq!(app.state().prompt_text, "/probe arg\ndraft");
     assert_eq!(app.state().queued_inputs, ["next message"]);
@@ -1457,7 +1465,9 @@ fn idle_custom_command_starts_its_turn_before_shell_expansion_finishes() {
     app.session_append_history(protocol::HistoryItem::note(
         protocol::HistoryNote::named_context("later", "context"),
     ));
-    assert!(app.run_lua("smelt.task.resume(_G.probe_wait, true)"));
+    assert!(app
+        .run_session_lua("smelt.task.resume(_G.probe_wait, true)")
+        .is_ok());
     app.drive_lua_tasks();
     app.wait_for_turn_dispatch();
     let turns = started_turns(&mut app);
@@ -1478,10 +1488,12 @@ fn escaping_custom_command_during_expansion_returns_it_to_the_prompt() {
     app.type_text("/probe arg");
     app.press(KeyCode::Enter);
     app.drive_lua_tasks();
-    assert!(app.lua_int_global("probe_wait").is_some());
+    assert!(app.session.lua_int_global("probe_wait").is_some());
     app.press(KeyCode::Esc);
     app.press(KeyCode::Esc);
-    assert!(app.run_lua("smelt.task.resume(_G.probe_wait, true)"));
+    assert!(app
+        .run_session_lua("smelt.task.resume(_G.probe_wait, true)")
+        .is_ok());
     app.drive_lua_tasks();
     assert_eq!(app.state().prompt_text, "/probe arg");
     assert!(app.queue_is_empty());
@@ -1511,12 +1523,14 @@ fn queued_custom_command_starts_its_turn_while_still_expanding() {
     app.type_text("/probe");
     app.press(KeyCode::Enter);
     app.drive_lua_tasks();
-    assert!(app.lua_int_global("probe_wait").is_some());
+    assert!(app.session.lua_int_global("probe_wait").is_some());
     app.press(KeyCode::Enter); // Promote to a request.
     app.press(KeyCode::Enter); // Interrupt and start it next.
     assert!(app.queue_is_empty());
     assert!(app.render_unsettled_silent().text().contains("/probe"));
-    assert!(app.run_lua("smelt.task.resume(_G.probe_wait, true)"));
+    assert!(app
+        .run_session_lua("smelt.task.resume(_G.probe_wait, true)")
+        .is_ok());
     app.drive_lua_tasks();
     app.wait_for_turn_dispatch();
     let turns = started_turns(&mut app);
@@ -1543,7 +1557,9 @@ fn force_sending_past_an_expanding_command_keeps_only_a_queued_command() {
         app.press(KeyCode::Enter);
         app.press(KeyCode::Enter); // Promote to a request.
         app.press(KeyCode::Enter); // Force it.
-        assert!(app.run_lua("smelt.task.resume(_G.probe_wait, true)"));
+        assert!(app
+            .run_session_lua("smelt.task.resume(_G.probe_wait, true)")
+            .is_ok());
         app.drive_lua_tasks();
         app.wait_for_turn_dispatch();
         let turns = started_turns(&mut app);
@@ -1568,7 +1584,7 @@ fn custom_command_holds_its_request_slot_during_shell_expansion() {
     assert_eq!(app.state().queued_inputs, ["/probe arg"]);
     assert_eq!(app.queued_request_count(), 1);
     app.drive_lua_tasks();
-    assert!(app.lua_int_global("probe_wait").is_some());
+    assert!(app.session.lua_int_global("probe_wait").is_some());
     app.feed_one(SourceEvent::Tick(60_000));
     app.type_text("after");
     app.press_mod(KeyCode::Enter, KeyModifiers::CONTROL);
@@ -1583,7 +1599,9 @@ fn custom_command_holds_its_request_slot_during_shell_expansion() {
     };
     assert!(steers(&mut app).is_empty());
     assert!(app.render_to_frame().text().contains("» /probe arg"));
-    assert!(app.run_lua("smelt.task.resume(_G.probe_wait, true)"));
+    assert!(app
+        .run_session_lua("smelt.task.resume(_G.probe_wait, true)")
+        .is_ok());
     app.drive_lua_tasks();
     let inputs = steers(&mut app);
     assert_eq!(inputs.len(), 2);
@@ -1593,6 +1611,30 @@ fn custom_command_holds_its_request_slot_during_shell_expansion() {
         .text_content()
         .ends_with("result\n</command_output>\n\narg"));
     assert_eq!(inputs[1].provider_content().text_content(), "after");
+}
+
+#[test]
+fn a_command_that_expands_during_a_reload_waits_for_the_next_turn() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    let _dir = register_gated_command(&mut app);
+    app.start_turn(1);
+    app.type_text("/probe arg");
+    app.press_mod(KeyCode::Enter, KeyModifiers::CONTROL);
+    app.type_text("after");
+    app.press_mod(KeyCode::Enter, KeyModifiers::CONTROL);
+    app.drive_lua_tasks();
+    app.run_prompt_command("/reload now");
+    let (reply, _response) = tokio::sync::oneshot::channel();
+    app.dispatch_host_call(engine::HostCall::PrepareRequest {
+        turn_id: 1,
+        messages: smelt_kernel::PreparedRequestMessages::model_only(Vec::new()),
+        estimated_tokens: 0,
+        reply,
+    });
+    app.wait_for_workspace();
+    assert!(!app.lua_transition_pending());
+    assert_eq!(app.state().queued_inputs, ["after", "/probe arg"]);
+    assert_eq!(app.queued_request_count(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1607,12 +1649,14 @@ async fn custom_command_shell_output_is_marked_as_smelt_context() {
 
     let mut app = TestApp::builder().with_vim(false).build();
     let dir_lua = format!("{:?}", dir.path().display().to_string());
-    assert!(app.run_lua(
+    assert!(app.run_session_lua(
         "smelt.process.run = function() return { stdout = 'smelt-provenance', stderr = '', exit_code = 0 } end"
-    ));
-    assert!(app.run_lua(&format!(
-        "require('smelt.commands.custom_commands').register_dir({dir_lua})"
-    )));
+    ).is_ok());
+    assert!(app
+        .run_session_lua(&format!(
+            "require('smelt.commands.custom_commands').register_dir({dir_lua})"
+        ))
+        .is_ok());
     app.type_text("/probe");
     app.press(KeyCode::Enter);
     app.drive_lua_tasks();
@@ -1799,8 +1843,10 @@ async fn anthropic_read_file_captures_pdf_attachment() {
 #[test]
 fn explicit_model_switch_sends_complete_context_only_for_an_active_turn() {
     let mut app = TestApp::builder().with_vim(false).build();
-    assert!(app.run_lua(r#"smelt.agent.add_system_prompt("model switch Lua prompt fragment")"#));
-    let mut models = app.core_probe().config.available_models.clone();
+    assert!(app
+        .run_session_lua(r#"smelt.agent.add_system_prompt("model switch Lua prompt fragment")"#)
+        .is_ok());
+    let mut models = app.session.core.config.available_models.clone();
     models.push(smelt_core::config::ResolvedModel {
         key: "other/switched".into(),
         provider_name: "other".into(),
@@ -1855,7 +1901,8 @@ fn explicit_model_switch_sends_complete_context_only_for_an_active_turn() {
 fn custom_command_override_dispatches_its_complete_target_and_request_config() {
     let mut app = TestApp::builder().with_vim(false).build();
     let mut active = app
-        .core_probe()
+        .session
+        .core
         .config
         .active_model()
         .expect("test app has an active model")
@@ -1865,10 +1912,10 @@ fn custom_command_override_dispatches_its_complete_target_and_request_config() {
         input_cost: Some(99.0),
         ..Default::default()
     };
-    app.replace_active_model_for_harness(active);
-    let mut settings = app.core_probe().config.settings.clone();
+    app.replace_active_model(active);
+    let mut settings = app.session.core.config.settings.clone();
     settings.cache_ttl_long = true;
-    app.set_settings_for_harness(settings);
+    app.set_settings(settings);
     app.set_available_models(vec![smelt_core::config::ResolvedModel {
         key: "other/target-model".into(),
         provider_name: "other".into(),
@@ -1899,12 +1946,12 @@ fn custom_command_override_dispatches_its_complete_target_and_request_config() {
         app.start_command_request_turn(
             "custom".into(),
             "body".into(),
-            crate::app::custom_commands::CommandOverrides {
+            smelt_harness::session::custom_commands::CommandOverrides {
                 model: Some("other/target-model".into()),
                 temperature: Some(0.8),
                 ..Default::default()
             },
-            crate::app::CommandTurnStart::Fresh,
+            smelt_harness::session::agent::CommandTurnStart::Fresh,
         ),
         "custom command target resolves"
     );
@@ -1933,32 +1980,23 @@ fn custom_command_rejects_unsupported_reasoning_before_staging_turn() {
     let mut app = TestApp::builder().with_vim(false).build();
     add_restricted_reasoning_model(&mut app);
     let history_len = app.model_history().len();
-    let transcript_len = app
-        .conversation_probe()
-        .transcript()
-        .history()
-        .window()
-        .len();
+    let transcript_len = app.conversation_probe().records().history().blocks().len();
     let _ = app.drain_engine_sends();
 
     assert!(!app.start_command_request_turn(
         "custom".into(),
         "body".into(),
-        crate::app::custom_commands::CommandOverrides {
+        smelt_harness::session::custom_commands::CommandOverrides {
             model: Some("codex/restricted-model".into()),
             reasoning_effort: Some("ultra".into()),
             ..Default::default()
         },
-        crate::app::CommandTurnStart::Fresh,
+        smelt_harness::session::agent::CommandTurnStart::Fresh,
     ));
 
     assert_eq!(app.model_history().len(), history_len);
     assert_eq!(
-        app.conversation_probe()
-            .transcript()
-            .history()
-            .window()
-            .len(),
+        app.conversation_probe().records().history().blocks().len(),
         transcript_len
     );
     assert!(!app.state().agent_running);
@@ -2082,7 +2120,7 @@ fn engine_asks_validate_and_reconcile_reasoning_for_selected_model() {
     add_restricted_reasoning_model(&mut app);
     let _ = app.drain_engine_sends();
 
-    app.run_lua_task(
+    app.run_session_task(
         r#"
         for _, spec in ipairs({ { system = "test" }, { inherit = true } }) do
             spec.model = "codex/restricted-model"
@@ -2099,7 +2137,7 @@ fn engine_asks_validate_and_reconcile_reasoning_for_selected_model() {
         .iter()
         .all(|command| !matches!(command, protocol::UiCommand::EngineAsk(_))));
 
-    app.run_lua_result(
+    app.run_session_lua(
         r#"
         for _, spec in ipairs({ { system = "test" }, { inherit = true } }) do
             spec.model = "codex/restricted-model"
@@ -2122,7 +2160,7 @@ fn engine_asks_validate_and_reconcile_reasoning_for_selected_model() {
 #[test]
 fn engine_asks_inherit_reasoning_only_for_inherited_requests() {
     let mut app = TestApp::builder().with_vim(false).build();
-    let mut primary = app.core_probe().config.available_models[0].clone();
+    let mut primary = app.session.core.config.available_models[0].clone();
     primary.catalog.default_reasoning_effort = Some(protocol::ReasoningEffort::Medium);
     primary.catalog.supported_reasoning_efforts = vec![
         protocol::ReasoningEffort::Medium,
@@ -2133,10 +2171,10 @@ fn engine_asks_inherit_reasoning_only_for_inherited_requests() {
     let primary_key = primary.key.clone();
     app.use_model(primary);
     add_restricted_reasoning_model(&mut app);
-    assert!(app.run_lua(r#"smelt.reasoning.set("max")"#));
+    assert!(app.run_session_lua(r#"smelt.reasoning.set("max")"#).is_ok());
     let _ = app.drain_engine_sends();
 
-    app.run_lua_result(&format!(
+    app.run_session_lua(&format!(
         r#"
         for _, spec in ipairs({{
             {{ inherit = true }},
@@ -2164,7 +2202,7 @@ fn engine_asks_inherit_reasoning_only_for_inherited_requests() {
         ]
     );
 
-    app.run_lua_task(
+    app.run_session_task(
         r#"
         smelt.reasoning.set("high")
         smelt.engine.ask({ inherit = true, model = "codex/restricted-model" })
@@ -2181,7 +2219,8 @@ fn engine_asks_inherit_reasoning_only_for_inherited_requests() {
 fn engine_ask_probe_dispatches_complete_target_and_request_config() {
     let mut app = TestApp::builder().with_vim(false).build();
     let mut active = app
-        .core_probe()
+        .session
+        .core
         .config
         .active_model()
         .expect("test app has an active model")
@@ -2194,12 +2233,12 @@ fn engine_ask_probe_dispatches_complete_target_and_request_config() {
         supports_reasoning: Some(true),
         ..Default::default()
     };
-    app.replace_active_model_for_harness(active);
-    let mut settings = app.core_probe().config.settings.clone();
+    app.replace_active_model(active);
+    let mut settings = app.session.core.config.settings.clone();
     settings.cache_ttl_long = true;
     settings.request_audit = "off".into();
-    app.set_settings_for_harness(settings);
-    app.set_request_audit_for_harness(protocol::RequestAuditMode::Full);
+    app.set_settings(settings);
+    app.set_request_audit(protocol::RequestAuditMode::Full);
     let _ = app.drain_engine_sends();
 
     app.start_engine_ask_probe("summarize this");
@@ -2242,7 +2281,7 @@ fn engine_ask_probe_dispatches_complete_target_and_request_config() {
 #[test]
 fn request_settings_changes_only_affect_requests_created_after_reconciliation() {
     let mut app = TestApp::builder().with_vim(false).build();
-    let revision_before = app.core_probe().config.revision;
+    let revision_before = app.session.core.config.revision;
     app.start_engine_ask_probe("before settings change");
     let before = app
         .actions()
@@ -2257,14 +2296,16 @@ fn request_settings_changes_only_affect_requests_created_after_reconciliation() 
         })
         .expect("first probe should send EngineAsk");
 
-    assert!(app.run_lua(
-        r#"
+    assert!(app
+        .run_config_lua(
+            r#"
             smelt.settings.cache_ttl_long = true
             smelt.settings.request_audit = "full"
         "#,
-    ));
+        )
+        .is_ok());
     assert_eq!(
-        app.core_probe().config.revision,
+        app.session.core.config.revision,
         revision_before.wrapping_add(1),
         "one callback with multiple writes must commit one runtime revision"
     );
@@ -2316,7 +2357,7 @@ async fn installing_the_runtime_http_client_starts_managed_refreshes() {
 
     assert_eq!(
         app.managed_model_status(smelt_llm::auth::AuthProvider::Codex),
-        smelt_core::ManagedModelsStatus::Refreshing
+        smelt_harness::managed_models::ManagedModelsStatus::Refreshing
     );
 }
 
@@ -2355,7 +2396,7 @@ async fn managed_model_refresh_notifications_follow_error_and_revision_lifecycle
             smelt_llm::auth::ManagedModelsRefreshFailure::Retryable("same failure".into()),
         ),
     );
-    assert!(app.activate_managed_model_retry_for_harness(first));
+    assert!(app.activate_managed_model_retry(first));
     let second = app
         .begin_managed_model_refreshes()
         .pop()
@@ -2367,7 +2408,7 @@ async fn managed_model_refresh_notifications_follow_error_and_revision_lifecycle
         ),
     );
 
-    assert!(app.activate_managed_model_retry_for_harness(second));
+    assert!(app.activate_managed_model_retry(second));
     let changed_error = app
         .begin_managed_model_refreshes()
         .pop()
@@ -2379,7 +2420,7 @@ async fn managed_model_refresh_notifications_follow_error_and_revision_lifecycle
         ),
     );
 
-    assert!(app.activate_managed_model_retry_for_harness(changed_error));
+    assert!(app.activate_managed_model_retry(changed_error));
     let success = app
         .begin_managed_model_refreshes()
         .pop()
@@ -2424,13 +2465,11 @@ async fn managed_model_refresh_notifications_follow_error_and_revision_lifecycle
         }],
         ..Default::default()
     };
-    assert!(app.sync_managed_models_for_harness(
+    assert!(app.sync_managed_models(
         &smelt_core::config::Config::default(),
         after_success.desired_revision + 1,
     ));
-    assert!(
-        app.sync_managed_models_for_harness(&enabled_config, after_success.desired_revision + 2,)
-    );
+    assert!(app.sync_managed_models(&enabled_config, after_success.desired_revision + 2,));
     let after_reenable = app
         .begin_managed_model_refreshes()
         .pop()
@@ -2460,6 +2499,7 @@ fn managed_model_refresh_event_updates_the_running_catalog() {
         r#"{"access_token":"test-access","refresh_token":"test-refresh","expires_at":9999999999,"account_id":"test-account","last_refresh":0}"#,
     );
     let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
+    app.sync();
     assert!(app.run_lua(
         r#"
         smelt.provider.register("codex", {
@@ -2475,7 +2515,7 @@ fn managed_model_refresh_event_updates_the_running_catalog() {
         smelt_llm::auth::credential_fingerprint(smelt_llm::auth::AuthProvider::Codex),
         Vec::new(),
     )]);
-    app.set_model_selection_for_harness(smelt_core::ModelSelectionState {
+    app.set_model_selection(smelt_core::ModelSelectionState {
         requested_key: Some("codex/fresh-model".into()),
         requested_by: smelt_core::ModelSelectionSource::Session,
         active: None,
@@ -2485,25 +2525,28 @@ fn managed_model_refresh_event_updates_the_running_catalog() {
         .pop()
         .expect("codex refresh token");
 
-    app.handle_app_event(crate::app::AppEvent::ManagedModelsRefreshCompleted {
-        token,
-        outcome: smelt_llm::auth::ManagedModelsRefreshOutcome::Fresh {
-            models: vec![protocol::ModelMetadata {
-                id: "fresh-model".into(),
-                display_name: Some("Fresh Model".into()),
-                context_window: Some(128_000),
-                max_output_tokens: Some(8_192),
-                supports_reasoning: Some(true),
-                supports_fast_mode: Some(true),
-                input_modalities: Some(vec!["text".into()]),
-                catalog: protocol::ModelCatalogMetadata::default(),
-            }],
-            cache_warning: None,
+    app.session.handle_event(
+        smelt_harness::session::Event::ManagedModelsRefreshCompleted {
+            token,
+            outcome: smelt_llm::auth::ManagedModelsRefreshOutcome::Fresh {
+                models: vec![protocol::ModelMetadata {
+                    id: "fresh-model".into(),
+                    display_name: Some("Fresh Model".into()),
+                    context_window: Some(128_000),
+                    max_output_tokens: Some(8_192),
+                    supports_reasoning: Some(true),
+                    supports_fast_mode: Some(true),
+                    input_modalities: Some(vec!["text".into()]),
+                    catalog: protocol::ModelCatalogMetadata::default(),
+                }],
+                cache_warning: None,
+            },
         },
-    });
+    );
 
     let model = app
-        .core_probe()
+        .session
+        .core
         .config
         .available_models
         .iter()
@@ -2512,7 +2555,8 @@ fn managed_model_refresh_event_updates_the_running_catalog() {
     assert_eq!(model.display_name.as_deref(), Some("Fresh Model"));
     assert_eq!(model.config.max_tokens, Some(8_192));
     let active = app
-        .core_probe()
+        .session
+        .core
         .config
         .active_model()
         .expect("pending selection");
@@ -2520,6 +2564,7 @@ fn managed_model_refresh_event_updates_the_running_catalog() {
     assert_eq!(active.config.context_window, Some(128_000));
     assert_eq!(active.config.supports_reasoning, Some(true));
     assert_eq!(active.config.supports_fast_mode, Some(true));
+    app.sync();
     assert!(app.run_lua(
         r#"
         local status = smelt.model.status()
@@ -2534,7 +2579,8 @@ fn managed_model_refresh_event_updates_the_running_catalog() {
         Vec::new(),
     )]);
     assert!(app
-        .core_probe()
+        .session
+        .core
         .config
         .available_models
         .iter()
@@ -2564,7 +2610,8 @@ fn managed_model_refresh_event_updates_the_running_catalog() {
         }],
     )]);
     assert_eq!(
-        app.core_probe()
+        app.session
+            .core
             .config
             .active_model()
             .map(|model| model.key.as_str()),
@@ -2631,30 +2678,33 @@ fn expired_kimi_auth_preserves_selected_codex_model() {
 
     assert_eq!(
         app.managed_model_status(smelt_llm::auth::AuthProvider::KimiCode),
-        smelt_core::ManagedModelsStatus::Unauthenticated
+        smelt_harness::managed_models::ManagedModelsStatus::Unauthenticated
     );
     assert!(app
-        .core_probe()
+        .session
+        .core
         .config
         .available_models
         .iter()
         .all(|model| !model.key.starts_with("kimi-code/")));
     assert_eq!(
-        app.core_probe()
+        app.session
+            .core
             .config
             .active_model()
             .map(|model| model.key.as_str()),
         Some("codex/gpt-5.6-sol")
     );
     assert_eq!(
-        app.core_probe()
+        app.session
+            .core
             .config
             .model_selection
             .requested_key
             .as_deref(),
         Some("codex/gpt-5.6-sol")
     );
-    let recent = app.core_probe().recent.load();
+    let recent = app.session.core.recent.load();
     assert_eq!(recent.selected_model.as_deref(), Some("codex/gpt-5.6-sol"));
 }
 
@@ -2682,7 +2732,7 @@ fn missing_credentials_error_follows_the_selected_model() {
     let environment_guard = test_environment_guard();
     environment_guard.remove_var(KEY_ENV);
     let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
-    let mut models = app.core_probe().config.available_models.clone();
+    let mut models = app.session.core.config.available_models.clone();
     let plain_key = models[0].key.clone();
     models.push(smelt_core::config::ResolvedModel {
         key: "keyed/model".into(),

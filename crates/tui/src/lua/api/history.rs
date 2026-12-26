@@ -7,7 +7,7 @@ use smelt_core::lua::index::LuaIndex;
 use smelt_core::lua::module::LuaMod;
 use std::sync::Arc;
 
-use super::text::LuaPrediction;
+use smelt_core::lua::api::text::LuaPrediction;
 
 #[derive(Debug, LuaOpts)]
 #[lua(name = "smelt.prompt.history.MatchOpts")]

@@ -93,7 +93,7 @@ function M.open(label, read)
     viewer = nil
   end)
   viewer = view:overlay({
-    blocks_agent = false, draggable = false,
+    for_agent = false, draggable = false,
     layout = smelt.ui.vbox({
       { smelt.ui.leaf(win), height = 0 },
       { smelt.ui.leaf(paint), height = "fill" },

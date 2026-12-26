@@ -140,3 +140,5 @@ jobs:
       - uses: ./.github/actions/rust
       - name: Check Windows targets
         run: cargo check --locked --workspace --exclude smelt-fuzz --all-targets --features smelt-tui/harness
+      - name: Test how processes reach each other
+        run: cargo test --locked -p smelt-control --lib transport

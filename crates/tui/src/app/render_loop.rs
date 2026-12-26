@@ -2,20 +2,9 @@
 //! projection and observers, dispatches per-window Lua renderers, synchronizes
 //! prompt input, then paints the prepared frame.
 
-use crate::app::TuiApp;
+use crate::app::{TuiApp, Viewer};
 use crate::content::layout;
-use protocol::TurnEvent;
-
-pub(super) fn is_engine_continuation(event: &protocol::EngineEvent) -> bool {
-    matches!(
-        event,
-        protocol::EngineEvent::Turn(TurnEvent::ReasoningPartDelta { .. })
-            | protocol::EngineEvent::Turn(TurnEvent::TextDelta { .. })
-            | protocol::EngineEvent::Turn(TurnEvent::ToolCallDraftDelta { .. })
-            | protocol::EngineEvent::Turn(TurnEvent::ToolOutput { .. })
-            | protocol::EngineEvent::EngineAskDelta { .. }
-    )
-}
+use smelt_core::part::Part;
 
 pub(crate) const CONTINUATION_FRAME_INTERVAL: std::time::Duration =
     std::time::Duration::from_millis(16);
@@ -58,8 +47,6 @@ struct PendingFrameTrace {
     id: u64,
     requested_at_us: u64,
     urgency: FrameUrgency,
-    /// Streamed output is waiting to be painted.
-    streamed: bool,
     /// UI state changed, so the frame is composed again. Otherwise only
     /// present-time effects changed and the last composed frame is reused.
     compose: bool,
@@ -84,27 +71,19 @@ impl Default for FrameScheduler {
 
 impl FrameScheduler {
     pub(crate) fn request(&mut self, urgency: FrameUrgency) {
-        self.request_pending(urgency, false, true);
+        self.request_pending(urgency, true);
     }
 
     /// Request a frame that only presents again: present-time effects such
     /// as frame paints and the stream reveal changed, and nothing they draw
     /// over did.
     pub(crate) fn request_present(&mut self, urgency: FrameUrgency) {
-        self.request_pending(urgency, false, false);
+        self.request_pending(urgency, false);
     }
 
-    /// Request a frame that paints streamed output: engine deltas or queued
-    /// transcript work. Such a frame is painted before the next engine event,
-    /// which may finish or replace that output.
-    pub(crate) fn request_stream(&mut self) {
-        self.request_pending(FrameUrgency::Continuation, true, true);
-    }
-
-    fn request_pending(&mut self, urgency: FrameUrgency, streamed: bool, compose: bool) {
+    fn request_pending(&mut self, urgency: FrameUrgency, compose: bool) {
         if let Some(pending) = &mut self.pending {
             pending.urgency = pending.urgency.merge(urgency);
-            pending.streamed |= streamed;
             pending.compose |= compose;
             return;
         }
@@ -115,13 +94,13 @@ impl FrameScheduler {
             id,
             requested_at_us,
             urgency,
-            streamed,
             compose,
         });
         smelt_perf::perf::record_value("frame:requested:id", id);
         smelt_perf::perf::record_value("frame:requested:at_us", requested_at_us);
     }
 
+    #[cfg(any(test, feature = "harness"))]
     pub(crate) fn has_pending(&self) -> bool {
         self.pending.is_some()
     }
@@ -129,10 +108,6 @@ impl FrameScheduler {
     #[cfg(test)]
     pub(crate) fn needs_composition(&self) -> bool {
         self.pending.is_some_and(|frame| frame.compose)
-    }
-
-    pub(crate) fn has_pending_stream(&self) -> bool {
-        self.pending.is_some_and(|pending| pending.streamed)
     }
 
     pub(crate) fn is_due(&self, now: std::time::Instant) -> bool {
@@ -173,36 +148,9 @@ impl FrameScheduler {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum EngineOutputDrainOutcome {
-    Drained,
-    FrameBoundary,
-}
-
-fn record_transcript_projection_pending(
-    pending: crate::app::transcript::TranscriptProjectionPending,
-) {
-    use crate::app::transcript::TranscriptProjectionPending;
-
-    let metric = match pending {
-        TranscriptProjectionPending::CommandTarget => {
-            "transcript:projection_pending:command_target"
-        }
-        TranscriptProjectionPending::LocalDelta => "transcript:projection_pending:local_delta",
-        TranscriptProjectionPending::PreserveViewport => {
-            "transcript:projection_pending:preserve_viewport"
-        }
-        TranscriptProjectionPending::TailRecordWindow => {
-            "transcript:projection_pending:tail_record_window"
-        }
-        TranscriptProjectionPending::FarSeek => "transcript:projection_pending:far_seek",
-    };
-    smelt_perf::perf::record_value(metric, 1);
-}
-
 fn sync_retained_transcript_window(
-    ui: &mut crate::smelt_edit::Ui,
-    request: crate::smelt_edit::MaterializeRequest,
+    ui: &mut smelt_edit::Ui,
+    request: smelt_edit::MaterializeRequest,
 ) {
     // Reveal the cursor only in frames that resolve the tail. A selection or a
     // scrollbar or pointer capture holds the viewport, as in
@@ -259,8 +207,8 @@ fn sync_retained_transcript_window(
 fn keep_transcript_marks(
     transcript: &mut crate::app::transcript::TranscriptDocument,
     lua: &smelt_core::lua::runtime::LuaRuntime,
-    ui: &mut crate::smelt_edit::Ui,
-    win: crate::smelt_edit::WinId,
+    ui: &mut smelt_edit::Ui,
+    win: smelt_edit::WinId,
     width: u16,
 ) {
     let Some(shown) = ui.win(win).map(|win| win.document_view_state().marks()) else {
@@ -278,17 +226,16 @@ fn keep_transcript_marks(
     }
 }
 
-fn prepare_transcript_window(
+/// Lays out the part of `transcript` that `request` shows and puts it into the
+/// window. Returns the match of `search` once the cursor is on it.
+pub(super) fn project_transcript_window(
     transcript: &mut crate::app::transcript::TranscriptDocument,
     lua: &smelt_core::lua::runtime::LuaRuntime,
-    theme: &std::sync::Arc<crate::smelt_edit::Theme>,
-    ui: &mut crate::smelt_edit::Ui,
-    request: crate::smelt_edit::MaterializeRequest,
-    search: Option<crate::app::transcript::TranscriptSearchRangeAnchor>,
+    theme: &std::sync::Arc<smelt_edit::Theme>,
+    ui: &mut smelt_edit::Ui,
+    request: smelt_edit::MaterializeRequest,
+    search: Option<crate::app::transcript::TranscriptSearchCurrent>,
 ) -> Option<crate::app::transcript::TranscriptSearchMatch> {
-    if request.document_handle != Some(crate::app::TRANSCRIPT_DOCUMENT) {
-        return None;
-    }
     let viewport_rows = request.rect.height;
     let pending_restore;
     let fallback_cursor_screen_row = ui
@@ -299,34 +246,18 @@ fn prepare_transcript_window(
     {
         let _p = smelt_perf::perf::begin("compositor:project_transcript");
         let width = request.content_width.max(1);
-        let previous_content_width = ui
-            .win(request.win)
-            .and_then(|win| win.viewport.map(|viewport| viewport.content_width));
-        let width_changed = previous_content_width.is_some_and(|previous| previous != width);
         let mut search_anchor = search.filter(|_| !request.follow_tail);
         if let Some(search) = &mut search_anchor {
-            transcript.prepare_search_jump(lua, width, theme, width_changed, search);
+            transcript.prepare_search_jump(lua, width, theme, search);
         }
         keep_transcript_marks(transcript, lua, ui, request.win, width);
-        let plan = transcript.plan_viewport_projection_measured(
+        let plan = transcript.plan_viewport_projection(
             lua,
             width,
-            crate::app::transcript::TranscriptViewportProjectionInput {
-                fallback_scroll_top: request.scroll_top,
-                follow_tail: request.follow_tail,
-                width_changed,
-                previous_width: previous_content_width,
-            },
             viewport_rows,
+            request.scroll_top,
+            request.follow_tail,
         );
-        let plan = match plan {
-            Ok(plan) => plan,
-            Err(error) => {
-                record_transcript_projection_pending(error);
-                sync_retained_transcript_window(ui, request);
-                return None;
-            }
-        };
         pending_restore = transcript.take_pending_projection_restore();
         let buf = ui.buf_mut(request.buf)?;
         let applied = transcript.project_applied_viewport(lua, buf, theme, plan);
@@ -365,18 +296,16 @@ fn prepare_transcript_window(
     let (win, buf) = ui.win_and_buf_mut(request.win, request.buf);
     let mut placed = None;
     if let (Some(win), Some(buf)) = (win, buf) {
-        let mut restore = crate::smelt_edit::DocumentViewScreenRowRestore {
+        let mut restore = smelt_edit::DocumentViewScreenRowRestore {
             cursor: pending_restore.cursor_screen_row,
-            cursor_selection: crate::smelt_edit::CursorScreenRowSelection::RestoreActiveSelection,
+            cursor_selection: smelt_edit::CursorScreenRowSelection::RestoreActiveSelection,
         };
         if settled_search_match.is_some() {
             restore.cursor = None;
-            restore.cursor_selection =
-                crate::smelt_edit::CursorScreenRowSelection::SkipActiveSelection;
+            restore.cursor_selection = smelt_edit::CursorScreenRowSelection::SkipActiveSelection;
         } else if restore.cursor.is_none() && pending_restore.cursor_document_position.is_none() {
             restore.cursor = fallback_cursor_screen_row;
-            restore.cursor_selection =
-                crate::smelt_edit::CursorScreenRowSelection::SkipActiveSelection;
+            restore.cursor_selection = smelt_edit::CursorScreenRowSelection::SkipActiveSelection;
         }
         win.restore_document_view_screen_rows(buf, restore);
         if let Some(cursor) = pending_restore.cursor_document_position {
@@ -399,32 +328,30 @@ impl TuiApp {
     fn prepare_committed_transcript_view(
         &mut self,
         focused: bool,
-    ) -> Option<crate::smelt_edit::PreparedWindowRequest> {
-        self.complete_pending_transcript_details();
+    ) -> Option<smelt_edit::PreparedWindowRequest> {
         let theme = self.ui.theme().clone();
         let mut transcript_search_anchor = self
             .overlays
             .search_session()
             .filter(|session| session.target == crate::app::TRANSCRIPT_WIN)
-            .filter(|_| {
-                self.conversation
-                    .transcript()
-                    .has_pending_search_projection()
-            })
-            .and_then(|session| session.transcript_anchor());
+            .filter(|_| self.transcript.has_pending_search_projection())
+            .and_then(|session| session.transcript_match());
         let mut transcript_search_match_after_projection = None;
         let lua = self.lua.execution();
         let prepared_transcript = {
             let core = &mut self.core;
-            let conversation = &mut self.conversation;
+            let transcript = &mut self.transcript;
             let ui = &mut self.ui;
             smelt_core::host::scope_core(core, || {
                 ui.prepare_split_window_with(crate::app::TRANSCRIPT_WIN, |ui, request| {
+                    if request.document_handle != Some(crate::app::TRANSCRIPT_DOCUMENT) {
+                        return;
+                    }
                     let projection_is_current = ui
                         .win(request.win)
                         .and_then(|win| {
                             ui.buf(request.buf).map(|buf| {
-                                conversation.transcript().projected_view_is_current(
+                                transcript.projected_view_is_current(
                                     &lua,
                                     buf,
                                     request.content_width.max(1),
@@ -437,7 +364,7 @@ impl TuiApp {
                         .unwrap_or(false);
                     if projection_is_current {
                         if !request.follow_tail {
-                            conversation.transcript_mut().prime_local_scroll_base(
+                            transcript.prime_local_scroll_base(
                                 &lua,
                                 request.content_width.max(1),
                                 request.rect.height,
@@ -445,17 +372,15 @@ impl TuiApp {
                             );
                         }
                         #[cfg(any(test, feature = "harness"))]
-                        if !conversation.transcript().window_load_is_pending() {
-                            conversation.transcript_mut().trace_retained_frame(
-                                &lua,
-                                request.content_width.max(1),
-                                request.rect.height,
-                            );
-                        }
+                        transcript.trace_retained_frame(
+                            &lua,
+                            request.content_width.max(1),
+                            request.rect.height,
+                        );
                         sync_retained_transcript_window(ui, request);
                     } else {
-                        transcript_search_match_after_projection = prepare_transcript_window(
-                            conversation.transcript_mut(),
+                        transcript_search_match_after_projection = project_transcript_window(
+                            transcript,
                             &lua,
                             &theme,
                             ui,
@@ -470,23 +395,24 @@ impl TuiApp {
             let adjusted_scroll = self
                 .ui
                 .win_mut(prepared.win)
-                .and_then(crate::smelt_edit::Window::sync_materialized_scroll_top);
+                .and_then(smelt_edit::Window::sync_materialized_scroll_top);
             if let Some(scroll_top) = adjusted_scroll {
-                self.conversation
-                    .transcript_mut()
-                    .reanchor_retained_viewport(
-                        &lua,
-                        prepared.content_width.max(1),
-                        prepared.viewport_rect.height,
-                        scroll_top,
-                    );
+                self.transcript.reanchor_retained_viewport(
+                    &lua,
+                    prepared.content_width.max(1),
+                    prepared.viewport_rect.height,
+                    scroll_top,
+                );
             }
         }
-        self.sync_transcript_scrollbar_displays();
+        let viewport = self.transcript_win().viewport;
+        let rows = viewport.map_or(0, |viewport| viewport.total_rows);
+        let rows_above = self.rows_above_transcript(rows);
+        self.transcript_win_mut()
+            .set_scrollbar_rows_above(rows_above);
         let transcript_visible = prepared_transcript.is_some();
         if let Some(matched) = transcript_search_match_after_projection {
-            self.overlays
-                .replace_current_transcript_search_match(matched);
+            self.overlays.set_transcript_search_match(matched);
         }
         {
             let _perf = smelt_perf::perf::begin("compositor:capture_committed_transcript_view");
@@ -495,67 +421,8 @@ impl TuiApp {
                 transcript_visible,
             );
         }
-        self.dispatch_pending_transcript_window_load();
-        prepared_transcript
-    }
-
-    /// Paint each transcript-backed thumb where a pending scrollbar seek is
-    /// headed while its record window loads, and among the entries that this
-    /// UI does not have yet.
-    fn sync_transcript_scrollbar_displays(&mut self) {
-        let windows = [
-            Some(crate::app::TRANSCRIPT_WIN),
-            self.session_preview_window(),
-        ];
-        for window in windows.into_iter().flatten() {
-            let pending = self
-                .ui
-                .win(window)
-                .and_then(|window| window.viewport)
-                .and_then(|viewport| viewport.scrollbar)
-                .and_then(|bar| {
-                    self.transcript_document_for_window(window)?
-                        .pending_scrollbar_display_scroll_top(bar.total_rows, bar.viewport_rows)
-                });
-            if let Some(window) = self.ui.win_mut(window) {
-                window.set_scrollbar_display_scroll_top(pending);
-            }
-        }
-        let rows_above = self.estimated_rows_above_transcript();
-        self.transcript_win_mut()
-            .set_scrollbar_rows_above(rows_above);
-    }
-
-    fn transcript_document_for_window(
-        &self,
-        window: crate::smelt_edit::WinId,
-    ) -> Option<&crate::app::transcript::TranscriptDocument> {
-        if window == crate::app::TRANSCRIPT_WIN {
-            Some(self.conversation.transcript())
-        } else {
-            self.session_preview_document(window)
-        }
-    }
-
-    fn dispatch_pending_transcript_window_load(&mut self) {
         self.fetch_earlier_entries();
-        let context_id = self.conversation.transcript().load_context_id();
-        if let Some(loader) = self.transcript_window_loader.as_ref() {
-            loader.set_context(context_id);
-        }
-        let Some(request) = self
-            .conversation
-            .transcript_mut()
-            .take_pending_window_request()
-        else {
-            return;
-        };
-        let loader = self.transcript_window_loader.get_or_insert_with(|| {
-            crate::app::transcript_record_loader::TranscriptWindowLoader::spawn(
-                self.platform.app_event_sender(),
-            )
-        });
-        loader.request(request);
+        prepared_transcript
     }
 
     fn capture_committed_transcript_view(&mut self, focused: bool, visible: bool) {
@@ -589,13 +456,9 @@ impl TuiApp {
             )
         };
         let state = crate::app::TranscriptViewState {
-            session_id: self.conversation.session().id.clone(),
-            navigation_generation: self
-                .conversation
-                .transcript()
-                .history()
-                .navigation_generation(),
-            anchor: self.conversation.transcript().current_navigation_anchor(),
+            session_id: self.session_id().to_owned(),
+            navigation_generation: self.transcript.history().navigation_generation(),
+            anchor: self.transcript.current_navigation_anchor(),
             width,
             height,
             content_width,
@@ -606,11 +469,11 @@ impl TuiApp {
             focused,
             cursor_viewport_row: cursor,
         };
-        self.conversation.commit_transcript_view(state);
+        self.transcript.commit_view(state);
     }
 
     fn dispatch_committed_transcript_view(&mut self) -> bool {
-        let Some(view) = self.conversation.committed_transcript_view() else {
+        let Some(view) = self.transcript.committed_view() else {
             return false;
         };
         let callbacks = self
@@ -631,8 +494,7 @@ impl TuiApp {
             })
             .collect();
         let invoked = !prepared.is_empty();
-        let lua = self.lua.execution();
-        crate::lua::scope_app(self, move || {
+        self.with_ui_lua(|lua| {
             for (callback, payload) in prepared {
                 if let Err(error) = callback.call::<()>(payload) {
                     lua.record_error(format!("transcript view watcher: {error}"));
@@ -644,153 +506,6 @@ impl TuiApp {
 
     pub(crate) fn render_normal(&mut self) {
         self.render_normal_to(&mut smelt_term::Output);
-    }
-
-    /// Drain one bounded batch from a continuously-ready engine output queue.
-    /// `FrameBoundary` tells the caller to paint before processing more output.
-    pub(crate) fn drain_ready_engine_outputs_for_frame_to<W: std::io::Write>(
-        &mut self,
-        out: &mut W,
-    ) -> EngineOutputDrainOutcome {
-        let drain_started_at = self.core.clock.instant_now();
-        let mut drained_outputs = 0;
-        while drained_outputs < crate::app::READY_QUEUE_DRAIN_MAX_ITEMS_PER_FRAME
-            && (drained_outputs == 0
-                || self
-                    .core
-                    .clock
-                    .instant_now()
-                    .saturating_duration_since(drain_started_at)
-                    < crate::app::READY_QUEUE_DRAIN_MAX_DURATION)
-        {
-            let output = match self.core.engine.try_recv_output() {
-                Ok(output) => output,
-                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
-                    return EngineOutputDrainOutcome::Drained;
-                }
-                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
-                    protocol::log::entry(
-                        protocol::log::Level::Warn,
-                        "engine_stop",
-                        &serde_json::json!({
-                            "reason": "channel_disconnected",
-                            "source": "try_recv_drain",
-                        }),
-                    );
-                    self.conversation.runtime.questions_disconnected();
-                    self.discard_turn(crate::app::TurnEnd::Errored {
-                        kind: None,
-                        retry_at_ms: None,
-                    });
-                    return EngineOutputDrainOutcome::Drained;
-                }
-            };
-            drained_outputs += 1;
-            if !self.dispatch_engine_output_in_render_loop_to(output, out) {
-                return EngineOutputDrainOutcome::FrameBoundary;
-            }
-        }
-        EngineOutputDrainOutcome::FrameBoundary
-    }
-
-    pub(crate) fn drain_ready_engine_outputs_for_frame(&mut self) -> EngineOutputDrainOutcome {
-        self.drain_ready_engine_outputs_for_frame_to(&mut smelt_term::Output)
-    }
-
-    pub(crate) fn render_requested_transient_frame_to<W: std::io::Write>(
-        &mut self,
-        out: &mut W,
-    ) -> bool {
-        if !self.scheduled_frame_is_due() {
-            return false;
-        }
-        self.render_scheduled_to(out);
-        true
-    }
-
-    pub(crate) fn render_pending_transient_frame_to<W: std::io::Write>(
-        &mut self,
-        out: &mut W,
-    ) -> bool {
-        if !self.frame_scheduler.has_pending() {
-            return false;
-        }
-        self.render_scheduled_to(out);
-        true
-    }
-
-    pub(crate) fn dispatch_engine_output_in_render_loop(
-        &mut self,
-        output: engine::EngineOutput,
-    ) -> bool {
-        self.dispatch_selected_engine_output_in_render_loop_to(output, &mut smelt_term::Output)
-    }
-
-    pub(crate) fn dispatch_selected_engine_output_in_render_loop_to<W: std::io::Write>(
-        &mut self,
-        output: engine::EngineOutput,
-        out: &mut W,
-    ) -> bool {
-        let keep_streaming = self.dispatch_engine_output_in_render_loop_to(output, out);
-        // Selected outputs bypass the ready-queue drain, so honor render
-        // requests raised during dispatch before waiting for more input.
-        self.render_requested_transient_frame_to(out);
-        keep_streaming
-    }
-
-    pub(crate) fn dispatch_engine_output_in_render_loop_to<W: std::io::Write>(
-        &mut self,
-        output: engine::EngineOutput,
-        out: &mut W,
-    ) -> bool {
-        match output {
-            engine::EngineOutput::Event(event) => {
-                self.dispatch_engine_event_in_render_loop_to(event, out)
-            }
-            engine::EngineOutput::HostCall(call) => {
-                self.render_requested_transient_frame_to(out);
-                self.dispatch_host_call(call);
-                true
-            }
-        }
-    }
-
-    pub(crate) fn dispatch_engine_event_in_render_loop_to<W: std::io::Write>(
-        &mut self,
-        ev: protocol::EngineEvent,
-        out: &mut W,
-    ) -> bool {
-        let arrived_at = self.core.clock.instant_now();
-        self.render_transient_frame_before_engine_event_to(&ev, out);
-        let continuation_started = match &ev {
-            protocol::EngineEvent::EngineAskDelta { id, .. } => {
-                self.continuing_engine_ask_ids.contains(id)
-            }
-            _ => self.conversation.has_live_transcript_blocks(),
-        };
-        if is_engine_continuation(&ev) && continuation_started {
-            self.queue_engine_continuation_at(ev, arrived_at);
-            self.frame_scheduler.request_stream();
-            return true;
-        }
-        let keep_streaming = self.dispatch_engine_event_at(ev, arrived_at);
-        // Engine output is machine-paced: coalesce it with streaming frames
-        // instead of painting once per event.
-        self.request_continuation_render();
-        keep_streaming
-    }
-
-    /// Paint streamed output that has not reached the screen before an event
-    /// that may finish or replace it, so every streamed state is shown.
-    pub(crate) fn render_transient_frame_before_engine_event_to<W: std::io::Write>(
-        &mut self,
-        ev: &protocol::EngineEvent,
-        out: &mut W,
-    ) -> bool {
-        if is_engine_continuation(ev) || !self.frame_scheduler.has_pending_stream() {
-            return false;
-        }
-        self.render_pending_transient_frame_to(out)
     }
 
     pub(crate) fn refresh_main_layout(&mut self) -> (layout::Rect, u16) {
@@ -860,7 +575,7 @@ impl TuiApp {
             terminal_height: term_h,
             prompt_input_rows: input_rows,
             prompt_has_stash: self.prompt.input.has_stash(),
-            prompt_queue_revision: self.queue_revision(),
+            prompt_queue_revision: self.viewer().map_or(0, Viewer::queue_revision),
             dialog,
             dialog_buffers,
         };
@@ -939,7 +654,7 @@ impl TuiApp {
         self.drive_woken_lua_tasks();
         // A Lua subcommand shows nothing but its view. Before the view opens
         // and after it closes, the last frame stays until smelt quits.
-        if self.standalone_without_view() {
+        if self.command_without_view() {
             return;
         }
         // Streaming output can paint before the next animation deadline.
@@ -975,17 +690,9 @@ impl TuiApp {
 
     /// Apply what waited for this frame, whether or not anyone sees it.
     fn settle_frame(&mut self) {
-        self.apply_pending_transcript_work();
-        self.conversation.sync_pending_transcript();
-        // Published after queued work is applied: it can end the turn, and
-        // renderers must paint that state rather than the previous one.
         self.publish_diff_signals();
         self.plugin_streams
             .retain(|stream| stream.strong_count() > 0);
-        self.refresh_pending_tool_draft_summaries();
-        if !self.transcript_work.is_empty() {
-            self.frame_scheduler.request_stream();
-        }
         // Signal subscribers drive retained window and layout invalidation. Drain
         // them before querying dirty state so each frame observes one coherent
         // semantic update rather than repainting a frame late.
@@ -1003,8 +710,7 @@ impl TuiApp {
         self.sync_program_focus();
 
         // Hidden is the right baseline; sync paths below set Block when focus owns the caret.
-        self.ui
-            .set_cursor_shape(crate::smelt_edit::CursorShape::Hidden);
+        self.ui.set_cursor_shape(smelt_edit::CursorShape::Hidden);
 
         let prepared_transcript = if self.shows_session() {
             self.compose_session_layout()
@@ -1022,10 +728,7 @@ impl TuiApp {
         //   - Active mouse drag anywhere - `Ui::active_cursor_leaf` routes the block
         //     to the dragging leaf so the cursor visibly follows the drag, even on a
         //     non-focusable leaf like a notification.
-        if matches!(
-            self.ui.cursor_shape(),
-            crate::smelt_edit::CursorShape::Hidden
-        ) {
+        if matches!(self.ui.cursor_shape(), smelt_edit::CursorShape::Hidden) {
             let transient_focus =
                 self.ui.focused_overlay().is_some() || self.ui.focused_modal().is_some();
             if transient_focus || self.ui.any_drag_active() {
@@ -1108,7 +811,7 @@ impl TuiApp {
     /// Lay out the session's screen: the transcript, the prompt and the
     /// chrome Lua composes around them. Returns the transcript prepared for
     /// this frame.
-    fn compose_session_layout(&mut self) -> Option<crate::smelt_edit::PreparedWindowRequest> {
+    fn compose_session_layout(&mut self) -> Option<smelt_edit::PreparedWindowRequest> {
         let (has_prompt_cursor, has_transcript_cursor) = self.compute_cursor_ownership();
 
         // Resolve widths before retained renderers run, then measure their
@@ -1118,13 +821,7 @@ impl TuiApp {
             self.ensure_main_layout()
         };
 
-        // Freeze timer/spinner while a blocking dialog is up. Done before
-        // Lua renderers run so the prompt top-bar indicator they paint
-        // this frame already reflects the pause.
-        self.set_agent_blocked_paused(self.ui.active_modal_blocks_agent());
-        self.sync_tool_calls_in_background();
-        let now = self.core.clock.instant_now();
-        self.conversation.sync_active_tool_elapsed(now);
+        self.pass_time();
         self.sync_transcript_renderer_generation();
 
         let prepared_transcript =
@@ -1140,9 +837,9 @@ impl TuiApp {
             let dirty = self
                 .lua
                 .shared()
-                .win_renderers
-                .lock()
-                .is_ok_and(|renderers| renderers.values().any(|renderer| renderer.dirty));
+                .win_renderers()
+                .values()
+                .any(|renderer| renderer.dirty);
             if dirty {
                 self.dispatch_lua_renderers(None);
             }
@@ -1195,29 +892,24 @@ impl TuiApp {
     }
 
     /// Count what each stream reveal gained on the frame just composed.
-    fn measure_stream_reveals(&mut self, composed: &crate::smelt_edit::ComposedFrame) {
+    fn measure_stream_reveals(&mut self, composed: &smelt_edit::ComposedFrame) {
         let now = self.core.clock.instant_now();
-        let painted = |shows: &dyn Fn(&crate::smelt_edit::PaintedWindow) -> bool| {
+        let painted = |shows: &dyn Fn(&smelt_edit::PaintedWindow) -> bool| {
             composed
                 .windows()
                 .iter()
                 .find(|painted| shows(painted))
                 .copied()
         };
-        if self.conversation.reveal_mut().is_tracking() {
+        if self.reveal.is_tracking() {
             let layout: std::collections::HashMap<u64, _> = self
-                .conversation
-                .transcript()
+                .transcript
                 .visible_block_layout()
                 .map(|(block, start, rows)| (block.get(), (start, rows)))
                 .collect();
             let window = painted(&|painted| painted.win == crate::app::TRANSCRIPT_WIN);
-            self.conversation.reveal_mut().measure(
-                composed,
-                window,
-                |id| layout.get(&id).copied(),
-                now,
-            );
+            self.reveal
+                .measure(composed, window, |id| layout.get(&id).copied(), now);
         }
         for stream in self
             .plugin_streams
@@ -1234,7 +926,7 @@ impl TuiApp {
             let rows = self
                 .ui
                 .buf(buf)
-                .map_or(0, |buf| buf.line_count() as crate::smelt_edit::RowIndex);
+                .map_or(0, |buf| buf.line_count() as smelt_edit::RowIndex);
             stream
                 .reveal_mut()
                 .measure(composed, window, |_| Some((0, rows)), now);
@@ -1256,7 +948,7 @@ impl TuiApp {
         let now = self.core.clock.instant_now();
         let mut frame = self.ui.begin_present(&composed);
         let grid = frame.grid_mut();
-        let mut revealing = self.conversation.reveal_mut().present(grid, &composed, now);
+        let mut revealing = self.reveal.present(grid, &composed, now);
         for stream in self
             .plugin_streams
             .iter()
@@ -1291,17 +983,16 @@ impl TuiApp {
     /// scrolling from change.
     fn scroll_areas(
         &self,
-        windows: &[crate::smelt_edit::PaintedWindow],
+        windows: &[smelt_edit::PaintedWindow],
     ) -> Vec<crate::lua::paint::ScrollArea> {
         windows
             .iter()
             .map(|painted| {
-                let origin = |row: crate::smelt_edit::RowIndex| {
+                let origin = |row: smelt_edit::RowIndex| {
                     i64::from(painted.text.y) + row as i64 - painted.scroll_top as i64
                 };
                 let anchors = if painted.win == crate::app::well_known::TRANSCRIPT_WIN {
-                    self.conversation
-                        .transcript()
+                    self.transcript
                         .visible_block_layout()
                         .map(|(block, first_row, _)| (block.get(), origin(first_row)))
                         .collect()
@@ -1321,7 +1012,7 @@ impl TuiApp {
     fn run_frame_paints(
         &mut self,
         paints: &[crate::lua::paint::PaintSlot],
-        frame: &mut crate::smelt_edit::Grid,
+        frame: &mut smelt_edit::Grid,
         clock: &crate::lua::paint::PaintClock,
         changes: Option<&crate::lua::paint::FrameChanges>,
     ) {
@@ -1332,8 +1023,8 @@ impl TuiApp {
             cursor: frame.terminal_cursor_position(),
             ..*clock
         };
-        let area = crate::smelt_edit::Rect::new(0, 0, frame.width(), frame.height());
-        let context = crate::smelt_edit::DrawContext {
+        let area = smelt_edit::Rect::new(0, 0, frame.width(), frame.height());
+        let context = smelt_edit::DrawContext {
             terminal_width: frame.width(),
             terminal_height: frame.height(),
             theme: std::sync::Arc::clone(self.ui.theme()),
@@ -1347,15 +1038,13 @@ impl TuiApp {
     fn run_paint(
         &mut self,
         slot: crate::lua::paint::PaintSlot,
-        slice: &mut crate::smelt_edit::GridSlice<'_>,
-        context: &crate::smelt_edit::DrawContext,
+        slice: &mut smelt_edit::GridSlice<'_>,
+        context: &smelt_edit::DrawContext,
         clock: &crate::lua::paint::PaintClock,
         changes: Option<&crate::lua::paint::FrameChanges>,
     ) {
-        let lua = self.lua.execution();
-        let result = crate::lua::scope_app(self, || {
-            crate::lua::paint::paint(&lua, slot, slice, context, clock, changes)
-        });
+        let result = self
+            .with_ui_lua(|lua| crate::lua::paint::paint(lua, slot, slice, context, clock, changes));
         if let Err(error) = result {
             self.fail_paint(slot.id, &error);
         }
@@ -1363,11 +1052,7 @@ impl TuiApp {
 
     /// Remove a paint whose callback raised `error`. It would raise it again
     /// on every frame, so it is reported once; `/reload` restores it.
-    pub(crate) fn fail_paint(
-        &mut self,
-        paint: crate::smelt_edit::layout::PaintId,
-        error: &mlua::Error,
-    ) {
+    pub(crate) fn fail_paint(&mut self, paint: smelt_edit::layout::PaintId, error: &mlua::Error) {
         if self.remove_paint(paint) {
             self.record_notice(
                 smelt_core::messages::MessageKind::Error,
@@ -1380,7 +1065,7 @@ impl TuiApp {
     /// Repaint after `after`, or on the next frame. `false` for a removed paint.
     pub(crate) fn invalidate_paint(
         &mut self,
-        paint: crate::smelt_edit::layout::PaintId,
+        paint: smelt_edit::layout::PaintId,
         after: Option<std::time::Duration>,
     ) -> bool {
         let known = self.paint_registry.contains(paint);
@@ -1405,7 +1090,7 @@ impl TuiApp {
         callback_id: u64,
         name: Option<String>,
         options: crate::lua::paint::PaintOptions,
-    ) -> crate::smelt_edit::layout::PaintId {
+    ) -> smelt_edit::layout::PaintId {
         let (paint_id, previous) = self.paint_registry.register(callback_id, name, options);
         self.request_urgent_render();
         let stale = self.ui.leaf_clear_callbacks(paint_id);
@@ -1414,7 +1099,7 @@ impl TuiApp {
         paint_id
     }
 
-    pub(crate) fn remove_paint(&mut self, paint: crate::smelt_edit::layout::PaintId) -> bool {
+    pub(crate) fn remove_paint(&mut self, paint: smelt_edit::layout::PaintId) -> bool {
         self.request_urgent_render();
         let released = self.ui.leaf_clear_callbacks(paint);
         self.release_lua_callbacks(released);
@@ -1440,7 +1125,7 @@ impl TuiApp {
 
     /// Populate the input-leaf buffer, cursor, and viewport. Cursor positions are content-local;
     /// the leaf's gutter shift is applied by `Window::render`.
-    fn sync_input_layer(&mut self, prompt_rect: crate::smelt_edit::Rect, has_prompt_cursor: bool) {
+    fn sync_input_layer(&mut self, prompt_rect: smelt_edit::Rect, has_prompt_cursor: bool) {
         let gutters = self
             .ui
             .win(crate::app::PROMPT_WIN)
@@ -1477,17 +1162,16 @@ impl TuiApp {
             } else {
                 // Cursor is off-screen - hide it so a stale shape from the prior frame
                 // doesn't draw a stray glyph.
-                self.ui
-                    .set_cursor_shape(crate::smelt_edit::CursorShape::Hidden);
+                self.ui.set_cursor_shape(smelt_edit::CursorShape::Hidden);
             }
         }
     }
 
-    fn fallback_main_layout(&mut self, prompt_input_rows: u16) -> crate::smelt_edit::LayoutTree {
+    fn fallback_main_layout(&mut self, prompt_input_rows: u16) -> smelt_edit::LayoutTree {
         if let Some(id) = self.active_docked_dialog() {
             self.ui
                 .docked_surface_layout(id)
-                .unwrap_or_else(|| crate::smelt_edit::LayoutTree::leaf(crate::app::TRANSCRIPT_WIN))
+                .unwrap_or_else(|| smelt_edit::LayoutTree::leaf(crate::app::TRANSCRIPT_WIN))
         } else {
             layout::seed_layout_tree(prompt_input_rows)
         }
@@ -1500,7 +1184,7 @@ impl TuiApp {
         term_w: u16,
         term_h: u16,
         prompt_input_rows: u16,
-    ) -> Option<crate::smelt_edit::LayoutTree> {
+    ) -> Option<smelt_edit::LayoutTree> {
         let dialog = self.active_docked_dialog();
         let lua = self.lua.lua();
         let func =
@@ -1521,17 +1205,17 @@ impl TuiApp {
             state.set("dialog_expanded", surface.expanded()).ok()?;
             state
                 .set(
-                    "dialog_blocks_agent",
-                    self.ui.modal_blocks_agent(surface.modal()),
+                    "dialog_for_agent",
+                    self.ui.modal_is_for_agent(surface.modal()),
                 )
                 .ok()?;
         }
         let result: mlua::Result<(mlua::AnyUserData, mlua::Function)> =
-            crate::lua::scope_app(self, || func.call(state.clone()));
+            self.enter(|| func.call(state.clone()));
         match result {
             Ok((ud, finish)) => {
                 let tree = self.resolve_main_layout(ud, dialog);
-                if let Err(e) = crate::lua::scope_app(self, || finish.call::<()>(tree.is_some())) {
+                if let Err(e) = self.enter(|| finish.call::<()>(tree.is_some())) {
                     self.record_lua_error(format!("screen cleanup: {e}"));
                 }
                 if tree.is_some() {
@@ -1547,15 +1231,15 @@ impl TuiApp {
             "fallback_screen",
         )
         .ok()?;
-        let ud = crate::lua::scope_app(self, || fallback.call(state)).ok()?;
+        let ud = self.enter(|| fallback.call(state)).ok()?;
         self.resolve_main_layout(ud, dialog)
     }
 
     fn resolve_main_layout(
         &mut self,
         ud: mlua::AnyUserData,
-        dialog: Option<crate::smelt_edit::ContainerId>,
-    ) -> Option<crate::smelt_edit::LayoutTree> {
+        dialog: Option<smelt_edit::ContainerId>,
+    ) -> Option<smelt_edit::LayoutTree> {
         let node = ud
             .borrow::<crate::lua::api::overlay_layout::LuaUiLayout>()
             .ok()?
@@ -1566,7 +1250,7 @@ impl TuiApp {
             return None;
         }
 
-        let mut window_leaves: Vec<crate::smelt_edit::WinId> = Vec::new();
+        let mut window_leaves: Vec<smelt_edit::WinId> = Vec::new();
         let layout = crate::lua::ui_ops::build_layout_tree(self, &node, &mut window_leaves)
             .and_then(|tree| {
                 crate::lua::ui_ops::validate_split_mounts(
@@ -1604,7 +1288,7 @@ impl TuiApp {
         mut prompt_rect: layout::Rect,
         has_prompt_cursor: bool,
         has_transcript_cursor: bool,
-    ) -> Option<crate::smelt_edit::PreparedWindowRequest> {
+    ) -> Option<smelt_edit::PreparedWindowRequest> {
         let dialog_windows = self.active_docked_dialog().and_then(|id| {
             let modal = self.ui.docked_surface(id)?.modal();
             self.ui.modal_leaves(modal).map(<[_]>::to_vec)
@@ -1639,7 +1323,7 @@ impl TuiApp {
     /// registration, invalidation, or a change in resolved content size. Unmounted
     /// windows stay dirty; destroyed windows release their renderer callbacks.
     /// Dispatching every window answers the pending repaint request.
-    fn dispatch_lua_renderers(&mut self, windows: Option<&[crate::smelt_edit::WinId]>) {
+    fn dispatch_lua_renderers(&mut self, windows: Option<&[smelt_edit::WinId]>) {
         let lua = self.lua.lua();
         let shared = self.lua.shared();
         if windows.is_none() {
@@ -1648,18 +1332,14 @@ impl TuiApp {
         // Snapshot dirty callbacks so the registry mutex is not held across Lua
         // calls. Mark them clean first so a callback can invalidate itself for a
         // later frame without that request being overwritten.
-        let entries: Vec<(crate::smelt_edit::WinId, mlua::Function)> = {
-            let mut guard = match shared.win_renderers.lock() {
-                Ok(guard) => guard,
-                Err(_) => return,
-            };
-            if guard.is_empty() {
+        let entries: Vec<(smelt_edit::WinId, mlua::Function)> = {
+            let mut renderers = shared.win_renderers();
+            if renderers.is_empty() {
                 return;
             }
             let bounds = self.ui.resolved_win_geometry();
             let mut entries = Vec::new();
-            for (&raw_id, renderer) in guard.iter_mut() {
-                let win_id = crate::smelt_edit::WinId(raw_id);
+            for (&win_id, renderer) in renderers.iter_mut() {
                 let Some(&(width, rect)) = bounds.get(&win_id) else {
                     renderer.dirty = true;
                     renderer.rendered_geometry = None;
@@ -1693,7 +1373,7 @@ impl TuiApp {
                 continue;
             }
             let win_ud = crate::lua::api::win::LuaWin { id: win_id };
-            let result = crate::lua::scope_app(self, move || function.call::<()>((win_ud,)));
+            let result = self.enter(move || function.call::<()>((win_ud,)));
             if let Err(error) = result {
                 self.record_lua_error(format!("win renderer for {win_id:?}: {error}"));
             }
@@ -1709,7 +1389,7 @@ impl TuiApp {
     }
 }
 
-fn prompt_block_cursor(theme: &crate::smelt_edit::Theme) -> crate::smelt_edit::CursorShape {
+fn prompt_block_cursor(theme: &smelt_edit::Theme) -> smelt_edit::CursorShape {
     let (fg, bg) = if theme.is_light() {
         (
             smelt_core::style::Color::White,
@@ -1721,9 +1401,9 @@ fn prompt_block_cursor(theme: &crate::smelt_edit::Theme) -> crate::smelt_edit::C
             smelt_core::style::Color::White,
         )
     };
-    crate::smelt_edit::CursorShape::Block {
+    smelt_edit::CursorShape::Block {
         glyph: ' ',
-        style: crate::smelt_edit::Style {
+        style: smelt_edit::Style {
             fg: Some(fg),
             bg: Some(bg),
             ..Default::default()
@@ -1734,6 +1414,7 @@ fn prompt_block_cursor(theme: &crate::smelt_edit::Theme) -> crate::smelt_edit::C
 #[cfg(test)]
 mod tests {
     use super::*;
+    use protocol::TurnEvent;
 
     #[test]
     fn unchanged_large_prompt_height_reuses_projection_and_wrapping_without_allocating() {
@@ -1933,310 +1614,27 @@ mod tests {
     }
 
     #[test]
-    fn continuation_mutations_apply_together_at_the_frame_boundary() {
+    fn streamed_text_types_in_over_later_frames() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.start_turn(1);
-        let mut sink = std::io::sink();
+        app.render_to_frame();
 
-        app.tui.dispatch_engine_event_in_render_loop_to(
-            protocol::EngineEvent::Turn(TurnEvent::TextDelta {
-                delta: "first".into(),
-            }),
-            &mut sink,
-        );
-        app.tui.render_pending_transient_frame_to(&mut sink);
-
-        app.tui.dispatch_engine_event_in_render_loop_to(
-            protocol::EngineEvent::Turn(TurnEvent::TextDelta {
-                delta: " second".into(),
-            }),
-            &mut sink,
-        );
-        app.tui.dispatch_engine_event_in_render_loop_to(
-            protocol::EngineEvent::Turn(TurnEvent::TextDelta {
-                delta: " third".into(),
-            }),
-            &mut sink,
-        );
-
-        fn streamed_text(app: &crate::app::test_harness::TestApp) -> String {
-            let id = app
-                .tui
-                .conversation
-                .transcript()
-                .history()
-                .last_transcript_block_id()
-                .expect("streamed text block");
-            let smelt_transcript::transcript_model::Block::Text { content } = app
-                .tui
-                .conversation
-                .transcript()
-                .history()
-                .block(id)
-                .expect("streamed text")
-            else {
-                panic!("last block is streamed text");
-            };
-            content.snapshot()
+        for delta in ["first", " second", " third"] {
+            app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
+                delta: delta.into(),
+            }));
         }
-        assert_eq!(streamed_text(&app), "first");
+        let screen = app.render_to_frame().text();
+        assert!(!screen.contains("first second third"), "{screen}");
 
-        app.clock.advance(6 * CONTINUATION_FRAME_INTERVAL);
-        assert!(app.tui.render_pending_transient_frame_to(&mut sink));
-        assert_eq!(streamed_text(&app), "first second third");
+        app.clock.advance(crate::app::stream_reveal::MAX_SPREAD);
+        assert!(app.tui.scheduled_frame_is_due());
         assert!(
             !app.tui.frame_scheduler.needs_composition(),
-            "revealing the composed text only needs a presentation"
+            "typing in known text only needs a presentation"
         );
-        let screen = app.tui.ui.flushed_snapshot().text();
-        assert!(
-            screen.contains('f') && !screen.contains("first second third"),
-            "the new text types in over later frames: {screen}"
-        );
-        app.clock.advance(crate::app::stream_reveal::MAX_SPREAD);
-        assert!(app.tui.render_pending_transient_frame_to(&mut sink));
-        let screen = app.tui.ui.flushed_snapshot().text();
+        let screen = app.render_to_frame().text();
         assert!(screen.contains("first second third"), "{screen}");
-    }
-
-    #[test]
-    fn response_draft_rejection_waits_for_queued_stream_continuations() {
-        let mut app = crate::app::test_harness::TestApp::builder().build();
-        app.start_turn(1);
-        app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
-            delta: "rejected first".into(),
-        }));
-        app.tui
-            .queue_engine_continuation(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
-                delta: " rejected queued".into(),
-            }));
-        app.dispatch_engine_event(protocol::EngineEvent::Turn(
-            TurnEvent::ResponseDraftRejected,
-        ));
-        app.tui
-            .queue_engine_continuation(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
-                delta: "valid answer".into(),
-            }));
-        app.tui.apply_pending_transcript_work();
-        app.render_to_frame();
-        app.clock.advance(crate::app::stream_reveal::MAX_SPREAD);
-        let frame = app.render_to_frame().text();
-        assert!(frame.contains("valid answer"));
-        assert!(!frame.contains("rejected"));
-        app.assert_invariants();
-    }
-
-    #[test]
-    fn response_draft_acceptance_waits_for_queued_stream_continuations() {
-        let mut app = crate::app::test_harness::TestApp::builder().build();
-        app.start_turn(1);
-        app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
-            delta: "accepted first".into(),
-        }));
-        app.tui
-            .queue_engine_continuation(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
-                delta: " accepted queued".into(),
-            }));
-        app.dispatch_engine_event(protocol::EngineEvent::Turn(
-            TurnEvent::ResponseDraftAccepted,
-        ));
-        app.tui
-            .queue_engine_continuation(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
-                delta: "rejected next".into(),
-            }));
-        app.dispatch_engine_event(protocol::EngineEvent::Turn(
-            TurnEvent::ResponseDraftRejected,
-        ));
-        app.tui.apply_pending_transcript_work();
-        let frame = app.render_to_frame().text();
-        assert!(frame.contains("accepted first accepted queued"));
-        assert!(!frame.contains("rejected"));
-        app.assert_invariants();
-    }
-
-    #[test]
-    fn every_engine_continuation_uses_the_shared_classification() {
-        let events = [
-            protocol::EngineEvent::Turn(TurnEvent::ReasoningPartDelta {
-                id: "reasoning".into(),
-                kind: protocol::ReasoningKind::Raw,
-                delta: "delta".into(),
-                title: None,
-            }),
-            protocol::EngineEvent::Turn(TurnEvent::TextDelta {
-                delta: "delta".into(),
-            }),
-            protocol::EngineEvent::Turn(TurnEvent::ToolCallDraftDelta {
-                stream_id: "draft".into(),
-                call_id: None,
-                tool_name: Some("read_file".into()),
-                delta: "delta".into(),
-            }),
-            protocol::EngineEvent::Turn(TurnEvent::ToolOutput {
-                invocation_id: protocol::InvocationId::new(1),
-                call_id: "call".into(),
-                line: "delta".into(),
-            }),
-            protocol::EngineEvent::EngineAskDelta {
-                id: 1,
-                delta: "delta".into(),
-            },
-        ];
-
-        assert!(events.iter().all(is_engine_continuation));
-        assert!(!is_engine_continuation(&protocol::EngineEvent::Turn(
-            TurnEvent::ReasoningPartStarted {
-                id: "reasoning".into(),
-                kind: protocol::ReasoningKind::Raw,
-            }
-        )));
-    }
-
-    #[test]
-    fn engine_ask_keeps_only_its_first_delta_urgent() {
-        let mut app = crate::app::test_harness::TestApp::builder().build();
-        let mut sink = std::io::sink();
-
-        app.tui.dispatch_engine_event_in_render_loop_to(
-            protocol::EngineEvent::EngineAskDelta {
-                id: 7,
-                delta: "first".into(),
-            },
-            &mut sink,
-        );
-        assert!(app.tui.continuing_engine_ask_ids.contains(&7));
-        assert!(app.tui.transcript_work.is_empty());
-        assert!(app.tui.render_pending_transient_frame_to(&mut sink));
-
-        for delta in [" second", " third"] {
-            app.tui.dispatch_engine_event_in_render_loop_to(
-                protocol::EngineEvent::EngineAskDelta {
-                    id: 7,
-                    delta: delta.into(),
-                },
-                &mut sink,
-            );
-        }
-        assert_eq!(app.tui.transcript_work.len(), 2);
-
-        app.tui.dispatch_engine_event_in_render_loop_to(
-            protocol::EngineEvent::EngineAskResponse {
-                id: 7,
-                message: None,
-                error: None,
-            },
-            &mut sink,
-        );
-        assert!(app.tui.transcript_work.is_empty());
-        assert!(!app.tui.continuing_engine_ask_ids.contains(&7));
-    }
-
-    #[test]
-    fn cancellation_discards_queued_text_reasoning_and_draft_continuations() {
-        let mut app = crate::app::test_harness::TestApp::builder().build();
-        app.start_turn(1);
-        let mut sink = std::io::sink();
-
-        app.tui.dispatch_engine_event_in_render_loop_to(
-            protocol::EngineEvent::Turn(TurnEvent::TextDelta {
-                delta: "visible before cancellation".into(),
-            }),
-            &mut sink,
-        );
-        app.tui.render_pending_transient_frame_to(&mut sink);
-        app.tui.dispatch_engine_event_in_render_loop_to(
-            protocol::EngineEvent::Turn(TurnEvent::ReasoningPartStarted {
-                id: "reasoning".into(),
-                kind: protocol::ReasoningKind::Raw,
-            }),
-            &mut sink,
-        );
-        app.tui.dispatch_engine_event_in_render_loop_to(
-            protocol::EngineEvent::Turn(TurnEvent::ToolCallDraftStarted {
-                stream_id: "draft".into(),
-                call_id: None,
-                tool_name: Some("read_file".into()),
-                native: false,
-            }),
-            &mut sink,
-        );
-        app.tui.dispatch_engine_event_in_render_loop_to(
-            protocol::EngineEvent::Turn(TurnEvent::TextDelta {
-                delta: " queued text".into(),
-            }),
-            &mut sink,
-        );
-        app.tui.dispatch_engine_event_in_render_loop_to(
-            protocol::EngineEvent::Turn(TurnEvent::ReasoningPartDelta {
-                id: "reasoning".into(),
-                kind: protocol::ReasoningKind::Raw,
-                delta: "queued reasoning".into(),
-                title: None,
-            }),
-            &mut sink,
-        );
-        app.tui.dispatch_engine_event_in_render_loop_to(
-            protocol::EngineEvent::Turn(TurnEvent::ToolCallDraftDelta {
-                stream_id: "draft".into(),
-                call_id: None,
-                tool_name: Some("read_file".into()),
-                delta: "queued draft".into(),
-            }),
-            &mut sink,
-        );
-        assert_eq!(app.tui.transcript_work.len(), 3);
-
-        app.tui.discard_turn(crate::app::TurnEnd::Cancelled);
-        assert!(app.tui.transcript_work.is_empty());
-        let frame = app.render_to_frame();
-        assert!(frame.text().contains("visible before cancellation"));
-        assert!(!frame.text().contains("queued text"));
-        assert!(!frame.text().contains("queued reasoning"));
-        assert!(!frame.text().contains("queued draft"));
-    }
-
-    #[test]
-    fn exec_continuations_share_the_frame_boundary_queue() {
-        let mut app = crate::app::test_harness::TestApp::builder().build();
-        app.tui.start_exec("printf test".into());
-        let block_id = app
-            .tui
-            .conversation
-            .transcript()
-            .history()
-            .last_transcript_block_id()
-            .expect("exec block");
-
-        app.tui.append_exec_output("first".into());
-        app.tui.append_exec_output(" second".into());
-        let smelt_transcript::transcript_model::Block::Exec { output, .. } = app
-            .tui
-            .conversation
-            .transcript()
-            .history()
-            .block(block_id)
-            .expect("exec block")
-        else {
-            panic!("last block is exec output");
-        };
-        assert!(output.is_empty());
-
-        app.tui.finish_exec(None);
-        assert!(app
-            .tui
-            .render_pending_transient_frame_to(&mut std::io::sink()));
-
-        let history = app.tui.conversation.transcript().history();
-        let smelt_transcript::transcript_model::Block::Exec { output, .. } =
-            history.block(block_id).expect("completed exec block")
-        else {
-            panic!("last block is exec output");
-        };
-        assert_eq!(output.snapshot(), "first\n second");
-        assert_eq!(
-            history.status(block_id),
-            Some(smelt_transcript::transcript_model::Status::Done)
-        );
     }
 
     #[test]
@@ -2254,11 +1652,10 @@ mod tests {
         assert!(!app.tui.frame_scheduler.needs_composition());
 
         app.clock.advance(std::time::Duration::from_secs(1));
-        app.tui.tick_runtime();
+        app.tick_runtime();
         app.tui.schedule_lua_frame();
-        assert!(app
-            .tui
-            .render_requested_transient_frame_to(&mut std::io::sink()));
+        assert!(app.tui.scheduled_frame_is_due());
+        app.tui.render_scheduled_to(&mut std::io::sink());
         assert!(app.presented_frame().text().contains("1s"));
     }
 
@@ -2282,11 +1679,7 @@ mod tests {
         .expect("install animation renderer probe");
 
         app.render_normal_to(&mut std::io::sink());
-        let projection_count = app
-            .tui
-            .conversation
-            .transcript()
-            .projection_count_for_harness();
+        let projection_count = app.tui.transcript.projection_count();
         assert_eq!(projection_count, 1, "initial frame must project once");
         let initial_renderer_calls = app
             .lua_int_global("animation_renderer_calls")
@@ -2297,16 +1690,12 @@ mod tests {
                 .request_animation_render(std::time::Duration::from_millis(16));
             app.clock.advance(std::time::Duration::from_millis(16));
             app.tick_timers();
-            assert!(app
-                .tui
-                .render_requested_transient_frame_to(&mut std::io::sink()));
+            assert!(app.tui.scheduled_frame_is_due());
+            app.tui.render_scheduled_to(&mut std::io::sink());
         }
 
         assert_eq!(
-            app.tui
-                .conversation
-                .transcript()
-                .projection_count_for_harness(),
+            app.tui.transcript.projection_count(),
             projection_count,
             "animation-only frames must not plan or project the transcript"
         );
@@ -2334,7 +1723,7 @@ mod tests {
         assert_eq!(app.tui.scheduled_frame_delay(), None);
 
         app.clock.advance(std::time::Duration::from_millis(16));
-        app.tui.tick_runtime();
+        app.tick_runtime();
         app.tui.schedule_lua_frame();
         assert!(
             app.tui.scheduled_frame_delay().is_some(),
@@ -2362,7 +1751,7 @@ mod tests {
             "#,
         )
         .expect("spawn task");
-        app.tui.tick_runtime();
+        app.tick_runtime();
         app.tui.schedule_lua_frame();
         app.render_normal_to(&mut std::io::sink());
         app.tui.schedule_lua_frame();
@@ -2400,21 +1789,14 @@ mod tests {
 
         app.clock.advance(std::time::Duration::from_millis(1_000));
         let initial = app.render_to_frame();
-        assert!(initial.text().contains("1.0s"));
-        let initial_projection_count = app
-            .tui
-            .conversation
-            .transcript()
-            .projection_count_for_harness();
+        assert!(initial.text().contains("1.0s"), "{}", initial.text());
+        let initial_projection_count = app.tui.transcript.projection_count();
 
         app.clock.advance(std::time::Duration::from_millis(50));
         let before_deadline = app.render_to_frame();
         assert!(before_deadline.text().contains("1.0s"));
         assert_eq!(
-            app.tui
-                .conversation
-                .transcript()
-                .projection_count_for_harness(),
+            app.tui.transcript.projection_count(),
             initial_projection_count,
             "elapsed animation before the declared refresh deadline must reuse the row tape"
         );
@@ -2423,10 +1805,7 @@ mod tests {
         let at_deadline = app.render_to_frame();
         assert!(at_deadline.text().contains("1.1s"));
         assert_eq!(
-            app.tui
-                .conversation
-                .transcript()
-                .projection_count_for_harness(),
+            app.tui.transcript.projection_count(),
             initial_projection_count + 1,
             "a due declarative refresh must rebuild the retained transcript projection"
         );
@@ -2459,10 +1838,8 @@ mod tests {
             app.tui
                 .lua
                 .shared()
-                .win_renderers
-                .lock()
-                .expect("renderer registry")
-                .get(&win_id)
+                .win_renderers()
+                .get(&smelt_edit::WinId(win_id))
                 .expect("retained renderer")
                 .dirty,
             "an unmounted renderer must remain dirty"
@@ -2566,9 +1943,9 @@ mod tests {
         assert_eq!(app.lua_int_global("prompt_queue_renderer_calls"), Some(1));
         assert_eq!(app.lua_int_global("prompt_queue_layout_calls"), Some(1));
 
-        assert!(app.tui.queue_mut().try_push(
+        assert!(app.session.queue_mut().try_push(
             crate::app::QueueStage::Turn,
-            crate::app::QueuedInput::request_from_text("queued", "queued", 0)
+            smelt_harness::session::QueuedInput::request_from_text("queued", "queued", 0)
         ));
         app.render_silent();
         assert_eq!(app.lua_int_global("prompt_queue_layout_calls"), Some(2));
@@ -2607,7 +1984,7 @@ mod tests {
     }
 
     #[test]
-    fn turn_completing_inside_a_frame_paints_the_finished_work_state() {
+    fn a_completed_turn_paints_the_finished_work_state() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.start_turn(1);
         app.render_to_frame();
@@ -2616,19 +1993,12 @@ mod tests {
         app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
             delta: "answer".into(),
         }));
-        app.tui
-            .queue_engine_continuation(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
-                delta: " tail".into(),
-            }));
         app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
             turn_id: 1,
             history: None,
             meta: None,
         }));
-        assert!(app.agent_running());
-
-        let mut sink = std::io::sink();
-        app.render_normal_to(&mut sink);
+        app.render_normal_to(&mut std::io::sink());
         assert!(!app.agent_running());
         let state: String = app
             .eval_lua(r#"return smelt.signal.get("work_state")"#)

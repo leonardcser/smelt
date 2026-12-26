@@ -462,20 +462,6 @@ function M.tool_collapsed_detail(block, ctx, presentation)
   return detail
 end
 
---- Read/staleness error the tool preflight would report for a streamed draft,
---- once its path argument `path_arg` has finished streaming. `noun` labels the
---- entity in the message (`"file"` or `"notebook"`).
----@type fun(block: smelt.transcript.Block, path_arg: string, noun: string): string|nil
-function M.unread_file_error(block, path_arg, noun)
-  for _, field in ipairs(block.argument_fields or {}) do
-    if field.name == path_arg then
-      if not field.complete then return nil end
-      return __smelt_internal.fs.__staleness_error((block.args or {})[path_arg] or "", noun)
-    end
-  end
-  return nil
-end
-
 -- Body options whose `width` is computed on first read, so only bodies that
 -- read it take on `ctx.width`'s re-render on resize.
 local function body_options(ctx, opts)
@@ -513,11 +499,9 @@ function M.render_tool_body(block, ctx, opts, presentation)
   local renderer = presentation.body
   local draft_renderer = presentation.draft
   if block.draft and draft_renderer then
-    -- Native calls skip smelt's preflight, so its errors never apply to them.
-    local draft_error = not block.native and presentation.draft_error and presentation.draft_error(block)
-    if draft_error then
+    if block.draft_error then
       return layout.gutter(
-        layout.text(draft_error, { style = "ErrorMsg" }),
+        layout.text(block.draft_error, { style = "ErrorMsg" }),
         { text = opts.gutter or "  " }
       )
     end

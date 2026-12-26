@@ -1,4 +1,22 @@
+use super::part::{lua_work_ready, PartLua, TestPart};
 use super::*;
+
+fn in_task(snippet: &str) -> String {
+    format!(
+        "__task_error = nil
+         smelt.spawn(function()
+             local ok, err = pcall(function() {snippet} end)
+             if not ok then __task_error = tostring(err) end
+         end)"
+    )
+}
+
+fn task_result(part: &mut impl PartLua) -> Result<(), String> {
+    match part.eval_lua("return __task_error")? {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
 
 impl TestApp {
     /// Side-channel: invoke the transactional `/reload` pipeline. It loads a
@@ -7,17 +25,31 @@ impl TestApp {
     /// resources keep stable ids while the retired generation's anonymous
     /// resources close.
     pub fn reload_lua(&mut self) {
-        self.tui.reload_lua();
+        for part in self.parts() {
+            part.reload_now();
+        }
         self.wait_for_workspace();
         self.drain_signals_pending();
+        self.sync();
     }
 
+    /// What `/reload` asks for.
     pub fn schedule_lua_reload(&mut self, now: bool) -> bool {
-        self.tui.schedule_lua_reload(now)
+        let new = self.tui.request_reload(now);
+        self.sync();
+        new
+    }
+
+    /// What each part asks for once the config file changed.
+    pub(crate) fn schedule_lua_config_reload(&mut self) {
+        for part in self.parts() {
+            part.schedule_config_reload();
+        }
     }
 
     pub fn drain_idle_work(&mut self) -> bool {
-        self.tui.drain_idle_work()
+        self.parts()
+            .fold(false, |worked, part| part.drain_idle_work() | worked)
     }
 
     /// Paint a frame, then run the runtime work the main loop does before
@@ -25,8 +57,18 @@ impl TestApp {
     /// window events about that frame.
     pub fn settle_frame(&mut self) {
         self.render_silent();
-        self.tui.quit_closed_standalone();
+        self.tui.quit_closed_command();
+        self.tick_runtime();
+    }
+
+    /// The runtime work of one round of the main loop of each side.
+    pub(crate) fn tick_runtime(&mut self) {
+        if self.linked.is_some() {
+            self.session.tick_runtime();
+            self.sync();
+        }
         self.tui.tick_runtime();
+        self.sync();
     }
 
     /// Pump Lua wakeups until no signal, callback, command or task resume is
@@ -35,7 +77,7 @@ impl TestApp {
     pub fn settle_lua(&mut self) {
         for _ in 0..1000 {
             self.feed_one(SourceEvent::LuaWakeup);
-            if !self.tui.has_queued_lua_work() {
+            if self.parts().all(|part| !part.has_queued_lua_work()) {
                 return;
             }
         }
@@ -45,37 +87,65 @@ impl TestApp {
     /// Finish background preparation before observing state, but leave reloads
     /// deferred by an active turn or modal for the next safe point.
     pub fn settle_ready_workspace(&mut self) {
-        if self.tui.lua_transition_can_run() {
-            self.wait_for_workspace();
-        }
+        self.drive_workspace_while(|part| part.transition_can_run());
     }
 
-    /// Drive preparation wakeups until a requested workspace transition or reload finishes.
-    pub fn wait_for_workspace(&mut self) {
+    /// Runs both parts until `done`.
+    #[track_caller]
+    pub(crate) fn wait_until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
         let deadline = super::wait_deadline();
-        while self.tui.lua_transition_pending() {
-            super::assert_before(deadline, "workspace transition");
-            self.tui.drain_idle_work();
+        while !done(self) {
+            let notice = self.toast().map(|notice| notice.summary);
+            super::assert_before(deadline, format_args!("{what}, notice: {notice:?}"));
+            self.session.drain_persist_reports();
+            while self.step_app_event() {}
+            self.drive_lua_tasks();
+            self.session.go_on_with_turn();
+            self.sync();
             std::thread::sleep(super::POLL_INTERVAL);
         }
     }
 
-    pub fn wait_for_project_context(&mut self) {
+    /// Drive preparation wakeups until a requested workspace transition or reload finishes.
+    pub(crate) fn wait_for_workspace(&mut self) {
+        self.drive_workspace_while(|part| part.transition_pending());
+    }
+
+    fn drive_workspace_while(&mut self, busy: impl Fn(&dyn TestPart) -> bool) {
         let deadline = super::wait_deadline();
-        while self.tui.project_context_pending() {
+        loop {
+            for part in self.parts() {
+                part.pump_lua();
+                part.drive_lua_tasks();
+                part.drain_idle_work();
+            }
+            // The UI follows where the session went.
+            self.sync();
+            if !self.parts().any(|part| busy(part)) {
+                return;
+            }
+            super::assert_before(deadline, "workspace transition");
+            std::thread::sleep(super::POLL_INTERVAL);
+        }
+    }
+
+    pub(crate) fn wait_for_project_context(&mut self) {
+        let deadline = super::wait_deadline();
+        while self.session.project_context_pending() {
             super::assert_before(deadline, "project context preparation");
-            self.tui.drain_idle_work();
+            self.session.drain_idle_work();
             std::thread::sleep(super::POLL_INTERVAL);
         }
     }
 
     /// Advance Lua work one step the way the event loop does: run work that is
     /// ready now, or else wait for the wakeup that background work sends the
-    /// main loop. Background results reach Lua only through a wakeup, so work
-    /// that never wakes the loop stalls here instead of passing.
+    /// main loop, or for an answer of the session. Background results reach Lua
+    /// only that way, so work that never wakes the loop stalls here instead of
+    /// passing.
     pub(crate) fn advance_lua(&mut self, deadline: std::time::Instant, what: &str) {
         if !self.lua_work_ready() {
-            while !self.tui.try_receive_lua_wakeup() {
+            while !self.parts().any(|part| part.take_wakeups()) && !self.sync() {
                 super::assert_before(
                     deadline,
                     format_args!("{what}: no wakeup reached the main loop"),
@@ -86,7 +156,7 @@ impl TestApp {
         self.feed_one(SourceEvent::LuaWakeup);
     }
 
-    pub fn wait_for_tool_result(&mut self, call_id: &str) {
+    pub(crate) fn wait_for_tool_result(&mut self, call_id: &str) {
         let deadline = super::wait_deadline();
         while !self.actions.iter().any(|action| {
             matches!(action,
@@ -98,7 +168,7 @@ impl TestApp {
     }
 
     /// Wait until the host answers tool evaluation `request_id` and return its answer.
-    pub fn wait_for_tool_evaluation(&mut self, request_id: u64) -> protocol::ToolEvaluation {
+    pub(crate) fn wait_for_tool_evaluation(&mut self, request_id: u64) -> protocol::ToolEvaluation {
         let deadline = super::wait_deadline();
         loop {
             let evaluation = self.actions.iter().find_map(|action| match action {
@@ -147,23 +217,25 @@ impl TestApp {
     }
 
     pub fn lua_transition_pending(&self) -> bool {
-        self.tui.lua_transition_pending()
+        self.session.lifecycle.transition().is_some() || self.tui.lifecycle.transition().is_some()
     }
 
     pub(crate) fn cwd_change_pending(&self) -> bool {
-        self.tui.lua.pending_cwd_change().is_some()
+        self.session.lifecycle.cwd_change().is_some()
     }
 
     /// Request an auto-reload and wait for it to commit.
     pub(crate) fn reload_lua_config(&mut self) {
-        self.tui.schedule_lua_config_reload();
+        self.schedule_lua_config_reload();
         self.wait_for_workspace();
         self.drain_signals_pending();
     }
 
+    /// Runs `line` as if the user had submitted it at the prompt.
     pub(crate) fn run_prompt_command(&mut self, line: &str) {
-        let now = protocol::clock::unix_time_ms(self.tui.core.clock.as_ref());
-        self.tui.run_prompt_command(line, now);
+        let source = CommandSource::Prompt(QueueStage::Turn);
+        self.tui.run_command_line(line, source);
+        self.sync();
     }
 
     /// Pump and drive Lua until nothing is runnable: no queued signals,
@@ -174,46 +246,39 @@ impl TestApp {
     pub fn drive_lua_tasks(&mut self) {
         let deadline = super::wait_deadline();
         loop {
-            self.tui.pump_lua();
-            self.tui.drive_lua_tasks();
+            for part in self.parts() {
+                part.pump_lua();
+                part.drive_lua_tasks();
+            }
+            self.sync();
             if !self.lua_work_runnable() {
                 return;
             }
             super::assert_before(deadline, "Lua work to settle");
-            if self.tui.lua.shared().has_work_in_flight() {
+            if self.has_work_in_flight() {
                 self.advance_lua(deadline, "Lua work in flight");
             }
         }
     }
 
-    fn lua_work_runnable(&self) -> bool {
-        // In-flight work is read first: a job queues its payload before it ends.
-        self.tui.lua.shared().has_work_in_flight()
-            || self.tui.lua.shared().has_pending_task_events()
-            || self.lua_work_ready()
+    /// Whether a part does work on another thread. A UI that waits for an answer
+    /// of the session does not.
+    fn has_work_in_flight(&self) -> bool {
+        let session = self.session.lua.shared().work_in_flight();
+        let ui = self.tui.lua.shared().work_in_flight();
+        session > 0 || ui > self.unanswered_calls()
     }
 
-    /// Lua work that can run now. Results from other threads are not ready
-    /// until their wakeup reaches the main loop.
-    fn lua_work_ready(&self) -> bool {
-        let now = self.tui.core.clock.instant_now();
-        let core = self.tui.lua.core_shared();
-        self.tui.core.signals.has_pending()
-            || self.tui.lua.shared().has_pending_callbacks()
-            || self.tui.lua.shared().has_pending_commands()
-            || !core
-                .task_inbox
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .is_empty()
+    fn lua_work_runnable(&mut self) -> bool {
+        // In-flight work is read first: a job queues its payload before it ends.
+        self.has_work_in_flight()
             || self
-                .tui
-                .lua
-                .shared()
-                .tasks
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .has_runnable(now)
+                .parts()
+                .any(|part| part.has_queued_lua_work() || lua_work_ready(part))
+    }
+
+    fn lua_work_ready(&mut self) -> bool {
+        self.parts().any(|part| lua_work_ready(part))
     }
 
     pub(crate) fn drive_lua_tasks_once(&mut self) -> usize {
@@ -224,7 +289,7 @@ impl TestApp {
 
     #[cfg(test)]
     pub(crate) fn try_receive_lua_wakeup(&mut self) -> bool {
-        self.tui.try_receive_lua_wakeup()
+        self.tui.lua.take_wakeups()
     }
 
     pub(crate) fn shutdown_lua(&mut self) -> Vec<String> {
@@ -232,16 +297,16 @@ impl TestApp {
     }
 
     pub(crate) fn fire_launch_ready(&mut self) {
-        self.tui.fire_launch_ready_for_harness();
+        self.tui.fire_ready(BringUpKind::Launch);
     }
 
     #[cfg(test)]
     pub(crate) fn lua_runtime_reconcile_pending(&self) -> bool {
-        self.tui.lua_runtime_reconcile_pending()
+        self.tui.lifecycle.reconcile_pending()
     }
 
     pub(crate) fn reconcile_committed_lua_runtime(&mut self) -> Result<(), String> {
-        self.tui.reconcile_committed_lua_runtime()
+        self.tui.reconcile_config()
     }
 
     pub(crate) fn complete_lua_tool(
@@ -252,8 +317,7 @@ impl TestApp {
         is_error: bool,
         metadata: Option<serde_json::Value>,
     ) {
-        smelt_harness::session_host::SessionFrontend::tool_completed(
-            &mut self.tui,
+        self.session.tool_completed(
             invocation,
             call_id,
             protocol::ToolOutcome {
@@ -265,74 +329,69 @@ impl TestApp {
         );
     }
 
-    /// Run an arbitrary Lua snippet while lending it the frontend host. Callers
-    /// that intentionally probe invalid arguments can use this boolean form after
-    /// wrapping those calls in Lua `pcall`.
+    /// Run an arbitrary Lua snippet in the UI. Callers that intentionally
+    /// probe invalid arguments can use this boolean form after wrapping those
+    /// calls in Lua `pcall`.
     pub fn run_lua(&mut self, snippet: &str) -> bool {
         self.run_lua_result(snippet).is_ok()
     }
 
+    /// Runs a snippet with the private API in the session.
     pub(crate) fn run_bundled_lua(&mut self, snippet: &str) -> bool {
-        let lua = self.tui.lua.lua().clone();
-        let result = crate::lua::scope_app(&mut self.tui, || {
-            let environment = smelt_core::lua::module::bundled_chunk_environment(&lua)
-                .map_err(|error| error.to_string())?;
-            lua.load(snippet)
-                .set_environment(environment)
-                .exec()
-                .map_err(|error| error.to_string())
-        });
-        self.tui.pump_lua();
-        self.tui.try_perform_scheduled_runtime_reconcile();
-        self.tui.drain_deferred_layout();
+        let result = self.session.run_bundled_lua(snippet);
+        self.sync();
         result.is_ok()
     }
 
-    /// Run a Lua snippet and preserve the Lua error for focused harnesses that
-    /// require a valid call path to succeed.
+    /// Run a Lua snippet in the UI and preserve the Lua error for focused
+    /// harnesses that require a valid call path to succeed.
     pub fn run_lua_result(&mut self, snippet: &str) -> Result<(), String> {
-        let result = self.exec_lua_entry(snippet);
-        self.tui.pump_lua();
-        self.tui.try_perform_scheduled_runtime_reconcile();
-        self.tui.drain_deferred_layout();
+        let result = self.tui.run_lua(snippet);
+        self.sync();
         self.wait_for_writer_startup();
         result
     }
 
-    /// Run a snippet that waits in a task, until it ends or parks.
-    pub fn run_lua_task(&mut self, snippet: &str) -> Result<(), String> {
-        self.run_lua_result(&format!(
-            "__task_error = nil
-             smelt.spawn(function()
-                 local ok, err = pcall(function() {snippet} end)
-                 if not ok then __task_error = tostring(err) end
-             end)"
-        ))?;
+    /// The same in the session.
+    pub fn run_session_lua(&mut self, snippet: &str) -> Result<(), String> {
+        let result = self.session.run_lua(snippet);
+        self.sync();
+        self.wait_for_writer_startup();
+        result
+    }
+
+    /// Run a snippet in the UI and in the session, as both load the same config.
+    pub fn run_config_lua(&mut self, snippet: &str) -> Result<(), String> {
+        self.run_session_lua(snippet)?;
+        self.run_lua_result(snippet)
+    }
+
+    /// Run a snippet that waits in a task of the UI, until it ends or parks.
+    pub(crate) fn run_lua_task(&mut self, snippet: &str) -> Result<(), String> {
+        self.run_lua_result(&in_task(snippet))?;
         self.drive_lua_tasks();
-        match self.eval_lua("return __task_error")? {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        task_result(&mut self.tui)
+    }
+
+    /// The same in the session.
+    pub(crate) fn run_session_task(&mut self, snippet: &str) -> Result<(), String> {
+        self.run_session_lua(&in_task(snippet))?;
+        self.drive_lua_tasks();
+        task_result(&mut self.session)
     }
 
     /// Execute one Lua entry without pumping deferred callbacks or reconciliation.
-    pub fn exec_lua_entry(&mut self, snippet: &str) -> Result<(), String> {
-        let lua = self.tui.lua.lua().clone();
-        crate::lua::scope_app(&mut self.tui, || {
-            lua.load(snippet).exec().map_err(|error| error.to_string())
-        })
+    pub(crate) fn exec_lua_entry(&mut self, snippet: &str) -> Result<(), String> {
+        self.tui.eval_lua(snippet)
     }
 
-    /// Evaluate a Lua expression while lending it the frontend host.
+    /// Evaluate a Lua expression in the UI.
     pub fn eval_lua<T: mlua::FromLuaMulti>(&mut self, snippet: &str) -> Result<T, String> {
-        let lua = self.tui.lua.lua().clone();
-        crate::lua::scope_app(&mut self.tui, || {
-            lua.load(snippet).eval().map_err(|error| error.to_string())
-        })
+        self.tui.eval_lua(snippet)
     }
 
-    pub fn lua_int_global(&self, name: &str) -> Option<i64> {
-        self.tui.lua.lua.globals().get(name).ok()
+    pub(crate) fn lua_int_global(&self, name: &str) -> Option<i64> {
+        self.tui.lua_int_global(name)
     }
 
     pub(crate) fn set_lua_string_global(
@@ -340,14 +399,16 @@ impl TestApp {
         name: &str,
         value: impl Into<String>,
     ) -> Result<(), mlua::Error> {
-        self.tui.lua.lua.globals().set(name, value.into())
+        let value = value.into();
+        self.session.lua.lua.globals().set(name, value.as_str())?;
+        self.tui.lua.lua.globals().set(name, value)
     }
 
     pub(crate) fn clear_lua_messages(&mut self) {
         self.tui
             .lua
             .core_shared()
-            .session
+            .services
             .messages
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -360,7 +421,7 @@ impl TestApp {
         self.tui
             .lua
             .core_shared()
-            .session
+            .services
             .messages
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -376,7 +437,7 @@ impl TestApp {
         self.tui
             .lua
             .core_shared()
-            .session
+            .services
             .messages
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -390,13 +451,12 @@ impl TestApp {
         tool_name: &str,
         args: &std::collections::HashMap<String, serde_json::Value>,
     ) -> protocol::StyledLines {
-        let lua = self.tui.lua.execution();
-        crate::lua::scope_app(&mut self.tui, || lua.tool_summary(tool_name, args))
+        self.session
+            .with_lua(|lua| lua.tool_summary(tool_name, args))
     }
 
     pub fn mode_note(&mut self, mode: &str) -> String {
-        let lua = self.tui.lua.execution();
-        crate::lua::scope_app(&mut self.tui, || lua.mode_note(mode))
+        self.session.with_lua(|lua| lua.mode_note(mode))
     }
 
     /// Re-publish the signal diff + fire queued subscribers. Production
@@ -404,21 +464,34 @@ impl TestApp {
     /// skips that loop and exposes it here so tests can assert against
     /// the reactive `work_*` / `vim_mode` / `now` signals without driving
     /// a synthetic event.
-    pub fn tick_signals(&mut self) {
-        self.tui.publish_diff_signals();
-        self.tui.drain_signals_pending();
+    pub(crate) fn tick_signals(&mut self) {
+        self.sync();
+        for part in self.parts() {
+            part.publish_diff_signals();
+            part.drain_signals_pending();
+        }
+        self.sync();
     }
 
     pub(crate) fn drain_signals_pending(&mut self) {
-        self.tui.drain_signals_pending();
+        for part in self.parts() {
+            part.drain_signals_pending();
+        }
+        self.sync();
     }
 
     pub(crate) fn pump_lua(&mut self) {
-        self.tui.pump_lua();
+        for part in self.parts() {
+            part.pump_lua();
+        }
+        self.sync();
     }
 
     pub(crate) fn tick_timers(&mut self) {
-        self.tui.tick_timers();
+        for part in self.parts() {
+            part.tick_timers();
+        }
+        self.sync();
     }
 
     pub(crate) fn clear_timers(&mut self) {
@@ -434,7 +507,7 @@ impl TestApp {
     /// these before and after `reload_lua()` and assert equality. Successful
     /// reloads may add declared resources and retire names omitted by the
     /// candidate.
-    pub fn named_resource_counts(&self) -> (usize, usize, usize, usize) {
+    pub(crate) fn named_resource_counts(&self) -> (usize, usize, usize, usize) {
         let (bufs, wins, overlays) = self.tui.ui.named_counts();
         (bufs, wins, overlays, self.tui.paint_registry.named_count())
     }
@@ -495,10 +568,8 @@ impl TestApp {
                 check(&format!("commands[{name}]"), &cmd.handle);
             }
         }
-        if let Ok(kms) = core.keymaps.lock() {
-            for (key, handle) in kms.handlers() {
-                check(&format!("keymaps[{key}]"), handle);
-            }
+        for (key, handle) in self.tui.lua.shared().keymaps().handlers() {
+            check(&format!("keymaps[{key}]"), handle);
         }
         if let Ok(tools) = core.tools.lock() {
             for (name, t) in tools.iter() {
@@ -576,7 +647,8 @@ impl TestApp {
         // A failed candidate reports a sticky error in the live generation.
         // Include that renderer in both sides of the resource comparison.
         self.notify_workspace_error_sticky("testing failed reload".into());
-        self.drain_signals_pending();
+        self.settle_lua();
+        self.settle_frame();
         let generation = self.tui.core.lua_generation;
         let named_resources = self.named_resource_counts();
         self.tui.lua.lua.gc_collect().ok();
@@ -596,21 +668,34 @@ impl TestApp {
         for _ in 0..2 {
             std::fs::write(init_path, failing_candidate).expect("write failing Lua candidate");
             self.reload_lua();
-            self.tui.lua.lua.gc_collect().ok();
-            self.tui.lua.lua.gc_collect().ok();
             assert_eq!(self.tui.core.lua_generation, generation);
             assert_eq!(self.named_resource_counts(), named_resources);
-            let after = self.tui.lua.core_shared().lua_handles_live();
-            if after > baseline {
-                panic!(
-                    "FFI-LEDGER: handle leak across failed reload - count went {baseline} -> {after}"
-                );
-            }
+            let after = self.lua_handles_settling_at(baseline);
+            assert!(
+                after <= baseline,
+                "FFI-LEDGER: handle leak across failed reload - count went {baseline} -> {after}"
+            );
             self.assert_lua_handles_alive();
             self.assert_invariants();
         }
 
         std::fs::write(init_path, original).expect("restore Lua init after failed candidate");
+    }
+
+    /// The live handles of the UI once they are back at `baseline`, or if they
+    /// stay above it. The session reports a failed reload too, a moment later,
+    /// and each notice replaces the window of the one before.
+    fn lua_handles_settling_at(&mut self, baseline: u64) -> u64 {
+        for _ in 0..20 {
+            self.settle_lua();
+            self.settle_frame();
+            self.tui.lua.lua.gc_collect().ok();
+            self.tui.lua.lua.gc_collect().ok();
+            if self.lua_handles_live() <= baseline {
+                break;
+            }
+        }
+        self.lua_handles_live()
     }
 
     /// Consume the app and verify that Lua-owned registration userdata did not

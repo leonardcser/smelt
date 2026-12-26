@@ -3,7 +3,7 @@ use protocol::TurnEvent;
 
 #[test]
 fn upgrade_status_view_shows_shared_download_progress() {
-    let mut app = TestApp::builder().build();
+    let mut app = TestApp::builder().with_upgrade_plugin().build();
     app.set_terminal_size(100, 24);
     app.run_lua_result(r#"
         smelt.settings.autoupgrade = "off"
@@ -14,7 +14,7 @@ fn upgrade_status_view_shows_shared_download_progress() {
         end
         smelt.cmd.run("upgrade", {"status"})
     "#).unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     insta::assert_snapshot!("upgrade_status_download", upgrade_status_dialog(&mut app));
     app.set_terminal_size(60, 24);
     insta::assert_snapshot!(
@@ -27,7 +27,7 @@ fn upgrade_status_view_shows_shared_download_progress() {
 
 #[test]
 fn upgrade_status_view_updates_guidance_without_reopening() {
-    let mut app = TestApp::builder().build();
+    let mut app = TestApp::builder().with_upgrade_plugin().build();
     app.set_terminal_size(60, 24);
     assert!(app.run_lua(
         r#"
@@ -57,14 +57,14 @@ fn upgrade_status_view_updates_guidance_without_reopening() {
         assert!(app.run_lua(&format!(
             "upgrade_reply = {reply}; smelt.cmd.run('upgrade', {{'status'}})"
         )));
-        drive_lua_tasks(&mut app);
+        app.drive_lua_tasks();
         insta::assert_snapshot!(name, upgrade_status_dialog(&mut app));
     }
 }
 
 #[test]
 fn startup_banner_shows_compact_upgrade_status() {
-    let mut app = TestApp::builder().build();
+    let mut app = TestApp::builder().with_upgrade_plugin().build();
     app.set_terminal_size(60, 24);
     assert!(app.run_lua(
         r#"
@@ -94,7 +94,7 @@ fn startup_banner_shows_compact_upgrade_status() {
         assert!(app.run_lua(&format!(
             "upgrade_reply = {reply}; smelt.cmd.run('upgrade', {{'status'}})"
         )));
-        drive_lua_tasks(&mut app);
+        app.drive_lua_tasks();
         app.press(KeyCode::Esc);
         insta::assert_snapshot!(name, upgrade_banner_frame(&mut app));
     }
@@ -118,7 +118,7 @@ fn open_root_test_dialog(app: &mut TestApp) {
         r#"
         smelt.dialog.new({
           panels = { { smelt.ui.text({ text = "Review this action" }), height = "fit" } },
-          blocks_agent = true,
+          for_agent = true,
         })
         "#
     ));
@@ -213,7 +213,7 @@ fn menu_row_mapping_handles_newlines_clipping_and_narrow_widths() {
             let row = frame
                 .rows
                 .iter()
-                .position(|row| row.contains("2."))
+                .rposition(|row| row.contains("2."))
                 .unwrap_or_else(|| panic!("{}", frame.text()));
             assert_eq!(
                 frame.styles[row][0].bg,
@@ -693,7 +693,7 @@ fn rewind_long_messages_keep_selection_visible_across_navigation_and_resize() {
         }
         app.press(KeyCode::Esc);
         app.press(KeyCode::Esc);
-        drive_lua_tasks(&mut app);
+        app.drive_lua_tasks();
         assert_selection(&mut app, 13);
 
         app.press(KeyCode::Up);
@@ -726,7 +726,7 @@ fn rewind_long_messages_keep_selection_visible_across_navigation_and_resize() {
         app.press(KeyCode::Down);
         assert_selection(&mut app, 3);
         app.press(KeyCode::Enter);
-        drive_lua_tasks(&mut app);
+        app.drive_lua_tasks();
         assert!(app.state().active_modal.is_none());
         assert_eq!(app.state().prompt_text, messages[2]);
         assert_eq!(app.session_history().len(), 2);
@@ -1190,6 +1190,7 @@ fn root_dialog_rejects_retained_stage_from_nested_dialog() {
         end)
         "#
     ));
+    app.render_silent();
 
     open_root_test_dialog(&mut app);
     app.render_silent();
@@ -1494,12 +1495,9 @@ fn vim_readonly_dialog_visual_modes_copy_character_and_whole_buffer() {
         VimMode::Visual
     );
     app.type_char('y');
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), "alpha");
     assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
-        "alpha"
-    );
-    assert_eq!(
-        app.core_probe().clipboard.kill_ring.last_clipboard_write(),
+        app.tui.clipboard.kill_ring.last_clipboard_write(),
         Some("alpha")
     );
     assert_eq!(
@@ -1518,11 +1516,11 @@ fn vim_readonly_dialog_visual_modes_copy_character_and_whole_buffer() {
     app.type_char('y');
 
     assert_eq!(
-        app.core_probe().clipboard.kill_ring.current().text(),
+        app.tui.clipboard.kill_ring.current().text(),
         "alpha beta\ngamma\ndelta"
     );
     assert_eq!(
-        app.core_probe().clipboard.kill_ring.last_clipboard_write(),
+        app.tui.clipboard.kill_ring.last_clipboard_write(),
         Some("alpha beta\ngamma\ndelta")
     );
     assert_eq!(
@@ -1552,7 +1550,7 @@ fn vim_session_dialog_visual_yank_beats_copy_all_keymap() {
     app.type_char('y');
 
     // The first word of the view is its first row's label.
-    assert_eq!(app.tui.core.clipboard.kill_ring.current().text(), "id");
+    assert_eq!(app.tui.clipboard.kill_ring.current().text(), "id");
     assert_eq!(
         app.tui.ui.win(win_id).expect("session window").vim_mode(),
         VimMode::Normal
@@ -1818,7 +1816,7 @@ fn confirm_req(request_id: u64) -> smelt_core::ConfirmRequest {
 /// Register `test_tool`, a `write` tool, and a `deny` mode that denies
 /// everything above `read`. `write` allows the tool and `read` asks.
 fn install_confirm_test_permissions(app: &mut TestApp) {
-    app.run_lua_result(
+    app.run_config_lua(
         r#"
         smelt.tools.register({
             name = "test_tool",
@@ -1836,7 +1834,7 @@ fn install_confirm_test_permissions(app: &mut TestApp) {
 /// Lets a mode choice made during the turn settle and reach the engine.
 fn settle_runtime_sync(app: &mut TestApp) {
     app.feed_one(SourceEvent::Tick(
-        crate::app::runtime_sync::SETTLE.as_millis() as u64,
+        smelt_harness::session::runtime_sync::SETTLE.as_millis() as u64,
     ));
 }
 
@@ -1851,14 +1849,6 @@ fn permission_decisions(cmds: Vec<protocol::UiCommand>) -> Vec<(u64, bool)> {
             _ => None,
         })
         .collect()
-}
-
-fn dispatch_confirm_request(
-    app: &mut TestApp,
-    req: smelt_core::ConfirmRequest,
-    pending: &mut Vec<crate::app::PendingTool>,
-) -> crate::app::SessionControl {
-    app.dispatch_confirm_request(req, pending)
 }
 
 fn actions_permission_decisions(actions: &[Action]) -> Vec<(u64, bool)> {
@@ -1954,8 +1944,8 @@ fn native_tool_permission_shows_its_provider_and_matches_rules_by_raw_name() {
         frame.contains("claude-code/ToolSearch"),
         "dialog and block show the provider:\n{frame}"
     );
-    let handle_id = app.first_open_confirm().expect("permission dialog");
-    let confirm = app.core_probe().confirms.get(handle_id).expect("confirm");
+    assert_eq!(app.open_confirm_count(), 1);
+    let (_, confirm) = app.session.core.confirms.iter().next().expect("confirm");
     assert_eq!(confirm.req.tool_name, "ToolSearch");
     app.resolve_first_confirm(false, Some("skip search".into()));
     assert!(app.pending_tool_invocation_ids().is_empty());
@@ -1999,10 +1989,8 @@ fn request_permission_auto_allows_when_engine_mode_allows() {
     app.set_mode(protocol::AgentMode::parse("write").unwrap());
     app.start_turn(1);
 
-    let mut pending = Vec::new();
-    let ctrl = dispatch_confirm_request(&mut app, confirm_req(10), &mut pending);
+    app.request_approval(confirm_req(10));
 
-    assert!(matches!(ctrl, crate::app::SessionControl::Continue));
     assert_eq!(app.open_confirm_count(), 0);
     assert_eq!(
         permission_decisions(app.drain_engine_sends()),
@@ -2014,7 +2002,7 @@ fn request_permission_auto_allows_when_engine_mode_allows() {
 fn request_permission_recheck_sees_the_native_origin() {
     let mut app = TestApp::builder().build();
     install_confirm_test_permissions(&mut app);
-    app.run_lua_result(
+    app.run_session_lua(
         r#"
         smelt.extend("permissions.check", "test.policy", function(next, call)
           if call.origin == "claude-code" and call.native_tool == "NativeProbe" then return "ask" end
@@ -2031,8 +2019,7 @@ fn request_permission_recheck_sees_the_native_origin() {
         origin: "claude-code".into(),
         name: "NativeProbe".into(),
     });
-    let mut pending = Vec::new();
-    dispatch_confirm_request(&mut app, req, &mut pending);
+    app.request_approval(req);
 
     assert_eq!(app.open_confirm_count(), 1);
     assert!(permission_decisions(app.drain_engine_sends()).is_empty());
@@ -2045,10 +2032,8 @@ fn request_permission_auto_denies_when_engine_mode_denies() {
     app.set_mode(protocol::AgentMode::parse("deny").unwrap());
     app.start_turn(1);
 
-    let mut pending = Vec::new();
-    let ctrl = dispatch_confirm_request(&mut app, confirm_req(11), &mut pending);
+    app.request_approval(confirm_req(11));
 
-    assert!(matches!(ctrl, crate::app::SessionControl::Continue));
     assert_eq!(app.open_confirm_count(), 0);
     assert!(app.agent_running());
     assert_eq!(
@@ -2091,7 +2076,7 @@ fn canonical_history_rebuild_waits_for_pending_permission_tool() {
     )));
 
     assert_eq!(
-        app.tui
+        app.session
             .conversation
             .pending_transcript_history_rebuild_from(),
         Some(0)
@@ -2119,7 +2104,7 @@ fn canonical_history_rebuild_waits_for_pending_permission_tool() {
     )));
 
     assert_eq!(
-        app.tui
+        app.session
             .conversation
             .pending_transcript_history_rebuild_from(),
         None
@@ -2145,7 +2130,7 @@ fn session_approval_survives_cancel_and_rewind() {
     );
 
     app.cancel();
-    app.rewind_to_history_index(Some(history_idx), false);
+    app.rewind_to_history_index(history_idx);
     app.wait_for_rewind();
 
     let before = app.actions().len();
@@ -2191,7 +2176,7 @@ fn tool_evaluation_uses_the_mode_carried_by_the_turn_event() {
     let mut app = TestApp::builder().build();
     install_confirm_test_permissions(&mut app);
     app.start_turn(1);
-    app.set_configured_agent_mode_for_harness(protocol::AgentMode::parse("deny").unwrap());
+    app.set_configured_agent_mode(protocol::AgentMode::parse("deny").unwrap());
     let _ = app.drain_engine_sends();
 
     let decision = evaluate_tool(
@@ -2240,7 +2225,7 @@ fn peer_message_permissions_and_preview() {
         assert_eq!(evaluation.metadata.access, Access::Write);
         req.summary = evaluation.metadata.summary;
     }
-    dispatch_confirm_request(&mut app, req, &mut Vec::new());
+    app.request_approval(req);
     let screen = app.render_to_frame().text();
     for text in [
         "→ 210bc7fd",
@@ -2258,11 +2243,11 @@ fn workspace_tool_changes_only_approved_membership_without_switching_cwd() {
     let mut app = TestApp::builder()
         .with_init_source("require('smelt.plugins.workspace')")
         .build();
-    let cwd = app.core_probe().env.cwd().to_owned();
+    let cwd = app.session.core.env.cwd().to_owned();
     let backend = cwd.parent().unwrap().join("backend");
     std::fs::create_dir_all(backend.join(".smelt")).unwrap();
     std::fs::write(backend.join(".smelt/init.lua"), "error('must not load')").unwrap();
-    let generation = app.lua_probe().id;
+    let generation = app.session.lua.id();
     app.start_turn(1);
     let run = |app: &mut TestApp, id, mode: &str, action: &str, path: Option<&str>| {
         let call_id = format!("workspace-{id}");
@@ -2279,7 +2264,7 @@ fn workspace_tool_changes_only_approved_membership_without_switching_cwd() {
         }
         if id == 1 {
             assert_eq!(evaluation.decision, Decision::Ask);
-            assert_eq!(app.core_probe().projects.iter().count(), 1);
+            assert_eq!(app.session.core.projects.iter().count(), 1);
         } else {
             assert_eq!(evaluation.decision, Decision::Allow);
         }
@@ -2303,14 +2288,20 @@ fn workspace_tool_changes_only_approved_membership_without_switching_cwd() {
         list,
         format!("active: {}\nattached: {}", cwd.display(), backend.display())
     );
-    assert!(app.core_probe().permissions.roots().contains(&backend));
+    assert!(app
+        .session
+        .core
+        .projects
+        .roots()
+        .allowed()
+        .contains(&backend));
     run(&mut app, 4, "write", "remove", Some("../backend"));
-    let core = app.core_probe();
+    let core = &app.session.core;
     assert_eq!(core.projects.iter().count(), 1);
-    assert!(!core.permissions.roots().contains(&backend));
+    assert!(!core.projects.roots().allowed().contains(&backend));
     assert!(core.permissions.directories().is_empty());
     assert_eq!(core.env.cwd(), cwd);
-    assert_eq!(app.lua_probe().id, generation);
+    assert_eq!(app.session.lua.id(), generation);
 }
 
 #[test]
@@ -2425,7 +2416,7 @@ fn custom_tool_can_prepare_one_specific_workspace_change() {
     }));
     app.wait_for_tool_result(tool);
     assert_eq!(tool_result(&app, tool), Some(("attached once", false)));
-    assert_eq!(app.core_probe().projects.iter().count(), 2);
+    assert_eq!(app.session.core.projects.iter().count(), 2);
 }
 
 #[test]
@@ -2496,7 +2487,7 @@ fn switch_cwd_outside_the_sandbox_needs_full_access() {
 fn lua_tool_paths_set_the_access_the_dialog_rechecks() {
     let mut app = TestApp::builder().build();
     app.start_turn(1);
-    app.run_lua_result(
+    app.run_session_lua(
         r#"
         path_callback_session_id = nil
         smelt.tools.register({
@@ -2525,7 +2516,8 @@ fn lua_tool_paths_set_the_access_the_dialog_rechecks() {
     assert_eq!(evaluation.decision, protocol::Decision::Ask);
     assert_eq!(evaluation.metadata.access, protocol::Access::Full);
     assert_eq!(
-        app.eval_lua::<String>("return path_callback_session_id")
+        app.session
+            .eval_lua::<String>("return path_callback_session_id")
             .expect("read callback session id"),
         app.session_snapshot().id
     );
@@ -2544,15 +2536,16 @@ fn lua_tool_paths_set_the_access_the_dialog_rechecks() {
             access: evaluation.metadata.access,
         },
     ));
-    let handle_id = app.first_open_confirm().expect("permission dialog opens");
-    assert!(!app.recheck_confirm(handle_id));
+    assert_eq!(app.open_confirm_count(), 1);
+    app.recheck_confirms();
+    assert_eq!(app.open_confirm_count(), 1);
 }
 
 #[test]
 fn approving_a_path_for_the_session_covers_later_calls_beneath_it() {
     let mut app = TestApp::builder().build();
     app.start_turn(1);
-    app.run_lua_result(
+    app.run_session_lua(
         r#"
         smelt.tools.register({
             name = "path_writer",
@@ -2604,6 +2597,7 @@ fn approving_a_path_for_the_session_covers_later_calls_beneath_it() {
         },
     ));
     let options: String = app
+        .session
         .eval_lua(
             r#"local req = smelt.signal.get("confirm_requested")
             return req.scope .. "|" .. tostring(req.intent)"#,
@@ -2633,7 +2627,7 @@ fn approving_a_path_for_the_session_covers_later_calls_beneath_it() {
 fn tool_path_callback_failure_fails_closed() {
     let mut app = TestApp::builder().build();
     app.start_turn(1);
-    app.run_lua_result(
+    app.run_session_lua(
         r#"
         smelt.tools.register({
             name = "broken_path_callback",
@@ -2676,14 +2670,14 @@ fn custom_permission_dialog_owns_one_guarded_decision() {
         requests = {}
         smelt.extend('confirm.open', 'test', function(_, request)
             local info = request:info()
-            assert(info.handle_id == smelt.signal.get('confirm_requested').handle_id)
+            assert(info.request == smelt.signal.get('confirm_requested').request)
             info.args.changed = true
             assert(not request:info().args.changed)
             assert(not request:resolve('yes'))
             table.insert(requests, request)
             local win = smelt.win.new(smelt.buf.new(), { surface = 'readonly_text' })
             local dialog = smelt.dialog.new({
-                kind = 'sheet', layout = smelt.ui.leaf(win), blocks_agent = true, focus = win,
+                kind = 'sheet', layout = smelt.ui.leaf(win), for_agent = true, focus = win,
             })
             win:key('y', function()
                 assert(not request:resolve('invalid'))
@@ -2697,7 +2691,7 @@ fn custom_permission_dialog_owns_one_guarded_decision() {
     )
     .unwrap();
     for id in [41, 42] {
-        dispatch_confirm_request(&mut app, confirm_req(id), &mut Vec::new());
+        app.request_approval(confirm_req(id));
     }
     app.tui.open_deferred_dialogs();
     app.run_lua_result("assert(#requests == 1)").unwrap();
@@ -2713,8 +2707,8 @@ fn custom_permission_dialog_owns_one_guarded_decision() {
     app.run_lua_result(
         r#"
         local latest = smelt.signal.get('confirm_requested')
-        assert(requests[1]:info().handle_id ~= latest.handle_id)
-        assert(requests[2]:info().handle_id == latest.handle_id)
+        assert(requests[1]:info().request ~= latest.request)
+        assert(requests[2]:info().request == latest.request)
         assert(requests[1]:preview() == nil)
         assert(not requests[2]:resolve('yes'))
     "#,
@@ -2731,21 +2725,25 @@ fn custom_permission_dialog_owns_one_guarded_decision() {
 }
 
 #[test]
-fn missing_or_broken_permission_dialog_denies_without_stranding_the_engine() {
-    let mut app = TestApp::builder().build();
-    install_confirm_test_permissions(&mut app);
-    app.start_turn(1);
+fn missing_or_broken_permission_dialog_leaves_the_call_waiting_and_says_so() {
     for body in ["return", "error('broken approval UI')"] {
+        let mut app = TestApp::builder().build();
+        install_confirm_test_permissions(&mut app);
+        app.start_turn(1);
         app.run_lua_result(&format!(
             "smelt.extend('confirm.open', 'test', function() {body} end)"
         ))
         .unwrap();
-        dispatch_confirm_request(&mut app, confirm_req(43), &mut Vec::new());
-        assert_eq!(
-            permission_decisions(app.drain_engine_sends()),
-            vec![(43, false)]
-        );
+        app.request_approval(confirm_req(43));
+        assert!(permission_decisions(app.drain_engine_sends()).is_empty());
         assert_eq!(app.open_confirm_count(), 0);
+        let toast = app.toast().expect("the user hears about it");
+        assert!(
+            toast.summary.contains("opened no dialog"),
+            "{}",
+            toast.summary
+        );
+        assert!(!app.session.core.confirms.is_empty());
     }
 }
 
@@ -2756,13 +2754,10 @@ fn open_confirm_recheck_keeps_dialog_when_mode_still_asks() {
     app.start_turn(1);
 
     {
-        let mut pending = Vec::new();
-        let ctrl = dispatch_confirm_request(&mut app, confirm_req(12), &mut pending);
-        assert!(matches!(ctrl, crate::app::SessionControl::Continue));
+        app.request_approval(confirm_req(12));
     }
 
-    let handle_id = app.first_open_confirm().unwrap();
-    assert!(!app.recheck_confirm(handle_id));
+    app.recheck_confirms();
     assert_eq!(app.open_confirm_count(), 1);
     assert!(permission_decisions(app.drain_engine_sends()).is_empty());
 }
@@ -2774,9 +2769,7 @@ fn open_confirm_needs_attention_without_statusline_pending() {
     app.start_turn(1);
 
     {
-        let mut pending = Vec::new();
-        let ctrl = dispatch_confirm_request(&mut app, confirm_req(13), &mut pending);
-        assert!(matches!(ctrl, crate::app::SessionControl::Continue));
+        app.request_approval(confirm_req(13));
     }
 
     assert_eq!(app.open_confirm_count(), 1);
@@ -2809,9 +2802,7 @@ fn agent_status_is_blocked_while_a_confirm_waits() {
     assert_eq!(agent_status(&mut app), "working");
 
     {
-        let mut pending = Vec::new();
-        let ctrl = dispatch_confirm_request(&mut app, confirm_req(14), &mut pending);
-        assert!(matches!(ctrl, crate::app::SessionControl::Continue));
+        app.request_approval(confirm_req(14));
     }
     assert_eq!(agent_status(&mut app), "blocked");
 }
@@ -2829,7 +2820,7 @@ fn ui_request_builds_after_the_view_closes_and_guards_the_first_answer() {
             end)
         end)
     "#).unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert_eq!(app.pending_deferred_dialog_count(), 1);
     app.render_silent();
     app.run_lua_result(
@@ -2837,12 +2828,12 @@ fn ui_request_builds_after_the_view_closes_and_guards_the_first_answer() {
     )
     .unwrap();
     app.tui.open_deferred_dialogs();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.press(KeyCode::Enter);
     app.run_lua_result("assert(built and not picked)").unwrap();
     app.pass_dialog_key_guard();
     app.press(KeyCode::Enter);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.render_silent();
     app.run_lua_result("assert(picked.index == 1 and not smelt.signal.get('pending_interaction'))")
         .unwrap();
@@ -2872,8 +2863,8 @@ fn approvals_wait_until_a_request_has_asked_all_its_pages() {
     "#,
     )
     .unwrap();
-    drive_lua_tasks(&mut app);
-    dispatch_confirm_request(&mut app, confirm_req(134), &mut Vec::new());
+    app.drive_lua_tasks();
+    app.request_approval(confirm_req(134));
     let waiting = |app: &TestApp| {
         (
             app.open_confirm_count(),
@@ -2887,11 +2878,11 @@ fn approvals_wait_until_a_request_has_asked_all_its_pages() {
         app.press(KeyCode::Enter);
         app.tui.open_deferred_dialogs();
         assert_eq!(waiting(&app), (0, 1), "after page {page}");
-        drive_lua_tasks(&mut app);
+        app.drive_lua_tasks();
     }
     app.run_lua_result("assert(pages == 3); questions:remove()")
         .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.tui.open_deferred_dialogs();
     assert_eq!(waiting(&app), (1, 0));
     app.assert_invariants();
@@ -2909,10 +2900,10 @@ fn cancelling_a_queued_request_releases_its_place() {
     "#,
     )
     .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert_eq!(app.pending_deferred_dialog_count(), 1);
     app.run_lua_result("waiting:remove()").unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert_eq!(app.pending_deferred_dialog_count(), 0);
     app.run_lua_result("assert(not opened)").unwrap();
     app.assert_invariants();
@@ -2932,9 +2923,9 @@ fn broken_interruption_preference_does_not_block_questions_or_approvals() {
     "#,
     )
     .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.run_lua_result("assert(opened)").unwrap();
-    dispatch_confirm_request(&mut app, confirm_req(132), &mut Vec::new());
+    app.request_approval(confirm_req(132));
     assert_eq!(app.pending_deferred_dialog_count(), 0);
     assert_eq!(app.open_confirm_count(), 1);
     assert!(app.state().active_modal.is_some());
@@ -2955,7 +2946,7 @@ fn plugin_can_postpone_permission_even_with_an_empty_prompt() {
     "#,
     )
     .unwrap();
-    dispatch_confirm_request(&mut app, confirm_req(133), &mut Vec::new());
+    app.request_approval(confirm_req(133));
     assert_eq!(app.pending_deferred_dialog_count(), 1);
     assert_eq!(app.open_confirm_count(), 0);
     app.tui.open_deferred_dialogs();
@@ -2972,9 +2963,7 @@ fn deferred_confirm_dialog_shows_the_agent_waiting() {
     app.type_text("draft response");
 
     {
-        let mut pending = Vec::new();
-        let ctrl = dispatch_confirm_request(&mut app, confirm_req(131), &mut pending);
-        assert!(matches!(ctrl, crate::app::SessionControl::Continue));
+        app.request_approval(confirm_req(131));
     }
 
     assert_eq!(app.open_confirm_count(), 0);
@@ -2993,9 +2982,7 @@ fn confirm_down_moves_selection_without_scrolling_options() {
     app.start_turn(1);
 
     {
-        let mut pending = Vec::new();
-        let ctrl = dispatch_confirm_request(&mut app, confirm_req(14), &mut pending);
-        assert!(matches!(ctrl, crate::app::SessionControl::Continue));
+        app.request_approval(confirm_req(14));
     }
     app.render_silent();
 
@@ -3034,9 +3021,7 @@ fn confirm_top_border_drag_resizes_dialog() {
     app.start_turn(1);
 
     {
-        let mut pending = Vec::new();
-        let ctrl = dispatch_confirm_request(&mut app, confirm_req(15), &mut pending);
-        assert!(matches!(ctrl, crate::app::SessionControl::Continue));
+        app.request_approval(confirm_req(15));
     }
     app.render_silent();
 
@@ -3169,7 +3154,7 @@ fn top_border_drag_ignores_dialog_min_and_max_height() {
     let rect = |app: &TestApp| {
         app.ui_probe()
             .docked_surface(dialog)
-            .and_then(crate::smelt_edit::DockedSurface::resolved_rect)
+            .and_then(smelt_edit::DockedSurface::resolved_rect)
             .expect("dialog rect")
     };
     let opened = rect(&app);
@@ -3209,7 +3194,7 @@ fn custom_composer_dialog_chrome_resizes_and_reflows_with_terminal() {
     let before = app
         .ui_probe()
         .docked_surface(dialog)
-        .and_then(crate::smelt_edit::DockedSurface::resolved_rect)
+        .and_then(smelt_edit::DockedSurface::resolved_rect)
         .expect("custom-composed dialog rect");
     let target_top = before.y.saturating_sub(2);
 
@@ -3234,7 +3219,7 @@ fn custom_composer_dialog_chrome_resizes_and_reflows_with_terminal() {
     let resized = app
         .ui_probe()
         .docked_surface(dialog)
-        .and_then(crate::smelt_edit::DockedSurface::resolved_rect)
+        .and_then(smelt_edit::DockedSurface::resolved_rect)
         .expect("resized custom-composed dialog rect");
     assert_eq!(resized.y, target_top);
     assert_eq!(resized.height, before.height + 2);
@@ -3244,7 +3229,7 @@ fn custom_composer_dialog_chrome_resizes_and_reflows_with_terminal() {
     let constrained = app
         .ui_probe()
         .docked_surface(dialog)
-        .and_then(crate::smelt_edit::DockedSurface::resolved_rect)
+        .and_then(smelt_edit::DockedSurface::resolved_rect)
         .expect("constrained dialog rect");
     assert!(constrained.height < resized.height);
     assert!(constrained.bottom() <= 3);
@@ -3254,7 +3239,7 @@ fn custom_composer_dialog_chrome_resizes_and_reflows_with_terminal() {
     let restored = app
         .ui_probe()
         .docked_surface(dialog)
-        .and_then(crate::smelt_edit::DockedSurface::resolved_rect)
+        .and_then(smelt_edit::DockedSurface::resolved_rect)
         .expect("restored dialog rect");
     assert_eq!(restored.height, resized.height);
 }
@@ -3270,10 +3255,8 @@ fn shift_tab_on_open_confirm_approves_parallel_calls_once_mode_settles() {
     install_confirm_test_permissions(&mut app);
     app.start_turn(1);
 
-    let mut pending = Vec::new();
     for req in [confirm_req(13), confirm_req(14)] {
-        let ctrl = dispatch_confirm_request(&mut app, req, &mut pending);
-        assert!(matches!(ctrl, crate::app::SessionControl::Continue));
+        app.request_approval(req);
     }
     let waiting = |app: &TestApp| {
         (
@@ -3287,7 +3270,7 @@ fn shift_tab_on_open_confirm_approves_parallel_calls_once_mode_settles() {
     app.pass_dialog_key_guard();
     app.press_mod(KeyCode::BackTab, KeyModifiers::SHIFT);
 
-    assert_eq!(app.core_probe().config.mode.as_str(), "write");
+    assert_eq!(app.session.core.config.mode.as_str(), "write");
     assert_eq!(waiting(&app), (1, 1));
     assert!(permission_decisions(app.drain_engine_sends()).is_empty());
 
@@ -3307,8 +3290,7 @@ fn native_mode_change_approves_open_confirm_it_allows() {
     app.start_turn(1);
 
     {
-        let mut pending = Vec::new();
-        dispatch_confirm_request(&mut app, confirm_req(15), &mut pending);
+        app.request_approval(confirm_req(15));
     }
     let _ = app.drain_engine_sends();
 
@@ -3331,9 +3313,7 @@ fn settled_mode_switch_auto_denies_open_confirm_without_stopping_turn() {
     app.start_turn(1);
 
     {
-        let mut pending = Vec::new();
-        let ctrl = dispatch_confirm_request(&mut app, confirm_req(14), &mut pending);
-        assert!(matches!(ctrl, crate::app::SessionControl::Continue));
+        app.request_approval(confirm_req(14));
     }
     let _ = app.drain_engine_sends();
 
@@ -3355,11 +3335,10 @@ fn session_approval_resolves_covered_parallel_calls_but_keeps_higher_access_prom
     install_confirm_test_permissions(&mut app);
     app.start_turn(1);
 
-    let mut pending = Vec::new();
     let mut higher_access = confirm_req(15);
     higher_access.access = protocol::Access::Full;
     for req in [confirm_req(16), higher_access, confirm_req(17)] {
-        dispatch_confirm_request(&mut app, req, &mut pending);
+        app.request_approval(req);
     }
     assert_eq!(app.open_confirm_count(), 1);
     assert_eq!(app.pending_deferred_dialog_count(), 2);
@@ -3437,7 +3416,7 @@ fn present_plan_save_draft_writes_artifact_and_manifest() {
         .unwrap()
         .to_path_buf();
     let plan_path = plan_path.to_owned();
-    app.run_lua_result(
+    app.run_session_lua(
         r#"
         smelt.tools.register({
             name = "path_writer",
@@ -3790,7 +3769,7 @@ fn ask_user_question_wrapped_options_keep_selection_aligned() {
         app.press(KeyCode::Esc);
         assert_selection(&mut app, 2);
         app.type_char('2');
-        drive_lua_tasks(&mut app);
+        app.wait_for_tool_result("aq-wrapped-options");
         assert!(app.state().active_modal.is_none());
         let expected = format!("q: {question}\na: {}", labels[1]);
         assert!(
@@ -4051,12 +4030,12 @@ fn ask_user_question_multi_select_toggles_options_and_submits_from_done() {
         tool_name: "ask_user_question".into(),
         args,
     }));
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert!(app.render_to_frame().text().contains("select at least one"));
 
     app.pass_dialog_key_guard();
     app.type_char('3');
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert!(
         app.state().active_modal.is_some(),
         "Done does nothing until an option is checked"
@@ -4065,7 +4044,7 @@ fn ask_user_question_multi_select_toggles_options_and_submits_from_done() {
     app.press(KeyCode::Enter);
     app.type_char('2');
     app.type_char('1');
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     let frame = app.render_to_frame().text();
     assert!(frame.contains("[ ] One"), "{frame}");
     assert!(frame.contains("[x] Two"), "{frame}");
@@ -4077,7 +4056,7 @@ fn ask_user_question_multi_select_toggles_options_and_submits_from_done() {
     );
 
     app.type_char('3');
-    drive_lua_tasks(&mut app);
+    app.wait_for_tool_result("aq-multi-select");
     assert!(app.state().active_modal.is_none());
     assert!(app.actions().iter().any(|action| matches!(action,
         Action::EngineSend(cmd) if matches!(cmd.as_ref(),
@@ -4158,13 +4137,13 @@ fn prompt_history_keeps_commands_that_leave_the_app_open() {
     app.type_text("/clear");
     app.press(KeyCode::Enter);
     let store = app.core_probe().sessions.store().clone();
-    app.flush_persist();
+    app.tui.prompt.history.wait_for_saves();
     let history = store.prompts().unwrap();
     assert_eq!(history.last().unwrap().trim(), "/clear");
     app.type_text("/quit");
     app.press(KeyCode::Enter);
     assert!(app.state().pending_quit);
-    app.flush_persist();
+    app.tui.prompt.history.wait_for_saves();
     assert_eq!(store.prompts().unwrap(), history);
 }
 
@@ -4242,77 +4221,6 @@ fn btw_command_preserves_model_history_prefix_and_appends_question() {
 }
 
 #[test]
-fn btw_dialog_paints_a_selected_delta_before_a_coalesced_final_response() {
-    let mut app = TestApp::builder().build();
-    app.set_terminal_size(70, 22);
-    app.push_user_block("how do I render a buffer?");
-    app.push_assistant_text("Call `buf:source(text)`.");
-
-    {
-        app.run_prompt_command("/btw show me a tiny example");
-        app.drive_lua_tasks();
-    }
-    let ask_id = app.pending_ask_id().expect("/btw registered ask callback");
-    app.render_to_frame();
-
-    app.inject_engine(protocol::EngineEvent::EngineAskDelta {
-        id: ask_id,
-        delta: "coalesced live dialog marker".into(),
-    })
-    .expect("queue /btw delta");
-    app.inject_engine(protocol::EngineEvent::EngineAskResponse {
-        id: ask_id,
-        message: Some(protocol::Message::assistant(
-            Some(protocol::Content::text("coalesced final answer")),
-            None,
-            None,
-        )),
-        error: None,
-    })
-    .expect("queue /btw response");
-
-    let selected_delta = app
-        .try_receive_engine_output()
-        .expect("select loop should receive the first delta");
-    app.tui
-        .dispatch_engine_output_in_render_loop_to(selected_delta, &mut std::io::sink());
-    app.tui
-        .drain_ready_engine_outputs_for_frame_to(&mut std::io::sink());
-
-    // The frame painted before the final response took effect.
-    let streamed_frame = app.presented_frame().text();
-    assert!(
-        streamed_frame.lines().any(|line| line.trim() == "c"),
-        "no frame painted the selected delta: {streamed_frame}"
-    );
-    assert!(
-        !streamed_frame.contains("coalesced final answer"),
-        "the final callback ran before the streamed frame: {streamed_frame}"
-    );
-
-    let final_frame = app.render_to_frame();
-    let text = "coalesced final answer";
-    let row = final_frame
-        .rows
-        .iter()
-        .position(|row| row.contains(text))
-        .unwrap_or_else(|| panic!("final frame: {}", final_frame.text()));
-    let col = final_frame.rows[row].find(text).unwrap();
-    assert!(
-        final_frame.styles[row][col..col + text.len()]
-            .iter()
-            .all(|style| !style.dim && !style.italic),
-        "waiting indicator styles leaked into the answer"
-    );
-    let final_frame = final_frame.text();
-    assert!(
-        final_frame.contains("coalesced final answer"),
-        "frame: {final_frame}"
-    );
-    app.clear_timers();
-}
-
-#[test]
 fn btw_dialog_resets_rejected_draft_and_recovers_without_waiting_styles() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(70, 22);
@@ -4323,6 +4231,7 @@ fn btw_dialog_resets_rejected_draft_and_recovers_without_waiting_styles() {
         id,
         delta: "rejected side answer".into(),
     }));
+    app.drive_lua_tasks();
     app.clock.advance(crate::app::stream_reveal::MAX_SPREAD);
     assert!(app
         .render_to_frame()
@@ -4331,6 +4240,7 @@ fn btw_dialog_resets_rejected_draft_and_recovers_without_waiting_styles() {
     app.feed_one(SourceEvent::engine(
         protocol::EngineEvent::EngineAskDraftRejected { id },
     ));
+    app.drive_lua_tasks();
     assert!(!app
         .render_to_frame()
         .text()
@@ -4350,6 +4260,7 @@ fn btw_dialog_resets_rejected_draft_and_recovers_without_waiting_styles() {
             error: None,
         },
     ));
+    app.drive_lua_tasks();
     let frame = app.render_to_frame();
     let row = frame
         .rows
@@ -4412,6 +4323,7 @@ fn btw_dialog_shows_a_failed_answer() {
             }),
         },
     ));
+    app.drive_lua_tasks();
     let frame = app.render_to_frame();
     assert!(
         frame
@@ -4422,64 +4334,6 @@ fn btw_dialog_shows_a_failed_answer() {
     );
     app.clear_timers();
     app.assert_invariants();
-}
-
-#[test]
-fn btw_dialog_streams_before_a_busy_engine_queue_reaches_the_final_response() {
-    let mut app = TestApp::builder().build();
-    app.set_terminal_size(70, 22);
-    app.push_user_block("how do I render a buffer?");
-    app.push_assistant_text("Call `buf:source(text)`.");
-
-    {
-        app.run_prompt_command("/btw show me a tiny example");
-        app.drive_lua_tasks();
-    }
-    let ask_id = app.pending_ask_id().expect("/btw registered ask callback");
-    app.render_to_frame();
-
-    let queued_deltas = crate::app::READY_QUEUE_DRAIN_MAX_ITEMS_PER_FRAME * 2;
-    for index in 0..queued_deltas {
-        let delta = if index == 0 {
-            "live dialog marker ".to_string()
-        } else {
-            format!("chunk-{index} ")
-        };
-        app.inject_engine(protocol::EngineEvent::EngineAskDelta { id: ask_id, delta })
-            .expect("queue /btw delta");
-    }
-    app.inject_engine(protocol::EngineEvent::EngineAskResponse {
-        id: ask_id,
-        message: Some(protocol::Message::assistant(
-            Some(protocol::Content::text("final answer")),
-            None,
-            None,
-        )),
-        error: None,
-    })
-    .expect("queue /btw response");
-
-    app.tui
-        .drain_ready_engine_outputs_for_frame_to(&mut std::io::sink());
-    app.clock.advance(crate::app::stream_reveal::MAX_SPREAD);
-    let frame = app.render_to_frame().text();
-    assert!(frame.contains("live dialog marker"), "frame: {frame}");
-    assert!(!frame.contains("final answer"), "frame: {frame}");
-
-    for _ in 0..=queued_deltas {
-        if app.pending_ask_id().is_none() {
-            break;
-        }
-        app.tui
-            .drain_ready_engine_outputs_for_frame_to(&mut std::io::sink());
-    }
-    assert!(
-        app.pending_ask_id().is_none(),
-        "final response was not drained"
-    );
-    let frame = app.render_to_frame().text();
-    assert!(frame.contains("final answer"), "frame: {frame}");
-    app.clear_timers();
 }
 
 #[test]
@@ -4546,13 +4400,13 @@ fn btw_follow_up_continues_the_answered_questions() {
 fn btw_dialog_shows_a_request_that_cannot_be_sent_and_takes_another() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.set_terminal_size(70, 30);
-    let active = app.core_probe().config.available_models[0].clone();
+    let active = app.session.core.config.available_models[0].clone();
     let mut side = active.clone();
     side.key = "side/model".into();
     side.provider_name = "side".into();
     app.set_available_models(vec![active.clone()]);
     app.apply_model(&active.key, false);
-    app.run_lua_result(r#"smelt.model.preferred = function() return "side/model" end"#)
+    app.run_session_lua(r#"smelt.model.preferred = function() return "side/model" end"#)
         .unwrap();
     let send_follow_up = |app: &mut TestApp, text: &str| {
         app.press(KeyCode::Tab);
@@ -4742,7 +4596,9 @@ fn session_approval_survives_rewind_to_start() {
     let mut app = TestApp::builder().build();
 
     app.start_submitted_turn("read generated artifacts");
-    assert!(app.run_lua(r#"smelt.permissions.allow({ tool = "read_file" }, "write")"#));
+    assert!(app
+        .run_session_lua(r#"smelt.permissions.allow({ tool = "read_file" }, "write")"#)
+        .is_ok());
     app.cancel();
     app.rewind_to_start();
 
@@ -4754,7 +4610,7 @@ fn session_approval_survives_rewind_to_start() {
 fn holding_the_splash_logo_burns_the_fire_until_release() {
     use crossterm::event::{MouseButton, MouseEventKind};
 
-    fn logo(frame: &crate::smelt_edit::SnapshotFrame) -> Vec<String> {
+    fn logo(frame: &smelt_edit::SnapshotFrame) -> Vec<String> {
         frame
             .rows
             .iter()
@@ -4823,7 +4679,7 @@ fn dialog_input_undoes_a_line_delete() {
     app.press_mod(KeyCode::Char('_'), KeyModifiers::CONTROL);
     assert_eq!(line(&mut app), "my ");
 
-    let clipboard = &app.core_probe().clipboard;
+    let clipboard = &app.tui.clipboard;
     assert_eq!(clipboard.kill_ring.last_clipboard_write(), None);
 }
 

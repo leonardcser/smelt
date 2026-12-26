@@ -1,15 +1,15 @@
 //! Lower Lua layouts, mount overlays and decorations, and configure windows.
 
 use crate::app::TuiApp;
-use crate::smelt_edit::layout::{Constraint, PaintId};
-use crate::smelt_edit::{
-    add_signed_row, BodyDrag, Callback, CallbackResult, Decoration, DragConfig, LayoutTree,
-    Overlay, Payload, ResizeConfig, RowIndex, WinEvent, WinId,
-};
-use crate::smelt_edit::{Align, Anchor, Corner};
 use crossterm::event::{KeyCode, KeyModifiers};
 use mlua::Error as LuaError;
 use smelt_core::lua::options::LuaOptions;
+use smelt_edit::layout::{Constraint, PaintId};
+use smelt_edit::{
+    add_signed_row, BodyDrag, Callback, CallbackResult, Decoration, DragConfig, LayoutTree,
+    Overlay, Payload, ResizeConfig, RowIndex, WinEvent, WinId,
+};
+use smelt_edit::{Align, Anchor, Corner};
 
 use crate::keymap::TextAction;
 use crate::text_edit::{self, EditCtx};
@@ -29,7 +29,7 @@ pub(crate) fn build_layout_tree(
             let modal = app
                 .ui
                 .docked_surface(*id)
-                .map(crate::smelt_edit::DockedSurface::modal)
+                .map(smelt_edit::DockedSurface::modal)
                 .ok_or_else(|| format!("layout references missing docked dialog {}", id.0))?;
             let tree = app
                 .ui
@@ -113,7 +113,7 @@ pub(crate) fn build_layout_tree(
 pub(crate) fn validate_split_mounts<'a>(
     tree: &LayoutTree,
     existing: impl Iterator<Item = &'a LayoutTree>,
-    replaced: impl Fn(crate::smelt_edit::layout::SplitId) -> bool,
+    replaced: impl Fn(smelt_edit::layout::SplitId) -> bool,
 ) -> Result<(), String> {
     let mut ids = std::collections::HashSet::new();
     let duplicate = tree.splits().any(|split| !ids.insert(split.id()));
@@ -200,9 +200,9 @@ pub(crate) fn layout_leaves(
 
 pub(crate) fn set_window_keymap(
     app: &mut TuiApp,
-    window: crate::smelt_edit::WinId,
-    key: crate::smelt_edit::KeyBind,
-    callback: crate::smelt_edit::Callback,
+    window: smelt_edit::WinId,
+    key: smelt_edit::KeyBind,
+    callback: smelt_edit::Callback,
 ) {
     let previous = app.ui.win_set_keymap(window, key, callback);
     crate::lua::drop_displaced_lua_handle(app, previous);
@@ -210,8 +210,8 @@ pub(crate) fn set_window_keymap(
 
 pub(crate) fn clear_window_keymap(
     app: &mut TuiApp,
-    window: crate::smelt_edit::WinId,
-    key: crate::smelt_edit::KeyBind,
+    window: smelt_edit::WinId,
+    key: smelt_edit::KeyBind,
     callback_id: u64,
 ) -> bool {
     let previous = app.ui.win_clear_keymap(window, key, callback_id);
@@ -222,8 +222,8 @@ pub(crate) fn clear_window_keymap(
 
 pub(crate) fn clear_window_event(
     app: &mut TuiApp,
-    window: crate::smelt_edit::WinId,
-    event: crate::smelt_edit::WinEvent,
+    window: smelt_edit::WinId,
+    event: smelt_edit::WinEvent,
     callback_id: u64,
 ) -> bool {
     let previous = app.ui.win_clear_event_by_id(window, event, callback_id);
@@ -234,8 +234,8 @@ pub(crate) fn clear_window_event(
 
 pub(crate) fn clear_paint_event(
     app: &mut TuiApp,
-    paint: crate::smelt_edit::layout::PaintId,
-    event: crate::smelt_edit::WinEvent,
+    paint: smelt_edit::layout::PaintId,
+    event: smelt_edit::WinEvent,
     callback_id: u64,
 ) -> bool {
     let previous = app.ui.leaf_clear_event_by_id(paint, event, callback_id);
@@ -247,19 +247,19 @@ pub(crate) fn clear_paint_event(
 /// Put `owner` in keymap scope `name`, whose actions are Lua callbacks.
 pub(crate) fn set_scope(
     app: &mut TuiApp,
-    owner: crate::smelt_edit::ScopeOwner,
+    owner: smelt_edit::ScopeOwner,
     name: String,
     actions: std::collections::HashMap<String, u64>,
 ) {
     let actions = actions
         .into_iter()
-        .map(|(action, id)| (action, crate::smelt_edit::LuaHandle(id)))
+        .map(|(action, id)| (action, smelt_edit::LuaHandle(id)))
         .collect();
     let displaced = app.ui.set_scope(owner, name, actions);
     app.release_lua_callbacks(displaced);
 }
 
-pub(crate) fn set_input_text(app: &mut TuiApp, window: crate::smelt_edit::WinId, text: &str) {
+pub(crate) fn set_input_text(app: &mut TuiApp, window: smelt_edit::WinId, text: &str) {
     let normalized = crate::text_edit::normalize_single_line(text);
     let Some(buffer_id) = app.ui.win(window).map(|window| window.buf) else {
         return;
@@ -283,7 +283,7 @@ pub(crate) fn set_input_text(app: &mut TuiApp, window: crate::smelt_edit::WinId,
 
 pub(crate) fn reveal_position(
     app: &mut TuiApp,
-    window: crate::smelt_edit::WinId,
+    window: smelt_edit::WinId,
     row: u64,
     top_padding: u64,
     bottom_padding: u64,
@@ -293,7 +293,7 @@ pub(crate) fn reveal_position(
         .then_some(crate::app::reveal::RevealScrollIntent::Position);
     app.reveal_position(
         window,
-        crate::smelt_edit::DocPosition { row, byte_col: 0 },
+        smelt_edit::DocPosition { row, byte_col: 0 },
         crate::app::reveal::RevealOptions {
             top_padding,
             bottom_padding,
@@ -307,7 +307,7 @@ pub(crate) fn open_overlay(
     app: &mut TuiApp,
     mut opts: LuaOptions,
     layout_node: &crate::lua::api::overlay_layout::LayoutNode,
-) -> mlua::Result<crate::smelt_edit::OverlayId> {
+) -> mlua::Result<smelt_edit::OverlayId> {
     let name = opts.string("name")?;
     let title = crate::lua::parse::title(opts.get("title")?, &|group| app.ui.theme().lookup(group))
         .map_err(|e| LuaError::external(format!("overlay title: {e}")))?;
@@ -322,7 +322,7 @@ pub(crate) fn open_overlay(
     }
     let border = crate::lua::parse::border(opts.get("border")?)
         .map_err(|e| LuaError::external(format!("overlay border: {e}")))?;
-    let blocks_agent = opts.boolean("blocks_agent")?.unwrap_or(false);
+    let for_agent = opts.boolean("for_agent")?.unwrap_or(false);
     let transparent = opts.boolean("transparent")?.unwrap_or(false);
     let input = opts
         .get::<Option<crate::lua::api::win::LuaWin>>("input")?
@@ -360,11 +360,11 @@ pub(crate) fn open_overlay(
     let layout = prepare_surface_layout(app, layout_node, existing).map_err(LuaError::external)?;
 
     let mut overlay = Overlay::new(layout, anchor)
-        .with_owner(crate::smelt_edit::Owner::Lua)
+        .with_owner(smelt_edit::Owner::Lua)
         .with_frame(border, title)
         .with_z(z)
         .modal(modal)
-        .blocks_agent(blocks_agent)
+        .for_agent(for_agent)
         .transparent(transparent)
         .drag_config(draggable)
         .resize_config(resizable)
@@ -378,9 +378,7 @@ pub(crate) fn open_overlay(
     overlay.reserve = reserve;
     let id = if let Some(id) = existing {
         app.ui.redeclare_overlay(id, overlay);
-        let released = app
-            .ui
-            .clear_scope(crate::smelt_edit::ScopeOwner::Overlay(id));
+        let released = app.ui.clear_scope(smelt_edit::ScopeOwner::Overlay(id));
         app.release_lua_callbacks(released);
         id
     } else {
@@ -399,7 +397,7 @@ pub(crate) fn open_overlay(
 fn prepare_surface_layout(
     app: &mut TuiApp,
     node: &crate::lua::api::overlay_layout::LayoutNode,
-    replacing: Option<crate::smelt_edit::OverlayId>,
+    replacing: Option<smelt_edit::OverlayId>,
 ) -> Result<LayoutTree, String> {
     let mut window_leaves = Vec::new();
     let layout = build_layout_tree(app, node, &mut window_leaves)?;
@@ -427,7 +425,7 @@ fn prepare_surface_layout(
 /// Returns `false` without changing anything once the overlay is closed.
 pub(crate) fn set_overlay_layout(
     app: &mut TuiApp,
-    id: crate::smelt_edit::OverlayId,
+    id: smelt_edit::OverlayId,
     layout_node: &crate::lua::api::overlay_layout::LayoutNode,
 ) -> Result<bool, String> {
     if app.ui.overlay(id).is_none() {
@@ -443,7 +441,7 @@ pub(crate) fn open_decoration(
     app: &mut TuiApp,
     owner: WinId,
     opts: mlua::Table,
-) -> mlua::Result<crate::smelt_edit::DecorationId> {
+) -> mlua::Result<smelt_edit::DecorationId> {
     let mut opts = LuaOptions::new(opts, "win:decorate");
     let layout_ud: mlua::AnyUserData = opts
         .get("layout")
@@ -467,7 +465,7 @@ pub(crate) fn open_decoration(
     let layout = prepare_surface_layout(app, &layout_node.0, None).map_err(LuaError::external)?;
 
     let decoration = Decoration::new(owner, layout)
-        .with_owner(crate::smelt_edit::Owner::Lua)
+        .with_owner(smelt_edit::Owner::Lua)
         .with_align(align)
         .with_offset(row_offset, col_offset)
         .with_z(z)
@@ -707,8 +705,8 @@ fn apply_cursor(app: &mut TuiApp, leaf: WinId, target: RowIndex) {
 pub(crate) fn fire_selection_changed(app: &mut TuiApp, leaf: WinId, row: RowIndex) {
     app.ui.fire_win_event(
         leaf,
-        crate::smelt_edit::WinEvent::SelectionChanged,
-        crate::smelt_edit::Payload::Selection {
+        smelt_edit::WinEvent::SelectionChanged,
+        smelt_edit::Payload::Selection {
             index: row as usize,
         },
         &mut app.lua.ui_callback(),
@@ -745,7 +743,7 @@ pub(crate) fn scroll_window(
 }
 
 /// Acknowledge a move of `leaf`'s view by its Lua owner. See
-/// [`crate::smelt_edit::Window::acknowledge_view`].
+/// [`smelt_edit::Window::acknowledge_view`].
 pub(crate) fn acknowledge_view(app: &mut TuiApp, leaf: WinId) {
     if let Some(win) = app.ui.win_mut(leaf) {
         win.acknowledge_view();
@@ -755,7 +753,7 @@ pub(crate) fn acknowledge_view(app: &mut TuiApp, leaf: WinId) {
 /// Read the current cursor row of `leaf` (0-based), or `None` if the leaf doesn't exist.
 pub(crate) fn cursor_row(app: &TuiApp, leaf: WinId) -> Option<RowIndex> {
     if leaf == crate::app::TRANSCRIPT_WIN {
-        if let Some(row) = app.conversation.transcript().pending_cursor_row() {
+        if let Some(row) = app.transcript.pending_cursor_row() {
             return Some(row);
         }
     }
@@ -819,7 +817,7 @@ pub(crate) fn declare_leaf_kind(
             let focusable = app.ui.win(leaf).is_some_and(|w| w.accepts_focus());
             app.ui.configure_win_for_lua(leaf, |config| {
                 config.set_list_selection_highlight(true);
-                config.surface = crate::smelt_edit::WindowSurface::list(focusable);
+                config.surface = smelt_edit::WindowSurface::list(focusable);
             });
             app.ui.set_base_scope(leaf, Some("list"));
             if created {
@@ -899,7 +897,7 @@ fn declare_input_leaf(app: &mut TuiApp, leaf: WinId) {
 /// Run `action` on input `leaf`, firing `TextChanged` when the text changed.
 pub(crate) fn edit_input(app: &mut TuiApp, leaf: WinId, action: TextAction) {
     let now = app.core.clock.instant_now();
-    let clipboard = &mut app.core.clipboard;
+    let clipboard = &mut app.clipboard;
     let changed = edit_input_line(&mut app.ui, leaf, |edit| {
         text_edit::run_action(edit, action, clipboard, now);
     });
@@ -944,7 +942,7 @@ fn edit_result(changed: Option<String>) -> CallbackResult {
 }
 
 /// The text of input `leaf`. A shown placeholder is not text: the line is empty.
-fn input_line(ui: &crate::smelt_edit::Ui, leaf: WinId) -> String {
+fn input_line(ui: &smelt_edit::Ui, leaf: WinId) -> String {
     ui.win(leaf)
         .and_then(|w| ui.buf(w.buf))
         .and_then(|b| b.get_line(0).map(|s| s.to_string()))
@@ -956,7 +954,7 @@ fn input_line(ui: &crate::smelt_edit::Ui, leaf: WinId) -> String {
 /// line; the key fallback's edits only insert. Returns the new text when the
 /// edit changed it.
 fn edit_input_line(
-    ui: &mut crate::smelt_edit::Ui,
+    ui: &mut smelt_edit::Ui,
     leaf: WinId,
     edit: impl FnOnce(&mut EditCtx<'_>),
 ) -> Option<String> {

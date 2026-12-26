@@ -183,7 +183,7 @@ pub(super) fn register(lua: &Lua, shared: &Arc<LuaShared>) -> LuaResult<()> {
                     byte_col =
                         smelt_buffer::text::DisplayOffsets::default().display(&text, byte_col);
                 }
-                let pos = crate::smelt_edit::DocPosition {
+                let pos = smelt_edit::DocPosition {
                     row: row.saturating_sub(1),
                     byte_col,
                 };

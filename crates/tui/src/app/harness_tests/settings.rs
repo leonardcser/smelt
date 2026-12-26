@@ -51,14 +51,8 @@ fn every_scalar_setting_write_reconciles_desired_state_and_live_effects() {
             SettingValue::Number(value) => value.to_string(),
             SettingValue::String(value) => serde_json::to_string(value).unwrap(),
         };
-        assert!(
-            app.run_lua(&format!(
-                "smelt.settings[{}] = {lua_value}",
-                serde_json::to_string(declaration.key).unwrap()
-            )),
-            "runtime write failed for {}",
-            declaration.key
-        );
+        let write = format!("smelt.settings[{:?}] = {lua_value}", declaration.key);
+        app.run_config_lua(&write).unwrap();
         assert_eq!(
             app.core_probe().config.settings.get(declaration.key),
             Some(next.clone()),
@@ -89,16 +83,14 @@ fn every_scalar_setting_write_reconciles_desired_state_and_live_effects() {
             .get::<smelt_core::config::SettingValue>("settings_terminal_title"),
         Some(smelt_core::config::SettingValue::Bool(false))
     );
-    assert!(!app.auto_reload_probe().start_pending);
-    assert!(app.auto_reload_probe().handle.is_none());
-    assert!(app.auto_reload_probe().events.is_none());
-    assert!(app.auto_reload_probe().setup.is_none());
+    assert!(!app.auto_reload_probe().is_wanted());
     assert!(app.run_lua("smelt.settings.auto_reload = true"));
-    assert!(app.auto_reload_probe().start_pending);
+    assert!(app.auto_reload_probe().is_wanted());
     assert!(app.run_lua("smelt.settings.auto_reload = false"));
-    assert!(!app.auto_reload_probe().start_pending);
+    assert!(!app.auto_reload_probe().is_wanted());
     assert!(
-        app.core_probe()
+        app.session
+            .core
             .config
             .request_runtime_config()
             .cache_ttl_long
@@ -108,13 +100,13 @@ fn every_scalar_setting_write_reconciles_desired_state_and_live_effects() {
 #[test]
 fn setting_write_reads_desired_value_while_preserving_startup_precedence() {
     let mut app = TestApp::builder().build();
-    app.set_startup_setting_override_for_harness(
+    app.set_startup_setting_override(
         "show_slug".into(),
         smelt_core::config::SettingValue::Bool(true),
     );
     let mut settings = app.core_probe().config.settings.clone();
     settings.show_slug = true;
-    app.set_settings_for_harness(settings);
+    app.set_settings(settings);
 
     assert!(app.run_lua(
         r#"

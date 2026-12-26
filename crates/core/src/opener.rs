@@ -162,11 +162,6 @@ fn validate_url(url: &str) -> Result<(), String> {
     }
 }
 
-pub fn open_url(url: &str) -> Result<(), String> {
-    let cwd = std::env::current_dir().map_err(|error| format!("resolve launcher cwd: {error}"))?;
-    open_url_in(url, &cwd)
-}
-
 pub fn open_url_in(url: &str, cwd: &Path) -> Result<(), String> {
     validate_url(url)?;
     spawn_first(

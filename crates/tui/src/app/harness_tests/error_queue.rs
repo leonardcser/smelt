@@ -3,12 +3,14 @@ use protocol::TurnEvent;
 
 /// Records the latest `turn_end` payload in the Lua global `turn_end`.
 fn record_turn_end(app: &mut TestApp) {
-    assert!(app.run_lua(r#"smelt.events.on("turn_end", function(ev) _G.turn_end = ev end)"#));
+    app.run_session_lua(r#"smelt.events.on("turn_end", function(ev) _G.turn_end = ev end)"#)
+        .unwrap();
 }
 
 fn recorded_turn_end(app: &mut TestApp) -> mlua::Table {
     app.drain_signals_pending();
-    app.lua_probe()
+    app.session
+        .lua
         .lua
         .globals()
         .get("turn_end")
@@ -40,7 +42,7 @@ fn turn_error_ends_the_turn_and_preserves_both_queue_stages() {
     assert!(!has_started_turn(&app.drain_engine_sends()));
     assert_eq!(
         app.working_probe().last_outcome(),
-        Some(crate::app::working::TurnOutcome::Failed)
+        Some(smelt_harness::session::working::TurnOutcome::Failed)
     );
     assert_eq!(
         app.public_status_state_reason(),
@@ -79,7 +81,7 @@ fn queued_program_input_runs_after_a_turn_that_ends_early() {
             None => app.cancel(),
         }
 
-        app.tui.start_next_queued_input_if_idle();
+        app.session.start_next_queued_input_if_idle();
         app.wait_for_turn_dispatch();
         assert!(app.state().queued_inputs.is_empty());
         let started = app
@@ -114,12 +116,33 @@ fn context_limit_error_points_at_compact() {
 }
 
 #[test]
+fn a_failed_turn_keeps_the_time_it_took() {
+    let mut app = TestApp::builder().build();
+    app.start_turn(1);
+    app.feed_one(SourceEvent::Tick(5_000));
+
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::TurnError {
+            message: "connection lost".into(),
+            kind: None,
+            retry_at_ms: None,
+        },
+    )));
+
+    let metas = &app.session.conversation.session().turn_metas;
+    let saved = metas.last().map(|(_, meta)| meta.elapsed_ms);
+    assert_eq!(saved, Some(5_000));
+    let shown = app.session.working.turn_meta().map(|meta| meta.elapsed_ms);
+    assert_eq!(shown, Some(5_000));
+}
+
+#[test]
 fn public_status_cancelled_turn_is_idle_interrupted() {
     let mut app = TestApp::builder().build();
-    app.set_terminal_focus_for_harness(false);
+    app.set_terminal_focus(false);
     app.start_turn(1);
 
-    app.discard_turn(crate::app::TurnEnd::Cancelled);
+    app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled);
     let (state, reason) = app.public_status_state_reason();
     assert_eq!(state, smelt_control::public_status::PublicState::Idle);
     assert_eq!(
@@ -131,39 +154,27 @@ fn public_status_cancelled_turn_is_idle_interrupted() {
 #[test]
 fn turn_end_reports_a_turn_the_user_left() {
     type Leave = fn(&mut TestApp);
-    let ways: [(&str, Leave); 4] = [
-        ("rewind", |app| app.tui.rewind_to_history_index(None, false)),
-        ("new session", |app| {
-            app.type_text("/clear");
-            app.press(KeyCode::Enter);
-        }),
-        ("other session", |app| {
-            let session = app.new_session();
-            app.load_session(session);
-        }),
+    let ways: [(&str, Leave); 2] = [
+        ("rewind", |app| app.rewind_to_start()),
         ("quit", |app| {
             app.finalize_graceful_shutdown().unwrap();
         }),
     ];
     for (how, leave) in ways {
         let mut app = TestApp::builder().build();
-        app.run_lua_result(
+        app.run_session_lua(
             r#"
             ends = {}
             smelt.events.on("turn_end", function(event) table.insert(ends, event.cancelled) end)
             "#,
         )
         .unwrap();
-        app.session_append_history(protocol::HistoryItem::user(protocol::Content::text(
-            "hello",
-        )));
-        app.save_session_and_flush();
-        app.start_turn(1);
+        app.start_submitted_turn("hello");
 
         leave(&mut app);
 
         assert!(!app.agent_running(), "{how}");
-        app.run_lua_result("assert(#ends == 1 and ends[1] == true, #ends)")
+        app.run_session_lua("assert(#ends == 1 and ends[1] == true, #ends)")
             .unwrap_or_else(|error| panic!("{how}: {error}"));
     }
 }
@@ -182,14 +193,14 @@ fn ctrl_c_quits_from_interrupted_and_interrupted_paused() {
                 },
             )));
             assert_eq!(
-                app.tui.prompt_work_state(),
-                crate::app::PromptWorkState::Paused
+                app.session.intake(),
+                smelt_harness::session::status::Intake::Paused
             );
         } else {
-            app.discard_turn(crate::app::TurnEnd::Cancelled);
+            app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled);
             assert_eq!(
-                app.tui.prompt_work_state(),
-                crate::app::PromptWorkState::Idle
+                app.session.intake(),
+                smelt_harness::session::status::Intake::Idle
             );
         }
 
@@ -208,16 +219,28 @@ fn ctrl_c_quits_from_interrupted_and_interrupted_paused() {
 }
 
 #[test]
+fn ctrl_c_quits_while_a_plugin_of_the_ui_is_busy() {
+    let mut app = TestApp::builder().build();
+    app.run_lua("_G.busy = smelt.work.busy('indexing')");
+
+    app.press_mod(KeyCode::Char('c'), KeyModifiers::CONTROL);
+
+    assert!(app.quit_requested());
+}
+
+#[test]
 fn paused_commands_run_like_interrupted_commands() {
     for paused in [false, true] {
         for busy in ["reject", "queue_command", "queue_request"] {
             let mut app = TestApp::builder().build();
-            assert!(app.run_lua(&format!(
-                r#"_G.paused_command_ran = false
+            assert!(app
+                .run_session_lua(&format!(
+                    r#"_G.paused_command_ran = false
             smelt.cmd.register("paused-command-test", function()
                 _G.paused_command_ran = true
             end, {{ busy = {busy:?} }})"#
-            )));
+                ))
+                .is_ok());
             app.start_turn(1);
             if paused {
                 app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
@@ -228,17 +251,18 @@ fn paused_commands_run_like_interrupted_commands() {
                     },
                 )));
                 assert_eq!(
-                    app.tui.prompt_work_state(),
-                    crate::app::PromptWorkState::Paused
+                    app.session.intake(),
+                    smelt_harness::session::status::Intake::Paused
                 );
             } else {
-                app.discard_turn(crate::app::TurnEnd::Cancelled);
+                app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled);
             }
 
             app.type_text("/paused-command-test");
             app.press(KeyCode::Enter);
             assert!(
-                app.run_lua("assert(_G.paused_command_ran == true)"),
+                app.run_session_lua("assert(_G.paused_command_ran == true)")
+                    .is_ok(),
                 "paused={paused}, busy={busy}"
             );
             assert!(app.state().queued_inputs.is_empty());
@@ -294,16 +318,16 @@ fn quota_pause_queues_messages_and_resumes_on_empty_enter() {
     app.press(KeyCode::Enter);
     assert_eq!(app.state().queued_inputs, vec!["queued turn"]);
     assert_eq!(
-        app.tui.prompt_work_state(),
-        crate::app::PromptWorkState::Paused
+        app.session.intake(),
+        smelt_harness::session::status::Intake::Paused
     );
 
     app.type_text("queued request");
     app.press_mod(KeyCode::Enter, KeyModifiers::CONTROL);
-    assert!(app.tui.queue().has_request());
+    assert!(app.session.queue().has_request());
     assert_eq!(
-        app.tui.prompt_work_state(),
-        crate::app::PromptWorkState::Paused
+        app.session.intake(),
+        smelt_harness::session::status::Intake::Paused
     );
 
     app.press(KeyCode::Enter);
@@ -378,11 +402,11 @@ fn only_quota_errors_publish_a_continuation_token() {
 }
 
 fn run_due_timers(app: &mut TestApp, ms: u64) -> Vec<protocol::UiCommand> {
-    app.tui.drain_persist_reports();
+    app.session.drain_persist_reports();
     app.pump_lua();
     app.feed_one(SourceEvent::Tick(ms));
     app.tick_timers();
-    if app.agent_running() || app.tui.turn_submission_is_pending() {
+    if app.agent_running() || app.session.turn_submission_is_pending() {
         app.wait_for_turn_dispatch();
     }
     app.drain_engine_sends()
@@ -403,35 +427,40 @@ fn start_canonical_turn(app: &mut TestApp) -> u64 {
 }
 
 fn clear_goal(app: &mut TestApp) {
-    assert!(app.run_lua(r#"require("smelt.plugins.goal"); require("smelt.goal").clear()"#));
+    app.run_session_lua(r#"require("smelt.plugins.goal"); require("smelt.goal").clear()"#)
+        .unwrap();
 }
 
 fn create_auto_goal(app: &mut TestApp, objective: &str) {
     clear_goal(app);
-    assert!(app.run_lua(&format!(
+    app.run_session_lua(&format!(
         r#"assert(require("smelt.goal").create({objective:?}, {{ auto_continue = true }}))"#
-    )));
+    ))
+    .unwrap();
 }
 
 fn isolated_app() -> TestApp {
     with_advancing_clock(TestApp::builder().build())
 }
 
-fn with_advancing_clock(app: TestApp) -> TestApp {
+fn with_advancing_clock(mut app: TestApp) -> TestApp {
     // Timer scenarios use the advancing host clock rather than the frozen storybook clock.
     let clock = app.clock.clone();
-    let lua = &app.lua_probe().lua;
-    lua.globals()
-        .get::<mlua::Table>("smelt")
-        .unwrap()
-        .get::<mlua::Table>("time")
-        .unwrap()
-        .set(
-            "now_ms",
-            lua.create_function(move |_, ()| Ok(protocol::clock::unix_time_ms(clock.as_ref())))
-                .unwrap(),
-        )
-        .unwrap();
+    for part in app.parts() {
+        let clock = clock.clone();
+        let lua = &part.lua().lua;
+        lua.globals()
+            .get::<mlua::Table>("smelt")
+            .unwrap()
+            .get::<mlua::Table>("time")
+            .unwrap()
+            .set(
+                "now_ms",
+                lua.create_function(move |_, ()| Ok(protocol::clock::unix_time_ms(clock.as_ref())))
+                    .unwrap(),
+            )
+            .unwrap();
+    }
     app
 }
 
@@ -464,7 +493,9 @@ fn clearing_a_goal_stops_only_its_own_paused_turns() {
         if queued {
             // The goal turn waits behind another turn, so it starts from the queue.
             let turn_id = start_canonical_turn(&mut app);
-            assert!(app.run_lua(r#"require("smelt.goal").start("queued goal")"#));
+            assert!(app
+                .run_session_lua(r#"require("smelt.goal").start("queued goal")"#)
+                .is_ok());
             app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
                 TurnEvent::TurnComplete {
                     turn_id,
@@ -474,7 +505,9 @@ fn clearing_a_goal_stops_only_its_own_paused_turns() {
             )));
             app.wait_for_turn_dispatch();
         } else if goal_turn {
-            assert!(app.run_lua(r#"require("smelt.goal").start("goal work")"#));
+            assert!(app
+                .run_session_lua(r#"require("smelt.goal").start("goal work")"#)
+                .is_ok());
             app.wait_for_turn_dispatch();
         } else {
             start_canonical_turn(&mut app);
@@ -484,7 +517,8 @@ fn clearing_a_goal_stops_only_its_own_paused_turns() {
         clear_goal(&mut app);
         quota_error(&mut app, Some(0));
         assert_eq!(
-            app.eval_lua::<Option<String>>("return smelt.engine.state().command")
+            app.session
+                .eval_lua::<Option<String>>("return smelt.engine.state().command")
                 .unwrap(),
             goal_turn.then(|| "goal".to_string()),
         );
@@ -506,11 +540,12 @@ fn auto_continuation_keeps_work_signals_and_status_busy() {
         if goal {
             create_auto_goal(&mut app, "finish status continuity test");
         } else {
-            assert!(app.run_lua(r#"smelt.settings.auto_continue = "always""#));
+            app.run_session_lua(r#"smelt.settings.auto_continue = "always""#)
+                .unwrap();
         }
         let turn_id = start_canonical_turn(&mut app);
-        app.set_terminal_focus_for_harness(false);
-        app.tui.platform.status_updates = Some(Vec::new());
+        app.set_terminal_focus(false);
+        app.session.record_status_updates();
         assert!(app.run_lua(
             r#"
             _G.work_states = {}
@@ -525,9 +560,9 @@ fn auto_continuation_keeps_work_signals_and_status_busy() {
             history: None,
             meta: None,
         }));
-        app.tui.tick_runtime();
+        app.tick_runtime();
         app.clock.advance(std::time::Duration::from_millis(1199));
-        app.tui.tick_runtime();
+        app.tick_runtime();
         assert!(!has_started_turn(&app.drain_engine_sends()));
         assert!(app.run_lua(
             r#"
@@ -537,12 +572,12 @@ fn auto_continuation_keeps_work_signals_and_status_busy() {
         "#
         ));
         app.clock.advance(std::time::Duration::from_millis(1));
-        app.tui.tick_runtime();
+        app.tick_runtime();
         app.wait_for_turn_dispatch();
         assert!(has_started_turn(&app.drain_engine_sends()));
         release.send(()).unwrap();
-        app.tui.tick_runtime();
-        let updates = app.tui.platform.status_updates.as_ref().unwrap();
+        app.tick_runtime();
+        let updates = app.session.status_updates();
         assert!(!updates.is_empty());
         assert!(
             updates
@@ -582,7 +617,7 @@ fn stopped_continuation_reports_completion() {
         let mut app = isolated_app();
         create_auto_goal(&mut app, "stop scheduled work");
         let turn_id = start_canonical_turn(&mut app);
-        app.set_terminal_focus_for_harness(false);
+        app.set_terminal_focus(false);
         app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
             TurnEvent::TurnComplete {
                 turn_id,
@@ -591,7 +626,7 @@ fn stopped_continuation_reports_completion() {
             },
         )));
         app.wait_for_turn_dispatch();
-        assert!(app.run_lua(stop));
+        app.run_session_lua(stop).unwrap();
         app.pump_lua();
         assert_eq!(app.public_status_state_reason(), (state, Some(reason)));
         assert!(!has_started_turn(&run_due_timers(&mut app, 1300)));
@@ -686,7 +721,7 @@ fn quota_error(app: &mut TestApp, retry_at_ms: Option<u64>) {
 }
 
 fn complete_background_job(app: &mut TestApp) {
-    app.tui
+    app.session
         .handle_job_completed(smelt_tools::process::JobCompletion {
             id: "quota-test-job".into(),
             name: None,
@@ -728,7 +763,7 @@ fn scheduled_limit_recovery_reports_waiting_until_resume_or_cancellation() {
             );
 
             if cancel {
-                assert!(app.run_lua("smelt.engine.cancel()"));
+                assert!(app.run_session_lua("smelt.engine.cancel()").is_ok());
                 assert_ne!(app.public_status_state_reason().0, PublicState::Waiting);
                 assert!(!has_started_turn(&run_due_timers(&mut app, 6000)));
             } else {
@@ -743,7 +778,9 @@ fn scheduled_limit_recovery_reports_waiting_until_resume_or_cancellation() {
 fn quota_pause_without_scheduled_recovery_does_not_report_waiting() {
     for auto_continue in ["off", "goal"] {
         let mut app = isolated_app();
-        assert!(app.run_lua(&format!("smelt.settings.auto_continue = {auto_continue:?}")));
+        assert!(app
+            .run_session_lua(&format!("smelt.settings.auto_continue = {auto_continue:?}"))
+            .is_ok());
         start_canonical_turn(&mut app);
         quota_error(&mut app, (auto_continue == "off").then_some(0));
 
@@ -835,56 +872,56 @@ fn rewind_command_resubmits_edited_prompt_before_preserved_queue() {
 
 #[test]
 fn rewind_keeps_existing_queue_paused_until_explicit_submission() {
-    for to_start in [false, true] {
-        for pending_persistence in [false, true] {
-            let mut app = isolated_app();
-            assert!(app.run_lua(r#"smelt.settings.auto_continue = "always""#));
-            app.start_submitted_turn("initial request");
-            app.flush_persist();
-            let history_idx = app.tui.conversation.active().unwrap().rewind_history_idx;
-            app.steer("queued steering");
-            app.push_queued_message("queued follow-up".into());
-            let queued = app.state().queued_inputs;
-            let release = pending_persistence.then(|| app.pause_persistence());
-            app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
-                TurnEvent::TurnError {
-                    message: "quota exceeded".into(),
-                    kind: Some(protocol::ModelErrorKind::Quota),
-                    retry_at_ms: Some(123_000),
-                },
-            )));
-            if !pending_persistence {
-                app.wait_for_turn_dispatch();
-            }
-            let retry_token = app.tui.conversation.runtime.turns.continuation.unwrap();
-
-            app.rewind_to_history_index(if to_start { None } else { history_idx }, false);
-            app.wait_for_rewind();
-
-            assert_eq!(app.state().queued_inputs, queued);
-            assert_eq!(
-                app.state().prompt_text,
-                if to_start { "" } else { "initial request" }
-            );
-            assert!(app.tui.conversation.runtime.turns.continuation.is_none());
-            assert!(!app.tui.resume_paused_turn(Some(retry_token)));
-            assert!(!app.start_next_queued_input_if_idle());
-            app.clear_actions();
-            assert!(!has_started_turn(&run_due_timers(&mut app, 124_000)));
-            assert_eq!(app.state().queued_inputs, queued);
-            assert!(!app.agent_running());
-
-            app.press(crossterm::event::KeyCode::Enter);
-            if let Some(release) = release {
-                release.send(()).unwrap();
-            }
+    for pending_persistence in [false, true] {
+        let mut app = isolated_app();
+        assert!(app.run_lua(r#"smelt.settings.auto_continue = "always""#));
+        app.start_submitted_turn("initial request");
+        app.flush_persist();
+        let history_idx = app
+            .session
+            .conversation
+            .active()
+            .unwrap()
+            .rewind_history_idx;
+        app.steer("queued steering");
+        app.push_queued_message("queued follow-up".into());
+        let queued = app.state().queued_inputs;
+        let release = pending_persistence.then(|| app.pause_persistence());
+        app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+            TurnEvent::TurnError {
+                message: "quota exceeded".into(),
+                kind: Some(protocol::ModelErrorKind::Quota),
+                retry_at_ms: Some(123_000),
+            },
+        )));
+        if !pending_persistence {
             app.wait_for_turn_dispatch();
-            assert!(
-                app.agent_running(),
-                "explicit Enter must not leave the queue locked"
-            );
-            assert!(app.tui.conversation.runtime.turns.pause.is_none());
         }
+        let retry_token = app.session.conversation.turns.continuation.unwrap();
+
+        app.rewind_to_history_index(history_idx.expect("the turn has a message"));
+        app.wait_for_rewind();
+
+        assert_eq!(app.state().queued_inputs, queued);
+        assert_eq!(app.state().prompt_text, "initial request");
+        assert!(app.session.conversation.turns.continuation.is_none());
+        assert!(!app.session.resume_paused_turn(Some(retry_token)));
+        assert!(!app.start_next_queued_input_if_idle());
+        app.clear_actions();
+        assert!(!has_started_turn(&run_due_timers(&mut app, 124_000)));
+        assert_eq!(app.state().queued_inputs, queued);
+        assert!(!app.agent_running());
+
+        app.press(crossterm::event::KeyCode::Enter);
+        if let Some(release) = release {
+            release.send(()).unwrap();
+        }
+        app.wait_for_turn_dispatch();
+        assert!(
+            app.agent_running(),
+            "explicit Enter must not leave the queue locked"
+        );
+        assert!(app.session.conversation.turns.pause.is_none());
     }
 }
 
@@ -935,8 +972,9 @@ fn quota_resume_preserves_command_scope_across_reload_and_cancellation() {
         let mut app =
             with_advancing_clock(TestApp::builder().with_config_dir(config.path()).build());
         create_auto_goal(&mut app, "resume scoped request");
-        assert!(app.run_lua(
-            r#"
+        assert!(app
+            .run_session_lua(
+                r#"
             smelt.engine.submit_command({
                 name = "scoped",
                 body = "scoped request",
@@ -946,14 +984,15 @@ fn quota_resume_preserves_command_scope_across_reload_and_cancellation() {
                 },
             })
         "#
-        ));
+            )
+            .is_ok());
         app.wait_for_turn_dispatch();
         assert!(app.agent_running());
         app.push_queued_message("next turn".into());
         let _ = app.drain_engine_sends();
         quota_error(&mut app, Some(0));
         if cancel {
-            assert!(app.run_lua("smelt.engine.cancel()"));
+            assert!(app.run_session_lua("smelt.engine.cancel()").is_ok());
         }
         app.reload_lua();
         let commands = if manual {
@@ -1009,13 +1048,14 @@ fn quota_resume_preserves_command_scope_across_reload_and_cancellation() {
 fn quota_resume_uses_updated_global_settings_only_without_command_overrides() {
     for scoped in [false, true] {
         let mut app = isolated_app();
-        let original = app.core_probe().config.available_models[0].clone();
+        let original = app.session.core.config.available_models[0].clone();
         let mut alternate = original.clone();
         alternate.key = "test/alternate-model".into();
         alternate.model_name = "alternate-model".into();
         app.set_available_models(vec![original.clone(), alternate]);
-        assert!(app.run_lua(&format!(
-            r#"
+        assert!(app
+            .run_session_lua(&format!(
+                r#"
             smelt.engine.submit_command({{
                 name = "scoped",
                 body = "scoped request",
@@ -1025,12 +1065,13 @@ fn quota_resume_uses_updated_global_settings_only_without_command_overrides() {
                 }},
             }})
         "#
-        )));
+            ))
+            .is_ok());
         app.wait_for_turn_dispatch();
         assert!(app.agent_running());
         quota_error(&mut app, Some(0));
         app.apply_model("test/alternate-model", true);
-        assert!(app.run_lua(r#"smelt.reasoning.set("low")"#));
+        assert!(app.run_session_lua(r#"smelt.reasoning.set("low")"#).is_ok());
         app.press(crossterm::event::KeyCode::Enter);
         app.wait_for_turn_dispatch();
         let expected_model = if scoped {
@@ -1059,16 +1100,18 @@ fn cancelling_quota_pause_also_cancels_foreground_busy_work() {
     start_canonical_turn(&mut app);
     app.push_queued_message("keep queued".into());
     quota_error(&mut app, Some(0));
-    assert!(app.run_lua(r#"_G.quota_busy = smelt.work.busy("foreground work")"#));
+    app.run_session_lua(r#"_G.quota_busy = smelt.work.busy("foreground work")"#)
+        .unwrap();
     app.press(crossterm::event::KeyCode::Esc);
     app.press(crossterm::event::KeyCode::Esc);
-    assert!(app.run_lua("assert(smelt.work.is_busy())"));
+    app.run_session_lua("assert(smelt.work.is_busy())").unwrap();
     assert!(app.state().queued_inputs.is_empty());
     assert_eq!(app.state().prompt_text, "keep queued");
 
     app.press(crossterm::event::KeyCode::Esc);
     app.press(crossterm::event::KeyCode::Esc);
-    assert!(app.run_lua("assert(not smelt.work.is_busy())"));
+    app.run_session_lua("assert(not smelt.work.is_busy())")
+        .unwrap();
     assert!(!has_started_turn(&run_due_timers(&mut app, 300_000)));
     assert!(app.run_lua("smelt.prompt.set_text('')"));
     app.press(crossterm::event::KeyCode::Enter);
@@ -1080,7 +1123,7 @@ fn cancelling_quota_pause_also_cancels_foreground_busy_work() {
 fn cancelling_from_quota_turn_end_does_not_finalize_the_turn_twice() {
     let mut app = isolated_app();
     create_auto_goal(&mut app, "cancel from a callback");
-    assert!(app.run_lua(
+    app.run_session_lua(
         r#"
         _G.quota_turn_ends = 0
         smelt.events.on("turn_end", function(ev)
@@ -1092,22 +1135,24 @@ fn cancelling_from_quota_turn_end_does_not_finalize_the_turn_twice() {
                 assert(not guard:alive())
             end
         end)
-    "#
-    ));
+    "#,
+    )
+    .unwrap();
     start_canonical_turn(&mut app);
     app.push_queued_message("keep queued".into());
     quota_error(&mut app, Some(0));
-    assert!(app.run_lua(
+    app.run_session_lua(
         r#"
         assert(_G.quota_turn_ends == 1)
         local state = smelt.engine.state()
         assert(state.paused and state.error_kind == "quota" and state.continuation_token == nil)
         assert(not smelt.work.is_busy())
-    "#
-    ));
+    "#,
+    )
+    .unwrap();
     assert_eq!(
         app.working_probe().last_outcome(),
-        Some(crate::app::working::TurnOutcome::Failed)
+        Some(smelt_harness::session::working::TurnOutcome::Failed)
     );
     assert!(!has_started_turn(&run_due_timers(&mut app, 300_000)));
     assert_eq!(app.state().queued_inputs, vec!["keep queued"]);
@@ -1137,9 +1182,13 @@ fn quota_recovery_resumes_at_the_reported_reset_and_then_backs_off() {
             },
         )));
         app.wait_for_turn_dispatch();
-        assert!(app.run_lua(r#"smelt.settings.auto_continue = "off""#));
+        assert!(app
+            .run_session_lua(r#"smelt.settings.auto_continue = "off""#)
+            .is_ok());
         app.reload_lua();
-        assert!(app.run_lua(r#"smelt.settings.auto_continue = "goal""#));
+        assert!(app
+            .run_session_lua(r#"smelt.settings.auto_continue = "goal""#)
+            .is_ok());
         assert!(!has_started_turn(&run_due_timers(&mut app, 59_999)));
         assert!(has_started_turn(&run_due_timers(&mut app, 1)));
         quota_error(&mut app, None);
@@ -1170,7 +1219,7 @@ fn quota_retry_starts_at_its_deadline_while_the_writer_is_paused() {
     assert!(!has_started_turn(&app.drain_engine_sends()));
     app.feed_one(SourceEvent::Tick(1));
     app.tick_timers();
-    assert!(app.working_probe().is_animating());
+    assert!(app.working_probe().is_live());
     app.wait_for_turn_dispatch();
     let commands = app.drain_engine_sends();
     assert_eq!(
@@ -1201,33 +1250,24 @@ fn quota_without_reset_requires_manual_resume_even_in_always_mode() {
 }
 
 #[test]
-fn quota_retry_waits_for_busy_work_and_drafts_without_losing_the_continuation() {
+fn quota_retry_waits_for_busy_work_without_losing_the_continuation() {
     for (reset_delay, first_attempt_delay) in [(0, 1300), (3_600_000, 3_601_000)] {
-        for draft in [false, true] {
-            let mut app = isolated_app();
-            create_auto_goal(&mut app, "wait for idle");
-            start_canonical_turn(&mut app);
-            let reset = protocol::clock::unix_time_ms(app.clock.as_ref()) + reset_delay;
-            quota_error(&mut app, Some(reset));
-            if draft {
-                app.type_text("unfinished draft");
-            } else {
-                assert!(app.run_lua(r#"_G.quota_busy = smelt.work.busy("background work")"#));
-            }
-            assert!(!has_started_turn(&run_due_timers(
-                &mut app,
-                first_attempt_delay
-            )));
-            if draft {
-                assert!(app.run_lua(r#"smelt.prompt.set_text("")"#));
-            } else {
-                assert!(app.run_lua("_G.quota_busy:remove()"));
-            }
-            assert!(has_started_turn(&run_due_timers(&mut app, 300)));
-            quota_error(&mut app, Some(reset));
-            assert!(!has_started_turn(&run_due_timers(&mut app, 59_999)));
-            assert!(has_started_turn(&run_due_timers(&mut app, 1)));
-        }
+        let mut app = isolated_app();
+        create_auto_goal(&mut app, "wait for idle");
+        start_canonical_turn(&mut app);
+        let reset = protocol::clock::unix_time_ms(app.clock.as_ref()) + reset_delay;
+        quota_error(&mut app, Some(reset));
+        app.run_session_lua(r#"_G.quota_busy = smelt.work.busy("background work")"#)
+            .unwrap();
+        assert!(!has_started_turn(&run_due_timers(
+            &mut app,
+            first_attempt_delay
+        )));
+        app.run_session_lua("_G.quota_busy:remove()").unwrap();
+        assert!(has_started_turn(&run_due_timers(&mut app, 300)));
+        quota_error(&mut app, Some(reset));
+        assert!(!has_started_turn(&run_due_timers(&mut app, 59_999)));
+        assert!(has_started_turn(&run_due_timers(&mut app, 1)));
     }
 }
 
@@ -1244,9 +1284,11 @@ fn normal_auto_continue_waits_for_background_busy_token() {
         },
     )));
     app.wait_for_turn_dispatch();
-    assert!(app.run_lua(r#"_G.quota_busy = smelt.work.busy("background work")"#));
+    assert!(app
+        .run_session_lua(r#"_G.quota_busy = smelt.work.busy("background work")"#)
+        .is_ok());
     assert!(!has_started_turn(&run_due_timers(&mut app, 1300)));
-    assert!(app.run_lua("_G.quota_busy:remove()"));
+    assert!(app.run_session_lua("_G.quota_busy:remove()").is_ok());
     assert!(has_started_turn(&run_due_timers(&mut app, 300)));
 }
 
@@ -1309,12 +1351,18 @@ fn background_follow_up_invalidates_old_auto_continue_timer() {
 #[test]
 fn changing_auto_continue_setting_updates_quota_wait() {
     let mut app = isolated_app();
-    assert!(app.run_lua(r#"smelt.settings.auto_continue = "always""#));
+    assert!(app
+        .run_session_lua(r#"smelt.settings.auto_continue = "always""#)
+        .is_ok());
     start_canonical_turn(&mut app);
     quota_error(&mut app, Some(0));
-    assert!(app.run_lua(r#"smelt.settings.auto_continue = "off""#));
+    assert!(app
+        .run_session_lua(r#"smelt.settings.auto_continue = "off""#)
+        .is_ok());
     assert!(!has_started_turn(&run_due_timers(&mut app, 1300)));
-    assert!(app.run_lua(r#"smelt.settings.auto_continue = "always""#));
+    assert!(app
+        .run_session_lua(r#"smelt.settings.auto_continue = "always""#)
+        .is_ok());
     assert!(has_started_turn(&run_due_timers(&mut app, 1300)));
 }
 
@@ -1328,11 +1376,11 @@ fn repeated_expired_quota_deadline_keeps_backoff_across_reload() {
     quota_error(&mut app, Some(0));
     assert!(!has_started_turn(&run_due_timers(&mut app, 30_000)));
 
-    let generation = app.lua_probe().id;
+    let generation = app.lua_probe().id();
     app.type_text("/reload");
     app.press(crossterm::event::KeyCode::Enter);
     app.wait_for_workspace();
-    assert_eq!(app.lua_probe().id, generation + 1);
+    assert_eq!(app.lua_probe().id(), generation + 1);
     assert!(!has_started_turn(&run_due_timers(&mut app, 29_999)));
     assert!(has_started_turn(&run_due_timers(&mut app, 1)));
     quota_error(&mut app, Some(0));
@@ -1399,9 +1447,13 @@ fn quota_retry_keeps_its_reset_across_policy_changes_and_reload() {
     let now = protocol::clock::unix_time_ms(app.clock.as_ref());
     quota_error(&mut app, Some(now + 3_600_000));
     assert!(!has_started_turn(&run_due_timers(&mut app, 30_000)));
-    assert!(app.run_lua(r#"smelt.settings.auto_continue = "off""#));
+    assert!(app
+        .run_session_lua(r#"smelt.settings.auto_continue = "off""#)
+        .is_ok());
     assert!(!has_started_turn(&run_due_timers(&mut app, 10_000)));
-    assert!(app.run_lua(r#"smelt.settings.auto_continue = "goal""#));
+    assert!(app
+        .run_session_lua(r#"smelt.settings.auto_continue = "goal""#)
+        .is_ok());
     assert!(!has_started_turn(&run_due_timers(&mut app, 10_000)));
     app.reload_lua();
     assert!(!has_started_turn(&run_due_timers(&mut app, 3_550_999)));
@@ -1418,7 +1470,7 @@ fn cancelling_quota_retry_clears_the_schedule_without_losing_queued_work() {
     quota_error(&mut app, Some(reset));
     assert!(has_started_turn(&run_due_timers(&mut app, 3_601_000)));
     quota_error(&mut app, Some(reset));
-    assert!(app.run_lua("smelt.engine.cancel()"));
+    assert!(app.run_session_lua("smelt.engine.cancel()").is_ok());
     complete_background_job(&mut app);
     app.reload_lua();
     assert!(!has_started_turn(&run_due_timers(&mut app, 3_600_000)));
@@ -1465,14 +1517,16 @@ fn resuming_turn_keeps_the_pause_status_until_output_arrives() {
     let mut app = isolated_app();
     create_auto_goal(&mut app, "stay paused while probing");
     start_canonical_turn(&mut app);
-    assert!(app.run_lua(
-        r#"
+    assert!(app
+        .run_session_lua(
+            r#"
         _G.phases = {}
         smelt.signal.on("auto_continue_status", function(status)
             _G.phases[#_G.phases + 1] = status and status.phase or "none"
         end)
     "#
-    ));
+        )
+        .is_ok());
     quota_error(&mut app, Some(0));
     assert!(has_started_turn(&run_due_timers(&mut app, 1_200)));
     let resuming = app.render_to_frame().text();
@@ -1488,13 +1542,15 @@ fn resuming_turn_keeps_the_pause_status_until_output_arrives() {
             delta: "back".into(),
         },
     )));
-    assert!(app.run_lua(
-        r#"
+    assert!(app
+        .run_session_lua(
+            r#"
         assert(smelt.signal.get("auto_continue_status") == nil)
         assert(table.concat(_G.phases, ",")
             == "scheduled,resuming,scheduled,resuming,none", table.concat(_G.phases, ","))
     "#
-    ));
+        )
+        .is_ok());
 }
 
 #[test]
@@ -1503,8 +1559,9 @@ fn paused_turn_resumes_when_the_provider_usage_has_room() {
         let mut app = isolated_app();
         create_auto_goal(&mut app, "notice an early reset");
         start_canonical_turn(&mut app);
-        assert!(app.run_lua(&format!(
-            r#"
+        assert!(app
+            .run_session_lua(&format!(
+                r#"
             require("smelt.usage_provider").detect = function()
                 return "codex", "Codex", ""
             end
@@ -1512,18 +1569,19 @@ fn paused_turn_resumes_when_the_provider_usage_has_room() {
                 return {{ limits = {{ {{ label = "5h limit", used = {used}, limit = 100 }} }} }}
             end
         "#
-        )));
+            ))
+            .is_ok());
         let reset = protocol::clock::unix_time_ms(app.clock.as_ref()) + 3_600_000;
         quota_error(&mut app, Some(reset));
         assert!(!has_started_turn(&run_due_timers(&mut app, 299_999)));
         assert!(!has_started_turn(&run_due_timers(&mut app, 1)));
-        drive_lua_tasks(&mut app);
+        app.drive_lua_tasks();
         assert_eq!(has_started_turn(&run_due_timers(&mut app, 1_000)), resumes);
         if resumes {
             // A usage report that was wrong once is not trusted again for this pause.
             quota_error(&mut app, Some(reset));
             assert!(!has_started_turn(&run_due_timers(&mut app, 300_000)));
-            drive_lua_tasks(&mut app);
+            app.drive_lua_tasks();
             assert!(!has_started_turn(&run_due_timers(&mut app, 1_000)));
         }
     }
@@ -1532,12 +1590,16 @@ fn paused_turn_resumes_when_the_provider_usage_has_room() {
 #[test]
 fn session_change_invalidates_a_scheduled_quota_retry() {
     let mut app = isolated_app();
-    assert!(app.run_lua(r#"smelt.settings.auto_continue = "always""#));
+    assert!(app
+        .run_session_lua(r#"smelt.settings.auto_continue = "always""#)
+        .is_ok());
     start_canonical_turn(&mut app);
     quota_error(&mut app, Some(0));
-    assert!(app.run_lua("smelt.session.reset()"));
+    app.reset_session();
     assert!(!has_started_turn(&run_due_timers(&mut app, 1300)));
-    assert!(app.run_lua(r#"assert(not smelt.engine.state().paused)"#));
+    assert!(app
+        .run_session_lua(r#"assert(not smelt.engine.state().paused)"#)
+        .is_ok());
 }
 
 #[test]
@@ -1552,7 +1614,7 @@ fn cancellation_after_completion_prevents_auto_continue_and_background_restart()
             meta: None,
         },
     )));
-    assert!(app.run_lua("smelt.engine.cancel()"));
+    assert!(app.run_session_lua("smelt.engine.cancel()").is_ok());
     complete_background_job(&mut app);
     assert!(!has_started_turn(&run_due_timers(&mut app, 1300)));
 }
@@ -1582,10 +1644,10 @@ fn nearby_quota_and_rate_limit_resets_preempt_the_first_periodic_retry() {
 }
 
 #[test]
-fn auto_continue_waits_for_modal_prompt_ownership() {
+fn auto_continue_waits_while_the_user_writes_a_prompt() {
     for paused in [false, true] {
         let mut app = isolated_app();
-        create_auto_goal(&mut app, "wait for a dialog");
+        create_auto_goal(&mut app, "wait for the user");
         let turn_id = start_canonical_turn(&mut app);
         if paused {
             quota_error(&mut app, Some(0));
@@ -1599,9 +1661,11 @@ fn auto_continue_waits_for_modal_prompt_ownership() {
             )));
         }
         app.wait_for_turn_dispatch();
-        assert!(app.run_lua("_G.modal_owner = smelt.prompt.acquire()"));
+        app.type_text("draft");
+        app.sync();
         assert!(!has_started_turn(&run_due_timers(&mut app, 1300)));
-        assert!(app.run_lua("_G.modal_owner:remove()"));
+        assert!(app.run_lua("smelt.prompt.set_text('')"));
+        app.sync();
         assert!(has_started_turn(&run_due_timers(&mut app, 300)));
     }
 }
@@ -1610,7 +1674,9 @@ fn auto_continue_waits_for_modal_prompt_ownership() {
 fn double_escape_stops_quota_retry_but_empty_enter_can_still_resume() {
     for vim in [false, true] {
         let mut app = isolated_app();
-        assert!(app.run_lua(&format!("smelt.settings.vim = {vim}")));
+        assert!(app
+            .run_session_lua(&format!("smelt.settings.vim = {vim}"))
+            .is_ok());
         create_auto_goal(&mut app, "manual recovery");
         start_canonical_turn(&mut app);
         quota_error(&mut app, Some(0));
@@ -1618,13 +1684,15 @@ fn double_escape_stops_quota_retry_but_empty_enter_can_still_resume() {
         app.press(crossterm::event::KeyCode::Esc);
         assert!(!has_started_turn(&run_due_timers(&mut app, 1300)));
         assert!(app.state().queued_inputs.is_empty());
-        assert!(app.run_lua(
-            r#"
+        assert!(app
+            .run_session_lua(
+                r#"
             local status = smelt.signal.get("auto_continue_status")
             assert(status.kind == "quota" and status.phase == "paused")
             assert(status.next_attempt_at_ms == nil)
             "#
-        ));
+            )
+            .is_ok());
         app.press(crossterm::event::KeyCode::Enter);
         app.wait_for_turn_dispatch();
         assert!(app.agent_running());
@@ -1635,7 +1703,8 @@ fn double_escape_stops_quota_retry_but_empty_enter_can_still_resume() {
 #[test]
 fn quota_pause_status_redraws_on_deadline_and_cancellation() {
     let mut app = isolated_app();
-    assert!(app.run_lua(r#"smelt.settings.auto_continue = "always""#));
+    app.run_session_lua(r#"smelt.settings.auto_continue = "always""#)
+        .unwrap();
     start_canonical_turn(&mut app);
     let now = protocol::clock::unix_time_ms(app.clock.as_ref());
     quota_error(&mut app, Some(now + 5_000));
@@ -1648,12 +1717,17 @@ fn quota_pause_status_redraws_on_deadline_and_cancellation() {
         smelt.signal.on("auto_continue_status", function()
             _G.quota_status_updates = _G.quota_status_updates + 1
         end)
-        require("smelt.auto_continue").refresh()
-        require("smelt.auto_continue").refresh()
     "#
     ));
+    app.run_session_lua(
+        r#"
+        require("smelt.auto_continue").refresh()
+        require("smelt.auto_continue").refresh()
+        _G.busy = smelt.work.busy("background work")
+        "#,
+    )
+    .unwrap();
     assert!(app.run_lua("assert(_G.quota_status_updates == 0)"));
-    app.type_text("unfinished draft");
     let scheduled = app.render_to_frame().text();
     assert!(
         scheduled.contains("quota exceeded · resuming at"),
@@ -1699,15 +1773,17 @@ fn withdrawing_queued_goal_creation_does_not_activate_or_replace_a_goal() {
     for existing_goal in [false, true] {
         for modifiers in [KeyModifiers::NONE, KeyModifiers::CONTROL] {
             let mut app = isolated_app();
-            assert!(app.run_lua("require('smelt.plugins.goal')"));
+            assert!(app.run_session_lua("require('smelt.plugins.goal')").is_ok());
             if existing_goal {
-                assert!(app.run_lua(
-                    r#"
+                assert!(app
+                    .run_session_lua(
+                        r#"
                         local goal = require("smelt.goal")
                         assert(goal.create("original objective", { auto_continue = false }))
                         assert(goal.pause())
                     "#,
-                ));
+                    )
+                    .is_ok());
             }
             let turn_id = start_canonical_turn(&mut app);
             app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
@@ -1727,15 +1803,17 @@ fn withdrawing_queued_goal_creation_does_not_activate_or_replace_a_goal() {
             assert!(app.state().queued_inputs.is_empty());
             assert_eq!(app.current_turn_id(), Some(turn_id));
             assert!(app.agent_running());
-            assert!(app.run_lua(if existing_goal {
-                r#"
+            assert!(app
+                .run_session_lua(if existing_goal {
+                    r#"
                     local current = assert(require("smelt.goal").current())
                     assert(current.objective == "original objective")
                     assert(current.state == "paused" and not current.auto_continue)
                 "#
-            } else {
-                r#"assert(require("smelt.goal").current() == nil)"#
-            }));
+                } else {
+                    r#"assert(require("smelt.goal").current() == nil)"#
+                })
+                .is_ok());
             app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
                 TurnEvent::TurnComplete {
                     turn_id,
@@ -1761,7 +1839,7 @@ fn goal_stop_controls_while_running_prevent_auto_continuation_after_turn_end() {
     ] {
         for quota in [false, true] {
             let mut app = isolated_app();
-            assert!(app.run_lua("require('smelt.plugins.goal')"));
+            assert!(app.run_session_lua("require('smelt.plugins.goal')").is_ok());
             app.type_text("/goal finish the current work");
             app.press(KeyCode::Enter);
             app.wait_for_turn_dispatch();
@@ -1798,7 +1876,7 @@ fn goal_stop_controls_while_running_prevent_auto_continuation_after_turn_end() {
 fn goal_resume_controls_while_running_continue_only_after_turn_end() {
     for command in ["resume", "auto on"] {
         let mut app = isolated_app();
-        assert!(app.run_lua("require('smelt.plugins.goal')"));
+        assert!(app.run_session_lua("require('smelt.plugins.goal')").is_ok());
         app.type_text("/goal finish the current work");
         app.press(KeyCode::Enter);
         app.wait_for_turn_dispatch();
@@ -1850,9 +1928,9 @@ fn stale_continuation_tokens_cannot_resume_quota_pauses() {
     let token = app
         .eval_lua::<u64>("return smelt.engine.state().continuation_token")
         .unwrap();
-    assert!(!app.tui.resume_paused_turn(Some(token + 1)));
+    assert!(!app.session.resume_paused_turn(Some(token + 1)));
     assert!(app.run_lua("smelt.engine.cancel()"));
-    assert!(!app.tui.resume_paused_turn(Some(token)));
+    assert!(!app.session.resume_paused_turn(Some(token)));
     assert!(!app.agent_running());
 }
 
@@ -1865,12 +1943,14 @@ fn lua_reload_rebuilds_quota_schedule_without_reviving_cancelled_retries() {
         let now = protocol::clock::unix_time_ms(app.clock.as_ref());
         quota_error(&mut app, Some(now + 5_000));
         if cancelled {
-            assert!(app.run_lua("smelt.engine.cancel()"));
+            assert!(app.run_session_lua("smelt.engine.cancel()").is_ok());
         }
-        let generation = app.lua_probe().id;
+        let generation = app.lua_probe().id();
         app.reload_lua();
-        assert_eq!(app.lua_probe().id, generation + 1);
-        assert!(app.run_lua("assert(smelt.engine.state().paused)"));
+        assert_eq!(app.lua_probe().id(), generation + 1);
+        assert!(app
+            .run_session_lua("assert(smelt.engine.state().paused)")
+            .is_ok());
         assert!(!has_started_turn(&run_due_timers(&mut app, 5_999)));
         assert_eq!(has_started_turn(&run_due_timers(&mut app, 1)), !cancelled);
     }
@@ -1901,19 +1981,18 @@ fn turn_complete_still_chains_queued_turn() {
 /// Summaries of the transcript's compaction markers and whether a preview
 /// block is showing.
 fn compaction_blocks(app: &TestApp) -> (Vec<String>, bool) {
-    let transcript = app.tui.conversation.transcript();
-    let history = transcript.history();
-    let markers = history
-        .window()
-        .iter()
-        .filter_map(|id| match history.block(*id) {
-            Some(smelt_transcript::transcript_model::Block::Compacted { summary, .. }) => {
-                Some(summary.clone())
-            }
-            _ => None,
-        })
-        .collect();
-    (markers, transcript.compaction_preview_id().is_some())
+    use smelt_transcript::transcript_model::Block;
+    let history = app.tui.transcript.history();
+    let mut markers = Vec::new();
+    let mut preview = false;
+    for id in history.blocks() {
+        match history.block(*id) {
+            Some(Block::Compacted { summary, .. }) => markers.push(summary.clone()),
+            Some(Block::CompactionPreview { .. }) => preview = true,
+            _ => {}
+        }
+    }
+    (markers, preview)
 }
 
 #[test]
@@ -1949,7 +2028,7 @@ fn native_compaction_shows_its_phase_and_leaves_a_marker() {
     }));
     assert_eq!(app.working_probe().phase_label(), Some("working"));
     assert_eq!(
-        app.tui.conversation.session().display_context_tokens(),
+        app.session.conversation.session().display_context_tokens(),
         Some(1_192)
     );
     assert_eq!(
@@ -2030,7 +2109,8 @@ fn cancelling_a_native_compaction_drops_the_waiting_interrupt() {
     for _ in 0..3 {
         app.press(KeyCode::Enter);
     }
-    app.discard_turn(crate::app::TurnEnd::Cancelled);
+    app.press(KeyCode::Esc);
+    app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled);
     app.engine_event(EngineEvent::Turn(TurnEvent::Compaction {
         state: CompactionState::Stopped,
     }));
@@ -2144,7 +2224,7 @@ fn a_native_session_that_ends_while_it_compacts_leaves_no_work_behind() {
     native_state(&mut app, &session_id, false, false);
 
     assert!(!app.agent_running(), "turn {turn_id} ended");
-    assert!(!app.tui.busy_stack.is_busy());
+    assert!(!app.session.core.busy.is_busy());
     assert_eq!(compaction_blocks(&app), (Vec::new(), false));
 }
 
@@ -2203,5 +2283,5 @@ fn native_session_error_does_not_pause_a_turn_started_after_it() {
 
     native_quota_error(&mut app, &session_id);
     assert!(app.agent_running());
-    assert!(app.tui.conversation.runtime.turns.pause.is_none());
+    assert!(app.session.conversation.turns.pause.is_none());
 }

@@ -683,7 +683,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         let sent = SentDiff {
             view: view.ok_or_else(|| LuaError::runtime("the diff lacks text"))?,
             root: diff.root.as_ref().map(|root| root.to_path_buf()),
-            id: s.session.kept_diffs.keep(&diff.view, diff.root),
+            id: s.services.kept_diffs.keep(&diff.view, diff.root),
         };
         to_lua(lua, &sent)
     })?;
@@ -706,7 +706,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     })?;
     let s = Arc::clone(shared);
     m.private_live_only_fn("__receive_back", &["data"], move |lua, data: LuaValue| {
-        let kept = Arc::clone(&s.session.kept_diffs);
+        let kept = Arc::clone(&s.services.kept_diffs);
         start_reading(lua, &s, &data, move |shown: ShownDiff| {
             let (view, root) = kept.view(&shown)?;
             Ok(LuaDiff::new(view, root))
@@ -718,13 +718,13 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "__kept_text",
         &["id", "lines"],
         move |_, (id, lines): (String, Vec<[usize; 2]>)| {
-            let diff = s.session.kept_diffs.diff(&id).map_err(LuaError::runtime)?;
+            let diff = s.services.kept_diffs.diff(&id).map_err(LuaError::runtime)?;
             Ok(diff.text(&ranges(&lines)))
         },
     )?;
     let s = Arc::clone(shared);
     m.private_live_only_fn("__release", &["id"], move |_, id: String| {
-        s.session.kept_diffs.release(&id);
+        s.services.kept_diffs.release(&id);
         Ok(())
     })?;
     // What the session keeps a received diff as, and what gets its text.

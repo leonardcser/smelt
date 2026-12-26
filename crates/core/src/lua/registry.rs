@@ -100,10 +100,6 @@ impl<T> Registry<T> {
         self.slots.iter().map(Slot::visible)
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.slots.is_empty()
-    }
-
     pub fn clear(&mut self) {
         self.slots.clear();
     }
@@ -151,7 +147,7 @@ mod tests {
         assert!(registry.remove("a", first));
         assert_eq!(registry.get("a"), Some(&2));
         assert!(registry.remove("a", second));
-        assert!(registry.is_empty());
+        assert_eq!(registry.get("a"), None);
     }
 
     #[test]

@@ -1,12 +1,12 @@
 use protocol::request_log::{RequestAuditPayloadMode, RequestLogEntry};
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, Transaction};
 
 use crate::db::{self, signed, unsigned};
 use crate::document::{self, Owner, RowKey};
 use crate::error::{Result, StoreError};
 use crate::history::HistoryRow;
 use crate::lock::SessionLock;
-use crate::transcript::{self, transcript_role, StoredTranscriptBlock, TranscriptExtentProfile};
+use crate::transcript::{self, StoredTranscriptBlock};
 use crate::types::*;
 use crate::Store;
 
@@ -418,36 +418,6 @@ fn write_side_rows(tx: &Transaction, sid: i64, table: SideTable, suffix: &SideRo
     Ok(())
 }
 
-pub(crate) fn cumulative_profile(
-    conn: &Connection,
-    sid: i64,
-    before: u64,
-) -> Result<TranscriptExtentProfile> {
-    if before == 0 {
-        return Ok(TranscriptExtentProfile::default());
-    }
-    Ok(conn
-        .prepare_cached(
-            "SELECT rows_20, rows_40, rows_80, rows_120, rows_160, rows_240
-             FROM transcript WHERE sid = ?1 AND idx = ?2",
-        )?
-        .query_row(params![sid, signed(before - 1)], profile_from_row(0))
-        .optional()?
-        .unwrap_or_default())
-}
-
-pub(crate) fn profile_from_row(
-    first: usize,
-) -> impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<TranscriptExtentProfile> {
-    move |row| {
-        let mut rows = [0_u64; 6];
-        for (i, value) in rows.iter_mut().enumerate() {
-            *value = unsigned(row.get(first + i)?);
-        }
-        Ok(TranscriptExtentProfile::new(rows))
-    }
-}
-
 /// Applies transcript record changes. Returns the new record count.
 fn write_transcript(
     tx: &Transaction,
@@ -485,30 +455,19 @@ fn write_transcript(
                 *to
             }
             TranscriptRecordOp::Put { idx, record } => {
-                let profile = record.extent_profile();
                 if *idx < len {
-                    let old = remove_record(tx, sid, *idx, released)?;
-                    add_cumulative_rows(tx, sid, idx + 1, old, profile)?;
+                    remove_record(tx, sid, *idx, released)?;
                 }
-                insert_record(tx, sid, *idx, profile, record)?;
+                insert_record(tx, sid, *idx, record)?;
                 len.max(idx + 1)
             }
             TranscriptRecordOp::Insert { idx, record } => {
-                let profile = record.extent_profile();
                 shift_records(tx, sid, *idx, 1)?;
-                add_cumulative_rows(
-                    tx,
-                    sid,
-                    idx + 1,
-                    TranscriptExtentProfile::default(),
-                    profile,
-                )?;
-                insert_record(tx, sid, *idx, profile, record)?;
+                insert_record(tx, sid, *idx, record)?;
                 len + 1
             }
             TranscriptRecordOp::Remove { idx } => {
-                let old = remove_record(tx, sid, *idx, released)?;
-                add_cumulative_rows(tx, sid, idx + 1, old, TranscriptExtentProfile::default())?;
+                remove_record(tx, sid, *idx, released)?;
                 shift_records(tx, sid, idx + 1, -1)?;
                 len - 1
             }
@@ -517,15 +476,7 @@ fn write_transcript(
     Ok(len)
 }
 
-/// Deletes the record at `idx` and returns its own estimated rows.
-fn remove_record(
-    tx: &Transaction,
-    sid: i64,
-    idx: u64,
-    released: &mut Vec<i64>,
-) -> Result<TranscriptExtentProfile> {
-    let through = cumulative_profile(tx, sid, idx + 1)?;
-    let before = cumulative_profile(tx, sid, idx)?;
+fn remove_record(tx: &Transaction, sid: i64, idx: u64, released: &mut Vec<i64>) -> Result<()> {
     let key = signed(idx);
     let mut stmt = tx.prepare_cached(
         "DELETE FROM blob_refs WHERE sid = ?1 AND tbl = ?2 AND key = ?3 RETURNING blob",
@@ -538,38 +489,6 @@ fn remove_record(
     }
     tx.prepare_cached("DELETE FROM transcript WHERE sid = ?1 AND idx = ?2")?
         .execute(params![sid, key])?;
-    Ok(through.sub(before))
-}
-
-/// Replaces `old` with `new` in the cumulative rows of the records from `from` on.
-fn add_cumulative_rows(
-    tx: &Transaction,
-    sid: i64,
-    from: u64,
-    old: TranscriptExtentProfile,
-    new: TranscriptExtentProfile,
-) -> Result<()> {
-    if old == new {
-        return Ok(());
-    }
-    let (old, new) = (old.rows(), new.rows());
-    let delta: [i64; 6] = std::array::from_fn(|i| signed(new[i]) - signed(old[i]));
-    tx.prepare_cached(
-        "UPDATE transcript SET rows_20 = rows_20 + ?3, rows_40 = rows_40 + ?4,
-             rows_80 = rows_80 + ?5, rows_120 = rows_120 + ?6, rows_160 = rows_160 + ?7,
-             rows_240 = rows_240 + ?8
-         WHERE sid = ?1 AND idx >= ?2",
-    )?
-    .execute(params![
-        sid,
-        signed(from),
-        delta[0],
-        delta[1],
-        delta[2],
-        delta[3],
-        delta[4],
-        delta[5]
-    ])?;
     Ok(())
 }
 
@@ -593,51 +512,36 @@ fn shift_records(tx: &Transaction, sid: i64, from: u64, by: i64) -> Result<()> {
     Ok(())
 }
 
-/// Writes `record` at the free key `idx`; later records already count its rows.
+// COMPAT(transcript-columns): `role`, `rows_*`, `text_bytes` and `indexed_text`
+// are unused. They hold what 0.12 reads as an empty text.
+
+/// Writes `record` at the free key `idx`.
 fn insert_record(
     tx: &Transaction,
     sid: i64,
     idx: u64,
-    profile: TranscriptExtentProfile,
     record: &StoredTranscriptBlock,
 ) -> Result<()> {
-    let rows = cumulative_profile(tx, sid, idx)?
-        .add(profile)
-        .rows()
-        .map(signed);
-    let idx = signed(idx);
     let row = RowKey {
         sid,
         owner: Owner::Transcript,
-        key: idx,
+        key: signed(idx),
     };
     tx.prepare_cached(
-        "INSERT INTO transcript (sid, idx, block_idx, history_idx, kind, role, rows_20, rows_40,
-             rows_80, rows_120, rows_160, rows_240, text_bytes, tool_render_revision,
-             tool_call_id, tool_name, content_hash, first_line, indexed_text, payload)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-             ?18, ?19, ?20)",
+        "INSERT INTO transcript (sid, idx, block_idx, history_idx, kind, first_line, content_hash,
+             tool_render_revision, payload, role, rows_20, rows_40, rows_80, rows_120, rows_160,
+             rows_240, text_bytes, indexed_text)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, '', 0, 0, 0, 0, 0, 0, 0, x'002222')",
     )?
     .execute(params![
         sid,
-        idx,
+        row.key,
         signed(record.block_idx),
         record.history_idx.map(signed),
         record.kind,
-        transcript_role(&record.kind),
-        rows[0],
-        rows[1],
-        rows[2],
-        rows[3],
-        rows[4],
-        rows[5],
-        signed(record.estimated_text_bytes),
-        signed(record.tool_render_revision),
-        record.tool_call_id,
-        record.tool_name,
+        record.first_line,
         record.content_hash,
-        record.first_line(),
-        document::store_text(tx, row, &record.indexed_text)?,
+        signed(record.tool_render_revision),
         transcript::encode_payload(
             tx,
             row,
@@ -689,12 +593,11 @@ pub(crate) fn fork(
          SELECT ?2, idx, text FROM search_text WHERE sid = ?1",
         "INSERT INTO blob_refs (sid, tbl, key, blob)
          SELECT ?2, tbl, key, blob FROM blob_refs WHERE sid = ?1 AND tbl IN (0, 1)",
-        "INSERT INTO transcript (sid, idx, block_idx, history_idx, kind, role, rows_20, rows_40,
-             rows_80, rows_120, rows_160, rows_240, text_bytes, tool_render_revision,
-             tool_call_id, tool_name, content_hash, first_line, indexed_text, payload)
-         SELECT ?2, idx, block_idx, history_idx, kind, role, rows_20, rows_40, rows_80,
-             rows_120, rows_160, rows_240, text_bytes, tool_render_revision, tool_call_id,
-             tool_name, content_hash, first_line, indexed_text, payload
+        "INSERT INTO transcript (sid, idx, block_idx, history_idx, kind, first_line, content_hash,
+             tool_render_revision, payload, role, rows_20, rows_40, rows_80, rows_120, rows_160,
+             rows_240, text_bytes, indexed_text)
+         SELECT ?2, idx, block_idx, history_idx, kind, first_line, content_hash,
+             tool_render_revision, payload, '', 0, 0, 0, 0, 0, 0, 0, x'002222'
          FROM transcript WHERE sid = ?1",
     ] {
         tx.execute(sql, params![source, target])?;
@@ -743,17 +646,14 @@ mod tests {
         ))
     }
 
-    fn record(block_idx: u64, indexed_text: &str) -> StoredTranscriptBlock {
+    fn record(block_idx: u64, text: &str) -> StoredTranscriptBlock {
         StoredTranscriptBlock {
             block_idx,
             history_idx: None,
             kind: "tool".to_owned(),
-            tool_call_id: None,
-            tool_name: None,
+            first_line: text.chars().take(8).collect(),
             content_hash: String::new(),
-            estimated_text_bytes: indexed_text.len() as u64,
-            indexed_text: indexed_text.to_owned(),
-            block_json: serde_json::json!({ "output": indexed_text }).to_string(),
+            block_json: serde_json::json!({ "output": text }).to_string(),
             origin_json: None,
             tool_state_json: None,
             tool_render_revision: 0,
@@ -966,52 +866,7 @@ mod tests {
     }
 
     #[test]
-    fn transcript_search_reads_split_and_escaped_text() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::new(dir.path());
-        let long = format!("{}needle in \"quotes\"\n", "hay\t".repeat(SPLIT_MIN_BYTES));
-        let commit = SessionCommit {
-            transcript: Some(TranscriptRecordChanges::replace_from(
-                0,
-                vec![
-                    record(0, "short needle"),
-                    record(1, &long),
-                    record(2, "\n"),
-                    record(3, "a\\b"),
-                ],
-            )),
-            ..SessionCommit::default()
-        };
-        store
-            .writer("a")
-            .unwrap()
-            .commit(&identity("a"), &commit)
-            .unwrap();
-        let reader = store.reader("a").unwrap();
-        let hits = |query: &str| {
-            reader
-                .search_transcript_candidate_page(
-                    query,
-                    None,
-                    crate::TranscriptSearchDirection::Forward,
-                    16,
-                )
-                .unwrap()
-                .into_iter()
-                .map(|hit| hit.block_idx)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(hits("needle"), [0, 1]);
-        assert_eq!(hits("in \"quotes\"\n"), [1]);
-        // The newline is stored as the escape `\n`, which holds no `n`.
-        assert_eq!(hits("n"), [0, 1]);
-        assert_eq!(hits("\n"), [1, 2]);
-        assert_eq!(hits("\\"), [3]);
-        assert_eq!(reader.transcript_range(1, 2).unwrap()[0], record(1, &long));
-    }
-
-    #[test]
-    fn transcript_changes_keep_records_rows_and_blobs_in_place() {
+    fn transcript_changes_keep_records_and_blobs_in_place() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path());
         let mut writer = store.writer("a").unwrap();
@@ -1058,14 +913,6 @@ mod tests {
         ];
         let reader = store.reader("a").unwrap();
         assert_eq!(reader.transcript_range(0, 4).unwrap(), expected);
-        for (idx, record) in expected.iter().enumerate() {
-            let range = crate::TranscriptRecordRange::from(idx..idx + 1);
-            assert_eq!(
-                reader.transcript_extent_profile(range).unwrap(),
-                record.extent_profile(),
-                "record {idx}"
-            );
-        }
 
         save(&mut writer, vec![TranscriptRecordOp::Truncate { len: 1 }]);
         assert_eq!(

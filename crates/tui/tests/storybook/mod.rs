@@ -1,12 +1,12 @@
 //! Shared storybook harness. `story!` emits one `#[test]` per story; body receives `&mut StoryCtx`.
 
 use insta::{assert_snapshot, with_settings};
+use smelt_buffer::Clipboard;
 use smelt_core::buffer::{BufCreateOpts, ExtmarkOpts, SpanMeta};
-use smelt_core::clipboard::Clipboard;
 use smelt_core::style::Color;
 use smelt_core::style::Style;
-use tui::smelt_edit::layout::Rect;
-use tui::smelt_edit::{
+use smelt_edit::layout::Rect;
+use smelt_edit::{
     BufId, Buffer, Event, EventCtx, LayoutTree, RowIndex, SnapshotFrame, Theme, Ui, VimMode, WinId,
     WindowConfig, WindowViewport,
 };
@@ -37,7 +37,7 @@ impl StoryCtx {
         Self {
             ui,
             vim_mode: VimMode::Normal,
-            clipboard: Clipboard::null(),
+            clipboard: Clipboard::internal(),
             name: name.to_string(),
             snapshot_index: 0,
         }

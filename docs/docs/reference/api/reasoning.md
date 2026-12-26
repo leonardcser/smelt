@@ -19,7 +19,7 @@ Advance the active reasoning effort to the next entry in
 `smelt.reasoning.cycle_list()`, wrapping at the end. No-op when the
 cycle is empty.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 ## `smelt.reasoning.cycle_list`
 
@@ -58,7 +58,7 @@ The highlight sweeps once on selection, never on startup or reload, and
 stops when typing or work begins. Colors repaint without laying out text.
 Replace the default with `smelt.prompt.top:add("reasoning", smelt.reasoning.source(opts))`.
 
-**UI only:** It raises in headless mode.
+**UI only:** It raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool.
 
 Types: [`smelt.reasoning.SourceOpts`](reasoning.md#smeltreasoningsourceopts), [`smelt.bar.Source`](bar.md#smeltbarsource)
 

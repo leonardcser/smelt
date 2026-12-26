@@ -60,8 +60,8 @@ async fn wait_for_calls(app: &mut TestApp, path: &std::path::Path, count: usize)
 }
 
 fn load_session(app: &mut TestApp) -> String {
-    let session =
-        smelt_session::Session::new(app.core_probe().env.pid(), app.core_probe().env.cwd());
+    let mut session = app.new_session();
+    session.history = vec![protocol::HistoryItem::user(protocol::Content::text("hi"))];
     let id = session.id.clone();
     app.load_session(session);
     id
@@ -98,16 +98,15 @@ async fn herdr_plugin_reports_status_and_resume_then_releases_the_pane() {
         std::slice::from_ref(&idle)
     );
 
-    // The switch cancels the report still in flight, and its signals fire
-    // before that report unwinds, as on a `--resume` launch. The new
-    // session's report still goes out.
+    // Another session is shown while a report is in flight, as on a
+    // `--resume` launch. Its own report follows that one.
     let id = load_session(&mut app);
     app.tick_signals();
+    std::fs::write(dir.path().join("open"), "").unwrap();
     assert_eq!(
         wait_for_calls(&mut app, &log, 2).await[1],
         format!("{idle} --agent-session-id {id} -- smelt --resume {id}")
     );
-    std::fs::write(dir.path().join("open"), "").unwrap();
 
     // herdr rejects a resume command that starts with a path.
     assert!(app.run_lua(r#"program = "/opt/smelt/bin/smelt""#));

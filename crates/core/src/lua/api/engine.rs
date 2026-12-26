@@ -2,7 +2,7 @@
 //! hooks, the same under every frontend. Frontends that run turns from user
 //! input add turn control: cancel and command turns.
 
-use crate::host::{try_with_session, with_session};
+use crate::host::{try_with_session, with_running_session};
 use crate::lua::ask::{self, AskRequest};
 use crate::lua::doc::Tier;
 use crate::lua::index::LuaIndex;
@@ -297,7 +297,7 @@ fn send_ask(
         stream,
         ..request
     };
-    let sent = with_session(|session| session.ask(system, request))
+    let sent = with_running_session(|session| session.ask(system, request))
         .inspect_err(|_| ask::remove_callbacks(shared, id))?;
     if sent.is_err() {
         ask::remove_callbacks(shared, id);
@@ -310,8 +310,14 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         lua,
         smelt,
         "engine",
-        "LLM engine state, auxiliary asks, and request and response hooks. Turn control (`cancel`, `submit_command`) needs the terminal UI.",
+        "LLM engine state, auxiliary asks, turn control, and request and response hooks.",
         Tier::Host,
+    )?;
+    m.live_only_fn(
+        "cancel",
+        "Cancel the in-flight turn or foreground/background work. During an error pause, stops automatic resume and cancels foreground busy work without discarding queued messages. If queued prompt messages are waiting during an active turn, restores them to the prompt instead of cancelling. In-flight `smelt.engine.ask` requests are unaffected and may still fire callbacks unless their guard is dead.",
+        &[],
+        |_, ()| crate::host::with_session(|session| session.cancel_work()),
     )?;
     m.fn_(
         "state",
@@ -319,7 +325,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         &[],
         |_, ()| {
             Ok(LuaEngineState::from(
-                try_with_session(|session| session.operations().engine_state()).unwrap_or_default(),
+                try_with_session(|session| session.engine_state()).unwrap_or_default(),
             ))
         },
     )?;
@@ -458,15 +464,17 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         let s = shared.clone();
         m.private_live_only_fn("__cancel_ask", &["id"], move |_, id: u64| {
             ask::remove_callbacks(&s, id);
-            crate::host::with_core(|core| core.engine.send(protocol::UiCommand::CancelAsk { id }))
+            crate::host::with_session_core(|core| {
+                core.engine.send(protocol::UiCommand::CancelAsk { id })
+            })
         })?;
     }
     m.private_live_only_fn(
         "_matches_history",
         &["messages"],
         |lua, messages: mlua::Table| {
-            let live =
-                with_session(|session| session.model_messages())?.map_err(LuaError::runtime)?;
+            let live = with_running_session(|session| session.model_messages())?
+                .map_err(LuaError::runtime)?;
             Ok(live.len() == messages.raw_len() && live == lua_messages(lua, &messages))
         },
     )?;

@@ -174,10 +174,9 @@ cargo xtask bench transcript --scaling --scaling-unsaved
 Sweeps transcript block count (default `2000,8000,32000`) and reports the median
 cost of interactions that should not depend on session size, plus the fitted
 exponent between the smallest and largest session (about 0 is constant, about 1
-is linear). The session is saved every 256 blocks, so durable blocks outside the
-record window leave memory as they do in the app; it also reports on-disk bytes
-and each save duration. `--scaling-unsaved` never saves, which keeps every block
-in memory. `keys` takes the same options.
+is linear). The session is saved every 256 blocks, as the app does while it
+works; it also reports on-disk bytes and each save duration. `--scaling-unsaved`
+never saves. `keys` takes the same options.
 `SMELT_TRANSCRIPT_SCALING_PERF=1` prints the top perf spans per operation.
 
 Operations: `prompt_key`, `idle_frame`, `gg_then_G`, `ctrl_d`, `fold_mid`,
@@ -188,8 +187,8 @@ F3 and F12 inspector tabs), `inspector_session_tick` and
 and `spinner_frame`.
 
 Expected: every operation under 1 ms at 32,000 blocks with an exponent of 0.25 or
-less. Unsaved `search_key` is the one linear term (one scan over the
-blocks in memory per keystroke, about 3 ms at 32,000 blocks).
+less. `search_key` is the one linear term: a key scans the blocks up to the next
+match, about 3 ms at 32,000 blocks without one.
 
 ## Tall expanded `write_file` and diffs
 
@@ -215,17 +214,11 @@ cargo xtask bench transcript --runs 1 --stream-only \
   --stream-workload explore-group --stream-scheduled \
   --stream-parallel-tools 8 --stream-chunks 16 --stream-bytes 1048576
 
-# Autonomous frames after a sparse 5 MiB tail stops streaming.
+# Animation frames after a resumed 5 MiB session stops streaming.
 cargo xtask bench transcript --runs 1 --stream-only \
   --stream-workload text --stream-scheduled --stream-resumed-bytes 5242880 \
   --stream-resumed-position tail --stream-chunks 1 --stream-bytes 1 \
   --stream-idle-frames 100
-
-# Large records at persisted extent boundaries.
-cargo xtask bench transcript --runs 1 --stream-only \
-  --stream-workload text --stream-scheduled --stream-resumed-bytes 1 \
-  --stream-resumed-position tail --stream-boundary-record-bytes 524288 \
-  --stream-chunks 1 --stream-bytes 1 --stream-idle-frames 20
 
 # Navigation while streaming into a large prior transcript.
 cargo xtask bench transcript --runs 5 --stream-only --stream-scroll \
@@ -310,20 +303,18 @@ TMPDIR=~/tmp cargo xtask bench transcript --suite user-jumps \
   --user-jump-session-id <session-id>
 ```
 
-`user-jumps` saves the fixture, resumes its sparse tail, and times each `[u`
-from the key press until the landing settles, including record-window seeks.
-Every jump must land on an earlier record (on the generated session, the
-previous prompt), with no full-session reads, more than 4,096 materialized
-rows, or more than two record-slice reads. Reports p50, p95, and max per jump.
-Expected on the generated session: p95 under 5 ms and max under 25 ms at
-50 MiB. A window seek reads whole records, so its cost grows with the size of
-the blocks in the window. Real sessions with large tool output pay more to load
-and lay out the window they land in; compare them on a copied fixture.
+`user-jumps` saves the fixture, resumes it, and times each `[u` from the key
+press until the landing settles, including the pages of earlier entries it has
+to get. Every jump must land on an earlier block (on the generated session, the
+previous prompt), with no full-session reads or more than 4,096 materialized
+rows. Reports p50, p95, and max per jump. Expected on the generated session: p95
+under 5 ms and max under 25 ms at 50 MiB. Real sessions with large tool output
+pay more to lay out what they land on; compare them on a copied fixture.
 
-Rare, common, and absent queries are all measured. A search reads the session's
-saved text in block order and stops at its limit, so a common word is fast and
-an absent one costs a scan of the whole session. A measured search fails unless
-it read the saved transcript and returned no more candidates than expected.
+Rare, common, and absent queries are all measured, first with every entry in the
+UI and then right after a resume, where the first search gets the entries before
+the latest ones. A search reads the entries in order and stops at the next match,
+so a common word is fast and an absent one costs a scan of the whole session.
 
 ## Active transcript memory
 
@@ -332,15 +323,11 @@ TMPDIR=~/tmp cargo xtask bench transcript --runs 1 --skip-nav \
   --workloads tiny_blocks_1mib --active-memory --active-memory-bytes 52428800
 ```
 
-Builds an active session in 256-block saves, then measures first render,
-Ctrl-D, search, `n`, and a `G` then `gg` round trip across record windows.
-Fails if durable blocks outside the window stay in memory, the window grows
-with the session, resident blocks pass the record window's byte budget, the
-render cache exceeds its budget, search skips the saved transcript, or a
-settled window is read again.
-
-Resident blocks are one record window within its 16 MiB budget however large
-the session is, so retained memory should not grow between 50 MiB and 500 MiB.
+Builds an active session in 256-block saves, shows it in a UI that knows nothing
+of it, then measures the first render, `gg`, which gets every entry, Ctrl-D,
+search and `n`. The session keeps the latest 1 MiB of its transcript in memory
+and the UI every entry it got, so memory grows by about the size of the text
+after `gg` and not before.
 
 ## Startup and shutdown
 
@@ -392,16 +379,6 @@ resident timeline costs independently of model-context retention.
 sizes. `SMELT_LIFECYCLE_BENCH_RUNS` sets the positive measured run count. The target
 binary and profiler variables above also apply. Keep profiler mode and machine
 load unchanged when comparing binaries.
-
-## Direct suites
-
-```bash
-# Sparse watcher dispatch; must reuse one metadata and one window reader.
-cargo xtask bench transcript --suite sparse-watch
-
-# Resumed sparse versus live autonomous frames.
-cargo xtask bench transcript --suite sparse-idle
-```
 
 ## Session storage resource acceptance
 
@@ -464,8 +441,6 @@ the standard suite. Do not add these acceptance runs to commit/push hooks.
   on real `G` and `gg` jumps in both modes. Run with `--nocapture` to see
   cold and repeat timings and the number of frames missing syntax.
 - `cargo xtask bench file-search --help`: fuzzy ranking over a generated path tree.
-- `cargo run --release -p xtask -- bench session-search --help`: saved transcript
-  search latency and peak memory over a state directory, including a full-scan miss.
 - `cargo run --release -p xtask -- bench store --help`: session store scaling with
   many and very long sessions: saves, resume, searches, fork, delete and size on
   disk. See [Session storage](session-storage.md#scaling).

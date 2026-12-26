@@ -37,7 +37,6 @@ const MAX_TEXT_CHARS: usize = 96;
 /// Repeats of an 8-byte word in a large text, past the store's 8 KiB blob split.
 const LARGE_TEXT_REPEATS: usize = 1100;
 const SIDE_TABLES: usize = 4;
-const WIDTHS: [u16; 3] = [20, 80, 240];
 /// The documented 1 MiB WAL cap, plus room for the save that crosses it.
 const WAL_BOUND: u64 = 2 * 1024 * 1024;
 
@@ -1222,8 +1221,8 @@ fn assert_reader(reader: &SessionReader, store: &Store, id: &str, session: &Sess
         session.transcript
     );
     assert_eq!(
-        reader.catalog_session().expect("catalog entry"),
-        session.catalog(id)
+        store.session(id).expect("catalog entry"),
+        Some(session.catalog(id))
     );
 
     let stats = reader.storage_stats(store).expect("storage stats");
@@ -1231,28 +1230,6 @@ fn assert_reader(reader: &SessionReader, store: &Store, id: &str, session: &Sess
     assert_eq!(stats.transcript_rows, record_count);
     assert_eq!(stats.history_text_bytes, session.text_bytes());
     assert_eq!(stats.request_rows, session.requests);
-    for (idx, record) in session.transcript.iter().enumerate() {
-        assert_eq!(
-            reader
-                .transcript_extent_profile((idx..idx + 1).into())
-                .expect("record extent"),
-            record.extent_profile(),
-            "the cumulative rows of record {idx}"
-        );
-    }
-    for width in WIDTHS {
-        let expected: u64 = session
-            .transcript
-            .iter()
-            .map(|record| record.extent_profile().estimated_rows(width))
-            .sum();
-        assert_eq!(
-            reader
-                .transcript_total_estimated_rows(width)
-                .expect("estimate rows"),
-            expected
-        );
-    }
 }
 
 fn request() -> RequestLogEntry {
@@ -1302,11 +1279,8 @@ fn transcript_record(block_idx: usize, entry: Entry) -> StoredTranscriptBlock {
         block_idx: block_idx as u64,
         history_idx: None,
         kind: kind.into(),
-        tool_call_id: None,
-        tool_name: None,
         content_hash: format!("{block_idx:016x}"),
-        estimated_text_bytes: text.len() as u64,
-        indexed_text: text.clone(),
+        first_line: text.clone(),
         block_json: serde_json::json!({ "text": text }).to_string(),
         origin_json: None,
         tool_state_json: None,

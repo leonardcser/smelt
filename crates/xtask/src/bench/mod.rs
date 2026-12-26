@@ -6,7 +6,6 @@ mod file_search;
 #[cfg(target_os = "linux")]
 mod live;
 mod runner;
-mod session_search;
 mod store;
 mod transcript;
 
@@ -83,7 +82,6 @@ pub fn run(args: Vec<String>) {
         #[cfg(target_os = "linux")]
         "live" => live::run(rest),
         "file-search" => file_search::run(rest),
-        "session-search" => session_search::run(rest),
         "store" => store::run(rest),
         "transcript" => transcript::run(rest),
         "-h" | "--help" => usage(""),
@@ -220,10 +218,6 @@ fn usage(error: &str) -> ! {
         (
             "live",
             "CPU, memory and smoothness of a smelt binary in a terminal",
-        ),
-        (
-            "session-search",
-            "saved transcript search over a state directory",
         ),
         ("store", "session store scaling"),
         (

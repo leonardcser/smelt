@@ -1,5 +1,9 @@
 //! Slash-command parsing and the active command-name catalog.
 
+mod parse;
+
+pub use parse::{parse_command_line, ParsedCommand};
+
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, RwLock};
 

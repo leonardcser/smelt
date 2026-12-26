@@ -239,12 +239,12 @@ completion and `/files`. Wrap it to change them all.
 
 Extend `confirm.open`, which gets a `request`, to ask for permission your own way:
 
-1. Read `request:info()`: `handle_id`, tool name, arguments, access, path and scope.
+1. Read `request:info()`: `request`, tool name, arguments, access, path and scope.
    `request:preview(width)` returns the preview in a buffer, or `nil`.
-2. Open a modal with `blocks_agent = true` before you return.
+2. Open a modal with `for_agent = true` before you return.
 3. Call `request:resolve(decision, message)` from it and close it. Decisions are
    `"yes"`, `"no"`, `"session"` and, only with a scope, `"session_path"`.
-4. Also close it on `confirm_resolved` with the same `handle_id`: a mode change can
+4. Also close it on `confirm_resolved` with the same `request`: a mode change can
    settle the request first. Remove that subscription in `on_close`.
 
 A request can be resolved once, only from its own modal, and not in its first moment,

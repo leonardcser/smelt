@@ -517,7 +517,12 @@ pub(crate) fn step_task_owned(
                 let ok = matches!(values.pop_front(), Some(LuaValue::Boolean(true)));
                 let v = values.pop_front().unwrap_or(LuaValue::Nil);
                 if !ok {
-                    if !(task.cancel.is_cancelled() && is_cancellation(&v)) {
+                    let kind = expected_kind(&v);
+                    let expected = match kind.as_deref() {
+                        Some(CANCELLED) => task.cancel.is_cancelled(),
+                        kind => kind == Some(SESSION_LEFT),
+                    };
+                    if !expected {
                         emit_task_failure(&task, &error_message(&v), outputs);
                     }
                     return None;
@@ -642,18 +647,6 @@ pub fn with_control<R>(f: impl FnOnce() -> R) -> R {
     .run(f)
 }
 
-/// Install the task's cancellation token for the closure's duration.
-pub fn with_task_cancel<R>(cancel: CancellationToken, f: impl FnOnce() -> R) -> R {
-    TaskContext {
-        owner: CURRENT.with_borrow(|ctx| ctx.owner),
-        cancel: Some(cancel),
-        scope: Some(TaskScope::App),
-        controlled: controlled(),
-        ..Default::default()
-    }
-    .run(f)
-}
-
 /// Current task's cancellation token; `None` when called outside `step_task`.
 pub fn current_task_cancel() -> Option<CancellationToken> {
     CURRENT.with_borrow(|ctx| ctx.cancel.clone())
@@ -739,10 +732,18 @@ fn emit_task_failure(task: &LuaTask, msg: &str, outputs: &mut Vec<TaskDriveOutpu
     fail_completion(&task.completion, msg, outputs);
 }
 
-/// Whether `err` is the cancellation error, `{ kind = "cancelled" }`.
-fn is_cancellation(err: &LuaValue) -> bool {
-    matches!(err, LuaValue::Table(table)
-        if table.raw_get::<Option<String>>("kind").ok().flatten().as_deref() == Some("cancelled"))
+/// The error a wait of a cancelled task raises.
+const CANCELLED: &str = "cancelled";
+/// The error a wait for a session raises once its UI went on to another one.
+const SESSION_LEFT: &str = "session_left";
+
+/// The `kind` of an error table that ends a task as expected.
+fn expected_kind(err: &LuaValue) -> Option<String> {
+    let LuaValue::Table(table) = err else {
+        return None;
+    };
+    let kind: Option<String> = table.raw_get("kind").ok()?;
+    kind.filter(|kind| [CANCELLED, SESSION_LEFT].contains(&kind.as_str()))
 }
 
 fn error_message(err: &LuaValue) -> String {
@@ -756,9 +757,8 @@ fn error_message(err: &LuaValue) -> String {
 
 /// Coroutine body of every task: runs the task function under `xpcall`, so
 /// its error comes back as a value. `Thread::resume` would turn a raised
-/// table into its `tostring` plus a traceback, losing the `kind` of a
-/// cancellation. The message handler keeps cancellations and Rust errors as
-/// they are and turns the rest into a runtime error with a traceback, as
+/// table into its `tostring` plus a traceback, losing its `kind`. The message
+/// handler keeps expected and Rust errors as they are and turns the rest into a runtime error with a traceback, as
 /// `resume` reports it.
 fn task_body(lua: &Lua) -> LuaResult<mlua::Function> {
     const KEY: &str = "smelt.task.body";
@@ -766,7 +766,7 @@ fn task_body(lua: &Lua) -> LuaResult<mlua::Function> {
         return Ok(body);
     }
     let handler = lua.create_function(|lua, err: LuaValue| -> LuaResult<LuaValue> {
-        if is_cancellation(&err) || matches!(err, LuaValue::Error(_)) {
+        if expected_kind(&err).is_some() || matches!(err, LuaValue::Error(_)) {
             return Ok(err);
         }
         let traceback = lua.traceback(Some(&error_message(&err)), 1)?;

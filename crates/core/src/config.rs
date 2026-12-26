@@ -1,3 +1,4 @@
+use smelt_tools::process::ShellSpec;
 use std::path::PathBuf;
 
 pub use protocol::{ModelCatalogMetadata, ModelConfig};
@@ -90,6 +91,13 @@ pub enum SettingEffect {
     AutoContinue,
     WebSearch,
     Upgrade,
+}
+
+/// How the mouse wheel scrolls, from `smelt.settings.wheel`.
+pub struct WheelSettings {
+    pub lines: u16,
+    pub max_lines: u16,
+    pub smooth_ms: u16,
 }
 
 /// One declaration per setting; the macro emits the `ResolvedSettings`
@@ -300,6 +308,19 @@ pub fn setting_kind(key: &str) -> Option<SettingKind> {
 }
 
 impl ResolvedSettings {
+    /// The shell that `shell` names, with its arguments.
+    pub fn shell_spec(&self) -> ShellSpec {
+        let mut words = self.shell.split_whitespace().map(String::from);
+        match words.next() {
+            Some(program) => ShellSpec {
+                program,
+                args: words.collect(),
+                ..Default::default()
+            },
+            None => ShellSpec::default(),
+        }
+    }
+
     /// Apply an override by key. Returns an error message on unknown
     /// keys, kind mismatches, or string values outside the schema's
     /// allowed-choice list.

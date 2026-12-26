@@ -259,16 +259,7 @@ fn a_window_names_and_reaches_the_message_of_a_turn_longer_than_it_loads_at_once
             smelt_core::BlockOrigin::History(part + 1),
         );
     }
-    let records = transcript.history.block_records();
-    let records = records.iter().enumerate().map(|(index, record)| {
-        smelt_transcript::transcript_model::transcript_block_row_with_block_idx(
-            index,
-            index as u64,
-            record,
-        )
-        .unwrap()
-    });
-    commit_session_fixture(&home.join("state/smelt"), &session, records.collect());
+    commit_session_fixture(&home.join("state/smelt"), &session, &transcript.history);
 
     let mut screen = Screen::attach(home, &session.id);
     screen.wait_for("part 383 ends");
@@ -284,7 +275,7 @@ fn a_session_that_crashed_runs_again_in_its_window() {
     let dir = Home::new();
     let home = dir.path();
     let (mut cmd, request) = model(home, "", 1);
-    cmd.arg("--control");
+    cmd.args(["--control", "--mode", "read"]);
     let mut screen = Screen::open(cmd);
     screen.wait_for("test-model");
     let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
@@ -292,13 +283,17 @@ fn a_session_that_crashed_runs_again_in_its_window() {
     screen.type_text("hello\r");
     answer(request().0, "hi there");
     screen.wait_for("hi there");
+    let mode = json!({"session":session, "mode":"plan"});
+    rpc.call("sessions/set_mode", mode);
     wait_saved(&mut rpc, &session);
     screen.type_text("a draft");
     let pid = kill_session(&mut rpc, &session);
-    screen.wait_for("stopped unexpectedly");
+    screen.wait_for("had stopped and starts again");
     wait_other_pid(&mut rpc, &session, &pid);
     screen.wait_for("hi there");
     screen.wait_for("a draft");
+    let status = rpc.call("sessions/get", json!({"session":session})).0;
+    assert_eq!(status["session"]["mode"], "plan", "{status}");
 
     // One that does not stay up leaves a usable terminal.
     kill_session(&mut rpc, &session);
@@ -428,7 +423,7 @@ fn a_crash_leaves_the_turn_and_the_queue_to_the_user() {
     wait_saved(&mut rpc, &session);
 
     let pid = kill_session(&mut rpc, &session);
-    screen.wait_for("stopped unexpectedly");
+    screen.wait_for("had stopped and starts again");
     wait_other_pid(&mut rpc, &session, &pid);
     screen.wait_for("typed meanwhile");
 
@@ -567,8 +562,8 @@ fn a_window_knows_how_long_its_session_waits_for_a_command() {
     let mut screen = Screen::open(cmd);
     screen.wait_for("test-model");
     screen.type_text("run it\r");
-    let command = "until [ -e finish ]; do sleep 0.1; done";
-    call_tool(request().0, "bash", json!({"command":command}));
+    // It outlives the session, which the test kills.
+    call_tool(request().0, "bash", json!({"command":"sleep 20"}));
     screen.wait_for("1 waits");
     screen.type_text("\x07");
     answer(request().0, "it goes on");
@@ -859,6 +854,25 @@ fn a_session_finishes_its_turn_after_its_terminal_closed_and_then_ends() {
     again.wait_for("finished unseen");
     again.type_text("/exit\r");
     assert!(again.closed().success());
+}
+
+#[test]
+fn quitting_before_a_new_session_runs_ends_the_one_that_the_user_left() {
+    let dir = Home::new();
+    let home = dir.path();
+    let (mut cmd, request) = model(home, "", 1);
+    cmd.arg("--control");
+    let mut screen = Screen::open(cmd);
+    screen.wait_for("test-model");
+    let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
+    let session = discover(&mut rpc);
+    screen.type_text("hello\r");
+    // Its turn would go on without its window.
+    let _unanswered = request();
+    screen.wait_for("working");
+    screen.type_text("/clear\r\x03");
+    assert!(screen.closed().success());
+    wait_ended(&mut rpc, &session);
 }
 
 #[test]

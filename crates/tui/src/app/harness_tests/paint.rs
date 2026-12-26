@@ -576,8 +576,8 @@ fn scrolling_reports_the_move_and_leaves_only_new_rows_as_damage() {
     );
 }
 
-/// An app showing the tail of a session too long to load whole.
-fn partly_loaded_app() -> TestApp {
+#[test]
+fn visible_blocks_of_a_long_transcript_report_where_they_show() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(60, 24);
     for index in 0..700 {
@@ -585,41 +585,6 @@ fn partly_loaded_app() -> TestApp {
             content: format!("reply number {index}").into(),
         });
     }
-    app.save_session_and_flush();
-    let loaded = crate::app::transcript::LoadedTranscript::stored_tail(
-        app.core_probe()
-            .sessions
-            .address(app.session_snapshot().id.clone()),
-        60,
-        24,
-    )
-    .expect("load the session tail");
-    app.clear_transcript();
-    app.replace_loaded_transcript_for_harness(loaded);
-    app
-}
-
-#[test]
-fn streamed_text_types_in_when_the_session_is_partly_loaded() {
-    let mut app = partly_loaded_app();
-    app.start_submitted_turn("question");
-    for _ in 0..3 {
-        app.render_silent();
-    }
-    app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
-        delta: "these streamed words arrive in one burst".into(),
-    }));
-    let first = app.render_to_frame().text();
-    assert!(first.contains("reply number 699"), "{first}");
-    assert!(!first.contains("one burst"), "{first}");
-    app.clock.advance(crate::app::stream_reveal::MAX_SPREAD);
-    let last = app.render_to_frame().text();
-    assert!(last.contains("arrive in one burst"), "{last}");
-}
-
-#[test]
-fn visible_blocks_of_a_partly_loaded_session_report_where_they_show() {
-    let mut app = partly_loaded_app();
     assert!(app.run_lua(
         r#"
         smelt.paint.frame(function(slice)
@@ -806,7 +771,7 @@ fn freshink_example_inks_only_new_text_while_the_view_follows_it() {
         app.render_silent();
     }
 
-    let ink = Some(crate::smelt_edit::Color::Rgb {
+    let ink = Some(smelt_edit::Color::Rgb {
         r: 255,
         g: 236,
         b: 170,
@@ -982,7 +947,7 @@ fn every_color_argument_rejects_unknown_theme_groups() {
 }
 
 fn error_count(app: &TestApp) -> usize {
-    let messages = app.tui.lua.core_shared().session.messages.lock().unwrap();
+    let messages = app.tui.lua.core_shared().services.messages.lock().unwrap();
     messages
         .entries()
         .iter()

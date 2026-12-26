@@ -1,6 +1,7 @@
 //! The `smelt` command line: its flags and subcommands, read from argv
 //! together with the flags and subcommands Lua declares in `early.lua`.
 
+use crate::headless::{ColorMode, OutputFormat};
 use crate::{status, upgrade};
 use smelt_cli::{Command, Flag, Matches, Operand};
 use std::collections::HashMap;
@@ -10,12 +11,12 @@ use std::path::PathBuf;
 /// What a command line starts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LaunchKind {
-    /// A session, or the view of a Lua subcommand, in this terminal. The
-    /// session runs in a process of its own where it can.
+    /// The view of a session, which runs in a process of its own, or of a Lua
+    /// subcommand, in this terminal.
     #[default]
     Window,
     /// The view of a session on another machine, in this terminal.
-    Viewer,
+    RemoteWindow,
     /// A session in the background, which any UI can show.
     Detached,
     /// A session for the UI that starts it.
@@ -40,15 +41,16 @@ impl LaunchKind {
     pub fn frontend(self) -> smelt_core::FrontendKind {
         match self {
             Self::OneShot | Self::Acp => smelt_core::FrontendKind::Headless,
-            Self::Window | Self::Command => smelt_core::FrontendKind::Tui,
+            Self::Window => smelt_core::FrontendKind::Viewer,
+            Self::Command => smelt_core::FrontendKind::Command,
             Self::Detached | Self::Attended => smelt_core::FrontendKind::Session,
-            Self::Viewer => smelt_core::FrontendKind::RemoteViewer,
+            Self::RemoteWindow => smelt_core::FrontendKind::RemoteViewer,
         }
     }
 
     /// Whether it needs a terminal from the start.
     pub fn takes_terminal(self) -> bool {
-        matches!(self, Self::Window | Self::Viewer)
+        matches!(self, Self::Window | Self::RemoteWindow)
     }
 }
 
@@ -103,7 +105,7 @@ impl Args {
         };
         let host = text("host");
         let kind = match &host {
-            Some(_) => LaunchKind::Viewer,
+            Some(_) => LaunchKind::RemoteWindow,
             None => LaunchKind::FLAGS
                 .into_iter()
                 .find(|(flag, _)| matches.flag(flag))
@@ -154,19 +156,6 @@ impl Args {
             explicit_flags: matches.into_explicit_flags(cli),
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OutputFormat {
-    Text,
-    Json,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ColorMode {
-    Auto,
-    Always,
-    Never,
 }
 
 pub enum Commands {
@@ -262,7 +251,7 @@ pub fn command() -> Command {
     Command::new("smelt")
         .about("Coding agent TUI")
         .version(
-            tui::DISPLAY,
+            crate::build::INFO.display,
             "Print the smelt build identity (same as `/version`)",
         )
         .exclusive_commands()
@@ -555,8 +544,8 @@ fn export_jsonl(name: &str, about: &str) -> Command {
 /// flag by name, and the Lua subcommand it names.
 pub type Parsed = (
     Args,
-    HashMap<String, tui::FlagValue>,
-    Option<tui::CommandArgs>,
+    HashMap<String, smelt_core::lua::FlagValue>,
+    Option<smelt_core::lua::CommandArgs>,
 );
 
 /// Read `argv`, after the program name and without the launch flags, with
@@ -565,11 +554,11 @@ pub type Parsed = (
 /// the built-in always wins.
 pub fn parse(
     argv: Vec<OsString>,
-    flags: &[tui::FlagSpec],
-    commands: &[tui::CommandSpec],
+    flags: &[smelt_core::lua::FlagSpec],
+    commands: &[smelt_core::lua::CommandSpec],
 ) -> Result<Parsed, smelt_cli::Error> {
     let mut cli = command();
-    let commands: Vec<&tui::CommandSpec> = commands
+    let commands: Vec<&smelt_core::lua::CommandSpec> = commands
         .iter()
         .filter(|spec| {
             let taken = cli.find_command(&spec.name).is_some();
@@ -598,7 +587,7 @@ pub fn parse(
         .map(|spec| (spec.name.clone(), spec.value(&matches)))
         .collect();
     let mut args = Args::read(matches, &cli);
-    if let Some(tui::FlagValue::String(session)) = values.get_mut(RESUME_FLAG) {
+    if let Some(smelt_core::lua::FlagValue::String(session)) = values.get_mut(RESUME_FLAG) {
         // The address of a session names its machine too.
         if let Some((host, id)) = session.rsplit_once('/') {
             let host = match args.host.take() {
@@ -608,7 +597,7 @@ pub fn parse(
             args.host = Some(host);
             *session = id.to_owned();
             if args.kind == LaunchKind::Window {
-                args.kind = LaunchKind::Viewer;
+                args.kind = LaunchKind::RemoteWindow;
             }
         }
     }
@@ -622,11 +611,11 @@ pub const RESUME_FLAG: &str = "resume";
 mod tests {
     use super::*;
 
-    fn command(name: &str) -> tui::CommandSpec {
-        tui::CommandSpec {
+    fn command(name: &str) -> smelt_core::lua::CommandSpec {
+        smelt_core::lua::CommandSpec {
             name: name.into(),
             description: None,
-            args: Some(tui::Operand {
+            args: Some(smelt_core::lua::Operand {
                 name: "ARGS".into(),
                 description: None,
             }),
@@ -650,11 +639,11 @@ mod tests {
 
     #[test]
     fn lua_subcommand_reads_its_flags_around_its_args() {
-        let commands = [tui::CommandSpec {
-            flags: vec![tui::FlagSpec {
+        let commands = [smelt_core::lua::CommandSpec {
+            flags: vec![smelt_core::lua::FlagSpec {
                 name: "regex".into(),
-                kind: tui::FlagKind::Boolean,
-                default: tui::FlagValue::Boolean(false),
+                kind: smelt_core::lua::FlagKind::Boolean,
+                default: smelt_core::lua::FlagValue::Boolean(false),
                 description: None,
                 short: Some('e'),
                 long: None,
@@ -667,8 +656,8 @@ mod tests {
             let command = command.expect("a Lua subcommand");
             (command.args, command.flags["regex"].clone())
         };
-        let on = tui::FlagValue::Boolean(true);
-        let off = tui::FlagValue::Boolean(false);
+        let on = smelt_core::lua::FlagValue::Boolean(true);
+        let off = smelt_core::lua::FlagValue::Boolean(false);
         assert_eq!(parse(&["search", "foo"]), (vec!["foo".into()], off.clone()));
         assert_eq!(
             parse(&["search", "-e", "fo+"]),
@@ -692,7 +681,7 @@ mod tests {
         assert!(args.command.is_none());
         assert_eq!(
             lua,
-            Some(tui::CommandArgs {
+            Some(smelt_core::lua::CommandArgs {
                 name: "diff".into(),
                 args: vec!["branch".into()],
                 ..Default::default()
@@ -702,10 +691,10 @@ mod tests {
 
     #[test]
     fn lua_flags_read_their_values_or_defaults() {
-        let flags = [tui::FlagSpec {
+        let flags = [smelt_core::lua::FlagSpec {
             name: "resume".into(),
-            kind: tui::FlagKind::String,
-            default: tui::FlagValue::None,
+            kind: smelt_core::lua::FlagKind::String,
+            default: smelt_core::lua::FlagValue::None,
             description: None,
             short: Some('r'),
             long: None,
@@ -715,18 +704,24 @@ mod tests {
             let (args, values, _) = parse(argv(words), &flags, &[]).unwrap();
             (values["resume"].clone(), args.message)
         };
-        assert_eq!(resume(&[]), (tui::FlagValue::None, None));
+        assert_eq!(resume(&[]), (smelt_core::lua::FlagValue::None, None));
         assert_eq!(
             resume(&["-r"]),
-            (tui::FlagValue::String(String::new()), None)
+            (smelt_core::lua::FlagValue::String(String::new()), None)
         );
         assert_eq!(
             resume(&["-r", "abc", "hi"]),
-            (tui::FlagValue::String("abc".into()), Some("hi".into()))
+            (
+                smelt_core::lua::FlagValue::String("abc".into()),
+                Some("hi".into())
+            )
         );
         assert_eq!(
             resume(&["--resume", "--headless", "hi"]),
-            (tui::FlagValue::String(String::new()), Some("hi".into()))
+            (
+                smelt_core::lua::FlagValue::String(String::new()),
+                Some("hi".into())
+            )
         );
     }
 

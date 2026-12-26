@@ -22,6 +22,9 @@ function M.setup(opts)
   return M
 end
 
+local message = require('smelt.transcript.native').presentations.SendMessage
+smelt.transcript.register_tool('send_peer_message', message)
+
 if not (smelt.frontend.is_interactive() and smelt.frontend.runs_session()) then return M end
 
 local function error_result(message)
@@ -96,8 +99,6 @@ smelt.tools.register({
   end,
 })
 
-local message = require('smelt.transcript.native').presentations.SendMessage
-smelt.transcript.register_tool('send_peer_message', message)
 smelt.tools.register({
   name = 'send_peer_message', access = 'write',
   paths = function() return {} end,

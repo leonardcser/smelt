@@ -1,8 +1,8 @@
 use super::display_tools::{display_tool, save_swatch};
 use super::transcript_scroll::wheel_and_render;
 use super::*;
-use crate::smelt_edit::Rect;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use smelt_edit::Rect;
 
 fn paint(app: &mut TestApp) {
     for _ in 0..3 {
@@ -62,7 +62,7 @@ fn open(app: &mut TestApp, placement: &str) {
         "dialog" => app.run_lua_result("surface = smelt.dialog.new({panels = {{split_layout}}, height = 28, focus = a})").unwrap(),
         _ => unreachable!(),
     }
-    drive_lua_tasks(app);
+    app.drive_lua_tasks();
     paint(app);
     app.run_lua_result("a:focus()").unwrap();
     paint(app);
@@ -208,7 +208,7 @@ fn retained_splits_reject_cross_surface_mounts_and_allow_named_refresh() {
             assert!(
                 app.lua_probe()
                     .core_shared()
-                    .session
+                    .services
                     .messages
                     .lock()
                     .unwrap()
@@ -249,7 +249,7 @@ fn retained_splits_reject_duplicate_mounts_inside_dialog_stages() {
     assert!(app
         .lua_probe()
         .core_shared()
-        .session
+        .services
         .messages
         .lock()
         .unwrap()
@@ -512,7 +512,7 @@ fn composed_dialog_fits_its_body_and_resizes_without_a_matching_split() {
         b = smelt.win.new(smelt.buf.new(), {name = 'resize.b', surface = 'readonly_text'})
         surface = smelt.dialog.new({panels = {{ui.split('horizontal'):layout(ui.leaf(a), ui.leaf(b))}}, focus = a})
     "#).unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     paint(&mut app);
     let before = rect(&app, "resize.a");
     assert_eq!(before.height, 5);
@@ -534,7 +534,7 @@ fn fit_dialog_remeasures_when_a_parser_backed_buffer_gets_new_source() {
     "#,
     )
     .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     paint(&mut app);
     assert_eq!(rect(&app, "resize.notes").height, 1);
 
@@ -1105,7 +1105,7 @@ fn transcript_zoom_round_trip_restores_capped_blocks_and_images() {
 #[test]
 fn transcript_height_growth_while_blocks_load_keeps_the_visible_rows() {
     let mut app = TestApp::builder().build();
-    app.install_sparse_transcript_scroll_fixture(150, 120, 40);
+    app.install_transcript_scroll_fixture(150, 120, 40);
     for _ in 0..40 {
         wheel_and_render(&mut app, crossterm::event::MouseEventKind::ScrollUp);
     }

@@ -92,13 +92,9 @@ To send more than one message, or to look at the session while it works, start i
 
 ## Configuration
 
-Your `init.lua` runs too, but calls that need the UI are errors. Put those behind a check:
-
-```lua
-if smelt.frontend.is_interactive() then
-  smelt.ui.configure("messages", { placement = "center" })
-end
-```
+Your `init.lua` runs too. What it sets up for the UI, such as keys and the statusline, does
+nothing here. A call that needs the UI after the config loaded is an error. To load
+something only for one of them, check `smelt.frontend.is_interactive()`.
 
 Change a setting for one run with `--set`:
 

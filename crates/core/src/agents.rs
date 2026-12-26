@@ -6,12 +6,12 @@ use protocol::TurnEvent;
 use protocol::{AgentInfo, EngineEvent};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
-use std::time::Instant;
 
 pub struct Agent {
     pub info: AgentInfo,
-    /// When the current assignment was first seen. `None` for a restored agent.
-    pub started_at: Option<Instant>,
+    /// When the current assignment was first seen, in Unix milliseconds. `None`
+    /// for a restored agent.
+    pub started_at_ms: Option<u64>,
     pub parent_session_id: String,
     pub session: smelt_session::Session,
     pub streaming_text: String,
@@ -65,7 +65,7 @@ impl Agents {
                             .entry((parent.into(), saved.info.id.clone()))
                             .or_insert(Agent {
                                 info: saved.info,
-                                started_at: None,
+                                started_at_ms: None,
                                 parent_session_id: saved.parent_session_id,
                                 session,
                                 streaming_text: String::new(),
@@ -129,7 +129,7 @@ impl Agents {
         event: &EngineEvent,
         cwd: &std::path::Path,
         pid: u32,
-        now: Instant,
+        now_ms: u64,
     ) -> bool {
         match event {
             EngineEvent::AgentUpdated {
@@ -149,7 +149,7 @@ impl Agents {
                     session.title = Some(info.title.clone());
                     Agent {
                         info: *info.clone(),
-                        started_at: Some(now),
+                        started_at_ms: Some(now_ms),
                         parent_session_id: session_id.clone(),
                         session,
                         streaming_text: String::new(),
@@ -167,7 +167,7 @@ impl Agents {
                     return true;
                 }
                 if info.generation > agent.info.generation {
-                    agent.started_at = Some(now);
+                    agent.started_at_ms = Some(now_ms);
                 }
                 agent.info = *info.clone();
                 agent.session.title = Some(info.title.clone());
@@ -318,13 +318,11 @@ impl Agent {
     }
 }
 
-impl crate::Core {
+impl crate::SessionCore {
     pub fn observe_agent_event(&mut self, event: &EngineEvent) -> bool {
-        let now = self.clock.instant_now();
-        if !self
-            .agents
-            .observe(event, &self.env.cwd(), self.env.pid(), now)
-        {
+        let now = protocol::clock::unix_time_ms(self.clock.as_ref());
+        let (cwd, pid) = (self.env.cwd(), self.env.pid());
+        if !self.agents.observe(event, &cwd, pid, now) {
             return false;
         }
         let key = match event {
@@ -348,19 +346,19 @@ impl crate::Core {
             _ => None,
         };
         if let Some(key) = key {
+            let sessions = self.sessions.clone();
             if let Some(agent) = self
                 .agents
                 .children
                 .get(&key)
                 .filter(|agent| !agent.info.ephemeral)
             {
-                let archive = self
-                    .agents
-                    .archives
+                let archives = &mut self.agents.archives;
+                let archive = archives
                     .entry(key)
-                    .or_insert_with(|| archive::Archive::new(self.sessions.clone()));
+                    .or_insert_with(|| archive::Archive::new(sessions.clone()));
                 if !archive.update(agent) {
-                    *archive = archive::Archive::new(self.sessions.clone());
+                    *archive = archive::Archive::new(sessions);
                     archive.update(agent);
                 }
             }
@@ -408,7 +406,7 @@ mod tests {
             },
             root.path(),
             1,
-            Instant::now(),
+            0,
         );
         let child = agents.runs(&parent).next().unwrap();
         let archive = archive::Archive::new(storage.clone());
@@ -439,7 +437,7 @@ mod tests {
                 },
                 cwd,
                 1,
-                Instant::now(),
+                0,
             );
         }
         assert_ne!(
@@ -453,7 +451,7 @@ mod tests {
             },
             cwd,
             1,
-            Instant::now(),
+            0,
         );
         agents.observe(
             &EngineEvent::AgentUpdated {
@@ -462,7 +460,7 @@ mod tests {
             },
             cwd,
             1,
-            Instant::now(),
+            0,
         );
         assert_eq!(
             agents.runs("parent").next().unwrap().info.status,
@@ -475,7 +473,7 @@ mod tests {
             },
             cwd,
             1,
-            Instant::now(),
+            0,
         );
         for (generation, text) in [(1, "stale"), (2, "current")] {
             agents.observe(
@@ -489,7 +487,7 @@ mod tests {
                 },
                 cwd,
                 1,
-                Instant::now(),
+                0,
             );
         }
         assert_eq!(

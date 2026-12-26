@@ -1,9 +1,10 @@
 use crate::cli::{Args, LaunchKind};
 use protocol::{AgentMode, ReasoningEffort};
 use smelt_control::Host;
+use smelt_core::prompt_inputs::SystemPrompt;
 use smelt_core::sessions;
 use smelt_harness::startup::StartupInputs;
-use smelt_session::SessionStorage;
+use std::path::Path;
 
 /// What startup learns from argv before Lua runs or argv is parsed.
 pub struct Launch {
@@ -22,15 +23,8 @@ pub struct Launch {
 impl Launch {
     /// This machine, where sessions start with the same config.
     pub fn host(&self, exe: Option<&std::path::Path>) -> Host {
-        let mut config = self.config.args();
-        config.extend(
-            self.lua
-                .iter()
-                .flat_map(|code| ["--lua".into(), code.clone()]),
-        );
-        let state_dir = smelt_paths::state_dir();
-        let launcher = exe.map(|exe| sessions::launcher(exe, &state_dir, config));
-        sessions::host(SessionStorage::in_state_dir(), launcher)
+        let config = sessions::config_args(&self.config, &self.lua);
+        sessions::here(&smelt_paths::state_dir(), exe, config)
     }
 }
 
@@ -293,7 +287,7 @@ where
         if s == "--host" || s.starts_with("--host=") {
             host = true;
             if kind != LaunchKind::Command {
-                kind = LaunchKind::Viewer;
+                kind = LaunchKind::RemoteWindow;
             }
             continue;
         }
@@ -308,7 +302,7 @@ where
         if resumed.is_some_and(|id| !id.starts_with('-') && id.contains('/')) {
             host = true;
             if kind == LaunchKind::Window {
-                kind = LaunchKind::Viewer;
+                kind = LaunchKind::RemoteWindow;
             }
             continue;
         }
@@ -395,9 +389,8 @@ where
     }
 }
 
-/// Parse immutable startup policy without depending on declarations from normal
-/// Lua configuration. Interactive startup resolves these inputs again after the
-/// generation-zero load has declared its final model and mode catalogs.
+/// Parses the startup policy without the declarations of the Lua config. They
+/// are resolved against it once it loaded and declared its models and modes.
 pub fn parse(args: &Args, env: &smelt_core::env::RuntimeEnv) -> StartupInputs {
     let mut settings = std::collections::HashMap::new();
     for pair in &args.set {
@@ -524,23 +517,42 @@ pub fn parse(args: &Args, env: &smelt_core::env::RuntimeEnv) -> StartupInputs {
     }
 }
 
+/// The system prompt that the command line asks for. A path is relative to
+/// `cwd`.
+pub fn system_prompt(args: &Args, cwd: &Path) -> SystemPrompt {
+    if args.no_system_prompt {
+        return SystemPrompt::Empty;
+    }
+    let Some(prompt) = &args.system_prompt else {
+        return SystemPrompt::Builtin;
+    };
+    let path = cwd.join(prompt);
+    match path.is_file() {
+        true => SystemPrompt::File(path),
+        false => SystemPrompt::Text(prompt.clone()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use smelt_harness::startup::resolve_provisional;
+    use smelt_harness::startup::resolve;
 
     fn bootstrap(args: &[&str]) -> BootstrapArgs {
         scan_bootstrap_args(args.iter().copied())
     }
 
     /// Parse argv, program name included, as smelt does after the launch.
-    fn cli(argv: &[&str], commands: &[tui::CommandSpec]) -> (Args, Option<tui::CommandArgs>) {
+    fn cli(
+        argv: &[&str],
+        commands: &[smelt_core::lua::CommandSpec],
+    ) -> (Args, Option<smelt_core::lua::CommandArgs>) {
         let argv = cli_args(argv.iter().skip(1).copied());
         // The bundled Lua registers it.
-        let resume = tui::FlagSpec {
+        let resume = smelt_core::lua::FlagSpec {
             name: crate::cli::RESUME_FLAG.into(),
-            kind: tui::FlagKind::String,
-            default: tui::FlagValue::None,
+            kind: smelt_core::lua::FlagKind::String,
+            default: smelt_core::lua::FlagValue::None,
             description: None,
             short: Some('r'),
             long: None,
@@ -568,8 +580,7 @@ mod tests {
         );
 
         let inputs = parse(&args, &env);
-        let resolved =
-            resolve_provisional(&inputs, smelt_core::config::Config::default(), &[]).unwrap();
+        let resolved = resolve(&inputs, smelt_core::config::Config::default(), &[]).unwrap();
 
         assert!(resolved.runtime.settings.fast_mode);
         assert_eq!(
@@ -708,10 +719,10 @@ mod tests {
 
     #[test]
     fn lua_subcommands_parse_free_args_and_cwd() {
-        let commands = [tui::CommandSpec {
+        let commands = [smelt_core::lua::CommandSpec {
             name: "diff".into(),
             description: Some("Review changes".into()),
-            args: Some(tui::Operand {
+            args: Some(smelt_core::lua::Operand {
                 name: "VIEW".into(),
                 description: None,
             }),

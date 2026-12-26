@@ -1,4 +1,4 @@
-//! End-to-end test harness for `TuiApp`.
+//! End-to-end test harness for a session and its UI.
 //!
 //! Input is a `SourceEvent` stream (Term / Engine / Tick); output is a
 //! structured `Action` log plus snapshots of inspectable state.
@@ -8,12 +8,21 @@
 
 #![allow(dead_code)]
 
-use crate::app::{AppFocus, TuiApp};
-use crate::smelt_edit::{ModalId, OverlayId, VimMode, WinId};
+use crate::app::{AppFocus, QueueStage, TuiApp, Viewer};
+use crate::commands::CommandSource;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 use engine::EngineHandle;
-use protocol::clock::VirtualClock;
+pub(crate) use part::PartLua;
+use protocol::clock::{Clock, VirtualClock};
 use protocol::{AgentMode, EngineEvent, ReasoningEffort, UiCommand};
+use smelt_core::env::RuntimeEnv;
+use smelt_core::lua::{BringUpKind, CommandArgs, LuaBringUpError, LuaShared};
+use smelt_core::part::Part as _;
+use smelt_core::FrontendKind;
+use smelt_edit::{ModalId, OverlayId, VimMode, WinId};
+use smelt_harness::lifecycle::Configured;
+use smelt_harness::session::{Session, SessionOptions};
+use smelt_session::SessionPersistence;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -30,6 +39,14 @@ const POLL_INTERVAL: Duration = Duration::from_micros(100);
 /// enough for a sanitizer build on a loaded machine, many times slower than
 /// a normal test run.
 const WAIT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Nothing that `recorded` read or rebuilt a whole session.
+#[track_caller]
+pub(crate) fn assert_no_full_session_reads(recorded: &smelt_perf::perf::Snapshot) {
+    assert_eq!(recorded.duration("session:load_full").count, 0);
+    let rebuilt = recorded.value("transcript:build_from_session:history_items");
+    assert_eq!(rebuilt.count, 0);
+}
 
 /// The deadline of a wait that starts now.
 pub(crate) fn wait_deadline() -> Instant {
@@ -57,7 +74,9 @@ pub const STREAM_REVEAL_LIMIT: Duration = crate::app::stream_reveal::MAX_SPREAD;
 
 mod driver;
 mod invariants;
+mod link;
 mod lua;
+pub(crate) mod part;
 mod probes;
 mod state;
 mod synthetic;
@@ -73,20 +92,6 @@ pub enum Action {
     EngineSend(Box<UiCommand>),
     /// The event dispatch asked the app to quit.
     Quit,
-}
-
-/// Render phase that produced a scripted-loop terminal snapshot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RenderLoopFrameKind {
-    Normal,
-    Transient,
-}
-
-/// One compositor frame captured while driving a scripted event source.
-#[derive(Debug, Clone)]
-pub struct RenderLoopFrame {
-    pub kind: RenderLoopFrameKind,
-    pub snapshot: crate::smelt_edit::SnapshotFrame,
 }
 
 /// Immutable snapshot of state observable by tests.
@@ -115,38 +120,38 @@ pub struct WindowSnapshot {
     pub source_len: usize,
     pub vim_mode: VimMode,
     pub selection_anchor: Option<usize>,
-    pub viewport: Option<crate::smelt_edit::WindowViewport>,
+    pub viewport: Option<smelt_edit::WindowViewport>,
     pub gutter_pad_left: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MaterializedWindowSnapshot {
+pub(crate) struct MaterializedWindowSnapshot {
     pub win: WinId,
     pub lines: Vec<String>,
-    pub rows: crate::smelt_edit::MaterializedRows,
-    pub viewport: crate::smelt_edit::WindowViewport,
-    pub scroll_top: crate::smelt_edit::RowIndex,
+    pub rows: smelt_edit::MaterializedRows,
+    pub viewport: smelt_edit::WindowViewport,
+    pub scroll_top: smelt_edit::RowIndex,
 }
 
 /// Read-only transcript viewport state used by interaction and rendering tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TranscriptWindowSnapshot {
-    pub buf: crate::smelt_edit::BufId,
-    pub scroll_top: crate::smelt_edit::RowIndex,
+pub(crate) struct TranscriptWindowSnapshot {
+    pub buf: smelt_edit::BufId,
+    pub scroll_top: smelt_edit::RowIndex,
     pub following_tail: bool,
-    pub viewport: Option<crate::smelt_edit::WindowViewport>,
-    pub document_view: crate::smelt_edit::DocumentViewState,
-    pub row_cursor: Option<crate::smelt_edit::DocPosition>,
-    pub materialized_rows: Option<crate::smelt_edit::MaterializedRows>,
+    pub viewport: Option<smelt_edit::WindowViewport>,
+    pub document_view: smelt_edit::DocumentViewState,
+    pub row_cursor: Option<smelt_edit::DocPosition>,
+    pub materialized_rows: Option<smelt_edit::MaterializedRows>,
     pub vim_mode: VimMode,
     pub gutter_pad_left: u16,
     pub effective_endpoint: usize,
-    cursor_absolute_row: Option<crate::smelt_edit::RowIndex>,
-    pub search_ranges: Vec<crate::smelt_edit::SelectionRange>,
+    cursor_absolute_row: Option<smelt_edit::RowIndex>,
+    pub search_ranges: Vec<smelt_edit::SelectionRange>,
 }
 
 impl TranscriptWindowSnapshot {
-    pub fn scroll_top(&self) -> crate::smelt_edit::RowIndex {
+    pub fn scroll_top(&self) -> smelt_edit::RowIndex {
         self.scroll_top
     }
 
@@ -154,15 +159,15 @@ impl TranscriptWindowSnapshot {
         self.following_tail
     }
 
-    pub fn document_view_state(&self) -> crate::smelt_edit::DocumentViewState {
+    pub fn document_view_state(&self) -> smelt_edit::DocumentViewState {
         self.document_view
     }
 
-    pub fn row_cursor(&self) -> Option<crate::smelt_edit::DocPosition> {
+    pub fn row_cursor(&self) -> Option<smelt_edit::DocPosition> {
         self.row_cursor
     }
 
-    pub fn materialized_rows(&self) -> Option<crate::smelt_edit::MaterializedRows> {
+    pub fn materialized_rows(&self) -> Option<smelt_edit::MaterializedRows> {
         self.materialized_rows
     }
 
@@ -170,10 +175,7 @@ impl TranscriptWindowSnapshot {
         self.materialized_rows.is_some()
     }
 
-    pub fn local_row(
-        &self,
-        absolute_row: crate::smelt_edit::RowIndex,
-    ) -> crate::smelt_edit::RowIndex {
+    pub fn local_row(&self, absolute_row: smelt_edit::RowIndex) -> smelt_edit::RowIndex {
         if self.document_view.active {
             self.document_view.materialized.local_row(absolute_row)
         } else {
@@ -187,7 +189,7 @@ impl TranscriptWindowSnapshot {
 
     pub fn cursor_screen_row(&self, viewport_rows: u16) -> Option<u16> {
         let relative = self.cursor_absolute_row?.checked_sub(self.scroll_top)?;
-        (relative < viewport_rows as crate::smelt_edit::RowIndex).then_some(relative as u16)
+        (relative < viewport_rows as smelt_edit::RowIndex).then_some(relative as u16)
     }
 }
 
@@ -215,7 +217,7 @@ pub struct WorkingSnapshot {
 /// the event runs and stores the difference. Per-thread TLS counters mean
 /// parallel `nextest` workers do not contaminate each other's numbers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct AllocDelta {
+pub(crate) struct AllocDelta {
     pub allocs: u64,
     pub bytes_grown: u64,
 }
@@ -239,14 +241,22 @@ impl AllocBudget {
     };
 }
 
-/// Test driver around a real `TuiApp`.
+/// Test driver around a real session and the UI that shows it.
 pub struct TestApp {
-    // Focused unit tests beside the owning `TuiApp` modules may inspect internals.
-    // External harness consumers and normal harness builds stay on semantic APIs.
+    // Unit tests of this crate may inspect internals. External harness
+    // consumers stay on semantic APIs.
     #[cfg(test)]
     pub(crate) tui: TuiApp,
     #[cfg(not(test))]
     tui: TuiApp,
+    /// Runs what `tui` shows, unless that is a Lua subcommand.
+    #[cfg(test)]
+    pub(crate) session: Session,
+    #[cfg(not(test))]
+    session: Session,
+    linked: Option<link::Linked>,
+    /// What another session of the test is made from.
+    parts: Parts,
     pub clock: Arc<VirtualClock>,
     cmd_rx: Option<mpsc::UnboundedReceiver<UiCommand>>,
     output_injector: Option<engine::EngineOutputInjector>,
@@ -264,14 +274,14 @@ pub struct TestApp {
 impl Drop for TestApp {
     fn drop(&mut self) {
         if !std::thread::panicking() {
-            let open = self.tui.conversation.open_mut();
-            let _ = open.close_until(wait_deadline());
+            self.close_session();
         }
     }
 }
 
-/// The `early.lua` that declares the harness's test model.
-const TEST_PROVIDER_EARLY_LUA: &str = r#"smelt.provider.register("test", {
+/// Declares the test model, at the start of the `early.lua` of a test without
+/// its own.
+const TEST_PROVIDER_LUA: &str = r#"smelt.provider.register("test", {
   type = "openai-compatible",
   api_base = "https://example.invalid/v1",
   api_key_env = "",
@@ -285,8 +295,11 @@ pub struct TestAppBuilder {
     mode_cycle: Option<Vec<AgentMode>>,
     reasoning_cycle: Option<Vec<ReasoningEffort>>,
     /// `--model` on the command line.
+    session_id: Option<String>,
     startup_model: Option<String>,
     config_dir: Option<std::path::PathBuf>,
+    early_source: Option<String>,
+    upgrade_plugin: bool,
     init_source: Option<String>,
     lua_runtime_override: Option<std::path::PathBuf>,
     runtime_home: Option<std::path::PathBuf>,
@@ -309,8 +322,11 @@ impl Default for TestAppBuilder {
             mode: AgentMode::read(),
             mode_cycle: None,
             reasoning_cycle: None,
+            session_id: None,
             startup_model: None,
             config_dir: None,
+            early_source: None,
+            upgrade_plugin: false,
             init_source: None,
             lua_runtime_override: None,
             runtime_home: None,
@@ -337,12 +353,12 @@ impl TestAppBuilder {
         self
     }
 
-    pub fn with_mode_cycle(mut self, modes: Vec<AgentMode>) -> Self {
+    pub(crate) fn with_mode_cycle(mut self, modes: Vec<AgentMode>) -> Self {
         self.mode_cycle = Some(modes);
         self
     }
 
-    pub fn with_reasoning_cycle(mut self, efforts: Vec<ReasoningEffort>) -> Self {
+    pub(crate) fn with_reasoning_cycle(mut self, efforts: Vec<ReasoningEffort>) -> Self {
         self.reasoning_cycle = Some(efforts);
         self
     }
@@ -354,12 +370,32 @@ impl TestAppBuilder {
         self
     }
 
+    /// Gives the first session the ID `id`.
+    #[cfg(test)]
+    pub(crate) fn with_session_id(mut self, id: String) -> Self {
+        self.session_id = Some(id);
+        self
+    }
+
     /// Load the user config directory `dir`, as `--config <dir>` does: its
     /// `early.lua`, `init.lua` and `lua/` during build and on every
     /// `reload_lua()`. The harness writes its test provider to the
     /// directory's `early.lua` unless the test brings its own.
     pub fn with_config_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
         self.config_dir = Some(dir.into());
+        self
+    }
+
+    /// Load the upgrade plugin too, which other tests do without.
+    #[cfg(test)]
+    pub(crate) fn with_upgrade_plugin(mut self) -> Self {
+        self.upgrade_plugin = true;
+        self
+    }
+
+    /// Write `source` as `early.lua` in the app's own config directory.
+    pub fn with_early_source(mut self, source: impl Into<String>) -> Self {
+        self.early_source = Some(source.into());
         self
     }
 
@@ -403,7 +439,7 @@ impl TestAppBuilder {
     /// The words, flags among them, are read by the spec `name` registered
     /// in `early.lua`, as on the command line. Without one, they are its
     /// free arguments.
-    pub fn with_cli_command(mut self, name: &str, words: &[&str]) -> Self {
+    pub(crate) fn with_cli_command(mut self, name: &str, words: &[&str]) -> Self {
         let words = words.iter().map(|word| (*word).to_string()).collect();
         self.cli_command = Some((name.to_string(), words));
         self
@@ -485,28 +521,35 @@ impl TestAppBuilder {
         // The test model comes from the user's `early.lua`, as a provider a
         // user declares would. A test that brings its own `early.lua` picks
         // its model itself.
-        if let Some(source) = &self.init_source {
-            setup(
-                std::fs::create_dir_all(&config_dir),
-                "create Lua config directory",
-            );
-            setup(
-                std::fs::write(config_dir.join("init.lua"), source),
-                "write init.lua",
-            );
-        }
         let early_lua = config_dir.join("early.lua");
+        for (path, source) in [
+            (&early_lua, &self.early_source),
+            (&config_dir.join("init.lua"), &self.init_source),
+        ] {
+            if let Some(source) = source {
+                setup(
+                    std::fs::create_dir_all(&config_dir),
+                    "create Lua config directory",
+                );
+                setup(std::fs::write(path, source), "write Lua config");
+            }
+        }
         let model_available = self.model_available
             && std::fs::read_to_string(&early_lua)
-                .map_or(true, |source| source == TEST_PROVIDER_EARLY_LUA);
+                .map_or(true, |source| source.starts_with(TEST_PROVIDER_LUA));
         if model_available {
+            let mut source = TEST_PROVIDER_LUA.to_owned();
+            if !self.upgrade_plugin {
+                // Its checks run a process, which ends at any time.
+                source.push_str(r#"smelt.builtins.disable({ plugins = { "upgrade" } })"#);
+            }
             setup(
                 std::fs::create_dir_all(&config_dir),
                 "create Lua config directory",
             );
             setup(
-                std::fs::write(&early_lua, TEST_PROVIDER_EARLY_LUA),
-                "write harness test provider",
+                std::fs::write(&early_lua, source),
+                "write the harness early.lua",
             );
         }
 
@@ -602,113 +645,54 @@ impl TestAppBuilder {
                 "create isolated app runtime path",
             );
         }
-        let env = Arc::new(smelt_core::env::RuntimeEnv::scripted(
-            4242,
-            home,
-            config_dir,
-            state_dir,
-            cache_dir,
-            data_dir,
-            app_runtime_dir,
-            cwd.clone(),
-            std::num::NonZeroUsize::new(1).unwrap(),
-        ));
-        let mut lua = crate::lua::LuaRuntime::new_for_runtime(
-            &env,
-            smelt_core::FrontendKind::Tui,
-            self.lua_runtime_override,
-            Some(cwd.clone()),
-        );
-        // Bound each Lua pump by work count alone, so how far one pump gets
-        // does not depend on machine load.
-        lua.core_shared().set_pump_time(None);
-        // Match production's pre-frontend phase so every generation inherits
-        // early.lua builtin opt-outs and CLI declarations as launch inputs.
-        lua.load_bundled_early();
-        lua.load_early_init();
-        lua.load_project_early_init(&cwd);
-        let command = self.cli_command.clone().map(|(name, words)| {
-            let specs = lua.core_shared().cli_command_specs.lock().unwrap().clone();
-            match specs.into_iter().find(|spec| spec.name == name) {
-                Some(spec) => spec.parse_words(words).expect("valid command line"),
-                None => smelt_core::lua::CommandArgs {
-                    name,
-                    args: words,
-                    ..Default::default()
-                },
-            }
-        });
-        *lua.core_shared().cli_command.lock().unwrap() = command;
-        lua.freeze_launch_inputs();
-
-        let session_persistence = if self.ephemeral {
-            setup(
-                smelt_session::SessionPersistence::ephemeral(),
-                "create ephemeral session directory",
-            )
-        } else {
-            smelt_session::SessionPersistence::Persistent
+        let env = move |cwd: PathBuf| {
+            Arc::new(smelt_core::env::RuntimeEnv::scripted(
+                4242,
+                home.clone(),
+                config_dir.clone(),
+                state_dir.clone(),
+                cache_dir.clone(),
+                data_dir.clone(),
+                app_runtime_dir.clone(),
+                cwd,
+                std::num::NonZeroUsize::new(1).unwrap(),
+            ))
         };
-        let mut app = TuiApp::new(
+        let parts = Parts {
+            session_id: self.session_id,
+            ephemeral: self.ephemeral,
             config,
             startup_overrides,
-            engine,
-            lua,
-            Arc::clone(&clock) as Arc<dyn protocol::clock::Clock>,
-            env,
-            crate::app::TuiAppOptions {
-                startup_selections: selections,
-                session_persistence,
-                ..Default::default()
-            },
-        );
-        app.screen = crate::app::screen::Screen::for_tests();
-
-        // Match production startup by finishing generation-zero loading with a
-        // live frontend host. Stories hold back the launch `ready` event on
-        // purpose: it is reserved for interactive decoration that storybook
-        // snapshots should not include. A subcommand opens its view there, so
-        // it fires.
-        let failure = app.launch_lua();
-        if self.cli_command.is_some() {
-            app.finish_lua_launch(failure.as_ref());
-        }
-        if let Some(error) = failure.filter(|_| !self.lua_launch_may_fail) {
-            panic!("test app Lua launch failed: {error}");
-        }
-        app.conversation.runtime.pending.take();
-        app.pump_lua();
-        app.drain_idle_work();
+            selections,
+            clock: Arc::clone(&clock),
+            env: Arc::new(env),
+            cwd,
+            lua_runtime_override: self.lua_runtime_override,
+            cli_command: self.cli_command,
+            lua_launch_may_fail: self.lua_launch_may_fail,
+        };
+        let mut session = parts.session(engine);
+        let (tui, linked) = if parts.cli_command.is_some() {
+            (parts.ui(None), None)
+        } else {
+            let client = smelt_control::Host::here().session(session.conversation.id());
+            let (viewer, shows) = Viewer::linked(client);
+            let tui = parts.ui(Some(viewer));
+            (tui, Some(link::Linked::new(&mut session, shows)))
+        };
         if let Some(rx) = cmd_rx.as_mut() {
             while rx.try_recv().is_ok() {}
         }
-
-        // Pin wall-clock time for snapshot determinism. Working-indicator
-        // animations derive from `smelt.time.now_ms()`, so parallel or
-        // sequential test runs would otherwise land on different frames and
-        // colors. Freezing it makes storybook snapshots stable.
-        let lua = app.lua.lua().clone();
-        crate::lua::scope_app(&mut app, || {
-            lua.load("smelt.time.now_ms = function() return 0 end")
-                .exec()
-        })
-        .expect("pin Lua wall-clock time");
-
-        // Production wires the Tui frontend to `Osc52Sink`, which writes
-        // `\x1b]52;c;...` to real stdout on every kill-ring copy. Inside the
-        // harness that's a ring leak - corrupts test stdout, slows the fuzz
-        // target, and has no semantic value. Swap to `NullSink` immediately.
-        app.core.clipboard.swap_sink(Box::new(smelt_core::NullSink));
-        // File search answers inline within a wall-clock budget. Wait for it
-        // instead, so whether a completer opens does not depend on load.
-        app.core.workspace_files.set_inline_budget(None);
 
         // Turn on per-thread allocation counters so `feed_one` snapshots see
         // real numbers. Idempotent; cheap when re-called.
         smelt_perf::alloc::enable();
 
-        TestApp {
-            tui: app,
+        let mut app = TestApp {
+            tui,
+            session,
+            linked,
+            parts,
             clock,
             cmd_rx,
             output_injector,
@@ -717,8 +701,151 @@ impl TestAppBuilder {
             last_alloc: None,
             transcript_scroll_probe: transcript_scroll::TranscriptScrollProbeState::default(),
             _runtime_dir: runtime_dir,
+        };
+        app.sync();
+        app
+    }
+}
+
+/// What a session and its UI are both made from.
+#[derive(Clone)]
+struct Parts {
+    /// `--session-id` on the command line.
+    session_id: Option<String>,
+    ephemeral: bool,
+    config: smelt_core::RuntimeState,
+    startup_overrides: smelt_core::StartupOverrides,
+    selections: smelt_core::RuntimeSelections,
+    clock: Arc<VirtualClock>,
+    /// The environment of one part that starts in a directory.
+    env: Arc<dyn Fn(PathBuf) -> Arc<smelt_core::env::RuntimeEnv>>,
+    cwd: PathBuf,
+    lua_runtime_override: Option<PathBuf>,
+    cli_command: Option<(String, Vec<String>)>,
+    lua_launch_may_fail: bool,
+}
+
+impl Parts {
+    /// The VM of a part before its first config, as production starts it, so
+    /// every generation inherits what `early.lua` says as launch inputs.
+    fn early_lua(&self, frontend: FrontendKind, env: &RuntimeEnv) -> smelt_core::lua::LuaRuntime {
+        let mut lua = smelt_core::lua::LuaRuntime::new_for_runtime(
+            env,
+            frontend,
+            self.lua_runtime_override.clone(),
+            Some(self.cwd.clone()),
+        );
+        // Bound each Lua pump by work count alone, so how far one pump gets
+        // does not depend on machine load.
+        lua.shared().set_pump_time(None);
+        lua.load_bundled_early();
+        lua.load_early_init();
+        lua.load_project_early_init(&self.cwd);
+        if frontend == FrontendKind::Command {
+            *lua.shared().cli_command.lock().unwrap() = Some(self.cli_command(lua.shared()));
+        }
+        lua.freeze_launch_inputs();
+        lua
+    }
+
+    /// The parsed command line of a Lua subcommand.
+    fn cli_command(&self, shared: &LuaShared) -> CommandArgs {
+        let (name, args) = self.cli_command.clone().expect("a Lua subcommand");
+        let specs = shared.cli_command_specs.lock().unwrap().clone();
+        match specs.into_iter().find(|spec| spec.name == name) {
+            Some(spec) => spec.parse_words(args).expect("valid command line"),
+            None => CommandArgs {
+                name,
+                args,
+                ..Default::default()
+            },
         }
     }
+
+    fn session(&self, engine: EngineHandle) -> Session {
+        let env = (self.env)(self.cwd.clone());
+        let mut session = Session::new(
+            self.config.clone(),
+            self.startup_overrides.clone(),
+            engine,
+            self.early_lua(FrontendKind::Session, &env),
+            Arc::clone(&self.clock) as Arc<dyn Clock>,
+            env,
+            SessionOptions {
+                startup_selections: self.selections.clone(),
+                persistence: match self.ephemeral {
+                    true => setup(
+                        SessionPersistence::ephemeral(),
+                        "create ephemeral session directory",
+                    ),
+                    false => SessionPersistence::Persistent,
+                },
+                origin: smelt_session::SessionOrigin {
+                    id: self.session_id.clone(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        self.launch(&mut session);
+        session.conversation.pending.take();
+        settle_launch(&mut session);
+        session
+    }
+
+    /// The UI of `viewer`, or of a Lua subcommand without one.
+    fn ui(&self, viewer: Option<Viewer>) -> TuiApp {
+        let env = (self.env)(self.cwd.clone());
+        let frontend = match viewer {
+            Some(_) => FrontendKind::Viewer,
+            None => FrontendKind::Command,
+        };
+        let mut ui = TuiApp::new(
+            self.config.clone(),
+            self.startup_overrides.clone(),
+            crate::lua::LuaRuntime::from_core(self.early_lua(frontend, &env)),
+            Arc::clone(&self.clock) as Arc<dyn Clock>,
+            env,
+            crate::app::TuiAppOptions {
+                startup_selections: self.selections.clone(),
+                viewer,
+                ..Default::default()
+            },
+        );
+        ui.screen = crate::app::screen::Screen::for_tests();
+        let failure = self.launch(&mut ui);
+        if frontend == FrontendKind::Command {
+            ui.finish_launch(failure.as_ref());
+        }
+        settle_launch(&mut ui);
+        // Copies would reach the terminal of the test.
+        ui.clipboard = smelt_buffer::Clipboard::internal();
+        ui
+    }
+
+    /// Loads the config of `part`. Stories hold back the launch `ready` event
+    /// on purpose: it is reserved for interactive decoration that storybook
+    /// snapshots should not include. A subcommand opens its view there, so it
+    /// fires.
+    fn launch(&self, part: &mut impl Configured) -> Option<LuaBringUpError> {
+        let failure = part.launch_lua();
+        if let Some(error) = failure.as_ref().filter(|_| !self.lua_launch_may_fail) {
+            panic!("test app Lua launch failed: {error}");
+        }
+        failure
+    }
+}
+
+fn settle_launch(part: &mut impl Configured) {
+    part.pump_lua();
+    part.poll_lifecycle();
+    // Working-indicator animations derive from `smelt.time.now_ms()`, so a
+    // frozen one makes frames and colors independent of when a test runs.
+    part.run_lua("smelt.time.now_ms = function() return 0 end")
+        .expect("pin Lua wall-clock time");
+    // File search answers inline within a wall-clock budget. Wait for it
+    // instead, so whether a completer opens does not depend on load.
+    part.parts_mut().0.workspace_files.set_inline_budget(None);
 }
 
 fn cmdline_text(app: &TuiApp) -> String {
@@ -885,15 +1012,15 @@ mod runtime_path_tests {
         second.session_append_history(protocol::HistoryItem::user(protocol::Content::text(
             "second runtime",
         )));
-        first.tui.save_session_and_flush();
-        second.tui.save_session_and_flush();
+        first.session.save_session_and_flush();
+        second.session.save_session_and_flush();
 
-        assert!(first.tui.core.sessions.reader(&first_id).is_ok());
-        assert!(second.tui.core.sessions.reader(&second_id).is_ok());
-        assert!(first.tui.core.sessions.reader(&second_id).is_err());
-        assert!(second.tui.core.sessions.reader(&first_id).is_err());
+        assert!(first.session.core.sessions.reader(&first_id).is_ok());
+        assert!(second.session.core.sessions.reader(&second_id).is_ok());
+        assert!(first.session.core.sessions.reader(&second_id).is_err());
+        assert!(second.session.core.sessions.reader(&first_id).is_err());
         let only_session = |app: &TestApp| {
-            let sessions = app.tui.core.sessions.list_all_sessions().unwrap();
+            let sessions = app.session.core.sessions.list_all_sessions().unwrap();
             assert_eq!(sessions.len(), 1);
             sessions[0].id.clone()
         };
@@ -956,7 +1083,8 @@ mod runtime_path_tests {
             assert!(app.run_bundled_lua(&format!(
                 "_G.cached = assert(__smelt_internal.http.__cache_read({quoted_key}))"
             )));
-            app.eval_lua("return _G.cached")
+            app.session
+                .eval_lua("return _G.cached")
                 .expect("read runtime cache")
         };
         let first_value = read(&mut first);
@@ -986,7 +1114,7 @@ mod runtime_path_tests {
     fn ordinary_apps_resolve_lua_filesystem_and_display_paths_independently() {
         let mut first = TestApp::builder().build();
         let mut second = TestApp::builder().build();
-        let file_name = format!("runtime-path-{}.txt", first.tui.conversation.session().id);
+        let file_name = format!("runtime-path-{}.txt", first.session_id());
         let quoted_name = serde_json::to_string(&file_name).expect("quote runtime file name");
 
         first
@@ -1073,6 +1201,7 @@ mod runtime_path_tests {
             )));
             app.drive_lua_tasks();
             let error: String = app
+                .session
                 .eval_lua("return assert(_G.notebook_error)")
                 .expect("evaluate missing notebook edit");
             assert_eq!(error, "file not found: ~/missing.ipynb");
@@ -1083,7 +1212,7 @@ mod runtime_path_tests {
     fn ordinary_apps_persist_lua_state_in_independent_runtime_roots() {
         let mut first = TestApp::builder().build();
         let mut second = TestApp::builder().build();
-        let key = format!("runtime_isolation_{}", first.tui.conversation.session().id);
+        let key = format!("runtime_isolation_{}", first.session_id());
         let quoted_key = serde_json::to_string(&key).expect("quote Lua state key");
 
         first
@@ -1149,17 +1278,17 @@ mod runtime_path_tests {
             .expect("write runtime skill");
         }
 
-        first.tui.refresh_agent_inputs();
-        second.tui.refresh_agent_inputs();
+        first.reload_lua();
+        second.reload_lua();
 
         let first_instructions = first
-            .tui
+            .session
             .core
             .prompt_inputs
             .instructions_text()
             .expect("first runtime instructions");
         let second_instructions = second
-            .tui
+            .session
             .core
             .prompt_inputs
             .instructions_text()
@@ -1172,19 +1301,17 @@ mod runtime_path_tests {
         assert!(!second_instructions.contains("first"));
 
         let first_skill = first
-            .tui
+            .session
             .core
+            .prompt_inputs
             .skills
-            .as_ref()
-            .expect("first skill loader")
             .content("runtime-probe")
             .expect("first runtime skill");
         let second_skill = second
-            .tui
+            .session
             .core
+            .prompt_inputs
             .skills
-            .as_ref()
-            .expect("second skill loader")
             .content("runtime-probe")
             .expect("second runtime skill");
         assert!(first_skill.contains("first skill body"));

@@ -19,13 +19,13 @@ fn prepared_edit_file_diff_survives_promotion_until_tool_finish() {
     std::fs::write(&file, old_content).expect("write edit preview fixture");
 
     let revision = app
-        .tui
+        .session
         .core
         .workspace
         .metadata(std::path::Path::new(&path))
         .unwrap()
         .revision;
-    app.tui
+    app.session
         .core
         .files
         .record_read(&path, old_content.to_string(), (1, 1000), revision);
@@ -87,13 +87,13 @@ fn prepared_edit_file_diff_survives_promotion_until_tool_finish() {
     )));
     let block_id = app
         .conversation_probe()
-        .transcript()
+        .records()
         .history()
         .last_transcript_block_id()
         .expect("tool block");
     let preview_output = app
         .conversation_probe()
-        .transcript()
+        .records()
         .history()
         .tool_state(block_id)
         .and_then(|state| state.preview_output.as_deref())
@@ -116,13 +116,13 @@ fn prepared_edit_file_diff_survives_promotion_until_tool_finish() {
     assert_edit_file_diff_visible(&pending_frame, "pending-promoted");
 
     let revision = app
-        .tui
+        .session
         .core
         .workspace
         .metadata(std::path::Path::new(&path))
         .unwrap()
         .revision;
-    app.tui
+    app.session
         .core
         .files
         .record_write(&path, new_content.to_string(), revision);
@@ -148,7 +148,7 @@ fn prepared_edit_file_diff_survives_promotion_until_tool_finish() {
     )));
     assert!(
         app.conversation_probe()
-            .transcript()
+            .records()
             .history()
             .tool_state(block_id)
             .is_some_and(|state| state.preview_output.is_none()),
@@ -261,7 +261,7 @@ fn assert_invalid_edit_file_lifecycle(case: &InvalidEditFileCase, request_id: u6
     match case.read_state {
         EditFileReadState::Unread => {}
         EditFileReadState::Fresh => app.record_file_read(&path, case.content),
-        EditFileReadState::Stale => app.tui.core.files.record_read(
+        EditFileReadState::Stale => app.session.core.files.record_read(
             &path,
             case.content.to_string(),
             (0, case.content.len()),
@@ -336,13 +336,13 @@ fn assert_invalid_edit_file_lifecycle(case: &InvalidEditFileCase, request_id: u6
     assert_no_speculative_edit(&error_frame, case, "rejected");
     let block_id = app
         .conversation_probe()
-        .transcript()
+        .records()
         .history()
         .last_transcript_block_id()
         .expect("rejected edit block");
     assert_eq!(
         app.conversation_probe()
-            .transcript()
+            .records()
             .history()
             .tool_state(block_id)
             .map(|state| state.status),
@@ -373,7 +373,9 @@ fn unread_edit_notebook_draft_shows_the_error_instead_of_the_source() {
     .to_string();
 
     let mut app = TestApp::builder().build();
-    assert!(app.run_lua("require('smelt.plugins.notebook')"));
+    assert!(app
+        .run_config_lua("require('smelt.plugins.notebook')")
+        .is_ok());
     app.set_terminal_size(100, 24);
     app.start_turn(7);
     app.feed_one(SourceEvent::engine(EngineEvent::Turn(
@@ -450,9 +452,11 @@ fn stale_edit_notebook_is_rejected_in_preflight() {
     std::fs::write(&file, content).expect("write notebook fixture");
 
     let mut app = TestApp::builder().build();
-    assert!(app.run_lua("require('smelt.plugins.notebook')"));
+    assert!(app
+        .run_session_lua("require('smelt.plugins.notebook')")
+        .is_ok());
     app.start_turn(7);
-    app.tui
+    app.session
         .core
         .files
         .record_read(&path, content.to_string(), (0, content.len()), 0);
@@ -540,13 +544,13 @@ fn parallel_edit_drafts_show_completed_diff_at_once() {
         let path = file.to_string_lossy().into_owned();
         std::fs::write(&file, content).unwrap();
         let revision = app
-            .tui
+            .session
             .core
             .workspace
             .metadata(std::path::Path::new(&path))
             .unwrap()
             .revision;
-        app.tui
+        app.session
             .core
             .files
             .record_read(&path, content.to_string(), (1, 1000), revision);

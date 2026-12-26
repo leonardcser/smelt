@@ -151,6 +151,29 @@ impl<T: QueueInput> InputQueue<T> {
             .retain_mut(|input| input.is_ready() || keep(input));
     }
 
+    /// Has every input that is still prepared start over as `again` makes it, in
+    /// the next turn. The running one would get it unprepared.
+    pub fn restart_preparing(&mut self, again: impl Fn(T) -> T) {
+        if self.pending().all(|(_, input)| input.is_ready()) {
+            return;
+        }
+        self.changed();
+        let mut turns = VecDeque::new();
+        for entry in std::mem::take(&mut self.requests) {
+            match entry.input.is_ready() {
+                true => self.requests.push_back(entry),
+                false => turns.push_back(again(entry.input)),
+            }
+        }
+        for input in std::mem::take(&mut self.turns) {
+            turns.push_back(match input.is_ready() {
+                true => input,
+                false => again(input),
+            });
+        }
+        self.turns = turns;
+    }
+
     pub fn request_ids(&self) -> impl ExactSizeIterator<Item = SteerId> + '_ {
         self.requests.iter().map(|entry| entry.id)
     }

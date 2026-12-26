@@ -1,14 +1,12 @@
-//! What the session is like, as this UI shows it: what it last said, with what
-//! the user did since on top.
+//! What the session last said that it is like, and what the user did since.
 //!
 //! The session answers an action, and tells what it is like now, in messages of
 //! their own. An update may be older than the answer before it, so only the key
 //! in the update tells whether it has the action.
 
 use smelt_control::wire::Operation;
-use smelt_control::{Action, SessionChange, Snapshot};
-
-use crate::app::queue::QueuedRow;
+use smelt_control::{Action, Queued, SessionChange, Snapshot};
+use smelt_kernel::queue::QueueStage;
 
 struct Sent {
     /// How an update names it.
@@ -18,16 +16,14 @@ struct Sent {
     done: bool,
     /// An update shows it.
     shown: bool,
-    /// Shows a message that waits for the session to start.
-    early: Option<QueuedRow>,
 }
 
 /// What this UI shows of an action by itself.
 pub(super) enum What {
     Change(SessionChange),
     /// The session may still decide whether it keeps the message after an
-    /// update came.
-    Message,
+    /// update came. One that waits for the session to start shows as queued.
+    Message(Option<Queued>),
     /// Nothing, but an update that names it shows those before it too.
     Other,
 }
@@ -35,7 +31,17 @@ pub(super) enum What {
 impl What {
     pub(super) fn of(action: &Action) -> Self {
         match action {
-            Action::Submit { .. } => Self::Message,
+            Action::Submit { prompt, steer } => {
+                let stage = match steer {
+                    true => QueueStage::Request,
+                    false => QueueStage::Turn,
+                };
+                Self::Message(Some(Queued {
+                    stage: stage.as_str().to_owned(),
+                    text: prompt.text.clone(),
+                    sent_at_ms: None,
+                }))
+            }
             Action::Operation { operation } => match &**operation {
                 Operation::Change(change) => Self::Change(change.clone()),
                 _ => Self::Other,
@@ -47,49 +53,33 @@ impl What {
 
 impl Sent {
     fn is_over(&self) -> bool {
-        self.shown && (self.done || !matches!(self.what, What::Message))
+        self.shown && (self.done || !matches!(self.what, What::Message(_)))
     }
 }
 
 #[derive(Default)]
 pub(super) struct Status {
-    /// What the session last said.
-    confirmed: Option<Snapshot>,
+    said: Option<Snapshot>,
     /// What no update shows yet, oldest first.
     sent: Vec<Sent>,
-    /// Both together.
-    shown: Option<Snapshot>,
 }
 
 impl Status {
-    /// Nothing until the session said something.
-    pub(super) fn get(&self) -> Option<&Snapshot> {
-        self.shown.as_ref()
+    /// What the session last said, if it said something yet.
+    pub(super) fn said(&self) -> Option<&Snapshot> {
+        self.said.as_ref()
     }
 
-    pub(super) fn sent(&mut self, key: String, what: What) {
+    pub(super) fn sent(&mut self, key: String, mut what: What) {
+        if let (What::Message(early), Some(_)) = (&mut what, &self.said) {
+            *early = None;
+        }
         self.sent.push(Sent {
             key,
             what,
             done: false,
             shown: false,
-            early: None,
         });
-        self.combine();
-    }
-
-    /// Shows the message that was sent last as one that waits, if the session
-    /// still has to start.
-    pub(super) fn show_early(&mut self, row: QueuedRow) {
-        if let Some(sent) = self.sent.last_mut().filter(|_| self.confirmed.is_none()) {
-            sent.early = Some(row);
-        }
-    }
-
-    /// The messages that wait for the session to start.
-    pub(super) fn early(&self) -> impl Iterator<Item = &QueuedRow> {
-        let waits = self.sent.iter().filter(|sent| !sent.shown);
-        waits.filter_map(|sent| sent.early.as_ref())
     }
 
     pub(super) fn done(&mut self, key: &str) {
@@ -99,14 +89,16 @@ impl Status {
         self.sent.retain(|sent| !sent.is_over());
     }
 
-    /// The session did not do it, or gave it back.
-    pub(super) fn undone(&mut self, key: &str) {
-        if let Some(sent) = self.sent.iter_mut().find(|sent| sent.key == key) {
-            // An update can still name it.
-            (sent.what, sent.done, sent.early) = (What::Other, true, None);
-        }
+    /// The session did not do it, or gave it back. Returns whether it still
+    /// waited for that.
+    pub(super) fn undone(&mut self, key: &str) -> bool {
+        let Some(sent) = self.sent.iter_mut().find(|sent| sent.key == key) else {
+            return false;
+        };
+        // An update can still name it.
+        (sent.what, sent.done) = (What::Other, true);
         self.sent.retain(|sent| !sent.is_over());
-        self.combine();
+        true
     }
 
     /// Takes an update that names the action `last`. Returns whether anything
@@ -125,45 +117,31 @@ impl Status {
             None => self.sent.retain(|sent| !sent.done),
         }
         let differs = said.is_some() || self.sent.len() != before;
-        if differs {
-            self.confirmed = said.or(self.confirmed.take());
-            self.combine();
+        if said.is_some() {
+            self.said = said;
         }
         differs
     }
 
     pub(super) fn has_message(&self) -> bool {
         let mut sent = self.sent.iter();
-        sent.any(|sent| matches!(sent.what, What::Message))
+        sent.any(|sent| matches!(sent.what, What::Message(_)))
+    }
+
+    /// The messages that wait for the session to start.
+    pub(super) fn early(&self) -> impl Iterator<Item = &Queued> {
+        let waits = self.sent.iter().filter(|sent| !sent.shown);
+        waits.filter_map(|sent| match &sent.what {
+            What::Message(early) => early.as_ref(),
+            What::Change(_) | What::Other => None,
+        })
     }
 
     pub(super) fn changes(&self) -> impl Iterator<Item = &SessionChange> {
         self.sent.iter().filter_map(|sent| match &sent.what {
             What::Change(change) => Some(change),
-            What::Message | What::Other => None,
+            What::Message(_) | What::Other => None,
         })
-    }
-
-    /// What the session did not confirm is pending.
-    fn combine(&mut self) {
-        let mut shown = self.confirmed.clone();
-        if let Some(status) = &mut shown {
-            for change in self.changes() {
-                match change {
-                    SessionChange::SetMode { mode } => {
-                        status.report.session.mode = Some(mode.as_str().to_owned());
-                        status.mode_pending = true;
-                    }
-                    SessionChange::SetReasoning { effort } => {
-                        status.reasoning = effort.label().to_owned();
-                        status.reasoning_pending = true;
-                    }
-                    SessionChange::SetFastMode { enabled } => status.fast_mode = *enabled,
-                    _ => {}
-                }
-            }
-        }
-        self.shown = shown;
     }
 }
 
@@ -210,13 +188,13 @@ mod tests {
     #[test]
     fn a_message_stays_until_the_session_took_it_and_an_update_shows_it() {
         let mut status = Status::default();
-        status.sent("message".into(), What::Message);
+        status.sent("message".into(), What::Message(None));
         status.update(Some("message"), None);
         assert!(status.has_message());
         status.done("message");
         assert!(!status.has_message());
 
-        status.sent("message".into(), What::Message);
+        status.sent("message".into(), What::Message(None));
         status.done("message");
         assert!(status.has_message());
         status.update(Some("message"), None);
@@ -227,12 +205,13 @@ mod tests {
     fn an_update_that_names_a_cancel_shows_what_came_before_it() {
         let cancelled = |gives_back: bool| {
             let mut status = two_changes();
-            status.sent("message".into(), What::Message);
+            status.sent("message".into(), What::Message(None));
             status.done("message");
             status.sent("cancel".into(), What::of(&Action::Cancel));
-            match gives_back {
-                true => status.undone("cancel"),
-                false => status.done("cancel"),
+            if gives_back {
+                status.undone("cancel");
+            } else {
+                status.done("cancel");
             }
             assert!(status.has_message());
             status.update(Some("cancel"), None);

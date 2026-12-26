@@ -1,7 +1,6 @@
--- The home of every API function when the UI shows a session of another
--- process. What concerns the session runs in the session, and so does work on
--- files, processes and Git if the session is on another machine. The rest runs
--- here. A UI that runs its own session calls everything directly.
+-- The home of every API function that a UI calls. What concerns the session
+-- runs in the session, and so does work on files, processes and Git if the
+-- session is on another machine. The rest runs here.
 
 local internal = __smelt_internal
 
@@ -95,13 +94,20 @@ end
 ---@type table
 smelt.here = smelt
 
--- These need a task everywhere, and answer once the session did.
+-- These need a task, and answer once the session did.
 local WAITS = {
-  "auth.managed_usage", "auth.redeem_usage_reset", "auth.request",
-  "process.spawn_bg",
-  "session.fork_aside", "session.message_image", "session.rewind_points",
+  "auth.managed_usage", "auth.redeem_usage_reset", "auth.request", "auth.usage_scope", "auth.usage_status",
+  "mcp.list", "mcp.tools",
+  "model.preferred",
+  "permissions.allowed",
+  "process.output", "process.spawn_bg",
+  "sandbox.status",
+  "session.context_breakdown", "session.fork_aside", "session.message_image", "session.model_messages",
+  "session.rewind_points",
   "sessions.list", "sessions.live", "sessions.search",
-  "worktree.enter",
+  "skills.body", "skills.content", "skills.list",
+  "trust.status",
+  "worktree.dir", "worktree.enter", "worktree.list",
 }
 
 -- The same for requests with a guard, which only this side can check.
@@ -113,33 +119,93 @@ local MACHINE = {
   "git.diff", "git.discard", "git.history", "git.repo", "git.stage", "git.stats",
   "image.display_snapshot", "image.read_as_data_url",
   "process.run",
-  "worktree.dir", "worktree.list",
 }
 
--- These read the state of the session. In a task they return it as it is now,
--- elsewhere as it was known last, starting with this value. A search that did
--- not answer yet looks like one that still runs, so its caller asks again.
-local NONE = smelt.json.null
-local SEARCHING = {
-  items = {}, total_matched = 0, total_files = 0, total_dirs = 0, scanned = 0,
-  scanning = false, searching = true, ready = false, status = "searching",
-}
-local READS = {
-  ["agent.recent_calls"] = {}, ["agent.runs"] = {},
-  ["auth.usage_scope"] = NONE,
-  ["auth.usage_status"] = { fresh = false, due = false, refreshing = false, redeeming = false },
-  ["files.search"] = SEARCHING,
-  ["mcp.list"] = {}, ["mcp.status"] = NONE, ["mcp.tools"] = {},
-  ["model.list"] = {}, ["model.capabilities"] = {}, ["model.config"] = NONE, ["model.preferred"] = NONE,
-  ["model.pricing"] = { input = 0, output = 0, cache_read = 0, cache_write = 0, source = "none" },
-  ["permissions.allowed"] = false, ["permissions.directories"] = {},
-  ["process.list"] = {}, ["process.output"] = NONE,
-  ["sandbox.status"] = {},
-  ["session.context_breakdown"] = NONE, ["session.model_messages"] = {},
-  ["skills.body"] = NONE, ["skills.content"] = NONE, ["skills.list"] = {},
-  ["trust.status"] = "no_content",
+-- What every UI knows of the session at any time, by the function that returns
+-- it. The session sends a value whenever it changed: `read` makes it there, and
+-- `view` answers a call with it. The defaults call the function and return all.
+-- A time that passes is no change, so it is told by when it started.
+local function elapsed(row)
+  row.elapsed_ms = math.max(0, smelt.time.now_ms() - row.started_at_ms)
+  return row
+end
+
+-- How many calls of each agent a UI knows.
+local RECENT_CALLS = 8
+
+local STATE = {
+  ["agent.recent_calls"] = {
+    read = function()
+      local calls = {}
+      for _, run in ipairs(smelt.agent.runs(smelt.session.id())) do
+        if run.started_at_ms then
+          local recent = smelt.agent.recent_calls(run.session_id, RECENT_CALLS)
+          calls[run.session_id] = recent
+          if run.call_id then calls[run.call_id] = recent end
+        end
+      end
+      return calls
+    end,
+    view = function(calls, agent, limit)
+      local recent = calls[agent]
+      return recent and table.move(recent, math.max(1, #recent - limit + 1), #recent, 1, {})
+    end,
+  },
+  ["agent.runs"] = {
+    read = function()
+      local runs = smelt.agent.runs(smelt.session.id())
+      for _, run in ipairs(runs) do run.elapsed_ms = nil end
+      return runs
+    end,
+    view = function(runs, parent_id)
+      if parent_id ~= smelt.session.id() then return {} end
+      for _, run in ipairs(runs) do
+        if run.started_at_ms then elapsed(run) end
+      end
+      return runs
+    end,
+  },
+  ["mcp.status"] = { view = function(servers, name) if name then return servers[name] end return servers end },
+  ["model.capabilities"] = {},
+  ["model.config"] = {},
+  ["model.list"] = {},
+  ["model.pricing"] = {},
+  ["model.status"] = {},
+  ["permissions.directories"] = {},
+  ["process.list"] = {
+    read = function()
+      local jobs = smelt.process.list({ finished = true })
+      for _, job in ipairs(jobs) do
+        if job.running then job.elapsed_ms = nil end
+      end
+      return jobs
+    end,
+    view = function(jobs, opts)
+      local out = {}
+      for _, job in ipairs(jobs) do
+        if job.running then elapsed(job) end
+        if job.running and not job.stopping or opts and opts.finished then out[#out + 1] = job end
+      end
+      return out
+    end,
+  },
   ["workspace.projects"] = {},
 }
+
+-- A search answers at once and is asked again while it runs. Until the session
+-- answered, it looks like one that found nothing yet.
+local SEARCHES = { "files.search" }
+
+-- The values of `STATE`, for the session to send.
+function internal.remote.state()
+  local values = {}
+  for path, entry in pairs(STATE) do
+    local module, name = path:match("^(.*)%.([^.]+)$")
+    local value = (entry.read or smelt[module][name])()
+    values[path] = value == nil and smelt.json.null or value
+  end
+  return values
+end
 
 -- These change the session. Outside a task they return at once and report a
 -- failure as a notice.
@@ -150,10 +216,10 @@ local CHANGES = {
   "model.set_preferred",
   "permissions.allow", "permissions.clear", "permissions.grant_directory", "permissions.revoke_directory",
   "process.detach_foreground", "process.stop",
-  "session.accept_messages", "session.checkpoint", "session.context_note", "session.control", "session.deliver", "session.fork",
-  "session.reset", "session.retry_persistence",
+  "session.accept_messages", "session.checkpoint", "session.context_note", "session.control", "session.deliver",
+  "session.retry_persistence",
   "session.set_title", "session.switch_cwd",
-  "sessions.delete", "sessions.load",
+  "sessions.delete",
   "trust.mark",
   "workspace.attach", "workspace.detach",
 }
@@ -185,14 +251,14 @@ local OWN = {
   "files.filter", "files.rules",
   "image.label_from_path", "image.new",
   "mcp.register",
-  "model.fast", "model.set", "model.set_fast", "model.status",
+  "model.fast", "model.set", "model.set_fast",
   "os.cwd", "os.exe_path", "os.getenv", "os.open_url", "os.platform", "os.setenv", "os.unsetenv",
   "permissions.check", "permissions.paths", "permissions.rule",
   "program.list", "program.open",
   "reasoning.cycle", "reasoning.cycle_list", "reasoning.options", "reasoning.set", "reasoning.source",
-  "session.id", "session.info", "session.resume_argv", "session.rewind_active_turn_if_clean", "session.rewind_to",
+  "session.fork", "session.id", "session.info", "session.reset", "session.resume_argv", "session.rewind_to",
   "session.status",
-  "sessions.clear_preview", "sessions.current", "sessions.get", "sessions.render_preview", "sessions.start",
+  "sessions.clear_preview", "sessions.current", "sessions.get", "sessions.load", "sessions.render_preview", "sessions.start",
   "terminal.bell", "terminal.clear_title", "terminal.idle_ms", "terminal.info", "terminal.key_idle_ms",
   "terminal.osc9_notify", "terminal.set_title", "terminal.size",
 }
@@ -213,24 +279,31 @@ local OWN_MODULES = {
 }
 
 internal.remote.homes = {
-  functions = { WAITS, GUARDED, MACHINE, CHANGES, OWN, OWN_FUNCTIONS },
-  by_name = { READS, STAYS, PROGRAMS },
+  functions = { WAITS, GUARDED, MACHINE, SEARCHES, CHANGES, OWN, OWN_FUNCTIONS },
+  by_name = { STATE, STAYS, PROGRAMS },
   modules = OWN_MODULES,
 }
 
-if smelt.frontend.runs_session() then return end
+if not internal.remote._shows_session() then return end
+
+local error_mt = { __tostring = function(err) return err.message end }
+
+-- Whether a request raised `err` because the UI went on to another session.
+local function session_left(err) return type(err) == "table" and err.kind == "session_left" end
 
 local received_diff
 
 -- Call `smelt.<path>` in the session and return its packed results. Callbacks
--- in `args` run in this task meanwhile, and the call stops with the task.
+-- in `args` run in this task meanwhile, and the call stops with the task. Raises
+-- `{ kind = "session_left" }` if the UI goes on to another session before the
+-- results come.
 local function request(path, args)
   local callbacks = {}
   local call = internal.remote.__call(path, packed(args, internal.diff.__send_back, callbacks))
   local results
   repeat
-    local next, err = internal.await("smelt." .. path, function() return call:next() end)
-    if not next then error(err, 0) end
+    local next, err, kind = internal.await("smelt." .. path, function() return call:next() end)
+    if not next then error(kind and setmetatable({ kind = kind, message = err }, error_mt) or err, 0) end
     if next.callback then callbacks[next.callback](table.unpack(next.args)) end
     results = next.results
   until results
@@ -274,43 +347,51 @@ function received_diff(data)
   return diff
 end
 
--- How many different questions keep their answers, for each function.
+-- How many searches keep what they found.
 local KEPT = 32
 
-local function copy(value)
-  if type(value) ~= "table" then return value end
-  local out = {}
-  for key, item in pairs(value) do out[key] = copy(item) end
-  return out
+local function no_matches(status, message)
+  return {
+    items = {}, total_matched = 0, total_files = 0, total_dirs = 0, scanned = 0,
+    scanning = false, searching = status == "searching", ready = false, status = status, message = message,
+  }
 end
 
-local function read(path, initial)
-  if initial == NONE then initial = nil end
-  -- The answers by arguments, and the arguments from the oldest on.
+local function search(path)
+  -- What each search found by its arguments, and those from the oldest on.
   local known, order = {}, {}
-  local function entry(args)
+  return function(...)
+    local args = table.pack(...)
     local key = smelt.json.encode(args)
-    if not known[key] then
-      known[key] = { results = { copy(initial), n = 1 } }
+    local found = known[key]
+    if not found then
+      found = { page = no_matches("searching") }
+      known[key] = found
       order[#order + 1] = key
       if #order > KEPT then known[table.remove(order, 1)] = nil end
     end
-    return known[key]
-  end
-  return function(...)
-    local args = table.pack(...)
-    local entry = entry(args)
     if coroutine.isyieldable() then
-      entry.results = request(path, args)
-    elseif not entry.asking then
-      entry.asking = true
+      found.page = elsewhere(path, args)
+    elseif not found.asking then
+      found.asking = true
       smelt.spawn(function()
-        local ok, results = pcall(request, path, args)
-        entry.asking = false
-        if ok then entry.results = results end
+        local ok, page = pcall(elsewhere, path, args)
+        found.asking = false
+        found.page = ok and page or no_matches("error", tostring(page))
       end)
     end
-    return table.unpack(entry.results, 1, entry.results.n)
+    return found.page
+  end
+end
+
+-- The session's value of `path`, or what this process would say until it told.
+local function known(path, view, own)
+  smelt.signal.new(path, nil, { home = "session" })
+  return function(...)
+    local value = smelt.signal.get(path)
+    if value == nil then return own(...) end
+    if view then return view(value, ...) end
+    return value
   end
 end
 
@@ -340,10 +421,13 @@ local function guarded(path)
         end
       end
     end
-    local answer, err
-    if alive() then answer, err = elsewhere(path, { sent, n = 1 }) end
-    if alive() then return answer, err end
-    return nil, { kind = "cancelled", message = "cancelled" }
+    local cancelled = { kind = "cancelled", message = "cancelled" }
+    if not alive() then return nil, cancelled end
+    local ok, results = pcall(request, path, { sent, n = 1 })
+    local left = not ok and session_left(results)
+    if not ok and not left then error(results, 0) end
+    if left or not alive() then return nil, cancelled end
+    return table.unpack(results, 1, results.n)
   end
 end
 
@@ -358,7 +442,7 @@ local function change(path)
     if coroutine.isyieldable() then return elsewhere(path, args) end
     smelt.spawn(function()
       local ok, err = pcall(elsewhere, path, args)
-      if not ok then smelt.notify.error(tostring(err)) end
+      if not ok and not session_left(err) then smelt.notify.error(tostring(err)) end
     end)
     return true
   end
@@ -391,8 +475,12 @@ end
 
 for _, path in ipairs(WAITS) do move(path, wait(path)) end
 for _, path in ipairs(GUARDED) do move(path, guarded(path)) end
+for _, path in ipairs(SEARCHES) do move(path, search(path)) end
 for _, path in ipairs(CHANGES) do move(path, change(path)) end
-for path, initial in pairs(READS) do move(path, read(path, initial)) end
+for path, entry in pairs(STATE) do
+  local own
+  own = move(path, known(path, entry.view, function(...) return own(...) end))
+end
 
 if not smelt.frontend.on_session_machine() then
   for _, path in ipairs(MACHINE) do move(path, wait(path)) end

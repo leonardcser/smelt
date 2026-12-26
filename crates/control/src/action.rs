@@ -26,6 +26,10 @@ pub struct Image {
     pub label: String,
     /// A `data:` URL with the bytes.
     pub url: String,
+    /// Where its `[label]` starts in the text, in bytes. Without it, the image
+    /// takes the first one that is free.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<usize>,
 }
 
 impl From<String> for Prompt {
@@ -81,6 +85,8 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         now: bool,
     },
+    /// Stay, if a restart still waits for the running turn.
+    WithdrawRestart,
     /// Read the config and the agent's instructions again, after the running
     /// turn.
     Reload {

@@ -8,8 +8,8 @@ use crate::app_story;
 
 app_story!(explore_tool_group_states, |ctx| {
     ctx.set_viewport(90, 24);
-    ctx.run_lua("require('smelt.plugins.grep'); require('smelt.plugins.glob')");
-    ctx.run_lua("require('smelt.plugins.lsp').setup({ servers = {} })");
+    ctx.run_config_lua("require('smelt.plugins.grep'); require('smelt.plugins.glob')");
+    ctx.run_config_lua("require('smelt.plugins.lsp').setup({ servers = {} })");
     ctx.tool_call(
         "read_file",
         &[("file_path", json!("src/lib.rs"))],
@@ -68,7 +68,7 @@ app_story!(explore_tool_group_states, |ctx| {
 
 app_story!(lsp_tool_group_states, |ctx| {
     ctx.set_viewport(90, 24);
-    ctx.run_lua("require('smelt.plugins.lsp').setup({ servers = {} })");
+    ctx.run_config_lua("require('smelt.plugins.lsp').setup({ servers = {} })");
     ctx.tool_call(
         "inspect_symbol",
         &[

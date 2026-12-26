@@ -5,9 +5,9 @@
 
 use crate::app::TuiApp;
 use crate::keymap::TextAction;
-use crate::smelt_edit::{Clipboard, Payload, Status, VimMode, WinEvent, WinId};
 use crate::text_edit::{self, EditCtx, Outcome};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use smelt_edit::{Clipboard, Payload, Status, VimMode, WinEvent, WinId};
 
 impl TuiApp {
     /// Whether `win` is a plugin editor: editable text that no built-in
@@ -96,7 +96,7 @@ impl TuiApp {
         };
         let mut ctx = EditCtx { buf: b, win: w };
         let tick = ctx.buf.source_tick();
-        let outcome = edit(&mut ctx, &mut self.core.clipboard);
+        let outcome = edit(&mut ctx, &mut self.clipboard);
         match outcome {
             Outcome::CenterScroll => ctx.win.pending_recenter = true,
             Outcome::PanColumns(delta) => {

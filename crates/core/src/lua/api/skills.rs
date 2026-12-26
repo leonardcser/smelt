@@ -1,8 +1,10 @@
 //! `smelt.skills` - list/load skill content from the `SkillLoader` populated at startup.
 
+use crate::host::{try_with_core, try_with_session_core};
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
 use crate::lua::LuaShared;
+use crate::skills::SkillLoader;
 use mlua::prelude::*;
 use std::sync::Arc;
 
@@ -68,7 +70,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 
 fn skill_text(
     shared: &LuaShared,
-    read: impl FnOnce(&crate::skills::SkillLoader) -> Result<String, String>,
+    read: impl FnOnce(&SkillLoader) -> Result<String, String>,
 ) -> (Option<String>, Option<String>) {
     match skill_loader(shared).map(|loader| read(&loader)) {
         Some(Ok(text)) => (Some(text), None),
@@ -77,9 +79,15 @@ fn skill_text(
     }
 }
 
-fn skill_loader(shared: &LuaShared) -> Option<Arc<crate::skills::SkillLoader>> {
-    if !shared.is_live() {
-        return shared.candidate_skills();
-    }
-    crate::host::try_with_core(|core| core.skills.clone()).flatten()
+/// The skills of the session, or without one, those on disk.
+fn skill_loader(shared: &LuaShared) -> Option<Arc<SkillLoader>> {
+    let known = if shared.is_live() {
+        try_with_session_core(|core| Arc::clone(&core.prompt_inputs.skills))
+    } else {
+        shared.candidate_skills()
+    };
+    known.or_else(|| {
+        let cwd = shared.evaluation_cwd();
+        try_with_core(|core| Arc::new(SkillLoader::read(&core.env, &cwd)))
+    })
 }

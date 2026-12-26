@@ -132,7 +132,7 @@ function M.open(opts)
     title = opts.title,
     context = opts.context,
     hints = opts.hints or { { "enter", "choose" }, { "esc", "cancel" }, { "?", "keys" } },
-    blocks_agent = opts.blocks_agent or false,
+    for_agent = opts.for_agent or false,
     layout = smelt.ui.vbox(panels),
     focus = buttons,
     on_close = opts.on_close,

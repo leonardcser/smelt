@@ -9,7 +9,7 @@ description: "Reference for every namespace of the smelt Lua API: commands, keym
 
 Everything a config or plugin can call, under the global `smelt` table. New to it? Start with [Plugins](../../extend/index.md). For completions in your editor, see [Editor setup](../../extend/index.md#editor-setup).
 
-- **UI only** needs the terminal UI and raises in headless mode.
+- **UI only** raises in the [session](../../extend/index.md#the-session-and-its-uis), such as in a tool. While the config loads there, it does nothing.
 - **Effect** raises while the config loads: call it from a hook or a callback.
 - **Types** are at the end of their namespace's page. [Shared types](types.md) belong to none.
 
@@ -20,27 +20,28 @@ Everything a config or plugin can call, under the global `smelt` table. New to i
 - [`smelt.cli`](cli.md): Declare and read CLI flags and subcommands from Lua.
 - [`smelt.cmd`](cmd.md) (some UI only): Register, list and run slash commands.
 - [`smelt.events`](events.md): Run a handler when something happens, such as `turn_start`, `tool_start` or `turn_complete`.
-- [`smelt.keymap`](keymap.md): Key bindings, global or per keymap scope.
+- [`smelt.keymap`](keymap.md) (UI only): Key bindings, global or per keymap scope.
 - [`smelt.reg`](reg.md): Helpers for constructing `Reg` handles.
 - [`smelt.settings`](settings.md): Metatable-backed proxy table for preferences.
 - [`smelt.signal`](signal.md): Named reactive values.
 - [`smelt.state`](state.md): Per-plugin state.
 - [`smelt.task`](task.md): Structured concurrency for yielding code: run functions together with `all` and `race`, bound one with `timeout`, and park on an outside completion with `external` until `resume` delivers its value.
 - [`smelt.timer`](timer.md): One-shot and recurring timer callbacks.
-- [`smelt.work`](work.md) (UI only): Push background work-state tokens.
+- [`smelt.work`](work.md): Push background work-state tokens.
 
 ## Agent and session
 
 - [`smelt.agent`](agent.md): Agent-facing prompt customization for Lua plugins.
 - [`smelt.auth`](auth.md): Authenticated provider helpers.
-- [`smelt.engine`](engine.md) (some UI only): LLM engine state, auxiliary asks, and request and response hooks.
+- [`smelt.engine`](engine.md): LLM engine state, auxiliary asks, turn control, and request and response hooks.
 - [`smelt.lsp`](lsp.md): Generic stdio Language Server Protocol client.
 - [`smelt.mcp`](mcp.md): Config-time MCP server registration.
 - [`smelt.messages`](messages.md): Persistent message log with full bodies and tracebacks.
 - [`smelt.mode`](mode.md) (some UI only): Agent modes.
-- [`smelt.model`](model.md) (some UI only): Model selector.
+- [`smelt.model`](model.md): Model selector.
 - [`smelt.permissions`](permissions.md): Decide which agent tool calls run, ask, or are denied.
 - [`smelt.provider`](provider.md): Register custom model providers and list the registered ones.
+- [`smelt.question`](question.md): Ask the user something from a tool or plugin.
 - [`smelt.reasoning`](reasoning.md) (some UI only): Reasoning-effort selector.
 - [`smelt.sandbox`](sandbox.md): The OS sandbox (bubblewrap on Linux, Seatbelt on macOS) that confines commands to what their access allows, so a mistake cannot change files outside the project.
 - [`smelt.session`](session.md) (some UI only): What only the running session can do: its id, metadata, live status, events for the model and context checkpoints.
@@ -50,14 +51,14 @@ Everything a config or plugin can call, under the global `smelt` table. New to i
 - [`smelt.tools`](tools.md): Register, call, and list tools for the model.
 - [`smelt.trust`](trust.md): Query and mutate the per-project content trust store.
 - [`smelt.workspace`](workspace.md): Projects attached to the current session.
-- [`smelt.worktree`](worktree.md) (UI only): Managed git worktrees that smelt creates under `smelt.settings.worktree_root`.
+- [`smelt.worktree`](worktree.md) (some UI only): Managed git worktrees that smelt creates under `smelt.settings.worktree_root`.
 
 ## User interface
 
 - [`smelt.banner`](banner.md) (UI only): Startup banner extension point.
 - [`smelt.bar`](bar.md) (UI only): Bars: rows of items from named sources, laid out as a filled strip or a rule.
 - [`smelt.buf`](buf.md) (UI only): Buffers hold the text that windows show.
-- [`smelt.clipboard`](clipboard.md): Read and write the system clipboard.
+- [`smelt.clipboard`](clipboard.md) (UI only): Read and write the clipboard of the terminal.
 - [`smelt.confirm`](confirm.md) (UI only): Confirm dialog primitives - preview dispatch and choice resolution.
 - [`smelt.dialog`](dialog.md) (UI only): Docked and centered dialogs.
 - [`smelt.input`](input.md) (UI only): Text inputs of one line, with the same editing keys as the prompt.
@@ -71,7 +72,7 @@ Everything a config or plugin can call, under the global `smelt` table. New to i
 - [`smelt.prompt.history`](prompt_history.md) (UI only): Prompt history entries and search.
 - [`smelt.style`](style.md) (UI only): Compose shared style values without resolving their theme references, or resolve a current style snapshot.
 - [`smelt.terminal`](terminal.md) (UI only): Terminal integration helpers.
-- [`smelt.theme`](theme.md) (some UI only): List themes, and apply, read or change the active one.
+- [`smelt.theme`](theme.md) (UI only): List themes, and apply, read or change the active one.
 - [`smelt.ui`](ui.md) (some UI only): Screen layout: leaf, frame, box and split nodes for overlays, dialogs, decorations and the main layout composer.
 - [`smelt.vim`](vim.md) (UI only): Vim state: the mode of the focused vim-enabled surface and the highlights of `/` and `?` search.
 - [`smelt.win`](win.md) (UI only): Windows show a buffer.
@@ -99,7 +100,7 @@ Everything a config or plugin can call, under the global `smelt` table. New to i
 ## Utilities
 
 - [`smelt.build`](build.md): Which build of smelt runs.
-- [`smelt.frontend`](frontend.md): Query whether the frontend can prompt a user (TUI vs headless).
+- [`smelt.frontend`](frontend.md): What kind of process this Lua runs in: one that runs the session, or a UI.
 - [`smelt.fuzzy`](fuzzy.md): Fuzzy-match ranking: Smith-Waterman alignment that favors path and word boundaries.
 - [`smelt.html`](html.md): Convert HTML documents to markdown or plain text.
 - [`smelt.image`](image.md) (some UI only): Image file detection and base64 data-URL loading.
@@ -109,8 +110,4 @@ Everything a config or plugin can call, under the global `smelt` table. New to i
 - [`smelt.perf`](perf.md): Perf instrumentation: scope timers, the collection toggle, and snapshots of the samples.
 - [`smelt.text`](text.md): Terminal-cell measurement and pure text formatting.
 - [`smelt.time`](time.md): Clock reads, parsing and formatting.
-
-## Other
-
-- [`smelt.question`](question.md): Ask the user something from a tool or plugin.
 

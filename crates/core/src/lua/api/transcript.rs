@@ -36,7 +36,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 .unwrap_or_else(|e| e.into_inner());
             *slot = Some(handle);
             Ok(shared_set
-                .session
+                .services
                 .transcript_renderer_generation
                 .fetch_add(1, Ordering::AcqRel)
                 .wrapping_add(1))
@@ -49,7 +49,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         &[],
         move |_, ()| -> LuaResult<u64> {
             Ok(shared_invalidate
-                .session
+                .services
                 .transcript_renderer_generation
                 .fetch_add(1, Ordering::AcqRel)
                 .wrapping_add(1))
@@ -62,7 +62,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         &[],
         move |_, ()| -> LuaResult<u64> {
             Ok(shared_generation
-                .session
+                .services
                 .transcript_renderer_generation
                 .load(Ordering::Acquire))
         },
@@ -112,7 +112,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 /// Plan the transcript's groups again.
 fn bump_groups(shared: &LuaShared) {
     shared
-        .session
+        .services
         .transcript_groups_generation
         .fetch_add(1, Ordering::AcqRel);
 }

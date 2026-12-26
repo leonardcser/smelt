@@ -16,7 +16,7 @@ const CLEAR_TITLE: &str = "\x1b]0;\x07";
 
 /// RAII guard for the TUI terminal envelope. Restores cooked mode + the
 /// normal screen on drop, even if the run loop panics.
-pub struct TuiTerminal {
+pub(crate) struct TuiTerminal {
     session: TerminalSession<BufWriter<Output>>,
     title_touched: bool,
     // Terminal state is a process-wide resource; the guard must not migrate

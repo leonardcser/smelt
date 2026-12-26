@@ -134,7 +134,9 @@ fn sandbox_for(
 }
 
 pub(super) fn configured_shell() -> process::ShellSpec {
-    crate::host::try_with_core(|core| core.shell_spec()).unwrap_or_default()
+    crate::host::try_with_session_core(|core| core.shell_spec())
+        .or_else(|| crate::host::try_with_core(|core| core.config.settings.shell_spec()))
+        .unwrap_or_default()
 }
 
 fn current_shell_spec(
@@ -150,8 +152,8 @@ fn current_shell_spec(
 fn process_table(lua: &Lua, id: &str, running: bool) -> LuaResult<mlua::Table> {
     let row = lua.create_table()?;
     row.set("running", running)?;
-    let stopping =
-        running && crate::host::try_with_core(|core| core.process_stopping(id)).unwrap_or(false);
+    let stopping = running
+        && crate::host::try_with_session_core(|core| core.process_stopping(id)).unwrap_or(false);
     row.set("stopping", stopping)?;
     Ok(row)
 }
@@ -180,8 +182,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         &["opts"],
         |lua, opts: Option<LuaListOpts>| -> LuaResult<mlua::Table> {
             let finished = opts.is_some_and(|opts| opts.finished.unwrap_or(false));
-            let procs = crate::host::try_with_core(|core| core.processes(finished))
-            .unwrap_or_default();
+            let procs = crate::host::try_with_session_core(|core| core.processes(finished))
+                .unwrap_or_default();
             let out = lua.create_table()?;
             for (i, p) in procs.into_iter().enumerate() {
                 let row = process_table(lua, &p.id, p.running)?;
@@ -202,10 +204,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
     m.live_only_fn(
         "stop",
-        "Request a stop and return immediately. The job leaves `list()` but stays in `list({ finished = true })`. A failed or unanswered request triggers an error notification. No effect without a host.",
+        "Request a stop and return immediately. The job leaves `list()` but stays in `list({ finished = true })`. A failed or unanswered request triggers an error notification. No effect without a session.",
         &["id"],
         |_, id: String| -> LuaResult<()> {
-            crate::host::try_with_core(|core| core.stop_process(id));
+            crate::host::try_with_session_core(|core| core.stop_process(id));
             Ok(())
         },
     )?;
@@ -214,7 +216,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "Move every command and agent the main agent waits for to the background. Those of a native agent return to the foreground on refusal or timeout. Returns `true` if a request was sent.",
         &[],
         |_, ()| -> LuaResult<bool> {
-            Ok(crate::host::try_with_core(|core| core.detach_foreground()).unwrap_or(false))
+            Ok(crate::host::try_with_session_core(|core| core.detach_foreground()).unwrap_or(false))
         },
     )?;
     m.fn_(
@@ -222,8 +224,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "Read the latest output without draining it: `{ text, running, stopping, exit_code?, termination?, elapsed_ms, pid? }`. Output is bounded. Native commands show only the tail while running. Unknown or evicted jobs return `nil, err`.",
         &["id"],
         |lua, id: String| -> LuaResult<(Option<mlua::Table>, Option<String>)> {
-            let output = crate::host::try_with_core(|core| core.process_output(&id))
-                .ok_or_else(|| mlua::Error::external("process.output: app unavailable"))?;
+            let output = crate::host::with_session_core(|core| core.process_output(&id))?;
             match output {
                 Ok(out) => Ok((Some(output_table(lua, &id, out)?), None)),
                 Err(error) => Ok((None, Some(error))),
@@ -237,10 +238,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             &["command", "opts"],
             move |_, (command, opts): (String, Option<SpawnBgOpts>)| -> LuaResult<u64> {
                 let opts = opts.unwrap_or_default();
-                let (supervisor, now) = crate::host::try_with_core(|core| {
+                let (supervisor, now) = crate::host::with_session_core(|core| {
                     (core.jobs.clone(), core.clock.instant_now())
-                })
-                .ok_or_else(|| mlua::Error::external("process.spawn_bg: app unavailable"))?;
+                })?;
                 let cwd = shared_spawn.evaluation_cwd();
                 let shell = current_shell_spec(&shared_spawn, opts.sandbox)?;
                 Ok(shared_spawn.start(async move {

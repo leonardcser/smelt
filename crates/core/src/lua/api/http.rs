@@ -33,7 +33,7 @@ pub(super) fn register(
         &["url", "opts"],
         move |_, (url, opts): (String, Option<RequestOpts>)| -> LuaResult<u64> {
             let opts = opts.map(Into::into).unwrap_or_default();
-            let client = Arc::clone(&get.session.http_client);
+            let client = Arc::clone(&get.services.http_client);
             Ok(get.start_cancellable(async move { response(client.get(&url, &opts).await) }))
         },
     )?;
@@ -46,7 +46,7 @@ pub(super) fn register(
               -> LuaResult<u64> {
             let opts = opts.map(Into::into).unwrap_or_default();
             let body = body.map(|s| s.as_bytes().to_vec()).unwrap_or_default();
-            let client = Arc::clone(&post.session.http_client);
+            let client = Arc::clone(&post.services.http_client);
             Ok(post
                 .start_cancellable(async move { response(client.post(&url, body, &opts).await) }))
         },

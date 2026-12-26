@@ -43,7 +43,7 @@ impl LuaType for LuaOverlayNewOpts {
                 LuaClassField { name: "min_height", ty: "integer | string | table".into(), optional: true, doc: "Optional lower bound applied after height resolves." },
                 LuaClassField { name: "modal", ty: "boolean".into(), optional: true, doc: "Whether the overlay takes focus and blocks input behind it. Defaults to false. Cannot be combined with `transparent` or `input`." },
                 LuaClassField { name: "on_close", ty: "fun()".into(), optional: true, doc: "Called once when the overlay closes, not when its layout changes. Reopening a named overlay replaces this callback." },
-                LuaClassField { name: "blocks_agent", ty: "boolean".into(), optional: true, doc: "Whether the overlay should block agent progress while open." },
+                LuaClassField { name: "for_agent", ty: "boolean".into(), optional: true, doc: "Whether the agent waits for the user to settle this. The next dialog of the agent opens only once it closed." },
                 LuaClassField { name: "reserve", ty: "boolean".into(), optional: true, doc: "Keep navigation targets below this top-anchored window overlay. Uses its clipped bottom edge; overlapping reservations are not added. Does not move or stack overlays. Defaults to false." },
                 LuaClassField { name: "transparent", ty: "boolean".into(), optional: true, doc: "Draw the overlay as a see-through layer: its rect is not cleared, so only the cells its leaves draw cover what is under it, and the mouse passes through. Not modal by default; cannot be modal, draggable or resizable." },
                 LuaClassField { name: "z", ty: "integer".into(), optional: true, doc: "Z-index. Higher overlays render above lower overlays." },
@@ -66,8 +66,8 @@ impl FromLua for LuaOverlayNewOpts {
 
 /// Lua-side handle for an `OverlayId`.
 #[derive(Clone, Copy, Debug)]
-pub struct LuaOverlay {
-    pub(crate) id: crate::smelt_edit::OverlayId,
+pub(crate) struct LuaOverlay {
+    pub(crate) id: smelt_edit::OverlayId,
 }
 
 impl LuaType for LuaOverlay {
@@ -99,7 +99,7 @@ fn mount_layout(
     if let Ok(Some(overlay)) = &result {
         super::overlay_layout::mount_layout(
             lua,
-            crate::smelt_edit::ScopeOwner::Overlay(overlay.id),
+            smelt_edit::ScopeOwner::Overlay(overlay.id),
             finish.call(overlay.id.0)?,
         )?;
     } else {
@@ -147,7 +147,7 @@ impl mlua::UserData for LuaOverlay {
             |lua, this, (name, actions): (String, Option<mlua::Table>)| {
                 super::keymap::install_scope(
                     lua,
-                    crate::smelt_edit::ScopeOwner::Overlay(this.id),
+                    smelt_edit::ScopeOwner::Overlay(this.id),
                     name,
                     actions,
                 )
@@ -267,7 +267,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 Ok(Some(LuaOverlay { id }))
             })?.expect("opening an overlay always returns its handle");
             if let Some(scope) = scope {
-                scope.install(lua, crate::smelt_edit::ScopeOwner::Overlay(overlay.id))?;
+                scope.install(lua, smelt_edit::ScopeOwner::Overlay(overlay.id))?;
             }
             Ok(overlay)
         },

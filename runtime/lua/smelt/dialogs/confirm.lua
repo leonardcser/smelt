@@ -100,7 +100,7 @@ end
 local function open(request)
   local req = request:info()
 
-  local preview_buf = request:preview(frame.body_width("sheet", { blocks_agent = true }))
+  local preview_buf = request:preview(frame.body_width("sheet", { for_agent = true }))
   local first_preview = preview_buf and preview_buf:line(1)
   local has_preview = first_preview ~= nil and first_preview ~= ""
 
@@ -183,7 +183,7 @@ local function open(request)
     on_close = function()
       if resolved_reg then resolved_reg:remove() end
     end,
-    blocks_agent = true,
+    for_agent = true,
     max_height   = "fill",
     min_height   = 0,
     layout = smelt.ui.vbox(rows),
@@ -222,7 +222,7 @@ local function open(request)
   end)
 
   resolved_reg = smelt.events.on("confirm_resolved", function(event)
-    if event.handle_id == req.handle_id then
+    if event.request == req.request then
       handle:close()
     end
   end)

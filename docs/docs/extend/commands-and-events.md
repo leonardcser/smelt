@@ -157,10 +157,7 @@ the focus:
 ```lua
 smelt.keymap.set("n", "<C-y>", function()
   if smelt.focus() == "transcript" then
-    smelt.spawn(function()
-      local text = smelt.transcript.loaded_text()
-      if text then smelt.clipboard.write(text) end
-    end)
+    smelt.clipboard.write(smelt.transcript.loaded_text())
   else
     smelt.clipboard.write(smelt.prompt.text())
   end

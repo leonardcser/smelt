@@ -1,9 +1,10 @@
 //! Per-tick glue between `TuiApp` and the Lua runtime.
 
 use crate::app::TuiApp;
-use crate::keymap::{native_action, NativeAction};
-use crate::smelt_edit::{ScopeOwner, WinId};
-use smelt_core::lua::keymaps::Frame;
+use crate::keymap::{native_action, Frame, NativeAction};
+use crate::lua::keymaps::ScopeActionImpl;
+use smelt_core::part::Part;
+use smelt_edit::{ScopeOwner, WinId};
 
 /// Which frames of a [`KeymapChain`] a lookup covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,10 +86,9 @@ impl KeymapChain {
         &self,
         frame: usize,
         name: &str,
-        shared: &smelt_core::lua::LuaShared,
+        shared: &crate::lua::LuaShared,
         native: impl FnOnce(NativeCall),
-    ) -> Option<smelt_core::lua::runtime::ScopeActionImpl> {
-        use smelt_core::lua::runtime::ScopeActionImpl;
+    ) -> Option<ScopeActionImpl> {
         let link = self.links.get(frame)?;
         let (win, scope) = match link.owner {
             LinkOwner::Lua(owner) => {
@@ -107,9 +107,7 @@ impl KeymapChain {
                     .iter()
                     .find(|l| matches!(l.owner, LinkOwner::Native(id) if id == win))?;
                 if !shared
-                    .keymaps
-                    .lock()
-                    .ok()?
+                    .keymaps()
                     .ancestry(&link.scope)
                     .any(|s| s == base.scope)
                 {
@@ -182,7 +180,7 @@ impl TuiApp {
     /// the focused surface's Vim mode, or without Vim, Insert in a text input
     /// and Normal anywhere else.
     fn keymap_mode(&self) -> &'static str {
-        use crate::smelt_edit::VimMode;
+        use smelt_edit::VimMode;
         if self.focused_program().is_some() {
             return "t";
         }
@@ -206,7 +204,7 @@ impl TuiApp {
 
     /// Vim mode of the surface the user is currently driving (focused overlay > app pane).
     /// Returns `None` when the focused surface isn't vim-enabled.
-    pub(crate) fn focused_vim_mode(&self) -> Option<crate::smelt_edit::VimMode> {
+    pub(crate) fn focused_vim_mode(&self) -> Option<smelt_edit::VimMode> {
         if let Some(win) = self.ui.focused_window() {
             if win.vim_enabled() {
                 return Some(win.vim_mode());
@@ -226,7 +224,7 @@ impl TuiApp {
     }
 
     /// Set the vim mode on whichever pane the user is currently driving. No-op if non-vim.
-    pub(crate) fn set_focused_vim_mode(&mut self, mode: crate::smelt_edit::VimMode) {
+    pub(crate) fn set_focused_vim_mode(&mut self, mode: smelt_edit::VimMode) {
         if let Some(win_id) = self.ui.focus() {
             if let Some(w) = self.ui.win_mut(win_id) {
                 if w.vim_enabled() {
@@ -265,8 +263,8 @@ impl TuiApp {
         let cursor_before = self.prompt_win().cpos();
         self.ui.fire_win_event(
             crate::app::PROMPT_WIN,
-            crate::smelt_edit::WinEvent::TextChanged,
-            crate::smelt_edit::Payload::Text {
+            smelt_edit::WinEvent::TextChanged,
+            smelt_edit::Payload::Text {
                 content: if current_text.contains(smelt_buffer::attachment::ATTACHMENT_MARKER) {
                     std::sync::Arc::from(smelt_buffer::attachment::visible_text(&current_text))
                 } else {
@@ -323,43 +321,31 @@ impl TuiApp {
         self.pump_lua();
     }
 
-    pub(crate) fn flush_lua_callbacks(&mut self) {
+    /// Runs `body` with the VM, lending it this UI.
+    pub(crate) fn with_ui_lua<R>(
+        &mut self,
+        body: impl FnOnce(&crate::lua::LuaExecution) -> R,
+    ) -> R {
+        let lua = self.lua.execution();
+        self.enter(|| body(&lua))
+    }
+
+    /// Runs the callbacks and commands that Lua queued, within one budget.
+    pub(super) fn run_queued_lua(&mut self) {
         let work = self.lua.shared().begin_work();
         self.drain_lua_invocations();
-        self.drain_lua_commands();
+        self.run_queued_commands();
         self.lua.pump_task_events();
         self.finish_lua_work(&work);
     }
 
-    pub(super) fn finish_lua_work(&self, work: &crate::lua::LuaWorkGuard) {
-        if !work.root {
-            return;
-        }
-        // A dropped callback handle keeps its Lua value, and everything the
-        // value captures, until the registry slot is expired.
-        self.lua.lua().expire_registry_values();
-        if self.has_queued_lua_work() {
-            let _ = self.lua.wakeup_sender().send(smelt_core::lua::Wakeup::Work);
-        }
-    }
-
-    /// Whether a budgeted pump left signals, callbacks, commands or task resumes queued.
-    pub(crate) fn has_queued_lua_work(&self) -> bool {
-        self.core.signals.has_pending()
-            || self.ui.has_closed_handlers()
-            || self.lua.shared().has_pending_callbacks()
-            || self.lua.shared().has_pending_commands()
-            || self.lua.core_shared().has_pending_task_events()
-    }
-
-    fn drain_lua_commands(&mut self) {
+    fn run_queued_commands(&mut self) {
         // Running a command flushes Lua callbacks before returning. A command
         // that queues another command must return to this outer drain instead
         // of recursively starting a fresh drain with a reset work budget.
         if !self.lua.shared().try_begin_command_drain() {
             return;
         }
-
         let shared = std::sync::Arc::clone(self.lua.shared());
         for _ in 0..crate::lua::LUA_WORK_BATCH {
             if !std::sync::Arc::ptr_eq(&shared, self.lua.shared())
@@ -374,15 +360,13 @@ impl TuiApp {
             shared.request_frame();
             match command {
                 crate::lua::DeferredCommand::Run(command) => {
-                    use smelt_harness::session_host::SessionFrontend;
-                    let lua = self.lua();
-                    let busy = self.active_run().is_some();
-                    self.scope(|| lua.run_deferred_command(command, busy));
+                    let busy = self
+                        .viewer()
+                        .is_some_and(|viewer| viewer.engine_state().turn_active);
+                    self.with_lua(|lua| lua.run_deferred_command(command, busy));
                 }
-                crate::lua::DeferredCommand::Ex(text) => self.run_command_line(
-                    &format!(":{text}"),
-                    crate::commands::CommandContext::cmdline(),
-                ),
+                crate::lua::DeferredCommand::Ex(text) => self
+                    .run_command_line(&format!(":{text}"), crate::commands::CommandSource::Cmdline),
                 crate::lua::DeferredCommand::SubmitPrompt { text, stage } => {
                     self.submit_prompt(text, stage)
                 }
@@ -391,24 +375,19 @@ impl TuiApp {
         shared.end_command_drain();
     }
 
-    /// Drive reactive work within one shared callback/time budget. Remaining work
-    /// keeps its queue position and wakes the event loop for another pass.
-    pub(crate) fn pump_lua(&mut self) {
-        if smelt_core::host::host_access_active() {
-            return;
-        }
+    pub(crate) fn drive_lua_tasks(&mut self) {
+        self.deliver_window_events();
         let work = self.lua.shared().begin_work();
-        while self.lua.shared().has_work_budget() {
-            self.drain_signals_pending();
-            self.flush_lua_callbacks();
-            if !self.core.signals.has_pending()
-                && !self.lua.shared().has_pending_callbacks()
-                && !self.lua.shared().has_pending_commands()
-                && !self.lua.core_shared().has_pending_task_events()
-            {
-                break;
+        self.flush_lua_callbacks();
+        let now = self.core.clock.instant_now();
+        let outputs = self.with_lua(|lua| lua.drive_tasks(now));
+        for output in outputs {
+            // The session runs the tools.
+            if let smelt_core::lua::TaskDriveOutput::NotifyError(error) = output {
+                self.notify_error(error);
             }
         }
+        self.flush_lua_callbacks();
         self.finish_lua_work(&work);
     }
 
@@ -421,15 +400,15 @@ impl TuiApp {
         for _ in 0..crate::lua::LUA_WORK_BATCH {
             for handle in self.ui.take_retired_layouts() {
                 let lua = self.lua.lua().clone();
-                if let Err(error) = crate::lua::scope_app(self, move || {
-                    crate::lua::api::overlay_layout::release_layout(&lua, handle)
-                }) {
+                if let Err(error) = self
+                    .enter(move || crate::lua::api::overlay_layout::release_layout(&lua, handle))
+                {
                     self.record_lua_error(format!("layout cleanup: {error}"));
                 }
             }
             // A callback may remove windows; their close handlers run next.
             for (win, handle) in self.ui.take_closed_handlers() {
-                self.invoke_lua_callback(handle, win, &crate::smelt_edit::Payload::None);
+                self.invoke_lua_callback(handle, win, &smelt_edit::Payload::None);
                 self.release_lua_callbacks([handle.0]);
             }
             if !self.lua.shared().has_pending_callbacks() || !self.lua.shared().claim_work() {
@@ -445,16 +424,16 @@ impl TuiApp {
 
     pub(super) fn invoke_lua_callback(
         &mut self,
-        handle: crate::smelt_edit::LuaHandle,
-        win: crate::smelt_edit::WinId,
-        payload: &crate::smelt_edit::Payload,
+        handle: smelt_edit::LuaHandle,
+        win: smelt_edit::WinId,
+        payload: &smelt_edit::Payload,
     ) -> bool {
         let Some((func, payload)) = self.lua.prepare_invocation(handle, win, payload) else {
             return false;
         };
         self.lua.shared().request_frame();
         let lua = self.lua.execution();
-        crate::lua::scope_app(self, move || {
+        self.enter(move || {
             let _perf = smelt_perf::perf::begin("lua:event_cb");
             match func.call::<mlua::Value>(payload) {
                 Ok(value) => matches!(value, mlua::Value::Boolean(true)),
@@ -473,19 +452,5 @@ impl TuiApp {
         if self.lua.take_wakeups() {
             self.drive_lua_tasks();
         }
-    }
-
-    pub(crate) fn drive_lua_tasks(&mut self) {
-        self.deliver_window_events();
-        let work = self.lua.shared().begin_work();
-        self.flush_lua_callbacks();
-        let now = self.core.clock.instant_now();
-        let lua = self.lua.execution();
-        let outs = crate::lua::scope_app(self, move || lua.drive_tasks(now));
-        // Drain ops pushed before the coroutine yielded so `OpenLuaDialog` sees created buffers.
-        self.flush_lua_callbacks();
-        smelt_harness::session_host::tools::apply_task_outputs(self, outs);
-        self.flush_lua_callbacks();
-        self.finish_lua_work(&work);
     }
 }

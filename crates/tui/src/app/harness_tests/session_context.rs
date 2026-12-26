@@ -12,13 +12,15 @@ fn lua_context_note_updates_named_history_notes_independently() {
         image_placement: None,
     });
 
-    assert!(app.run_lua(
-        r#"
+    assert!(app
+        .run_session_lua(
+            r#"
             smelt.session.context_note("goal", "first goal")
             smelt.session.context_note("cwd", "custom cwd")
             smelt.session.context_note("goal", "second goal")
         "#,
-    ));
+        )
+        .is_ok());
 
     let history = &app.session_snapshot().history;
     assert!(history.iter().any(|item| matches!(
@@ -49,7 +51,9 @@ fn lua_context_note_updates_named_history_notes_independently() {
         vec!["first goal", "second goal"]
     );
 
-    assert!(app.run_lua(r#"smelt.session.context_note("goal", nil)"#));
+    assert!(app
+        .run_session_lua(r#"smelt.session.context_note("goal", nil)"#)
+        .is_ok());
     let history = &app.session_snapshot().history;
     assert!(history
         .iter()
@@ -120,20 +124,22 @@ fn lua_session_status_context_tokens_stay_visible_while_turn_history_is_ahead_of
 #[test]
 fn context_breakdown_measures_prompt_sources_and_active_tools() {
     let mut app = TestApp::builder().build();
-    app.configure_prompt_inputs_for_harness(
+    app.configure_prompt_inputs(
         None,
-        Some("Instructions from /project/AGENTS.md:\nUse UTF-8: 日本語".into()),
-        Some("# Skills\nExample skill".into()),
+        "Instructions from /project/AGENTS.md:\nUse UTF-8: 日本語",
     );
-    assert!(app.run_lua(
-        r#"
+    assert!(app
+        .run_session_lua(
+            r#"
         smelt.agent.add_system_prompt("Plugin guidance")
         smelt.tools.register({ name = "plan_only_probe", modes = { "plan" },
           description = "not visible in read mode", execute = function() end })
     "#
-    ));
+        )
+        .is_ok());
     let data: serde_json::Value = serde_json::from_str(
-        &app.eval_lua::<String>("return smelt.json.encode(smelt.session.context_breakdown())")
+        &app.session
+            .eval_lua::<String>("return smelt.json.encode(smelt.session.context_breakdown())")
             .unwrap(),
     )
     .unwrap();
@@ -163,13 +169,10 @@ fn context_breakdown_measures_prompt_sources_and_active_tools() {
     let sum: u64 = tools.iter().map(|r| r["bytes"].as_u64().unwrap()).sum();
     assert_eq!(data["tool_bytes"], sum + tools.len() as u64 + 1);
 
-    app.configure_prompt_inputs_for_harness(
-        Some("override".into()),
-        Some("ignored".into()),
-        Some("ignored skills".into()),
-    );
+    app.configure_prompt_inputs(Some("override".into()), "ignored");
     let data: serde_json::Value = serde_json::from_str(
-        &app.eval_lua::<String>("return smelt.json.encode(smelt.session.context_breakdown())")
+        &app.session
+            .eval_lua::<String>("return smelt.json.encode(smelt.session.context_breakdown())")
             .unwrap(),
     )
     .unwrap();
@@ -180,11 +183,12 @@ fn context_breakdown_measures_prompt_sources_and_active_tools() {
         .any(|r| r["kind"] == "instructions" || r["kind"] == "skills"));
     assert_eq!(data["system_bytes"], app.assemble_system_prompt().len());
 
-    let mut model = app.core_probe().config.active_model().unwrap().clone();
+    let mut model = app.session.core.config.active_model().unwrap().clone();
     model.config.tool_calling = Some(false);
-    app.replace_active_model_for_harness(model);
+    app.replace_active_model(model);
     let data: serde_json::Value = serde_json::from_str(
-        &app.eval_lua::<String>("return smelt.json.encode(smelt.session.context_breakdown())")
+        &app.session
+            .eval_lua::<String>("return smelt.json.encode(smelt.session.context_breakdown())")
             .unwrap(),
     )
     .unwrap();
@@ -195,16 +199,13 @@ fn context_breakdown_measures_prompt_sources_and_active_tools() {
 #[test]
 fn native_context_breakdown_follows_native_prompt_sources() {
     let mut app = TestApp::builder().build();
-    let mut model = app.core_probe().config.active_model().unwrap().clone();
+    let mut model = app.session.core.config.active_model().unwrap().clone();
     model.provider_type = "claude-code".into();
-    app.replace_active_model_for_harness(model);
-    app.configure_prompt_inputs_for_harness(
-        Some("native override".into()),
-        Some("Native project rules".into()),
-        Some("ignored non-native skill catalog".into()),
-    );
+    app.replace_active_model(model);
+    app.configure_prompt_inputs(Some("native override".into()), "Native project rules");
     let data: serde_json::Value = serde_json::from_str(
-        &app.eval_lua::<String>("return smelt.json.encode(smelt.session.context_breakdown())")
+        &app.session
+            .eval_lua::<String>("return smelt.json.encode(smelt.session.context_breakdown())")
             .unwrap(),
     )
     .unwrap();
@@ -215,7 +216,8 @@ fn native_context_breakdown_follows_native_prompt_sources() {
     let prompt = app.assemble_system_prompt();
     assert!(prompt.contains("Native project rules"));
     assert!(!prompt.contains("native override"));
-    assert!(!prompt.contains("ignored non-native skill catalog"));
+    assert!(prompt.contains("`mcp__smelt__load_skill`"));
+    assert!(!prompt.contains("`load_skill`"));
     assert_eq!(
         sections
             .iter()
@@ -231,7 +233,7 @@ fn context_command_opens_local_breakdown_without_changing_history() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(120, 40);
     let before = app.model_history_messages();
-    assert!(app.run_lua("smelt.cmd.run('context')"));
+    assert!(app.run_config_lua("smelt.cmd.run('context')").is_ok());
     app.settle_lua();
     let frame = app.render_to_frame().text();
     assert!(frame.contains("█  system"), "{frame}");
@@ -257,11 +259,7 @@ fn assembled_system_prompt_uses_engine_template() {
 #[test]
 fn system_prompt_override_replaces_tui_prompt() {
     let mut app = TestApp::builder().build();
-    app.configure_prompt_inputs_for_harness(
-        Some("custom prompt".into()),
-        Some("ignored instructions".into()),
-        Some("# Skills\nignored".into()),
-    );
+    app.configure_prompt_inputs(Some("custom prompt".into()), "ignored instructions");
 
     assert_eq!(app.assemble_system_prompt(), "custom prompt");
 }
@@ -270,13 +268,14 @@ fn system_prompt_override_replaces_tui_prompt() {
 fn system_prompt_omits_tool_guidance_when_tool_calling_disabled() {
     let mut app = TestApp::builder().build();
     let mut model = app
-        .core_probe()
+        .session
+        .core
         .config
         .active_model()
         .expect("test app has an active model")
         .clone();
     model.config.tool_calling = Some(false);
-    app.replace_active_model_for_harness(model);
+    app.replace_active_model(model);
 
     let prompt = app.assemble_system_prompt();
 

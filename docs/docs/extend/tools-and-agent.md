@@ -93,5 +93,6 @@ end)
 The message you return is what is shown, saved and acted on. Without its tool calls,
 the turn ends. Several hooks run in the order they were registered.
 
-To only follow the text as it arrives, listen to the `stream_delta` event. The
+To only follow the text as it arrives, listen to the
+`stream_delta` event, which only the session has. The
 [engine reference](../reference/api/engine.md) has the options.

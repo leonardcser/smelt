@@ -8,7 +8,7 @@
 ---@field alive fun(self:smelt.Guard):boolean Return true while every scope still has the epoch it had when the guard was made, and no newer guard took its `latest` key.
 ---@field latest fun(self:smelt.Guard,key:string):smelt.Guard Make this guard the newest request for `key`; older guards with the same key die. Returns the guard.
 
---- The generation that owns this VM, independent of any scoped terminal host. Options of `smelt.quit`.
+--- Options of `smelt.quit`.
 ---@class smelt.QuitOpts
 ---@field code? integer Exit status of the process. Defaults to 0.
 ---@field message? string Text for stderr once the terminal is restored, such as why a subcommand could not run.
@@ -276,7 +276,7 @@
 
 --- One pending permission request. Only the opener receives this handle.
 ---@class smelt.confirm.Request
----@field info fun(self: smelt.confirm.Request): table A fresh copy of this request's snapshot: `handle_id`, `tool_name`, `summary`, `args`, `access`, `path`, `intent`, `protected` and `scope`. Later requests do not change it.
+---@field info fun(self: smelt.confirm.Request): table A fresh copy of this request's snapshot: `request`, `tool_name`, `summary`, `args`, `access`, `path`, `intent`, `protected` and `scope`. Later requests do not change it.
 ---@field preview fun(self: smelt.confirm.Request, width: integer?): smelt.buf.Buf? Render a read-only tool preview at the given width or terminal width. Nil if unavailable or stale.
 ---@field resolve fun(self: smelt.confirm.Request, decision: string, message: string?): boolean Decide once from the active blocking modal: `yes`, `no`, `session`, or `session_path` when a scope exists. False if invalid, guarded, covered, or stale.
 
@@ -336,7 +336,7 @@
 ---@field height? any Fixed total view size, including chrome: integer cells, `"N%"`, `"fill"`, or `"fit"`.
 ---@field max_height? any Maximum root-layout height while fitting content.
 ---@field min_height? any Minimum root-layout height while fitting content.
----@field blocks_agent? boolean Block the agent loop while the dialog is open. Defaults to `false`.
+---@field for_agent? boolean Whether the agent waits for the user to settle this. Such a dialog has an accented edge, and the next one of the agent opens only once it closed. Use `smelt.ui.request` to open it when the user is free. Defaults to `false`.
 ---@field placement? string `docked`, `page` or `center`. `ui.show` also accepts slots such as `screen.right`.
 ---@field width? integer|string Total width of a floating dialog.
 ---@field data? any Context passed to panel factories.
@@ -452,7 +452,7 @@
 ---@field on_delta? fun(value: string) Fires for each streamed assistant text delta.
 ---@field on_draft_rejected? fun() Discard the current streamed draft before a retry or terminal failure. Does not fire on cancellation, which preserves partial output.
 
---- Front-matter override block accepted by `smelt.engine.submit_command`. Mirrors what plugin commands set in their markdown header.
+--- Request settings of a command. Plugin commands set them in the header of their Markdown file.
 ---@class smelt.engine.CommandOverrides
 ---@field provider? string Force a specific provider for this command's turn.
 ---@field model? string Force a specific model id.
@@ -981,7 +981,7 @@
 ---@field min_height? integer | string | table Optional lower bound applied after height resolves.
 ---@field modal? boolean Whether the overlay takes focus and blocks input behind it. Defaults to false. Cannot be combined with `transparent` or `input`.
 ---@field on_close? fun() Called once when the overlay closes, not when its layout changes. Reopening a named overlay replaces this callback.
----@field blocks_agent? boolean Whether the overlay should block agent progress while open.
+---@field for_agent? boolean Whether the agent waits for the user to settle this. The next dialog of the agent opens only once it closed.
 ---@field reserve? boolean Keep navigation targets below this top-anchored window overlay. Uses its clipped bottom edge; overlapping reservations are not added. Does not move or stack overlays. Defaults to false.
 ---@field transparent? boolean Draw the overlay as a see-through layer: its rect is not cleared, so only the cells its leaves draw cover what is under it, and the mouse passes through. Not modal by default; cannot be modal, draggable or resizable.
 ---@field z? integer Z-index. Higher overlays render above lower overlays.
@@ -1432,10 +1432,6 @@
 ---@field messages? table Messages that follow the copied conversation, in the shape `smelt.engine.ask` takes.
 ---@field title? string Replaces the copied title.
 
---- Options of the `smelt.session` rewind functions.
----@class smelt.session.RewindOpts
----@field restore_vim_insert? boolean Enter Vim Insert mode after the rewind. Defaults to false.
-
 --- Options for `smelt.session.set_title`.
 ---@class smelt.session.SetTitleOpts
 ---@field slug? string Session slug. Defaults to one derived from the title.
@@ -1486,8 +1482,8 @@
 
 --- Options of `smelt.sessions.render_preview`.
 ---@class smelt.sessions.PreviewOpts
----@field buf smelt.buf.Buf Buffer that receives the rows.
----@field win? smelt.win.Win Window that shows the buffer. Wheel and scrollbar then page through the whole transcript.
+---@field agent? boolean The session is that of an agent that works for this one, as `smelt.agent.runs` lists it. Its transcript changes while the agent works.
+---@field win smelt.win.Win Window that shows the transcript. Its buffer receives the rows.
 ---@field width? integer Wrap width in cells. Defaults to 80.
 ---@field height? integer Viewport height in rows. Defaults to 1.
 ---@field updated_at_ms? integer Session revision, for the cache.
@@ -1762,6 +1758,7 @@
 ---@field summary? function `summary(args) -> string | styled_lines | nil` - styled label rendered in the transcript header AND confirm dialog body header. Plain string is auto-wrapped as one plain span; the styled-lines form is `{ { { text, syntax?, selectable?, title_suffix?, style? }, ... }, ... }` - same span shape as `smelt.layout.runs` plus optional `selectable = false` for chrome text and `title_suffix = true` for metadata rendered after the live tool timer. Default: `smelt.tools.default_summary`.
 ---@field prepare? function `prepare(args) -> table?` - yielding, read-only preparation for this invocation. The returned snapshot is passed to preflight and preview callbacks. Use async APIs for file I/O; rendering callbacks must only format prepared data. A sequential tool can return `workspace_change = "attach"` or `"detach"` to request one membership change at its single declared write path.
 ---@field preflight? function `preflight(args, prepared) -> string?` - yielding validation hook; return an error string to reject execution. Errors and timeouts fail closed.
+---@field draft_error? function `draft_error(args) -> string?` - why `preflight` will reject the call that the model still streams, from the arguments that arrived whole. The transcript shows it in place of the draft body.
 ---@field preview? function `preview(args, prepared) -> smelt.layout` - pure pre-execute preview render. The confirm dialog renders the invocation's prepared snapshot without I/O.
 ---@field preview_output? function `preview_output(args, prepared) -> { content, is_error?, metadata?, display_content? }|nil` - immutable pending transcript output derived from final streamed arguments before execution. Growing display payloads belong in `display_content`, not JSON metadata.
 ---@field watchdog? smelt.tools.Watchdog Deadline after which smelt cancels a call.
@@ -1820,6 +1817,7 @@
 ---@field status? "drafting"|"pending"|"confirm"|"ok"|"err"|"denied"|"completed"|"blocked"|"failed"|"cancelled" Tool status, `"drafting"` while the model still streams the call; or how the background agent a delivery reports ended.
 ---@field draft? boolean True while the model still streams the tool call.
 ---@field draft_finished? boolean Draft whose arguments finished streaming.
+---@field draft_error? string Why smelt will reject the streamed call, from the `draft_error` of its tool definition. It shows in place of the draft body.
 ---@field native? boolean Draft the provider runs itself, outside smelt's tool preflight.
 ---@field called_at_ms? integer Invocation start as Unix epoch milliseconds.
 ---@field elapsed_ms? integer Best-known execution duration in milliseconds.
@@ -2034,7 +2032,6 @@
 ---@field description? fun(tool: smelt.transcript.Block|smelt.transcript.GroupChild): string? What the call is for, shown on a line above its header. In a folded group it is above the call's row, or at its right when the group is wide.
 ---@field body? fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context, opts?: smelt.transcript.ToolBodyOptions): smelt.layout.Node|nil Expanded body renderer. Return nil to suppress the body.
 ---@field draft? fun(draft: smelt.transcript.Block, ctx: smelt.transcript.Context, opts?: smelt.transcript.ToolBodyOptions): smelt.layout.Node|nil Draft body renderer. Return nil to suppress the body.
----@field draft_error? fun(draft: smelt.transcript.Block): string|nil Reason smelt's tool preflight will reject the streamed call. When it returns a string the draft shows that error instead of the `draft` body. Not consulted for `native` drafts.
 ---@field compact? fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context): string|smelt.layout.Node|nil Collapsed detail renderer. Return nil to suppress the detail.
 
 --- Immutable committed transcript view delivered to `watch_view`. Navigation methods resolve from this exact semantic viewport anchor.
@@ -2388,7 +2385,7 @@
 ---@alias smelt.session.JobTermination "exited"|"signaled"|"oom"|"stopped"|"failed"
 
 --- Name of a state signal. Open alias - plugin-defined signals declared via `smelt.signal.new` are accepted alongside the well-known runtime signals listed here.
----@alias smelt.signal.Name string|"agent_status"|"auto_continue_status"|"branch"|"confirm_requested"|"cursor_pos"|"cwd"|"cwd_branch"|"cwd_managed_worktree"|"cwd_project"|"cwd_root"|"cwd_worktree"|"cwd_worktree_path"|"docked_dialog"|"fast_mode"|"goal"|"history_epoch"|"input_epoch"|"keymap_pending"|"mode"|"mode_pending"|"model"|"notification_visible"|"pending_interaction"|"prompt_attachment"|"prompt_queue_revision"|"prompt_resize_active"|"prompt_stashed"|"prompt_suggestion"|"reasoning"|"reasoning_pending"|"running_agents"|"running_procs"|"session_epoch"|"session_slug"|"session_title"|"settings_auto_compact"|"settings_auto_continue"|"settings_auto_reload"|"settings_autoupgrade"|"settings_autoupgrade_channel"|"settings_brave_search_api_key_env"|"settings_cache_ttl_long"|"settings_compact_ahead"|"settings_compact_keep_recent_groups"|"settings_compact_threshold"|"settings_control"|"settings_control_approver"|"settings_fast_mode"|"settings_file_icon_colors"|"settings_file_icons"|"settings_kitty_graphics"|"settings_math_rendering"|"settings_request_audit"|"settings_shell"|"settings_show_cost"|"settings_show_prediction"|"settings_show_slug"|"settings_show_tips"|"settings_show_tokens"|"settings_show_tps"|"settings_system_clipboard"|"settings_terminal_title"|"settings_unattended"|"settings_vim"|"settings_web_fetch_render"|"settings_web_fetch_renderer_command"|"settings_web_search_provider"|"settings_worktree_root"|"task_label"|"terminal_focused"|"tokens_used"|"tps"|"viewport_pos"|"vim_mode"|"vim_pending_input"|"work_busy"|"work_continuation_token"|"work_elapsed_ms"|"work_foreground_count"|"work_foreground_elapsed_ms"|"work_label"|"work_outcome"|"work_pause_kind"|"work_retry_attempt"|"work_retry_remaining_ms"|"work_state"
+---@alias smelt.signal.Name string|"agent_status"|"auto_continue_status"|"branch"|"confirm_requested"|"cursor_pos"|"cwd"|"cwd_branch"|"cwd_managed_worktree"|"cwd_project"|"cwd_root"|"cwd_worktree"|"cwd_worktree_path"|"docked_dialog"|"fast_mode"|"goal"|"history_epoch"|"input_epoch"|"keymap_pending"|"mode"|"mode_pending"|"model"|"notification_visible"|"pending_interaction"|"prompt_attachment"|"prompt_queue_revision"|"prompt_resize_active"|"prompt_stashed"|"prompt_suggestion"|"reasoning"|"reasoning_pending"|"running_agents"|"running_procs"|"session_epoch"|"session_slug"|"session_title"|"settings_auto_compact"|"settings_auto_continue"|"settings_auto_reload"|"settings_autoupgrade"|"settings_autoupgrade_channel"|"settings_brave_search_api_key_env"|"settings_cache_ttl_long"|"settings_compact_ahead"|"settings_compact_keep_recent_groups"|"settings_compact_threshold"|"settings_control"|"settings_control_approver"|"settings_fast_mode"|"settings_file_icon_colors"|"settings_file_icons"|"settings_kitty_graphics"|"settings_math_rendering"|"settings_request_audit"|"settings_shell"|"settings_show_cost"|"settings_show_prediction"|"settings_show_slug"|"settings_show_tips"|"settings_show_tokens"|"settings_show_tps"|"settings_system_clipboard"|"settings_terminal_title"|"settings_unattended"|"settings_vim"|"settings_web_fetch_render"|"settings_web_fetch_renderer_command"|"settings_web_search_provider"|"settings_worktree_root"|"task_label"|"terminal_focused"|"tokens_used"|"tps"|"transcript_empty"|"viewport_pos"|"vim_mode"|"vim_pending_input"|"work_busy"|"work_continuation_token"|"work_elapsed_ms"|"work_foreground_count"|"work_foreground_elapsed_ms"|"work_label"|"work_outcome"|"work_pause_kind"|"work_retry_attempt"|"work_retry_remaining_ms"|"work_state"
 
 --- Side that padding keeps text on.
 ---@alias smelt.text.Align "left"|"right"|"center"

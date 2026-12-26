@@ -7,20 +7,20 @@
 //! `{ kind = "...", n = N }`.
 
 use crate::lua::parse::{LuaBorder, LuaConstraint, LuaStyle, LuaTitle};
-use crate::smelt_edit::layout::{
-    Axis, Border, DividerStyles, Justify, Split, SplitOptions, SplitPane, SplitResizeMode,
-    SplitSize,
-};
-use crate::smelt_edit::{Constraint, Natural, NaturalRef, StaticNatural};
 use lua_doc_derive::{LuaAlias, LuaOpts};
 use mlua::prelude::*;
 use smelt_core::lua::lua_type::{LuaClassDecl, LuaClassField, LuaType};
 use smelt_core::lua::module::LuaMod;
 use smelt_core::lua::options::{field, LuaOptions};
+use smelt_edit::layout::{
+    Axis, Border, DividerStyles, Justify, Split, SplitOptions, SplitPane, SplitResizeMode,
+    SplitSize,
+};
+use smelt_edit::{Constraint, Natural, NaturalRef, StaticNatural};
 use std::sync::{Arc, Mutex};
 
 /// Never call Lua while the host or the callback registry is borrowed.
-pub(crate) fn release_layout(lua: &Lua, handle: crate::smelt_edit::LuaHandle) -> LuaResult<()> {
+pub(crate) fn release_layout(lua: &Lua, handle: smelt_edit::LuaHandle) -> LuaResult<()> {
     let shared = super::current_shared(lua)?;
     let cleanup = shared
         .callbacks
@@ -36,15 +36,15 @@ pub(crate) fn release_layout(lua: &Lua, handle: crate::smelt_edit::LuaHandle) ->
 
 pub(super) fn mount_layout(
     lua: &Lua,
-    owner: crate::smelt_edit::ScopeOwner,
+    owner: smelt_edit::ScopeOwner,
     cleanup: Option<mlua::Function>,
 ) -> LuaResult<()> {
     let previous = crate::lua::with_app(|app| -> LuaResult<_> {
         let handle = if let Some(cleanup) = cleanup {
             let shared = super::current_shared(lua)?;
-            Some(crate::smelt_edit::LuaHandle(
-                crate::lua::register_callback_handle(&shared, lua, cleanup)?,
-            ))
+            Some(smelt_edit::LuaHandle(crate::lua::register_callback_handle(
+                &shared, lua, cleanup,
+            )?))
         } else {
             None
         };
@@ -61,7 +61,7 @@ pub(super) fn mount_layout(
 /// the cell is only read during layout passes and written from Lua key
 /// handlers / state changes.
 #[derive(Clone)]
-pub struct LuaSizer {
+pub(crate) struct LuaSizer {
     pub(crate) inner: Arc<Mutex<(u16, u16)>>,
 }
 
@@ -129,7 +129,7 @@ pub(crate) enum LayoutNode {
     /// Expanded at mount, before borrowing the host to validate the tree.
     Slot(String, Option<mlua::Table>),
     /// Required docked surface. Its siblings are chosen by the screen composer.
-    DialogStage { id: crate::smelt_edit::ContainerId },
+    DialogStage { id: smelt_edit::ContainerId },
     /// A window/paint id leaf. Resolution to `WinId` vs `PaintId` happens at
     /// `overlay.open` time via `resolve_leaf_id`.
     Leaf {
@@ -215,7 +215,7 @@ impl LayoutNode {
 
     pub(crate) fn validate_screen(
         &self,
-        dialog: Option<crate::smelt_edit::ContainerId>,
+        dialog: Option<smelt_edit::ContainerId>,
     ) -> Result<(), String> {
         let mut regions = std::collections::HashSet::new();
         let mut required = dialog;
@@ -251,7 +251,7 @@ pub(crate) enum ContainerKind {
 pub(crate) struct FrameChrome {
     pub region: Option<Arc<str>>,
     pub border: Option<Border>,
-    pub title: Option<crate::smelt_edit::layout::Title>,
+    pub title: Option<smelt_edit::layout::Title>,
     pub padding: u16,
 }
 
@@ -265,7 +265,7 @@ pub(crate) struct LayoutItem {
 
 /// Lua userdata wrapper for a built layout subtree.
 #[derive(Clone)]
-pub struct LuaUiLayout(pub(crate) LayoutNode);
+pub(crate) struct LuaUiLayout(pub(crate) LayoutNode);
 
 impl mlua::UserData for LuaUiLayout {}
 
@@ -321,7 +321,7 @@ fn parse_split_size(value: mlua::Value) -> LuaResult<SplitSize> {
 
 /// Retained sizing is independent of the layout children built for each frame.
 #[derive(Clone)]
-pub struct LuaSplit(Split);
+pub(crate) struct LuaSplit(Split);
 
 impl LuaSplit {
     fn layout(&self, first: LuaUiLayout, second: LuaUiLayout) -> LuaUiLayout {

@@ -8,8 +8,8 @@ use smelt_core::lua::module::LuaMod;
 
 /// Vim mode string literal.
 #[derive(Clone, Copy, Debug, LuaAlias)]
-#[lua(name = "smelt.vim.Mode", mirror = "crate::smelt_edit::VimMode")]
-pub enum LuaVimMode {
+#[lua(name = "smelt.vim.Mode", mirror = "smelt_edit::VimMode")]
+pub(crate) enum LuaVimMode {
     Insert,
     Normal,
     Visual,

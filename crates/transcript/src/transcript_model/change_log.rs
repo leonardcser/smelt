@@ -25,8 +25,8 @@ pub(crate) enum Change {
 
 impl Change {
     /// The change that a patch of block contents makes. Blocks that come and
-    /// go are logged where that happens: a window drops blocks that stay in
-    /// the transcript.
+    /// go are logged where that happens: a session drops blocks from memory that
+    /// stay in its transcript.
     pub(super) fn of(operation: &TranscriptPatchOperation) -> Option<Self> {
         Some(match operation {
             TranscriptPatchOperation::Append {

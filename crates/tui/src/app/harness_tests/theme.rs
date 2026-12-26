@@ -123,7 +123,7 @@ fn app_themes_are_isolated_across_interleaved_renders() {
     );
     let before = frame.styles_text();
 
-    let mut light = TestApp::builder().build_with_test_home_guard(&guard);
+    let mut light = TestApp::builder().build_without_test_home_reset(&guard);
     assert!(light.run_lua("smelt.theme.apply('catppuccin-latte')"));
     light.render_silent();
     assert!(dark.run_lua("local current = smelt.theme.current(); assert(not current.light and current.syntax == 'Catppuccin Mocha')"));

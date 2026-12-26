@@ -274,6 +274,7 @@ fn prompt(blocks: Vec<schema::ContentBlock>) -> Prompt {
             schema::ContentBlock::Image(image) => images.push(Image {
                 label: image.uri.clone().unwrap_or_else(|| "image".into()),
                 url: format!("data:{};base64,{}", image.mime_type, image.data),
+                at: None,
             }),
             schema::ContentBlock::Other => {}
         }

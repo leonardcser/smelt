@@ -14,7 +14,7 @@ not the session size.
 | `session_values` | Named values that change rarely, such as the first user message, the active checkpoint and the messages that wait in the queue                                                                                  |
 | `history`        | One row per model history item, with the cumulative user ordinal, mode and note columns that indexed queries need                                                                                               |
 | `side_rows`      | Turn metadata, metadata snapshots, context snapshots and checkpoint events, keyed by history position                                                                                                           |
-| `transcript`     | One row per transcript block, with cumulative row estimates at six widths, its search text and one payload of block, origin and tool state                                                                      |
+| `transcript`     | One row per transcript block, with its kind, history position, first line and one payload of block, origin and tool state                                                                                       |
 | `blobs`          | Large JSON string contents, once each across the whole database, keyed by SHA-256                                                                                                                               |
 | `blob_refs`      | Which history, transcript and request rows hold which blobs                                                                                                                                                     |
 | `search_text`    | Conversation text of each history item that has any: user input, assistant replies and compaction summaries                                                                                                     |
@@ -26,8 +26,7 @@ not the session size.
 Files a session owns, such as Claude Code plans and its native session link, live in
 `<state>/artifacts/<id>/`.
 
-History bodies, transcript payloads and search text, and request payloads are
-documents (`crates/store/src/document.rs`). A document is JSON whose strings of
+History bodies, transcript payloads and request payloads are documents (`crates/store/src/document.rs`). A document is JSON whose strings of
 8 KiB or more live in `blobs`: the row keeps the rest, compressed with zstd when
 that saves at least an eighth, and the offsets to splice the strings back. The
 same tool output read twice, the history and transcript copies of one output, a
@@ -37,7 +36,7 @@ in the same transaction. Text and tool output shrink about five times; base64
 images and encrypted reasoning barely compress and dominate what real sessions
 keep on disk.
 
-A record's preview is the first 512 bytes of its search text. The WAL is
+The WAL is
 checkpointed at 1 MiB and truncated back to that size. Readers query rows by
 position or by indexed columns and decode only the rows they return.
 
@@ -81,14 +80,13 @@ writes a session of any size in bounded chunks.
 ## Reads
 
 Resume reads the session header, side rows, the model context from the active
-checkpoint on, and the transcript tail that fills the viewport. Older transcript
-blocks load one record window at a time as the user scrolls. Once a save is
-durable, finished blocks outside the window leave memory, in live sessions too.
-Transcript search reads the session's search text in block order and stops at its
-page limit. A record whose stored JSON lacks the JSON form of the query is skipped
-without decoding it. Finding sessions by their conversation text
-(`smelt.sessions.search`, used by `/resume`) queries the `search` index instead of
-reading sessions; queries need at least three characters.
+checkpoint on, and the latest 1 MiB of transcript records. A session keeps about
+that much of its transcript in memory: finished blocks before it leave once a save
+made them durable. A UI that scrolls or searches further back asks for older
+entries, and the session reads them from the store in pages (see
+[Session/UI split](session-ui-split.md)). Finding sessions by their conversation
+text (`smelt.sessions.search`, used by `/resume`) queries the `search` index
+instead of reading sessions; queries need at least three characters.
 
 ## Session operations
 
@@ -204,7 +202,6 @@ state directory instead; `--mutate` also forks and deletes its largest session.
 | Save, first tenth of the long session / last tenth (p95) | 19 ms / 26 ms     |
 | Resume of the long session (p95)                         | 17 ms             |
 | Session search: rare / common / absent word (p95)        | 0.8 / 28 / 0.4 ms |
-| Transcript search over 16,000 records: hit / full miss   | 1.8 / 133 ms      |
 | Fork / delete of the long session                        | 0.61 / 0.47 s     |
 
 On a copy of 391 real sessions (2.7 GB in the previous layout, 1.8 GB now), the

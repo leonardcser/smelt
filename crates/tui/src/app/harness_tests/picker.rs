@@ -47,11 +47,11 @@ fn prompt_picker_ctrl_c_dismisses_before_idle_quit() {
             end)
         "#,
     ));
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert!(app.has_pickers(), "prompt picker should open");
 
     app.press_mod(KeyCode::Char('c'), KeyModifiers::CONTROL);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
 
     assert!(!app.quit_requested(), "first Ctrl-C should not quit");
     assert!(!app.has_pickers(), "first Ctrl-C should dismiss picker");
@@ -82,11 +82,11 @@ fn cancelling_a_prompt_picker_restores_the_draft_with_attachments_and_cursor() {
     "#,
     )
     .unwrap();
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert!(app.has_pickers());
     app.type_text("filter");
     app.press(KeyCode::Esc);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert_eq!(app.prompt_source(), draft);
     assert_eq!(app.eval_lua::<i64>("return smelt.prompt.cursor()"), Ok(3));
     app.press_mod(KeyCode::Char('z'), KeyModifiers::SUPER);
@@ -142,11 +142,11 @@ fn prompt_picker_esc_fires_on_dismiss() {
             end)
         "#,
     ));
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert!(app.has_pickers(), "prompt picker should open");
 
     app.press(KeyCode::Esc);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
 
     assert!(!app.has_pickers(), "Esc should dismiss picker");
     assert!(app.run_lua(r#"assert(_G.prompt_picker_esc_dismissed == true)"#));
@@ -186,7 +186,7 @@ fn command_picker_ignores_leftover_prompt_text() {
             smelt.spawn(function() smelt.cmd.run("pick_test") end)
         "#,
     ));
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert!(app.has_pickers());
     assert!(app.run_lua(r#"assert(smelt.prompt.text() == "")"#));
 }
@@ -213,11 +213,11 @@ fn floating_picker_ctrl_c_dismisses_before_idle_quit() {
             end)
         "#,
     ));
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert!(app.has_pickers(), "floating picker should open");
 
     app.press_mod(KeyCode::Char('c'), KeyModifiers::CONTROL);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
 
     assert!(!app.quit_requested(), "first Ctrl-C should not quit");
     assert!(!app.has_pickers(), "first Ctrl-C should dismiss picker");
@@ -249,15 +249,15 @@ fn floating_picker_accepts_original_string_item_and_reports_selection() {
             end)
         "#,
     ));
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert!(app.run_lua(r#"assert(_G.floating_picker_selected[1] == "alpha")"#));
 
     app.press(KeyCode::Down);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert!(app.run_lua(r#"assert(_G.floating_picker_selected[2] == "beta")"#));
 
     app.press(KeyCode::Enter);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert!(app.run_lua(
         r#"
             assert(_G.floating_picker_result.index == 2)
@@ -350,7 +350,7 @@ fn picker_wheel_pans_viewport_when_unfocused() {
     assert_eq!(app.ui_probe().focus(), Some(crate::app::PROMPT_WIN));
 
     let leaf_rect = app
-        .paint_rect(crate::smelt_edit::PaintId::from(leaf))
+        .paint_rect(smelt_edit::PaintId::from(leaf))
         .expect("picker leaf has a rect after render");
     // Pick a cell inside the picker rect.
     let row = leaf_rect.y + 1;
@@ -430,7 +430,7 @@ fn prompt_docked_picker_clamps_height_to_headroom() {
     app.render();
 
     let picker_rect = app
-        .paint_rect(crate::smelt_edit::PaintId::from(leaf))
+        .paint_rect(smelt_edit::PaintId::from(leaf))
         .expect("picker has a rect");
     let prompt_rect = app
         .split_rect(crate::app::PROMPT_WIN)
@@ -495,14 +495,14 @@ fn prompt_docked_picker_relayouts_on_resize() {
 
     app.render();
     let tall_rect = app
-        .paint_rect(crate::smelt_edit::PaintId::from(leaf))
+        .paint_rect(smelt_edit::PaintId::from(leaf))
         .expect("picker has a rect");
     assert_eq!(tall_rect.height, 8);
 
     app.set_terminal_size(80, 6);
     app.render();
     let short_rect = app
-        .paint_rect(crate::smelt_edit::PaintId::from(leaf))
+        .paint_rect(smelt_edit::PaintId::from(leaf))
         .expect("picker has a rect");
 
     assert!(
@@ -526,17 +526,17 @@ fn theme_picker_previews_on_input_and_confirms_selection() {
 
     app.type_text("/theme");
     app.press(KeyCode::Enter);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert!(app.has_pickers(), "theme picker should open");
     app.run_lua_result("assert(smelt.theme.session().theme == nil)")
         .unwrap();
     app.type_text("default");
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.run_lua_result("assert(smelt.theme.session().theme == 'default')")
         .unwrap();
 
     app.press(KeyCode::Enter);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
 
     assert!(app.lua_messages_contain("theme for this session:"));
     assert!(!app.lua_messages_contain("cmd.register_picker on_enter:"));
@@ -563,15 +563,15 @@ fn color_default_previews_cancels_and_restores_custom_colors() {
     let open = |app: &mut TestApp| {
         app.type_text("/color");
         app.press(KeyCode::Enter);
-        drive_lua_tasks(app);
+        app.drive_lua_tasks();
         assert!(app.has_pickers());
     };
     open(&mut app);
     app.press(KeyCode::Up);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.run_lua_result("assert_color(tint, tint)").unwrap();
     app.press(KeyCode::Enter);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.run_lua_result("assert_color(tint, tint)").unwrap();
 
     let assert_marker_matches_label = |app: &mut TestApp| {
@@ -588,18 +588,18 @@ fn color_default_previews_cancels_and_restores_custom_colors() {
     app.run_lua_result("assert_color(tint, tint)").unwrap();
     assert_marker_matches_label(&mut app);
     app.press(KeyCode::Up);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     assert_marker_matches_label(&mut app);
     app.press(KeyCode::Down);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.run_lua_result("assert_color(nil, 211)").unwrap();
     app.press(KeyCode::Esc);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.run_lua_result("assert_color(tint, tint)").unwrap();
 
     open(&mut app);
     app.press(KeyCode::Enter);
-    drive_lua_tasks(&mut app);
+    app.drive_lua_tasks();
     app.run_lua_result("assert_color(nil, 211)").unwrap();
 }
 
@@ -619,7 +619,7 @@ fn color_default_command_clears_only_the_session_tint() {
     let run = |app: &mut TestApp, command: &str| {
         app.type_text(command);
         app.press(KeyCode::Enter);
-        drive_lua_tasks(app);
+        app.drive_lua_tasks();
     };
     run(&mut app, "/color ember");
     run(&mut app, "/color mint");
@@ -764,11 +764,11 @@ fn prompt_picker_custom_rank_uses_returned_indices() {
         "#,
         )
         .unwrap();
-        drive_lua_tasks(&mut app);
+        app.drive_lua_tasks();
         app.type_text("filter");
         assert!(app.render_to_frame().text().contains("custom 2"));
         app.press(key);
-        drive_lua_tasks(&mut app);
+        app.drive_lua_tasks();
         app.run_lua_result("assert(rank_accepted)").unwrap();
     }
 }

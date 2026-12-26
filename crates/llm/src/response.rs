@@ -55,11 +55,7 @@ pub struct ChatResponseMetadata {
 }
 
 impl ChatResponse {
-    pub fn from_parsed(parsed: ParsedResponse, tokens_per_sec: Option<f64>) -> Self {
-        Self::from_parsed_with_metadata(parsed, tokens_per_sec, ChatResponseMetadata::default())
-    }
-
-    pub fn from_parsed_with_metadata(
+    pub fn from_parsed(
         parsed: ParsedResponse,
         tokens_per_sec: Option<f64>,
         mut metadata: ChatResponseMetadata,

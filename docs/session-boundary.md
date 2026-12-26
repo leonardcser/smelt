@@ -5,27 +5,23 @@ and the workspace supplies file and process operations. None requires a server.
 
 | Role                                      | Owns                                   | Examples                                                    |
 | ----------------------------------------- | -------------------------------------- | ----------------------------------------------------------- |
-| **Client**                                | Presentation and the user              | terminal UI, an editor over ACP, one-shot output            |
+| **Client**                                | Presentation and the user              | terminal UI, an editor over ACP, the CLI                    |
 | **Session** (the harness)                 | One agent's state and its model loop   | turns, history, permissions, hooks, persistence, compaction |
 | **Workspace** (the execution environment) | Files and processes the agent works on | reads, writes, searches, shells                             |
 
 ```mermaid
 flowchart TB
-    U[Terminal UI] --> O[Owner socket]
+    U[Terminal UI] --> O[Control socket]
     A[ACP adapter] --> O
     D[CLI, stdio bridge, other programs] --> O
-    O --> T[App loop, without a screen]
-    H[One-shot --headless] --> C[SessionHandle / SessionEvents]
-    G[Other embedded clients] --> C
-    C --> S[Channel loop]
-    S --> R[Session runtime]
-    T --> R
-    R --> L[Lua and request hooks]
-    R --> P[OpenSession and persistence]
-    R --> E[Engine]
+    O --> S[Session]
+    H[One-shot --headless] --> S
+    S --> L[Lua and request hooks]
+    S --> P[OpenSession and persistence]
+    S --> E[Engine]
     E --> K[Kernel] --> M[LLM]
     L --> B[Tools] --> W[Workspace]
-    R --> Q[Kernel input queue]
+    S --> Q[Kernel input queue]
     SDK[smelt SDK] --> K
     SDK --> M
     SDK --> B
@@ -40,27 +36,46 @@ settings and the application holds the history. `Agent::turn`, `Agent::ask` and
 one. Queueing turns, storing history and deciding when to summarize in the
 background are the application's.
 
-## Two ways to drive the harness
+## The parts of smelt
 
-A client in another process [follows the session](session-ui-split.md). That is the
-way for anything a person looks at. To run a session inside your own process, use
-the handle. It needs no engine, Lua, storage writer or access to `Core`. One-shot
-`--headless` uses it, since nobody can join a run that ends with its answer. The
-SDK is a separate public facade over the same libraries, not a dependency of this
-harness.
+A process of smelt runs one part: a session, or a UI. They share little, and
+none of it knows which one it is in:
 
-`TuiApp` is one app in three roles: it runs a session without a screen, shows one
-that runs elsewhere, or does both in one process, for `--ephemeral`, Windows and
-tests. It embeds the driver synchronously. It lends the app to Lua for the
-duration of a callback and applies history to a transcript in the same frame.
-`SessionFrontend` is this internal host contract, not the API for adding
-another client. `SessionRuntime` owns the active turn identity even while a
-frame borrows the TUI's rendering state. Replacing its conversation invalidates
-callbacks without recycling turn IDs. `session_host` submits turns, checks
-event ownership, applies usage, tracks tool work, decides permissions, runs
-request hooks and records the terminal outcome. A native session failure
-between turns cannot end the next prompt. The record log is `TranscriptDocument`
-in the TUI and `NoRecords` in the channel loop.
+```mermaid
+flowchart TB
+    subgraph harness[smelt_harness]
+        S["Session"] --> SC["SessionCore: engine, jobs, agents,<br>permissions, questions, MCP"]
+    end
+    subgraph tui[smelt_tui]
+        T["TuiApp"] --> V["Viewer: the feed and<br>what waits for an answer"]
+        T --> UI["Windows, prompt, transcript view"]
+    end
+    SC --> C["Core: config, projects, signals,<br>timers, workspace, clock"]
+    T --> C
+    S -.-> P["Part: a Core with its Lua"]
+    T -.-> P
+    V <-->|feed, actions| S
+```
+
+| Type          | What it is                                                                                   |
+| ------------- | -------------------------------------------------------------------------------------------- |
+| `Core`        | What a session and a UI both need to run the config and its Lua.                             |
+| `SessionCore` | A `Core` with what only a session has: the engine and all it tells and asks.                 |
+| `Part`        | A `Core` with Lua generations of its own. Signals, timers, tasks and notices work the same.  |
+| `Configured`  | A `Part` that launches, reloads and changes directory with the config of its user.           |
+| `Session`     | The part that runs the agent: the conversation, its queue and turns, and its clients.        |
+| `TuiApp`      | The part that a person looks at. It has no queue, turns, history or saves.                   |
+| `Viewer`      | What a UI knows of the session: the last state it was told, and its own unanswered requests. |
+
+Lua borrows its part for the duration of a callback. A function for the agent asks
+for the `SessionCore`, and fails or finds nothing in a UI. The UI's copy of the transcript
+is written in one place, `Replica`, from the updates of the feed.
+
+A one-shot `--headless` run is the same `Session`. It stays for one message
+(`Stay::Once`) and gives the process around it what happens as `Report`s. Nobody can
+join a run that ends with its answer, so it opens no socket. The
+[SDK](../crates/sdk/README.md) is a separate public facade over the kernel and the tools,
+not a dependency of the harness.
 
 ## Sessions and UIs
 
@@ -76,14 +91,12 @@ Two settings belong to the session:
 | `unattended` | What if it needs the user?  | Wait for an answer (default), or deny and offer no tool that asks                                  |
 | `background` | What if its last UI leaves? | End once the agent stops or needs the user (default), or run on (`--detached`, or after `/detach`) |
 
-A [local controller](docs/guide/control.md) is not a third driver. It finds
-the process that owns a session through public status and sends that owner one
-operation per connection. Both loops use one dispatcher, in
-`smelt_harness::control`, for reads, side questions, slash commands and
-permission checks, and one [scheduler](#one-queue) for input. Neither
-discovery nor reading a conversation attaches an event receiver or opens a
-second writer. The commands of a session reach only its [door](#the-door),
-which is separate from this endpoint.
+A [local controller](docs/guide/control.md) finds the process that owns a session
+through public status and sends that owner one operation per connection. Those and the
+operations of a UI go through one dispatcher, in `smelt_harness::control`, and all input
+through [one queue](#one-queue). Neither discovery nor reading a conversation opens a
+second writer. The commands of a session reach only its [door](#the-door), which is
+separate from this endpoint.
 
 smelt owns the protocol, its permissions, the Unix socket and
 `smelt control --stdio`, which other machines reach over SSH. A gateway that adds
@@ -171,10 +184,10 @@ a later turn.
   mode, only the [door](#the-door). Plugins can, because they run inside smelt. This does not isolate other
   programs of the same user. Each submission records who sent it. That is a
   label, not proof.
-- **Owner:** `session_host::operations` handles already authorized work. A
+- **Owner:** The session runs an operation once its endpoint let it in. A
   literal turn stays a turn even without a waiter. Steering is a separate input.
-  The frontend schedules actions on its own loop. Dropping an unstarted reply
-  withdraws only that submission. The engine binds its turn ID at acceptance.
+  Dropping an unstarted reply withdraws only that submission. The engine binds its
+  turn ID at acceptance.
 - **Identity:** A session ID names the conversation, a submission ID one input
   and a turn ID one run. The turn log in the session store links them, so
   results and retry keys survive a restart. So does the queue, which is saved with
@@ -211,22 +224,12 @@ checks them:
 The CLI uses the door whenever its environment has a pass, so a script reads
 the same inside and outside smelt.
 
-### In the same process
+### Side questions
 
-For a channel owner, `SessionHandle::snapshot()`, `observe()` and `ask()` work
-without enabling control. `snapshot.report.activity` includes the active turn,
-queue depth, history count and most recent finish ID and timestamp. Each observer
-has its own bounded, lossy stream of public events. After a gap, refresh the
-snapshot and call `turns(after, limit)` on `SessionHandle` or `Client`. The
-returned summaries are the same values as `Event::Ended`. Use `turn(id)` for
-the answer. Check `expired_through` before advancing the cursor. Switching
-documents closes the stream. Only `attach()` replaces the primary client for
-approvals.
-
-Native callers, control clients and `ask` on a Lua handle use the same private
-question operation with the current model and inherited history. Answers are
-not turns, observer events or history entries. `/btw` chooses its own prompt
-and preferred model and streams the answer to a dialog.
+Control clients, `/btw` and `ask` on a Lua handle use the same question operation, with
+the current model and inherited history. Answers are not turns, observer events or
+history entries. `/btw` chooses its own prompt and preferred model and streams the answer
+to a dialog.
 
 ### Changing it
 
@@ -239,10 +242,9 @@ and preferred model and streams the answer to a dialog.
 - Start in Lua. Move something to Rust when two unrelated plugins need it or
   Lua cannot do it safely. If a plugin needs Rust to know its roles, the
   boundary is wrong.
-- Three pairs look alike but stay separate. Sandboxed commands must reach the
-  door but not the control socket. SDK receipts return an
-  in-memory outcome and have no storage. `SessionHandle` commands return typed
-  values to one process, while an `Operation` is a request that any may send.
+- Two pairs look alike but stay separate. Sandboxed commands must reach the
+  door but not the control socket. SDK receipts return an in-memory outcome and
+  have no storage.
 
 Left out until there is a need:
 
@@ -253,95 +255,48 @@ Left out until there is a need:
 | A daemon or scheduler                          | Work must start with no smelt process running                        |
 | Forking a live session's context into a worker | A plugin needs it. `smelt.session.fork_aside` copies the current one |
 
-## Driving the owner
+## Running the session
 
-The channel loop services engine events, Lua and commands between turns,
-while preparing a request and during foreground shell work. `RequestInput`
+The main loop of a session takes engine events, Lua, requests and commands between
+turns, while it prepares a request and during foreground shell work. `RequestInput`
 prepares model history and expands file references from a snapshot. Cancelling
 preparation stops submission without waiting for a blocking read to return.
 Only an accepted submission updates the session's read cache. A cancelled or
 stale worker cannot authorize an edit.
 
+The active turn has one owner, `session::turn`. A turn ID names one run and is never used
+again. A native session failure between turns cannot
+end the next prompt.
+
 ### One queue
 
-`session_host::schedule` decides what runs next for both loops. Prompts,
-commands, submissions, notes and session switches wait in one `InputQueue`,
+Prompts, commands, submissions and notes wait in one `InputQueue`,
 which also tracks steering until the engine confirms or returns it. Input the
-user typed goes back to them after a cancelled or failed turn. Input from a
-program was accepted with a receipt, so it stays queued and runs next. A
-frontend that can resume a limited turn holds the queue until it does. The
+user typed goes back to the UI it came from after a cancelled or failed turn. Input from
+a program was accepted with a receipt, so it stays queued and runs next. A
+session that can resume a limited turn holds the queue until it does. The
 request hooks decide whether compaction hands off to a queued request. A
 handoff finishes the turn normally without committing unsent steering inputs.
 
 `PendingHistory` coalesces named context and mode changes, matches engine
 acknowledgements and decides which notes survive cancellation or trigger a
-follow-up. The TUI renders these notes and schedules interactive submissions,
-background loads and writer handoffs. It stages provisional transcript blocks
-and restores the editor on failure.
-Its Lua runtime serves keymaps, dialogs and rendering. It is an embedded host,
-not a channel client.
+follow-up. They show in the transcript from the start, as entries that wait.
 
-## The session
-
-`smelt_harness::session` runs one session: its `Core`, its Lua runtime and its
-open stored session. A client holds a `SessionHandle` and reads
-`SessionEvents`.
-
-```rust
-let (session, handle, events) = Session::new(core, lua, persistence);
-// The session runs until every handle is gone or one closes it.
-tokio::join!(session.run(), client(handle, events));
-```
-
-| Command                                                                   | Effect                                                                 |
-| ------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `send(prompt)`                                                            | Returns its `TurnReceipt`; also emits `SessionEvent::TurnEnded`        |
-| `control(TurnControl)`                                                    | Steers a request, withdraws steers by ID, or cancels the running turn  |
-| `cancel()`                                                                | Cancels the running turn; idle sessions ignore controls                |
-| `list(query)`                                                             | Browses stored sessions without replacing the open one                 |
-| `answer(request_id, approval)`                                            | Answers `SessionEvent::Approval`                                       |
-| `set_mode(AgentMode)`                                                     | Switches to a registered mode from the next turn                       |
-| `set_model(key)`, `set_reasoning(ReasoningEffort)`, `set_fast_mode(bool)` | Changes model selection and inference settings                         |
-| `attach_project(path)`, `detach_project(path)`                            | Changes project membership                                             |
-| `grant_directory(path, DirectoryAccess)`, `revoke_directory(path)`        | Updates independent directory grants                                   |
-| `open(Open::New \| Open::Resume(id))`                                     | Replaces the open stored session                                       |
-| `open(Open::Fork)`                                                        | Saves a nonempty persistent session and continues a copy               |
-| `rewind(index)`                                                           | Removes the user prompt at that history index and everything after it  |
-| `info()`, `history()`                                                     | Reads the session                                                      |
-| `shell(command, stdout, stderr)`                                          | Streams a `!` command to two async writers. Drop the future to cancel. |
-| `attach()`                                                                | Makes this client the one the session reports to                       |
-| `close()`                                                                 | Saves, waits until durable, ends the session                           |
-
-| Event                       | Meaning                                                            |
-| --------------------------- | ------------------------------------------------------------------ |
-| `Output(EngineEvent)`       | A turn event or a report about the session, including child agents |
-| `Approval(ApprovalRequest)` | A call the policy leaves to the user                               |
-| `Notice { kind, body }`     | Something to tell the user                                         |
-| `TurnEnded(TurnEnd)`        | The turn ended: completed, interrupted, failed or never started    |
-
-The native handle is a trusted owner API. `SessionOps` is the part of the
-frontend that applies typed changes to a live session. The handle and direct
-controller methods use it without entering Lua. Lua setters borrow the same
-operations during a callback. Native callers need not construct command lines.
+### Choices
 
 The launch options `--model`, `--mode` and `--reasoning-effort` choose what the
 process starts with. A choice made later, by the user, a client or Lua, stays
 when the config is resolved again.
 
-On resume, `Core::session_selections` filters the stored choices against
-explicit launch options. Both frontends restore the model before reconciling
-reasoning effort. Only the TUI restores the saved permission mode. A channel
-client keeps its current mode across session switches.
+On resume, `SessionCore::session_selections` filters the stored choices against
+explicit launch options. The model is restored before the reasoning effort. A headless
+run keeps the permission mode it was started with.
 
-`Output` carries turn events and session reports. Tool dispatch, evaluation
-and permission requests stay in the harness, including those of a child
-agent. The JSON printer writes each event as it is.
+### Approvals
 
-The session decides approvals by policy first. Only calls the policy leaves
-to the user reach the client, which may answer at once (headless denies) or
-later. In an `unattended` session the policy decides
-alone. A client that attaches is asked again about the
-calls still waiting.
+The session decides by policy first. Only calls the policy leaves to the user become a
+request in the feed, which any UI answers. In an `unattended` session the policy decides
+alone, and a headless run denies them.
 
 ## The workspace
 
@@ -377,31 +332,22 @@ Who reaches it:
   `Toolset::builtin_in(Env::in_workspace(cwd, workspace))` or select tools
   individually with `Toolset::new(env).with(tool)`.
 - Lua, through `smelt.fs`, `smelt.process.run` and the notebook tools, from
-  the workspace of `SessionServices`.
-- `Core::workspace` and its `JobSupervisor`, `@file` expansion, and the
-  session's `!` commands.
+  the workspace of `PartServices`.
+- The `JobSupervisor`, `@file` expansion, and the session's `!` commands.
 
-`CoreOptions::new` gets the frontend and workspace from the same Lua services.
 Language servers and their edits, git, path canonicalization, worktree
 management and `smelt.fs.watch` still use the local host.
 
 ## Lifetime and isolation
 
-There is one event receiver at a time. Keep a handle alive between clients.
-`attach` replaces the receiver and repeats outstanding approvals, not prior
-output. Read `history` for the current document. Dropping the last handle
-cancels an active turn, discards queued work and closes the session.
-
-The channel loop claims the candidate writer before reading a persistent
-session. A failed load leaves the original history and permissions in place.
-A switch clears session approvals and observed files. Turn numbers never go
-backwards on the same engine connection, even when the next document has no
-history. Lua request replies belong to the pending hook, not to the thread
+A process runs one conversation. `/clear`, `/resume` and `/fork` start the next session
+in a process of its own and send the UI there, so approvals and observed files never
+carry over. Lua request replies belong to the pending hook, not to the thread
 running it.
 
-Forking copies the stored session without reading the full history. The
-channel loop keeps the source writer until the copy is ready. A read-only
-TUI can also preserve unsaved changes in the copy without writing to the
-source. Rewind restores the mode and checkpoint at the selected prompt.
+Only one process writes a stored session. Another one that opens it is read-only
+until the writer ends, and then reads the session again. Forking copies the stored
+session without reading the full history. A read-only session can also keep its unsaved
+changes in the copy without writing to the source. Rewind restores the mode and checkpoint at the selected prompt.
 It changes history, not files on disk. Session approvals and file observations
 remain in effect because this is still the same conversation.

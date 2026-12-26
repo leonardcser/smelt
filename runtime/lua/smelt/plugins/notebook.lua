@@ -1,8 +1,6 @@
 -- Optional notebook editing: edit_notebook with cell previews,
 -- staleness preflight, and per-path locking.
 
-local transcript_defaults = require("smelt.transcript.defaults")
-
 local function preview_layout(meta)
   local lang = meta.syntax_ext
   local path = meta.path or ""
@@ -64,9 +62,6 @@ end
 
 smelt.transcript.register_tool("edit_notebook", {
   denied = "not written",
-  draft_error = function(block)
-    return transcript_defaults.unread_file_error(block, "notebook_path", "notebook")
-  end,
   draft = function(block)
     local args = block.args or {}
     if args.edit_mode == "delete" then return nil end
@@ -148,6 +143,9 @@ smelt.tools.register({
   end,
   paths = function(args)
     return { args.notebook_path or "" }
+  end,
+  draft_error = function(args)
+    return args.notebook_path and __smelt_internal.fs.__staleness_error(args.notebook_path, "notebook")
   end,
   preview = function(_, prepared)
     local meta = prepared and prepared.preview

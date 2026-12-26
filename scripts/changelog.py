@@ -84,7 +84,7 @@ def versions() -> list[tuple[str, dict[str, str]]]:
     return sorted(found, key=lambda v: tuple(map(int, v[0].split("."))), reverse=True)
 
 
-BUNDLE = ROOT / "crates/tui/src/releases.json"
+BUNDLE = ROOT / "crates/harness/src/releases.json"
 
 
 def releases() -> list[dict[str, str]]:
