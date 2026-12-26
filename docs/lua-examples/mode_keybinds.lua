@@ -1,15 +1,23 @@
 -- Mode-aware keybind example.
--- <C-y> copies the transcript when in the transcript window,
+-- <M-y> copies the conversation when in the transcript window,
 -- or copies the prompt text when in the prompt window.
 
-smelt.keymap.set("n", "<C-y>", function()
+smelt.keymap.set("n", "<M-y>", function()
     local win = smelt.focus()
     if win == "transcript" then
         smelt.spawn(function()
-            local text = smelt.transcript.loaded_text()
-            if text and #text > 0 then
-                smelt.clipboard.write(text)
-                smelt.notify.info("transcript copied")
+            local page, err = smelt.sessions.current():conversation()
+            if not page then
+                smelt.notify.error(err)
+                return
+            end
+            local texts = {}
+            for _, row in ipairs(page.rows) do
+                texts[#texts + 1] = row.text
+            end
+            if #texts > 0 then
+                smelt.clipboard.write(table.concat(texts, "\n\n"))
+                smelt.notify.info("conversation copied")
             end
         end)
     elseif win == "prompt" then

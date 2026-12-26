@@ -14,7 +14,7 @@ your own `init.lua`) to try them out. Copy `plugin.lua` to
 - **plugin.lua**: a small hot-reload-friendly plugin module: registers a slash
   command and a statusline source, keeps state across reloads, and notifies
   from a `ready` event handler.
-- **mode_keybinds.lua**: `<C-y>` in normal mode copies the transcript or the
+- **mode_keybinds.lua**: `<M-y>` in normal mode copies the conversation or the
   prompt depending on which pane has focus, using `smelt.focus()` to branch.
 - **statusline.lua**: three additional statusline sources (cwd label, git branch
   pill, right-aligned clock) registered with `smelt.statusline:add`.

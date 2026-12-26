@@ -157,9 +157,9 @@ The value must be plain data. Setting it in the UI raises an error: let a comman
 the focus:
 
 ```lua
-smelt.keymap.set("n", "<C-y>", function()
+smelt.keymap.set("n", "<M-y>", function()
   if smelt.focus() == "transcript" then
-    smelt.clipboard.write(smelt.transcript.loaded_text())
+    smelt.cmd.run("copy")
   else
     smelt.clipboard.write(smelt.prompt.text())
   end
