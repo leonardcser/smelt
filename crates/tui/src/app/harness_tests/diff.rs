@@ -379,6 +379,41 @@ fn click_at(app: &mut TestApp, at: (u16, u16)) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn diff_status_enter_opens_selected_unpushed_commit_and_backspace_restores_cursor() {
+    let (dir, git) = committed_repo();
+    git(&["branch", "base"]);
+    git(&["branch", "--set-upstream-to=base"]);
+    for name in ["older.rs", "newer.rs"] {
+        std::fs::write(dir.path().join(name), "added\n").unwrap();
+        git(&["add", name]);
+        git(&["commit", "-qm", "add file"]);
+    }
+
+    let mut app = TestApp::builder().with_cwd(dir.path()).build();
+    app.set_terminal_size(140, 40);
+    app.type_text("/diff");
+    app.press(KeyCode::Enter);
+    wait_for_diff_section(&mut app, "unpushed to base 2").await;
+    app.type_char('G');
+    paint_diff(&mut app);
+    let files = sidebar(&app);
+    let selected = app.ui_probe().win(files).unwrap().cursor_abs_row();
+    app.press(KeyCode::Enter);
+    wait_for_diff_section(&mut app, "changes 1").await;
+    let frame = app.render_to_frame().text();
+    assert!(
+        frame.contains("older.rs") && !frame.contains("newer.rs"),
+        "{frame}"
+    );
+    app.press(KeyCode::Backspace);
+    wait_for_diff_section(&mut app, "unpushed to base 2").await;
+    assert_eq!(
+        app.ui_probe().win(files).unwrap().cursor_abs_row(),
+        selected
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diff_rejected_push_rebases_onto_remote_commits_before_pushing() {
     let dir = tempfile::tempdir().unwrap();
     let git = |cwd: &std::path::Path, args: &[&str]| {

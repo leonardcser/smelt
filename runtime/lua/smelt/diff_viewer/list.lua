@@ -17,7 +17,6 @@ local display = util.display
 ---@field commits smelt.git.Commit[] The loaded commits, newest first.
 ---@field entries table[] What each sidebar row stands for: a commit, the combined changes, or more.
 ---@field info_hidden boolean Whether the message pane is left out, as for the combined changes.
----@field opened? smelt.diff_viewer.Files The commit whose files the sidebar shows.
 ---@field page_task smelt.Slot Loads commits; its info labels the header.
 ---@field stats_task smelt.Slot Loads line totals.
 local List = {}
@@ -147,24 +146,7 @@ function List:entry_info(entry)
   return lines
 end
 
-function List:show_entry(key, diff)
-  if diff:file_count() > 0 then
-    preview.show_diff(self, diff, key)
-  else
-    preview.notice(self, "no changes", key)
-  end
-end
-
--- Show file row `row` of the opened commit. `from_top` shows a file from
--- its start even when the preview reads it.
-function List:show_row(row, from_top)
-  local files = self.opened
-  local node = files and files.tree:node(row)
-  if not node then return end
-  files.row = row
-  if not node.index then return end
-  if from_top then preview.show_file(self, files, node.index) else tree.select_file(self, files, node.index) end
-end
+List.show_row = tree.show_row
 
 -- Show what the sidebar cursor is on: a file of the opened commit, or a
 -- list entry with its message and patch.
@@ -197,11 +179,7 @@ function List:select()
       return
     end
     self:count(entry, diff)
-    if loading.open and viewer:current() == self then
-      self:open_files(diff)
-    else
-      self:show_entry(key, diff)
-    end
+    tree.show_commit(self, diff, loading)
     self:preload(row, diff)
   end)
 end
@@ -306,21 +284,6 @@ function List:reload(now)
   if now then self:load(false, self.opened) end
 end
 
--- Show the files of a commit in the sidebar.
-function List:open_files(diff)
-  if not self.opened then self.list_top = (self.sidebar:scroll() or {}).top or 1 end
-  local files = { diff = diff, tree = diff:tree() }
-  self.opened = files
-  self.sidebar:document(files.tree:document())
-  if diff:file_count() > 0 then
-    tree.show(self, files, 1)
-  else
-    self.sidebar:set_cursor(1)
-    preview.notice(self, "no changes", files)
-  end
-  self.viewer:focus_pane(self, "files")
-end
-
 -- The view becomes the shown one: its list loads unless it did.
 function List:enter()
   if not self.loaded then self:load(false) end
@@ -359,7 +322,7 @@ function List:show_revision(revision)
   viewer:render_header()
   local opts = { cwd = viewer.cwd, paths = viewer.paths, revision = revision }
   preview.load(self, "revision " .. revision, opts, function(diff, err)
-    if diff then self:open_files(diff) else preview.failed(self, err) end
+    if diff then tree.open(self, diff) else preview.failed(self, err) end
   end)
 end
 
@@ -372,13 +335,7 @@ function List:activate()
     return
   end
   local key = self:target(entry)
-  local loading = preview.loading(self)
-  local kept = preview.kept(self, key)
-  if kept then
-    self:open_files(kept)
-  elseif loading and loading.key == key then
-    loading.open = true
-  end
+  tree.activate(self, key)
 end
 
 return List

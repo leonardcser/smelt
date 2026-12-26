@@ -30,14 +30,21 @@ function M.cursor_row(v, files)
   return row
 end
 
--- Show file `index` unless the preview reads it already, so returning to
--- a file keeps the reading position.
-function M.select_file(v, files, index)
-  if preview.file(v, files) == index then
-    files.file = index
-    return
+-- Show a file row, preserving the reading position unless clicked.
+-- Return the node so Status can handle its headings and commits.
+function M.show_row(v, row, from_top)
+  local files = v:files()
+  local node = files and files.tree:node(row)
+  if not node then return end
+  files.row = row
+  if node.index then
+    if not from_top and preview.file(v, files) == node.index then
+      files.file = node.index
+    else
+      preview.show_file(v, files, node.index)
+    end
   end
-  preview.show_file(v, files, index)
+  return node
 end
 
 -- Show file `index` from its start and put the sidebar cursor on it.
@@ -45,6 +52,44 @@ function M.show(v, files, index)
   preview.show_file(v, files, index)
   files.row = files.tree:file_row(index, true)
   if files.row then v.sidebar:set_cursor(files.row) end
+end
+
+-- Replace the sidebar with a commit's files, keeping the list position for Backspace.
+function M.open(v, diff)
+  if not v.opened then v.list_top = (v.sidebar:scroll() or {}).top or 1 end
+  local files = { diff = diff, tree = diff:tree() }
+  v.opened = files
+  v.sidebar:document(files.tree:document())
+  if diff:file_count() > 0 then
+    M.show(v, files, 1)
+  else
+    v.sidebar:set_cursor(1)
+    preview.notice(v, "no changes", files)
+  end
+  v.viewer:focus_pane(v, "files")
+  v.viewer:render_header()
+end
+
+-- Preview the loaded commit, or open its files if Enter arrived during the load.
+function M.show_commit(v, diff, loading)
+  if loading.open and v.viewer:current() == v then
+    M.open(v, diff)
+  elseif diff:file_count() > 0 then
+    preview.show_diff(v, diff, loading.key)
+  else
+    preview.notice(v, "no changes", loading.key)
+  end
+end
+
+-- Enter can arrive before the selected commit's patch is ready.
+function M.activate(v, key)
+  local loading = preview.loading(v)
+  local kept = preview.kept(v, key)
+  if kept then
+    M.open(v, kept)
+  elseif loading and loading.key == key then
+    loading.open = true
+  end
 end
 
 -- The sidebar follows the file the preview reads. Folded folders stay folded

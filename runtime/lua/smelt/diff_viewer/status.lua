@@ -31,9 +31,9 @@ function Status.attach(viewer, v)
   return setmetatable(v, Status)
 end
 
--- The file set the sidebar shows: the view itself once a snapshot loaded.
+-- The working tree or the files of an opened commit.
 function Status:files()
-  return self.tree and self
+  return self.opened or (self.tree and self)
 end
 
 function Status:caption()
@@ -66,16 +66,12 @@ end
 -- Show the commit of sidebar row `row`.
 function Status:show_commit(row, commit)
   self:set_label(commit.id:sub(1, 8) .. " " .. display(commit.subject))
-  preview.load(self, commit.id, self:commit_opts(commit), function(diff, err)
+  preview.load(self, commit.id, self:commit_opts(commit), function(diff, err, loading)
     if not diff then
       preview.failed(self, err)
       return
     end
-    if diff:file_count() > 0 then
-      preview.show_diff(self, diff, commit.id)
-    else
-      preview.notice(self, "no changes", commit.id)
-    end
+    tree.show_commit(self, diff, loading)
     self:preload(row, diff)
   end)
 end
@@ -97,17 +93,15 @@ end
 -- Show what sidebar `row` names: a file, a commit, or a heading or folder.
 -- `from_top` shows a file from its start even when the preview reads it.
 function Status:show_row(row, from_top)
-  local node = self.tree and self.tree:node(row)
-  if not node then return end
-  self.row = row
+  local node = tree.show_row(self, row, from_top)
+  if not node or self.opened then return end
   if node.commit then
     self:show_commit(row, node.commit)
     return
   end
   self:set_label(nil)
-  if node.index then
-    if from_top then preview.show_file(self, self, node.index) else tree.select_file(self, self, node.index) end
-  elseif node.section == "unpushed" then
+  if node.index then return end
+  if node.section == "unpushed" then
     preview.notice(self, "commits not on " .. display(self.tracking.upstream))
   elseif node.section == "unpulled" then
     preview.notice(self, "commits only on " .. display(self.tracking.upstream))
@@ -123,13 +117,13 @@ end
 -- Show what the sidebar cursor is on.
 function Status:select()
   if not self.tree then return end
-  self:show_row(tree.cursor_row(self, self))
+  self:show_row(tree.cursor_row(self, self:files()))
 end
 
 function Status:step(delta)
   if not self.tree then return end
-  tree.step(self, self, delta)
-  self:set_label(nil)
+  tree.step(self, self:files(), delta)
+  if not self.opened then self:set_label(nil) end
 end
 
 -- What the sidebar cursor is on, in terms that survive a new snapshot.
@@ -265,6 +259,7 @@ end
 -- the file it reads.
 function Status:install(snapshot, listed)
   local diff, old, old_tree = snapshot.diff, self.diff, self.tree
+  self:restore_tree()
   local keep = self:selection()
   local row = self.sidebar:cursor() or 1
   local scroll = old_tree and self.sidebar:scroll()
@@ -350,6 +345,7 @@ end
 -- applies to the snapshot on screen; file changes move the cursor on to the
 -- next file at once, so repeated keys walk the section in order.
 function Status:change(action)
+  if self.opened then return end
   local viewer = self.viewer
   local diff = self.diff
   if not diff then return end
@@ -418,13 +414,35 @@ end
 
 -- What row `row` identifies, for copying: a file path or a commit.
 function Status:identity(row)
-  return self.tree and tree.identity(self, row)
+  return self.tree and tree.identity(self:files(), row)
 end
 
--- Status has no list to load, enter or return to.
+function Status:activate()
+  if not self.tree then return end
+  local row = self.sidebar:cursor() or 1
+  local node = self.tree:node(row)
+  if not node or not node.commit then return end
+  self:show_row(row)
+  tree.activate(self, node.commit.id)
+end
+
+function Status:restore_tree()
+  if not self.opened then return end
+  self.opened = nil
+  self.sidebar:document(self.tree:document())
+  self.sidebar:set_scroll(self.list_top)
+  self.sidebar:set_cursor(self.row)
+end
+
+function Status:back()
+  if not self.opened then return end
+  self:restore_tree()
+  self:select()
+  self.viewer:focus_pane(self, "files")
+  self.viewer:render_header()
+end
+
 function Status:enter() end
-function Status:activate() end
-function Status:back() end
 function Status:resized() end
 
 function Status:stop()

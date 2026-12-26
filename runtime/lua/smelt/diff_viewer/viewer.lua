@@ -30,7 +30,8 @@ local compose = smelt.ui.composer("diff", { root = { "list", "preview" } }, "ove
 ---@field select fun(self) Show what the sidebar cursor is on.
 ---@field show_row fun(self, row: integer, from_top?: boolean) Show sidebar row `row`; a file from its start when `from_top`.
 ---@field step fun(self, delta: integer) Show the next or previous file or entry.
----@field activate fun(self) Enter on a row that is not part of a file set.
+---@field opened? smelt.diff_viewer.Files The commit whose files the sidebar shows.
+---@field activate fun(self) Enter on a commit or list entry.
 ---@field back fun(self) Return to the list from a commit's files.
 ---@field enter fun(self) The view becomes the shown one.
 ---@field resized fun(self) Its sidebar changed width.
@@ -168,8 +169,7 @@ function Viewer:focus_pane(v, pane)
   end
 end
 
--- Enter on a sidebar row: toggle a folder, read a file or commit, or open
--- a list entry.
+-- Enter toggles a folder, reads a file or opens a commit's files.
 function Viewer:activate(v)
   local files = v:files()
   if not files then
@@ -181,7 +181,9 @@ function Viewer:activate(v)
   if not node then return end
   if node.children then
     tree.toggle(v, files, row)
-  elseif node.index or node.commit then
+  elseif node.commit then
+    v:activate()
+  elseif node.index then
     self:focus_pane(v, "preview")
   end
 end
@@ -332,14 +334,14 @@ function Viewer:hints()
   if self.query then return { { "enter", "show" }, { "esc", "cancel" }, panes.KEYS } end
   local v = self:current()
   local actions
-  if v.name == "status" then
+  if v.opened then
+    actions = { { action = "commits" } }
+  elseif v.name == "status" then
     if v.diff and v.diff:file_count() == 0 then
       actions = { { action = "refresh" } }
     else
       actions = { { action = "stage" }, { action = v.stale and "refresh" or "commit" } }
     end
-  elseif v.opened then
-    actions = { { action = "commits" } }
   else
     actions = { { "enter", "files" }, { action = v.name == "branch" and "base" or "revision" } }
   end
