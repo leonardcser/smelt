@@ -28,7 +28,7 @@ use protocol::{AgentMode, ReasoningEffort};
 use smelt_control::wire::Operation;
 use smelt_control::{
     Acted, Action, Afterwards, Client, ControlError, Followed, ModelInfo, Prompt, Queued,
-    SessionChange, SessionError, Snapshot, Work,
+    SessionChange, SessionError, Snapshot, Start, Work,
 };
 use smelt_core::host::{EngineState, SessionInfo, SessionStatus};
 use smelt_core::messages::{MessageKind, Notice};
@@ -237,6 +237,38 @@ impl Viewer {
         self.line.show(&self.client, opening, leaves);
         self.known = Known::default();
         self.queue_revision += 1;
+    }
+
+    /// How to run the saved `session`. A preview runs it in the background, so it
+    /// stays while its user looks at others.
+    fn opens_saved(&self, session: &str) -> Opening {
+        match self.previews() {
+            true => Opening::Start(Box::new(Start {
+                resume: Some(session.to_owned()),
+                ..Start::default()
+            })),
+            false => Opening::Saved {
+                flags: self.flags.all.clone(),
+            },
+        }
+    }
+
+    /// How to start a new session with a `key`, and the client for it. It stays
+    /// like a saved one.
+    fn opens_new(&self, key: String, cwd: Option<PathBuf>) -> (Client, Opening) {
+        let host = self.client.host();
+        if self.previews() {
+            let start = Start {
+                key: Some(key),
+                cwd,
+                ..Start::default()
+            };
+            let session = start.keyed_session().expect("it has a key");
+            return (host.session(&session), Opening::Start(Box::new(start)));
+        }
+        let client = host.new_session(&key);
+        let flags = self.flags.for_new();
+        (client, Opening::New { key, flags, cwd })
     }
 
     /// The address of `session`, as the shown one names it, if that is on
@@ -594,12 +626,13 @@ impl TuiApp {
             return;
         }
         if let Some(address) = viewer.on_other_machine(session) {
+            self.tell_session(&address);
             self.restart_on(address, leaves);
             return;
         }
         let client = viewer.client.host().session(session);
-        let flags = viewer.flags.all.clone();
-        self.show_session_of(client, Opening::Saved { flags }, leaves);
+        let opening = viewer.opens_saved(session);
+        self.show_session_of(client, opening, leaves);
     }
 
     /// Ends the session shown now and shows a new one, with what its user chose
@@ -614,12 +647,7 @@ impl TuiApp {
             None => viewer.changes(),
         };
         let cwd = viewer.cwd().map(str::to_owned);
-        let client = viewer.client.host().new_session(&key);
-        let opening = Opening::New {
-            key,
-            flags: viewer.flags.for_new(),
-            cwd: cwd.as_ref().map(PathBuf::from),
-        };
+        let (client, opening) = viewer.opens_new(key, cwd.as_ref().map(PathBuf::from));
         self.show_session_of(client, opening, Some(Afterwards::End));
         if let Some((viewer, cwd)) = self.viewer_mut().zip(cwd) {
             let status = status.starts_over();
@@ -638,10 +666,21 @@ impl TuiApp {
     fn show_session_of(&mut self, client: Client, opening: Opening, leaves: Option<Afterwards>) {
         self.show_asks(Vec::new());
         self.cancel_live_search(false);
+        self.tell_session(&client.address());
         if let Some(viewer) = self.viewer_mut() {
             viewer.move_to(client, opening, leaves);
         }
         self.invalidate_notices(super::NoticeInvalidation::Session);
+    }
+
+    /// Tells the program around a preview that it shows the session at `address`
+    /// next, with `OSC 7635 ; session ; <address> BEL`.
+    fn tell_session(&mut self, address: &str) {
+        if self.previews() {
+            let told = format!("\x1b]7635;session;{address}\x07");
+            // Without a terminal nobody is there to hear it.
+            let _ = self.write_terminal_control(told.as_bytes());
+        }
     }
 
     fn session_ended(&mut self, ended: Ended) {

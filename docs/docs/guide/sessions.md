@@ -114,6 +114,8 @@ smelt --preview --resume <SESSION_ID>
   session running, and a turn that ends still needs your attention.
 - Once it has the focus, you can type, scroll and answer as in any other terminal.
 - Closing it leaves the session as it was.
+- When you go on in another session, as with `/clear` or `/resume`, it writes
+  `OSC 7635 ; session ; <address> BEL`, so the program around it knows which one it shows.
 
 ### More for sessions
 

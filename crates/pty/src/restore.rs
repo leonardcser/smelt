@@ -272,6 +272,7 @@ mod tests {
             assert_eq!(copy.snapshot(), original.snapshot(), "{step}: {output:?}");
             assert_eq!(copy.mode(), original.mode(), "{step}: {output:?}");
             assert_eq!(copy.title(), original.title(), "{step}: {output:?}");
+            assert_eq!(copy.session(), original.session(), "{step}: {output:?}");
         }
     }
 
@@ -288,6 +289,7 @@ mod tests {
             "1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n\x1b[2;3H\x1b[41m",
             "x\r\n\n\n\n\n",
         );
+        check("\x1b]7635;session;dev/1f\x07x", "\x1b]7635;session;2e\x07");
         check("日本語日本語日本 e\u{301}\tx", "語");
         check(
             "\x1b]11;#102030\x07\x1b[?1;1002;1006;2004h\x1b[?25l\x1b[>1u",

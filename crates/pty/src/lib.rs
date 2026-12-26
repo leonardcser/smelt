@@ -323,6 +323,12 @@ impl Terminal {
         self.shared.screen().title().to_owned()
     }
 
+    /// The address of the session that a smelt with `--preview` moved to, once
+    /// its user had it show another one than it started with.
+    pub fn session(&self) -> Option<String> {
+        self.shared.screen().session().map(str::to_owned)
+    }
+
     /// Hang up the terminal, and kill the program if it keeps running. Also
     /// ends one that another process serves.
     pub fn stop(&self) {

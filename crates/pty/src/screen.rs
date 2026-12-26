@@ -102,8 +102,17 @@ pub(crate) struct Screen {
     parser: Processor,
     events: mpsc::Receiver<TermEvent>,
     title: String,
+    /// The session that the program said it shows.
+    session: Option<String>,
     unfinished: Unfinished,
     frame: Frame,
+}
+
+/// The address in `OSC 7635 ; session ; <address> BEL`.
+fn read_session(sequence: &[u8]) -> Option<String> {
+    let address = sequence.strip_prefix(b"\x1b]7635;session;")?;
+    let address = std::str::from_utf8(address.strip_suffix(b"\x07")?).ok()?;
+    Some(address.to_owned())
 }
 
 impl Screen {
@@ -119,6 +128,7 @@ impl Screen {
             parser: Processor::new(),
             events,
             title: String::new(),
+            session: None,
             unfinished: Unfinished::default(),
             frame: Frame::Untold,
         }
@@ -126,6 +136,10 @@ impl Screen {
 
     pub(crate) fn title(&self) -> &str {
         &self.title
+    }
+
+    pub(crate) fn session(&self) -> Option<&str> {
+        self.session.as_deref()
     }
 
     pub(crate) fn mode(&self) -> TermMode {
@@ -151,9 +165,12 @@ impl Screen {
 
     pub(crate) fn receive(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.term, bytes);
-        let frame = &mut self.frame;
         self.unfinished.receive(bytes, |sequence| {
-            *frame = Frame::read(sequence).unwrap_or(*frame);
+            if let Some(frame) = Frame::read(sequence) {
+                self.frame = frame;
+            } else if let Some(address) = read_session(sequence) {
+                self.session = Some(address);
+            }
         });
         // The program that follows may say nothing.
         if self.flush_at().is_none() && !self.mode().contains(TermMode::ALT_SCREEN) {
@@ -169,6 +186,9 @@ impl Screen {
         output.extend(restore(&mut self.term).into_bytes());
         if let Frame::For(Size { columns, rows }) = self.frame {
             output.extend(format!("\x1b]7635;frame;{columns};{rows}\x07").into_bytes());
+        }
+        if let Some(address) = &self.session {
+            output.extend(format!("\x1b]7635;session;{address}\x07").into_bytes());
         }
         output.extend(self.unfinished.bytes());
         output

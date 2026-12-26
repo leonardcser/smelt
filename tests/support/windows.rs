@@ -44,6 +44,24 @@ impl Screen {
         wait_screen(&mut self.master, &mut self.parser, text);
     }
 
+    /// Waits until a preview tells which session it shows next.
+    fn told_session(&mut self) -> String {
+        let deadline = smelt_test_support::wait::deadline();
+        let mut output = Vec::new();
+        loop {
+            drain_pty(&mut self.master, &mut output);
+            let text = String::from_utf8_lossy(&output);
+            let told = text.split_once("\x1b]7635;session;");
+            if let Some((address, _)) = told.and_then(|(_, rest)| rest.split_once('\x07')) {
+                let address = address.to_owned();
+                self.parser.process(&output);
+                return address;
+            }
+            assert!(Instant::now() < deadline, "{text}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Waits until the line with the cursor shows `text`.
     pub(super) fn wait_for_prompt(&mut self, text: &str) {
         let deadline = smelt_test_support::wait::deadline();
@@ -808,7 +826,7 @@ fn a_preview_is_a_terminal_of_the_session_only_while_it_has_the_focus() {
 fn a_preview_takes_a_message_before_its_session_starts() {
     let dir = Home::new();
     let home = dir.path();
-    let (_, request) = model(home, "", 1);
+    let (_, request) = model(home, "", 2);
     let start = smelt_control::Start {
         key: Some("next".into()),
         model: Some("test/test-model".into()),
@@ -829,7 +847,16 @@ fn a_preview_takes_a_message_before_its_session_starts() {
     assert!(body["messages"].to_string().contains("hello"));
     answer(stream, "hi there");
     preview.wait_for("hi there");
-    rpc.call("sessions/stop", json!({"session":session}));
+
+    // Its user goes on in another session, and the program around it hears which.
+    preview.type_text("/clear\r");
+    let next = preview.told_session();
+    assert_ne!(next, session);
+    preview.type_text("again\r");
+    let (stream, _) = request();
+    answer(stream, "over here");
+    preview.wait_for("over here");
+    rpc.call("sessions/stop", json!({"session":next}));
 }
 
 #[test]
