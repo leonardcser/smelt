@@ -51,6 +51,21 @@ use tokio::sync::mpsc;
 /// the viewer asks for the entries that come next.
 pub(super) const FETCH_AHEAD: u64 = 10;
 
+/// Above this many bytes of entries, the viewer has plenty.
+const PLENTY_BYTES: usize = 768 * 1024;
+/// How many bytes of entries are left when the viewer forgets some. The session
+/// has the rest.
+const KNOWN_BYTES: usize = 1024 * 1024;
+/// How many more come before it does so again.
+const GROWTH_BYTES: usize = 256 * 1024;
+
+/// How close the view gets to the end of `rows` known rows before a viewer with
+/// plenty of entries asks for more. Few rows may show many bytes, and then it
+/// keeps fewer of them ready.
+fn close_rows(screen: RowIndex, rows: RowIndex) -> RowIndex {
+    (screen * FETCH_AHEAD).min(rows / 8).max(screen * 2)
+}
+
 /// How often the session hears that the user is still active here.
 const PRESENT_AGAIN: Duration = Duration::from_secs(1);
 
@@ -146,6 +161,8 @@ struct Known {
     /// The session restarts, and this UI after it.
     restarts: bool,
     replica: Replica,
+    /// How many bytes of entries were left when some were last forgotten.
+    left_bytes: usize,
     /// The agent whose transcript this UI shows too.
     agent: Option<(String, Replica)>,
     status: status::Status,
@@ -897,8 +914,9 @@ impl TuiApp {
     fn show_update(&mut self, mut update: Update) {
         self.dismiss_operation_notification(NotificationOperation::SessionConnection);
         let now = self.core.clock.instant_now();
-        if update.reset {
-            self.clear_transcript();
+        match update.reset {
+            true => self.clear_transcript(),
+            false => self.forget_distant_entries(),
         }
         let Role::Viewer(viewer) = &mut self.role else {
             return;
@@ -1175,6 +1193,73 @@ impl TuiApp {
         self.viewer().filter(|_| found)?.prompt()
     }
 
+    /// Keeps the known entries near the view, and about [`KNOWN_BYTES`] of them.
+    /// Scrolling and jumps bring the others back.
+    fn forget_distant_entries(&mut self) {
+        let Some(viewer) = self.viewer() else {
+            return;
+        };
+        // The view may need more than that, which only changes slowly.
+        let left = viewer.known.left_bytes.max(KNOWN_BYTES);
+        if self.transcript.history().resident_retained_bytes() <= left + GROWTH_BYTES {
+            return;
+        }
+        let Some(used) = self.entries_in_use() else {
+            return;
+        };
+        let width = self.transcript_width() as u16;
+        let anchors = self.capture_transcript_view_anchors(width, true);
+        let Role::Viewer(viewer) = &mut self.role else {
+            return;
+        };
+        let history = self.transcript.history_mut();
+        let bytes = (PLENTY_BYTES, KNOWN_BYTES);
+        viewer.known.replica.trim(history, used, bytes);
+        viewer.known.left_bytes = history.resident_retained_bytes();
+        let lacks_end = viewer.known.replica.latest(history).is_some();
+        self.transcript.set_lacks_end(lacks_end);
+        self.restore_transcript_view_anchors(width, anchors);
+    }
+
+    /// The first and last entry that the view needs, with some around them. `None`
+    /// while something seeks others.
+    fn entries_in_use(&mut self) -> Option<(BlockId, BlockId)> {
+        if self
+            .transcript
+            .seek
+            .needs_in(super::TRANSCRIPT_WIN)
+            .is_some()
+        {
+            return None;
+        }
+        let screen = RowIndex::from(self.layout.viewport_rows());
+        let top = self.transcript_scroll_top();
+        let window = self.transcript_win();
+        let marks = window.document_view_state().marks();
+        // Following the tail leaves the cursor behind, until a key brings it back.
+        let left_behind = window.is_following_tail() && !window.selection_active();
+        let cursor = (!left_behind).then_some(marks.cursor);
+        let marked = [cursor, marks.selection_anchor, marks.press];
+        let marked = marked.into_iter().flatten().map(|at| at.row);
+        let (first, last) = marked.fold((top, top + screen), |(first, last), row| {
+            (first.min(row), last.max(row))
+        });
+        let width = self.transcript_width() as u16;
+        let rows = self.transcript.total_rows(&self.lua, width);
+        // More than what the viewer asks for, or it would do so right away.
+        let margin = 2 * close_rows(screen, rows);
+        let (first, last) = (first.saturating_sub(margin), last + margin);
+        let blocks = self.transcript.history().blocks();
+        let (start, end) = (*blocks.first()?, *blocks.last()?);
+        let mut at = |row| {
+            let node = self.transcript.node_row_at_row(&self.lua, width, row)?;
+            Some(node.block_id())
+        };
+        let first = at(first).unwrap_or(start);
+        let last = (last < rows).then(|| at(last)).flatten();
+        Some((first, last.unwrap_or(end)))
+    }
+
     /// Asks for the entries that something seeks, or for the ones next to the known
     /// ones once the user comes near them, or to learn which message is above.
     pub(super) fn fetch_entries(&mut self) {
@@ -1198,9 +1283,12 @@ impl TuiApp {
             None if viewer.known.wanted.is_some() => None,
             None => {
                 let screen = u64::from(self.layout.viewport_rows());
-                let ahead = screen * FETCH_AHEAD;
                 let top = self.transcript_scroll_top();
                 let rows = self.transcript_win().viewport.map_or(0, |it| it.total_rows);
+                let ahead = match history.resident_retained_bytes() >= PLENTY_BYTES {
+                    true => close_rows(screen, rows),
+                    false => screen * FETCH_AHEAD,
+                };
                 let near_start = top <= ahead || !viewer.known.replica.prompt_known();
                 let near_end = top + screen + ahead >= rows;
                 let start = near_start.then(|| before(None)).flatten();

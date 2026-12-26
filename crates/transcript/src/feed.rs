@@ -563,6 +563,66 @@ impl Replica {
         (!self.end).then_some(last.get())
     }
 
+    /// Forgets entries at both ends of `history` until it holds no more than
+    /// `most` bytes, but at least `least`: an entry stays if less would be left
+    /// without it. The entries from `first` to `last` stay too. A page brings the
+    /// others back.
+    pub fn trim(
+        &mut self,
+        history: &mut BlockHistory,
+        (first, last): (BlockId, BlockId),
+        (least, most): (usize, usize),
+    ) {
+        let known = history
+            .resident_blocks()
+            .map(|(_, id, saved)| (id, saved, history.entry_bytes(id)))
+            .collect::<Vec<_>>();
+        let size = |entries: &[(BlockId, bool, usize)]| {
+            entries.iter().map(|(_, _, bytes)| bytes).sum::<usize>()
+        };
+        let mut held = size(&known);
+        if held <= most {
+            return;
+        }
+        let position = |wanted| known.iter().position(|(id, ..)| *id == wanted);
+        let Some((first, last)) = position(first).zip(position(last)) else {
+            return;
+        };
+        let (mut start, mut end) = (0, known.len());
+        let (mut above, mut below) = (size(&known[..first]), size(&known[last + 1..]));
+        while held > most && (start < first || end > last + 1) {
+            let from_start = start < first && (above >= below || end == last + 1);
+            let (_, _, bytes) = known[if from_start { start } else { end - 1 }];
+            if held - bytes < least {
+                break;
+            }
+            held -= bytes;
+            if from_start {
+                start += 1;
+                above -= bytes;
+            } else {
+                end -= 1;
+                below -= bytes;
+            }
+        }
+        let saved = known[..start].iter().filter(|(_, saved, _)| *saved).count();
+        // Only the count of saved entries tells that some come before.
+        if self.first + saved as u64 > 0 {
+            let dropped = known[..start].iter().rev();
+            if let Some(prompt) = dropped.clone().find_map(|(id, ..)| history.prompt(*id)) {
+                self.prompt = Some(prompt);
+                self.prompt_known = true;
+            }
+            dropped.for_each(|(id, ..)| history.remove_block(*id));
+            self.first += saved as u64;
+        }
+        if end < known.len() {
+            self.end = false;
+            let dropped = known[end..].iter().rev();
+            dropped.for_each(|(id, ..)| history.remove_block(*id));
+        }
+    }
+
     /// Shows how long the running calls take by `now`, of which the session
     /// says nothing.
     pub fn pass_time(&mut self, history: &mut BlockHistory, now: Instant) {
@@ -690,7 +750,11 @@ impl Replica {
         Ok(())
     }
 
-    fn apply_change(&self, history: &mut BlockHistory, change: &EntryChange) -> Result<(), Desync> {
+    fn apply_change(
+        &mut self,
+        history: &mut BlockHistory,
+        change: &EntryChange,
+    ) -> Result<(), Desync> {
         match change {
             EntryChange::Remove { id } => history.remove_block(BlockId::new(*id)),
             EntryChange::Insert { after, entry } => {
@@ -704,6 +768,9 @@ impl Replica {
                 } else if history.is_empty() || (self.first == 0 && self.end) {
                     let id = entry.id;
                     return Err(Desync::new(format!("entry {id} follows an unknown one")));
+                } else if self.end && entry.kind == PROMPT_KIND {
+                    // It comes before the known entries.
+                    self.prompt_known = false;
                 }
             }
             EntryChange::Put { entry } => {
@@ -1343,6 +1410,7 @@ mod tests {
     #[test]
     fn a_copy_that_moves_around_holds_entries_that_follow_each_other() {
         let (mut moves, mut away, mut starts_over) = (0, 0, 0);
+        let (mut trims, mut prompts) = (0, 0);
         for seed in 1..=300 {
             let mut random = Random(0x9e37_79b9_7f4a_7c15 ^ seed);
             let mut conversation = Conversation::new();
@@ -1383,6 +1451,21 @@ mod tests {
                     starts_over += usize::from(!copy.is_empty());
                     continue;
                 }
+                if random.below(3) == 0 && !copy.is_empty() {
+                    let ids = copy.resident_blocks().map(|(_, id, _)| id);
+                    let ids = ids.collect::<Vec<_>>();
+                    let first = random.below(ids.len() as u64) as usize;
+                    let last = first + random.below((ids.len() - first) as u64) as usize;
+                    let most = random.below(3_000) as usize;
+                    let least = random.below(most as u64 + 1) as usize;
+                    let held = copy.resident_retained_bytes();
+                    replica.trim(&mut copy, (ids[first], ids[last]), (least, most));
+                    let shown = ids[first..=last].iter();
+                    assert!(shown.clone().all(|id| copy.contains(*id)), "{context}");
+                    let left = copy.resident_retained_bytes();
+                    assert!(left == held || left >= least, "{context}");
+                    trims += usize::from(left < held);
+                }
                 assert!(copy.residence_is_consistent(), "{context}");
                 away += usize::from(!replica.has_end());
 
@@ -1403,6 +1486,13 @@ mod tests {
                         "{context}: {places:?}"
                     );
                     assert_eq!(places.len(), ours.len(), "{context}");
+                    if replica.has_end() && replica.prompt_known() && !places.is_empty() {
+                        let above = known[..places[0]].iter().rev();
+                        let above = above.map(|id| BlockId::new(*id));
+                        let above = above.filter_map(|id| told.prompt(id)).next();
+                        assert_eq!(replica.prompt(), above.as_ref(), "{context}");
+                        prompts += usize::from(above.is_some());
+                    }
                 }
                 let last = ours.last().map(|entry| entry.id);
                 if replica.has_end() && !told.blocks().is_empty() {
@@ -1427,6 +1517,10 @@ mod tests {
         assert!(
             moves > 1_000 && away > 1_000 && starts_over < 10,
             "{moves} moves, {away} away from the end, {starts_over} started over"
+        );
+        assert!(
+            trims > 1_000 && prompts > 1_000,
+            "{trims} trims, {prompts} prompts"
         );
     }
 

@@ -1110,6 +1110,69 @@ fn scrolling_down_from_the_start_reaches_every_turn_and_then_the_tail() {
 }
 
 #[test]
+fn a_ui_that_goes_through_a_long_transcript_keeps_only_a_part_of_it() {
+    const TURNS: usize = 350;
+    let mut app = chat_at_its_start(TURNS);
+    let held = |app: &TestApp| app.tui.transcript.history().resident_retained_bytes();
+    let mut most = 0;
+    for (key, turns) in [
+        ('f', &mut (0..TURNS) as &mut dyn Iterator<Item = usize>),
+        ('b', &mut (0..TURNS).rev()),
+    ] {
+        let mut seen = turns.next().unwrap();
+        let mut next = turns.next();
+        for _ in 0..8_000 {
+            if next.is_none() {
+                break;
+            }
+            press_and_render(&mut app, KeyCode::Char(key), KeyModifiers::CONTROL);
+            most = most.max(held(&app));
+            let mut shown = turns_on_screen(&app);
+            if key == 'b' {
+                shown.reverse();
+            }
+            for turn in shown {
+                if Some(turn) == next {
+                    (seen, next) = (turn, turns.next());
+                }
+                assert_eq!(turn, seen, "Ctrl-{key} passed over a turn");
+            }
+        }
+        assert_eq!(next, None, "Ctrl-{key} stopped after turn {seen}");
+    }
+    assert!(most < 2 * 1024 * 1024, "held {most} bytes");
+    assert!(app.tui.transcript.history().record_count() < TURNS);
+}
+
+#[test]
+fn a_ui_that_follows_a_growing_transcript_keeps_only_its_end() {
+    let mut app = saved_tall_chat_app(3);
+    block_nav(&mut app, "gg");
+    app.tui.scroll_window(
+        crate::app::TRANSCRIPT_WIN,
+        crate::app::transcript_scroll::WindowScrollCommand::Tail,
+    );
+    app.render_silent();
+    let (count, mut most) = (300, 0);
+    for index in 0..count {
+        app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+            content: format!("answer {index} {}", "word ".repeat(2_000)).into(),
+        });
+        app.sync();
+        app.render_silent();
+        most = most.max(app.tui.transcript.history().resident_retained_bytes());
+    }
+    assert!(most < 2 * 1024 * 1024, "held {most} bytes");
+    assert!(app.transcript_window().is_following_tail());
+    let latest = app.tui.transcript.history().blocks().last().copied();
+    let latest = latest.and_then(|id| app.tui.transcript.history().first_line(id));
+    assert!(latest.is_some_and(|line| line.starts_with(&format!("answer {}", count - 1))));
+
+    block_nav(&mut app, "gg");
+    assert_eq!(cursor_turn(&app), 0);
+}
+
+#[test]
 fn bottom_of_the_known_entries_is_not_the_tail() {
     let mut app = chat_at_its_start(300);
     app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {

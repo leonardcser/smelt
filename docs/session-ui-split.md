@@ -101,6 +101,7 @@ after the ones it has, or those around a place, which it then has instead. So wh
 always follows each other, and it can hold any part of a long transcript. The
 terminal UI gets the page before the ones it has as the view gets near it. A jump to the
 start or to a search match far back waits for its pages, and so do the keys typed meanwhile.
+It keeps about 1 MiB of entries, and forgets those furthest from the view.
 
 Time that passes is no change. A tool call or an agent tells when it started, and each
 UI runs its own clock from there.
