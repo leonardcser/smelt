@@ -257,6 +257,11 @@ impl TranscriptDocument {
         })
     }
 
+    /// Whether the next frame moves the view.
+    pub(crate) fn has_pending_projection(&self) -> bool {
+        self.view.pending_projection.is_some()
+    }
+
     pub(crate) fn has_pending_local_scroll_top(&self) -> bool {
         self.view
             .pending_projection

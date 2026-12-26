@@ -36,7 +36,7 @@ use smelt_core::messages::{MessageKind, Notice};
 use smelt_core::part::Part;
 use smelt_core::projects::SavedProjects;
 use smelt_core::{ActiveModel, ModelAvailability};
-use smelt_edit::{AttachedText, RowIndex};
+use smelt_edit::{tail_scroll_top, AttachedText, RowIndex};
 use smelt_harness::lifecycle::exit::{ExitKind, ExitStatus};
 use smelt_harness::session::typed;
 use smelt_transcript::feed::Replica;
@@ -251,6 +251,12 @@ impl Viewer {
     /// The last message of the user before the known entries, if it is known.
     pub(super) fn prompt(&self) -> Option<&protocol::feed::Prompt> {
         self.known.replica.prompt()
+    }
+
+    /// Has this UI keep every entry that it gets.
+    #[cfg(any(test, feature = "harness"))]
+    pub(super) fn keep_every_entry(&mut self) {
+        self.known.left_bytes = usize::MAX - GROWTH_BYTES;
     }
 
     /// Asks the session for the entries `wanted`.
@@ -1208,7 +1214,8 @@ impl TuiApp {
             return;
         };
         let width = self.transcript_width() as u16;
-        let anchors = self.capture_transcript_view_anchors(width, true);
+        let follows = self.transcript_win().is_following_tail();
+        let anchors = self.capture_transcript_view_anchors(width, follows);
         let Role::Viewer(viewer) = &mut self.role else {
             return;
         };
@@ -1222,30 +1229,32 @@ impl TuiApp {
     }
 
     /// The first and last entry that the view needs, with some around them. `None`
-    /// while something seeks others.
+    /// while the view is on its way to others.
     fn entries_in_use(&mut self) -> Option<(BlockId, BlockId)> {
-        if self
-            .transcript
-            .seek
-            .needs_in(super::TRANSCRIPT_WIN)
-            .is_some()
-        {
+        let needs = self.transcript.seek.needs_in(super::TRANSCRIPT_WIN);
+        if needs.is_some() || self.transcript.has_pending_projection() {
             return None;
         }
+        let width = self.transcript_width() as u16;
+        let rows = self.transcript.total_rows(&self.lua, width);
         let screen = RowIndex::from(self.layout.viewport_rows());
-        let top = self.transcript_scroll_top();
         let window = self.transcript_win();
+        let follows = window.is_following_tail();
+        // Entries may have come since the last frame, and the next one shows the
+        // tail that is there by then.
+        let top = match follows {
+            true => tail_scroll_top(rows, self.layout.viewport_rows()),
+            false => window.scroll_top(),
+        };
         let marks = window.document_view_state().marks();
         // Following the tail leaves the cursor behind, until a key brings it back.
-        let left_behind = window.is_following_tail() && !window.selection_active();
+        let left_behind = follows && !window.selection_active();
         let cursor = (!left_behind).then_some(marks.cursor);
         let marked = [cursor, marks.selection_anchor, marks.press];
         let marked = marked.into_iter().flatten().map(|at| at.row);
         let (first, last) = marked.fold((top, top + screen), |(first, last), row| {
             (first.min(row), last.max(row))
         });
-        let width = self.transcript_width() as u16;
-        let rows = self.transcript.total_rows(&self.lua, width);
         // More than what the viewer asks for, or it would do so right away.
         let margin = 2 * close_rows(screen, rows);
         let (first, last) = (first.saturating_sub(margin), last + margin);

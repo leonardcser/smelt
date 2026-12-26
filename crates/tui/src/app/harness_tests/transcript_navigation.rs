@@ -1173,6 +1173,30 @@ fn a_ui_that_follows_a_growing_transcript_keeps_only_its_end() {
 }
 
 #[test]
+fn a_ui_that_follows_the_tail_keeps_it_when_much_arrives_between_two_frames() {
+    let mut app = saved_tall_chat_app(3);
+    app.render_silent();
+    assert!(app.transcript_window().is_following_tail());
+    for index in 0..300 {
+        app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+            content: format!("answer {index} {}", "word ".repeat(2_000)).into(),
+        });
+        app.sync();
+    }
+    app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+        content: "the newest answer".into(),
+    });
+    app.sync();
+    app.render_silent();
+    assert!(app.transcript_window().is_following_tail());
+    let screen = transcript_viewport_lines(&app);
+    assert!(
+        screen.iter().any(|line| line.contains("the newest answer")),
+        "{screen:#?}"
+    );
+}
+
+#[test]
 fn bottom_of_the_known_entries_is_not_the_tail() {
     let mut app = chat_at_its_start(300);
     app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {

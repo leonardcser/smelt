@@ -1339,6 +1339,9 @@ impl TestApp {
 
     /// Has the UI get every entry of the transcript.
     pub(crate) fn fetch_whole_transcript(&mut self) {
+        if let Some(viewer) = self.tui.viewer_mut() {
+            viewer.keep_every_entry();
+        }
         loop {
             let history = self.tui.transcript.history();
             let viewer = self.tui.viewer();
