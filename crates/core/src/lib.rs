@@ -4,8 +4,7 @@
 extern crate self as smelt_core;
 
 #[cfg(test)]
-#[global_allocator]
-static GLOBAL_ALLOCATOR: allocator::Allocator = allocator::ALLOCATOR;
+smelt_core::install_allocator!(ALLOCATOR<true>);
 
 pub mod actions;
 pub mod agents;

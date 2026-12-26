@@ -1,9 +1,8 @@
-/// Route the tui test binary through the counting global allocator so the
-/// per-event allocation snapshots in tests see real numbers. Production
-/// builds install the allocator in `src/main.rs`.
+// Route the tui test binary through the counting global allocator so the
+// per-event allocation snapshots in tests see real numbers. Production
+// builds install the allocator in `src/main.rs`.
 #[cfg(test)]
-#[global_allocator]
-static ALLOCATOR: smelt_core::allocator::Allocator = smelt_core::allocator::ALLOCATOR;
+smelt_core::install_allocator!(ALLOCATOR<true>);
 
 pub mod app;
 #[cfg(any(test, feature = "transcript-fixture"))]

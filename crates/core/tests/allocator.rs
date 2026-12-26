@@ -1,12 +1,10 @@
-//! A binary that links smelt-core gets its jemalloc options. jemalloc ignores a
-//! misnamed or unlinked options symbol, and only memory use would show it.
+//! A binary that installs smelt's allocator gets its jemalloc options. jemalloc
+//! ignores a misnamed or unlinked options symbol, and only memory use would show it.
 #![cfg(unix)]
 
-use smelt_core::allocator::{Allocator, ALLOCATOR};
 use tikv_jemalloc_ctl::{opt, raw};
 
-#[global_allocator]
-static GLOBAL: Allocator = ALLOCATOR;
+smelt_core::install_allocator!(ALLOCATOR<true>);
 
 #[test]
 fn jemalloc_runs_with_smelts_options() {

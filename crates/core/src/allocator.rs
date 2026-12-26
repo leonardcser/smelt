@@ -1,7 +1,6 @@
 //! Process allocator for every smelt binary, behind the counting shim: jemalloc,
-//! and mimalloc on Windows. Install with
-//! `#[global_allocator] static ALLOCATOR: Allocator = ALLOCATOR;` and call
-//! [`configure`] first thing in `main`.
+//! and mimalloc on Windows. Install with [`install_allocator!`](crate::install_allocator)
+//! and call [`configure`] first thing in `main`.
 
 #[cfg(unix)]
 use tikv_jemallocator::Jemalloc as Heap;
@@ -14,15 +13,31 @@ pub const ALLOCATOR: Allocator = Allocator::new(Heap);
 /// `smelt --bench` reports per-thread scopes, not process-wide snapshots.
 pub const CLI_ALLOCATOR: Allocator<false> = Allocator::thread_only(Heap);
 
-/// Tunes jemalloc for a long-lived interactive process, which it reads before
-/// `main`. Memory that threads and arenas hold back stays resident, so few arenas
-/// serve all threads, threads cache nothing, and freed pages soon go back to the
-/// OS. A short delay lets a burst of work reuse them, which costs less CPU than
-/// returning each one at once.
+/// Installs [`ALLOCATOR`] or [`CLI_ALLOCATOR`] in a binary:
+/// `smelt_core::install_allocator!(ALLOCATOR<true>);`.
+///
+/// jemalloc reads its options from a symbol, for which it has an empty fallback.
+/// Only one in the binary itself, not in a library, is sure to replace that with
+/// every linker.
+#[macro_export]
+macro_rules! install_allocator {
+    ($allocator:ident<$process:literal>) => {
+        #[global_allocator]
+        static ALLOCATOR: $crate::allocator::Allocator<$process> = $crate::allocator::$allocator;
+
+        #[cfg(unix)]
+        #[cfg_attr(target_env = "musl", export_name = "malloc_conf")]
+        #[cfg_attr(not(target_env = "musl"), export_name = "_rjem_malloc_conf")]
+        static JEMALLOC_OPTIONS: &::std::ffi::c_char = $crate::allocator::JEMALLOC_OPTIONS;
+    };
+}
+
+/// Tunes jemalloc for a long-lived interactive process. Memory that threads and
+/// arenas hold back stays resident, so few arenas serve all threads, threads
+/// cache nothing, and freed pages soon go back to the OS. A short delay lets a
+/// burst of work reuse them, which costs less CPU than returning each one at once.
 #[cfg(unix)]
-#[cfg_attr(target_env = "musl", export_name = "malloc_conf")]
-#[cfg_attr(not(target_env = "musl"), export_name = "_rjem_malloc_conf")]
-static JEMALLOC_OPTIONS: &std::ffi::c_char = {
+pub const JEMALLOC_OPTIONS: &std::ffi::c_char = {
     let options = c"narenas:2,tcache:false,dirty_decay_ms:100";
     // SAFETY: the pointer to a literal is valid for the whole program.
     unsafe { &*options.as_ptr() }

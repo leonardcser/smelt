@@ -1,11 +1,10 @@
 //! Transcript and prompt presentation: parses prompt text into spans, lays
 //! transcript blocks out into display rows, and renders them into buffers.
 
-/// Route the view test binary through the counting global allocator so
-/// allocation-accounting tests see real numbers.
+// Route the view test binary through the counting global allocator so
+// allocation-accounting tests see real numbers.
 #[cfg(test)]
-#[global_allocator]
-static ALLOCATOR: smelt_core::allocator::Allocator = smelt_core::allocator::ALLOCATOR;
+smelt_core::install_allocator!(ALLOCATOR<true>);
 
 pub mod display_layout;
 pub mod display_renderers;

@@ -1,7 +1,6 @@
 //! Dev tooling. Invoke as `cargo xtask <command>` (see `.cargo/config.toml`).
 
-#[global_allocator]
-static ALLOCATOR: smelt_core::allocator::Allocator = smelt_core::allocator::ALLOCATOR;
+smelt_core::install_allocator!(ALLOCATOR<true>);
 
 mod bench;
 #[cfg(unix)]

@@ -25,8 +25,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tui::app::Opening;
 
-#[global_allocator]
-static ALLOCATOR: smelt_core::allocator::Allocator<false> = smelt_core::allocator::CLI_ALLOCATOR;
+smelt_core::install_allocator!(CLI_ALLOCATOR<false>);
 
 #[derive(Debug, serde::Serialize)]
 struct SessionDoctorOutput {
