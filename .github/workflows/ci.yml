@@ -118,8 +118,8 @@ jobs:
       - name: Check packaged crates on their minimum Rust version
         run: scripts/check_msrv.sh
 
-  macos-sandbox:
-    name: macOS sandbox
+  macos:
+    name: macOS
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -128,6 +128,8 @@ jobs:
 
       - name: Test the Seatbelt sandbox
         run: cargo test --locked -p smelt-sandbox
+      - name: Test the allocator options
+        run: cargo test --locked -p smelt-core --test allocator
 
   windows:
     name: Windows

@@ -32,8 +32,6 @@ notify = { workspace = true }
 chrono = "0.4.45"
 scoped-tls-hkt = "0.1.5"
 tempfile.workspace = true
-mimalloc = "0.1.52"
-libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
 smelt-kernel.workspace = true
 smelt-tools.workspace = true
 smelt-session.workspace = true
@@ -43,13 +41,23 @@ rusqlite = { version = "0.43.0", default-features = false, features = ["hooks", 
 smelt-store.workspace = true
 smelt-control.workspace = true
 
-# musl's malloc maps and unmaps large blocks on every call. Overriding the C
-# allocator routes bundled C libraries such as SQLite through mimalloc too.
+[target.'cfg(unix)'.dependencies]
+tikv-jemallocator = { version = "0.8.0", default-features = false }
+
+# musl's malloc maps and unmaps large blocks on every call. Replacing the C
+# allocator routes bundled C libraries such as SQLite through jemalloc too.
 [target.'cfg(target_env = "musl")'.dependencies]
-mimalloc = { version = "0.1.52", features = ["override"] }
+tikv-jemallocator = { version = "0.8.0", default-features = false, features = ["unprefixed_malloc_on_supported_platforms"] }
+
+[target.'cfg(windows)'.dependencies]
+mimalloc = "0.1.52"
+libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
 
 [dev-dependencies]
 smelt-test-support = { workspace = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+tikv-jemalloc-ctl = { version = "0.8.0", default-features = false }
 
 [build-dependencies]
 mlua.workspace = true
