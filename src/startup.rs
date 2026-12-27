@@ -286,9 +286,6 @@ where
         }
         if s == "--host" || s.starts_with("--host=") {
             host = true;
-            if kind != LaunchKind::Command {
-                kind = LaunchKind::RemoteWindow;
-            }
             continue;
         }
         // The address of a session names its machine too.
@@ -301,9 +298,6 @@ where
         };
         if resumed.is_some_and(|id| !id.starts_with('-') && id.contains('/')) {
             host = true;
-            if kind == LaunchKind::Window {
-                kind = LaunchKind::RemoteWindow;
-            }
             continue;
         }
         if s == "--prompt-file" {

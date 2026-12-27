@@ -17,6 +17,7 @@ use cli::{
 };
 use headless::Printer;
 use smelt_core::prompt_inputs::{PromptInputs, SystemPrompt};
+use smelt_core::FrontendKind;
 use smelt_harness::session::{RunOptions, Stay};
 use smelt_lifecycle::exit::HANDOFF_ENV;
 use smelt_lifecycle::signals;
@@ -494,13 +495,8 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
     // agent session: nothing to resume, set up, persist or publish.
     let agent_session = lua_command.is_none();
     // The session runs in a process of its own, so it outlives this terminal
-    // and others can show it.
-    let apart = kind == LaunchKind::Window && agent_session;
-    let frontend = match agent_session {
-        true => kind.frontend(),
-        false => LaunchKind::Command.frontend(),
-    };
-    lua_runtime.shared().set_frontend(frontend);
+    // and others can show it. `--host` starts it on another machine.
+    let apart = kind == LaunchKind::Window && agent_session && args.host.is_none();
 
     if !terminal && kind.takes_terminal() {
         eprintln!("error: smelt needs a terminal; see `smelt --help` for other ways to run it");
@@ -593,8 +589,8 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
         || args.api_key_env.is_some()
         || args.provider_type.is_some()
         || args.model.is_some();
-    if kind == LaunchKind::Window
-        && agent_session
+    let shows_here = |session: &smelt_control::Client| session.host().is_here();
+    if shown.as_ref().is_some_and(shows_here)
         && !has_provider_cli_flags
         && default_init_lua.as_deref().is_some_and(|p| !p.exists())
         && !setup::has_authed_provider()
@@ -640,6 +636,13 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
         }
         (None, None) => (initial_message, None),
     };
+    let frontend = match &viewer {
+        Some(viewer) if viewer.is_here() => FrontendKind::Viewer,
+        Some(_) => FrontendKind::RemoteViewer,
+        None if agent_session => kind.frontend(),
+        None => FrontendKind::Command,
+    };
+    lua_runtime.shared().set_frontend(frontend);
     let shows_ui = frontend.shows_ui();
 
     // Git runs while Lua loads; the workspace reads the result when it is built.

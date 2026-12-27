@@ -15,8 +15,6 @@ pub enum LaunchKind {
     /// subcommand, in this terminal.
     #[default]
     Window,
-    /// The view of a session on another machine, in this terminal.
-    RemoteWindow,
     /// A session in the background, which any UI can show.
     Detached,
     /// A session for the UI that starts it.
@@ -44,13 +42,12 @@ impl LaunchKind {
             Self::Window => smelt_core::FrontendKind::Viewer,
             Self::Command => smelt_core::FrontendKind::Command,
             Self::Detached | Self::Attended => smelt_core::FrontendKind::Session,
-            Self::RemoteWindow => smelt_core::FrontendKind::RemoteViewer,
         }
     }
 
     /// Whether it needs a terminal from the start.
     pub fn takes_terminal(self) -> bool {
-        matches!(self, Self::Window | Self::RemoteWindow)
+        self == Self::Window
     }
 }
 
@@ -103,14 +100,10 @@ impl Args {
                 labels.map(str::to_string).collect()
             })
         };
-        let host = text("host");
-        let kind = match &host {
-            Some(_) => LaunchKind::RemoteWindow,
-            None => LaunchKind::FLAGS
-                .into_iter()
-                .find(|(flag, _)| matches.flag(flag))
-                .map_or_else(LaunchKind::default, |(_, kind)| kind),
-        };
+        let kind = LaunchKind::FLAGS
+            .into_iter()
+            .find(|(flag, _)| matches.flag(flag))
+            .map_or_else(LaunchKind::default, |(_, kind)| kind);
         Self {
             kind,
             command: matches
@@ -134,7 +127,7 @@ impl Args {
             no_system_prompt: matches.flag("no-system-prompt"),
             log_level: text("log-level").unwrap_or_default(),
             control: matches.flag("control"),
-            host,
+            host: text("host"),
             preview: matches.flag("preview"),
             idle_exit: matches.get("idle-exit"),
             origin: smelt_session::SessionOrigin {
@@ -596,9 +589,6 @@ pub fn parse(
             };
             args.host = Some(host);
             *session = id.to_owned();
-            if args.kind == LaunchKind::Window {
-                args.kind = LaunchKind::RemoteWindow;
-            }
         }
     }
     Ok((args, values, command))

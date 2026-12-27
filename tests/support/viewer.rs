@@ -362,6 +362,26 @@ fn a_terminal_reads_files_and_asks_aside_on_another_machine() {
     screen.wait_for("895 unchanged lines");
 }
 
+#[test]
+fn a_preview_by_session_id_reads_the_repository_on_another_machine() {
+    let machines = Machines::new();
+    let there = machines.there.path();
+    let _model = model(there, "", 0);
+    let work = there.join("work");
+    std::fs::create_dir(&work).unwrap();
+    std::fs::write(work.join("harbor.md"), "the lighthouse blinks").unwrap();
+    let git = Command::new("git").args(["init", "-q"]).arg(&work).status();
+    assert!(git.unwrap().success());
+    let address = machines.session(&["start", "--host", "box", "-C", "work"]);
+
+    let mut cmd = machines.local(command(machines.here.path()));
+    cmd.args(["--preview", "--session-id", &address]);
+    let mut screen = Screen::open(cmd);
+    screen.wait_for("test-model");
+    screen.type_text("/diff\r");
+    screen.wait_for("the lighthouse blinks");
+}
+
 /// The result of the last tool call in a model request.
 fn tool_result(body: &Value) -> String {
     let last = &body["messages"].as_array().unwrap().last().unwrap()["content"];
