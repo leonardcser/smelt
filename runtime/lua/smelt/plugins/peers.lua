@@ -106,7 +106,7 @@ smelt.tools.register({
   preview = function(args)
     if type(args.message) == 'string' then return smelt.layout.text(args.message) end
   end,
-  description = 'Send a message to a live peer without waiting for a reply. The transcript shows the message; avoid repeating it or announcing success.',
+  description = 'Send a message to a live peer without waiting for a reply. It is queued and joins the peer’s conversation: the peer reads it in its running turn, or starts one if idle. Any reply arrives later as a peer message. The transcript shows the message; avoid repeating it or announcing success.',
   parameters = {
     type = 'object', required = { 'to', 'message' },
     properties = {
