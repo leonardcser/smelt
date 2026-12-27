@@ -455,7 +455,7 @@ impl Session {
                 root: project.active_root.display().to_string(),
                 project: project.project_name.clone(),
                 branch: project.branch.clone(),
-                worktree: project.worktree_name.clone().unwrap_or_default(),
+                worktree: project.linked_worktree().unwrap_or_default(),
             },
             session: PublicSession {
                 model: model.map(|model| model.key.clone()),

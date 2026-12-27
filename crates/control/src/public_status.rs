@@ -162,7 +162,7 @@ pub struct PublicWorkspace {
     pub project: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub branch: String,
-    /// The worktree smelt manages at `root`, if any.
+    /// The name of the linked worktree at `root`, if it is one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub worktree: String,
 }

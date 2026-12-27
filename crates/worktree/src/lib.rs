@@ -62,6 +62,15 @@ impl ProjectContext {
         main_worktree(self.repository_key.as_deref()?).filter(|main| *main != self.active_root)
     }
 
+    /// The name of the linked worktree, if this is one: its branch if smelt
+    /// manages it, or else its directory.
+    pub fn linked_worktree(&self) -> Option<String> {
+        self.worktree_name.clone().or_else(|| {
+            self.main_root()?;
+            path_name(&self.active_root)
+        })
+    }
+
     /// A managed worktree's path as shown to the user, from the project's
     /// root or home. Empty outside a managed worktree.
     pub fn display_path(&self, home: &Path) -> String {
@@ -1342,6 +1351,8 @@ mod tests {
         assert_eq!(ctx.branch, "feature");
         assert!(!ctx.managed_worktree);
         assert_eq!(ctx.worktree_name, None);
+        assert_eq!(ctx.linked_worktree().as_deref(), Some("feature-tree"));
+        assert_eq!(main_ctx.linked_worktree(), None);
         assert!(ctx
             .allowed_roots
             .iter()

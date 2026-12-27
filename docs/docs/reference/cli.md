@@ -215,7 +215,7 @@ can't read.
 | `running_procs`, `running_agents`        | Number of background commands and subagents                                                  |
 | `workspace.cwd`, `workspace.root`        | Working directory, and its Git checkout                                                      |
 | `workspace.project`                      | Name of the project                                                                          |
-| `workspace.branch`, `workspace.worktree` | Git branch and managed worktree, if any                                                      |
+| `workspace.branch`, `workspace.worktree` | Git branch, and name of the linked worktree, if any                                          |
 | `session.id`, `session.parent_id`        | Id of the session, and of the one it was forked from                                         |
 | `session.title`, `session.slug`          | Title and short name, once there is one                                                      |
 | `session.mode`, `session.model`          | Current mode and model                                                                       |
