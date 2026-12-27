@@ -143,13 +143,22 @@ pub enum SessionError {
         turn: u64,
         #[serde(flatten)]
         pause: TurnPause,
+        /// Unknown for a turn that made way for another message or a restart.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cancelled_by: Option<Actor>,
     },
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ControlError {
     UnknownSession,
+    /// The session is saved, but no process runs it.
+    NotRunning {
+        /// Unknown if an older smelt ran it last, or none ever did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ended: Option<Ending>,
+    },
     StaleTurn,
     TurnRunning,
     TurnExpired,
@@ -163,6 +172,113 @@ pub enum ControlError {
     Outdated,
     /// The owner ended before it answered.
     Disconnected,
+}
+
+/// How a session ended. A restart does not end it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ending {
+    pub at_ms: u64,
+    #[serde(flatten)]
+    pub how: EndedHow,
+}
+
+/// Who stopped a session or its turn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Actor {
+    /// In a UI that showed the session.
+    User,
+    /// Another session, as it named itself. A label, not proof.
+    Session {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    /// A program that named no session, such as `smelt session stop` in a shell.
+    Program,
+    /// The session itself.
+    Itself,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "how", rename_all = "snake_case")]
+pub enum EndedHow {
+    /// It was told to end.
+    Stopped {
+        by: Actor,
+    },
+    /// Its user left, and it had nothing left to do.
+    Left,
+    /// It went unused for as long as it may.
+    Idle,
+    /// The UI that it waited for did not come back.
+    Disconnected,
+    /// It did the one thing it was started for.
+    Done,
+    Failed,
+    /// A signal ended its process.
+    Signal,
+    /// Another process was to go on with it.
+    Restarting,
+    /// Its process was gone without a word, some time after it saved last.
+    Crashed,
+}
+
+impl EndedHow {
+    /// Who stopped what still ran in it. A restart does not say who asked.
+    pub fn by(&self) -> Option<Actor> {
+        match self {
+            Self::Stopped { by } => Some(by.clone()),
+            Self::Left => Some(Actor::User),
+            Self::Restarting => None,
+            _ => Some(Actor::Itself),
+        }
+    }
+}
+
+impl std::fmt::Display for Actor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::User => f.write_str("the user"),
+            Self::Session { id, title: None } => write!(f, "session {id}"),
+            Self::Session {
+                id,
+                title: Some(title),
+            } => write!(f, "session {id} \"{title}\""),
+            Self::Program => f.write_str("a command outside smelt"),
+            Self::Itself => f.write_str("the session itself"),
+        }
+    }
+}
+
+impl std::fmt::Display for EndedHow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Stopped { by: Actor::User } => "the user closed it",
+            Self::Stopped { by: Actor::Itself } => "it ended itself",
+            Self::Stopped { by } => return write!(f, "{by} stopped it"),
+            Self::Left => "the user left it",
+            Self::Idle => "it went unused for too long",
+            Self::Disconnected => "its terminal did not come back",
+            Self::Done => "it finished its task",
+            Self::Failed => "it failed",
+            Self::Signal => "a signal ended its process",
+            Self::Restarting => "it was about to restart",
+            Self::Crashed => "its process crashed or was killed",
+        })
+    }
+}
+
+/// How long before `now_ms` something happened, for a person to read.
+fn ago(at_ms: u64, now_ms: u64) -> String {
+    let minutes = now_ms.saturating_sub(at_ms) / 60_000;
+    let (count, unit) = match minutes {
+        0 => return "just now".into(),
+        1..60 => (minutes, "minute"),
+        60..1440 => (minutes / 60, "hour"),
+        _ => (minutes / 1440, "day"),
+    };
+    format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" })
 }
 
 impl From<ControlError> for SessionError {
@@ -193,7 +309,24 @@ impl std::fmt::Display for SessionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Message(message) => f.write_str(message),
+            Self::Control(ControlError::NotRunning { ended: None }) => {
+                f.write_str("the session is saved but not running")
+            }
+            Self::Control(ControlError::NotRunning { ended: Some(ended) }) => {
+                let now = crate::clock::unix_ms(std::time::SystemTime::now());
+                write!(
+                    f,
+                    "the session is saved but not running: {}, {}",
+                    ended.how,
+                    ago(ended.at_ms, now)
+                )?;
+                match ended.how.by() {
+                    Some(Actor::User) => f.write_str("; resume it only if the user asks"),
+                    _ => Ok(()),
+                }
+            }
             Self::Control(kind) => f.write_str(match kind {
+                ControlError::NotRunning { .. } => unreachable!("handled above"),
                 ControlError::UnknownSession => "no live session with this ID accepts control",
                 ControlError::StaleTurn => "turn is no longer active",
                 ControlError::TurnRunning => "turn has not finished",
@@ -210,8 +343,15 @@ impl std::fmt::Display for SessionError {
                 }
                 ControlError::Disconnected => "session disconnected; outcome unknown",
             }),
-            Self::Turn { turn, pause } => match pause.kind {
-                Some(ModelErrorKind::Cancelled) => write!(f, "turn {turn} cancelled"),
+            Self::Turn {
+                turn,
+                pause,
+                cancelled_by,
+            } => match pause.kind {
+                Some(ModelErrorKind::Cancelled) => match cancelled_by {
+                    Some(by) => write!(f, "turn {turn} cancelled by {by}"),
+                    None => write!(f, "turn {turn} cancelled"),
+                },
                 Some(kind) => write!(f, "turn {turn} failed: {}", kind.as_str()),
                 None => write!(f, "turn {turn} failed"),
             },
@@ -325,6 +465,8 @@ pub struct TurnSummary {
 pub struct TurnRecord {
     #[serde(flatten)]
     pub summary: TurnSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancelled_by: Option<Actor>,
     pub text: Option<String>,
     pub text_omitted: bool,
 }

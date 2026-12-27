@@ -634,7 +634,7 @@ fn cancelled_turn_preserves_deferred_mode_change_for_replacement_turn() {
     settle(&mut app);
     assert_eq!(app.session.conversation.pending.appends().len(), 1);
 
-    app.discard_turn(TurnEnd::Cancelled);
+    app.discard_turn(TurnEnd::Cancelled { by: None });
     assert_eq!(app.session.conversation.pending.appends().len(), 1);
     assert_eq!(
         app.session.conversation.pending.appends()[0].mode(),

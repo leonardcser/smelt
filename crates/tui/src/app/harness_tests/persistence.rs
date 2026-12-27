@@ -2802,7 +2802,7 @@ fn cancel_or_shutdown_preserves_committed_tool_invocations() {
             Finalizer::Cancel => app.cancel(),
             Finalizer::Shutdown => {
                 if app.agent_running() {
-                    app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled);
+                    app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled { by: None });
                 }
             }
         }

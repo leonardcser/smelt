@@ -3,7 +3,7 @@
 use super::turn::TurnEnd;
 use super::Session;
 use crate::control::{Access, Endpoint};
-use protocol::session::SessionError;
+use protocol::session::{Actor, EndedHow, SessionError};
 use smelt_core::part::Part;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,7 +51,11 @@ impl Session {
     /// Unless the session has to stop now, local quit checks still apply and
     /// nothing the user has open is lost. A restart brings the UIs elsewhere
     /// back with what they hold.
-    pub(crate) fn exit_for_control(&mut self, intent: ExitIntent) -> Result<(), String> {
+    pub(crate) fn exit_for_control(
+        &mut self,
+        intent: ExitIntent,
+        how: EndedHow,
+    ) -> Result<(), String> {
         if intent != ExitIntent::StopNow {
             if let Some(reason) = self.reason_to_stay(intent) {
                 return Err(reason);
@@ -60,7 +64,7 @@ impl Session {
         match intent {
             ExitIntent::Restart => self.request_restart(false)?,
             ExitIntent::StopNow if self.quit_is_pending() => {}
-            ExitIntent::Stop | ExitIntent::StopNow => self.request_quit(None),
+            ExitIntent::Stop | ExitIntent::StopNow => self.request_quit(how, None),
         }
         Ok(())
     }
@@ -85,14 +89,31 @@ impl Session {
         }
     }
 
-    /// Cancels the turn because the user or a controller asked for it.
-    pub(crate) fn cancel_turn(&mut self) {
+    /// Who asks to stop something here, by the ID that the caller gave itself. Without
+    /// one it is a program that `controls` the session, or its user.
+    pub(crate) fn asked_by(&self, from: Option<String>, controls: bool) -> Actor {
+        let Some(id) = from else {
+            return match controls {
+                true => Actor::Program,
+                false => Actor::User,
+            };
+        };
+        if id == self.conversation.id() {
+            return Actor::Itself;
+        }
+        let store = self.conversation.open().sessions().store();
+        let title = store.session(&id).ok().flatten().and_then(|it| it.title);
+        Actor::Session { id, title }
+    }
+
+    /// Cancels the turn because `by` asked for it.
+    pub(crate) fn cancel_turn(&mut self, by: Actor) {
         protocol::log::entry(
             protocol::log::Level::Info,
             "agent_stop",
-            &serde_json::json!({ "reason": "user_cancel" }),
+            &serde_json::json!({ "reason": "cancelled", "by": by }),
         );
-        self.discard_turn(TurnEnd::Cancelled);
+        self.discard_turn(TurnEnd::Cancelled { by: Some(by) });
     }
 
     /// What runs or waits in the session, as the reason it cannot end now.

@@ -363,6 +363,12 @@ smelt.tools.register({
     screen.wait_for("slow_probe");
     let second = rpc.call("sessions/send", send("the queued one")).0;
     screen.wait_for("the queued one");
+    let waits = command(home)
+        .args(["session", "wait", &session])
+        .arg(second["submission"].as_str().unwrap())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
     screen.type_text("/restart\r");
     screen.wait_for("restarts before the next model request");
 
@@ -379,6 +385,10 @@ smelt.tools.register({
     assert!(body["messages"].to_string().contains("the queued one"));
     answer(stream, "both are done");
     screen.wait_for("both are done");
+    // Whoever waited through the restart gets the answer too.
+    let waited = waits.wait_with_output().unwrap();
+    let waited = String::from_utf8(waited.stdout).unwrap();
+    assert_eq!(waited.trim(), "both are done");
 
     let mut wait = |sent: &Value| {
         let submission = json!({"session":session, "submission":sent["submission"]});

@@ -536,7 +536,7 @@ impl TestApp {
     /// `EventOutcome::CancelAgent` → `discard_turn(true)`.
     pub fn cancel(&mut self) {
         self.session
-            .discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled);
+            .discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled { by: None });
         self.drain_cmd();
         self.sync();
     }

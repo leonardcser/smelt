@@ -142,7 +142,7 @@ fn public_status_cancelled_turn_is_idle_interrupted() {
     app.set_terminal_focus(false);
     app.start_turn(1);
 
-    app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled);
+    app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled { by: None });
     let (state, reason) = app.public_status_state_reason();
     assert_eq!(state, smelt_control::public_status::PublicState::Idle);
     assert_eq!(
@@ -197,7 +197,7 @@ fn ctrl_c_quits_from_interrupted_and_interrupted_paused() {
                 smelt_harness::session::status::Intake::Paused
             );
         } else {
-            app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled);
+            app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled { by: None });
             assert_eq!(
                 app.session.intake(),
                 smelt_harness::session::status::Intake::Idle
@@ -255,7 +255,7 @@ fn paused_commands_run_like_interrupted_commands() {
                     smelt_harness::session::status::Intake::Paused
                 );
             } else {
-                app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled);
+                app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled { by: None });
             }
 
             app.type_text("/paused-command-test");
@@ -2107,7 +2107,7 @@ fn cancelling_a_native_compaction_drops_the_waiting_interrupt() {
         app.press(KeyCode::Enter);
     }
     app.press(KeyCode::Esc);
-    app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled);
+    app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled { by: None });
     app.engine_event(EngineEvent::Turn(TurnEvent::Compaction {
         state: CompactionState::Stopped,
     }));

@@ -6,7 +6,7 @@ use super::{
 };
 use crate::follow::Follow;
 use crate::host::Place;
-use crate::local::{self, exchange, HANDOVER};
+use crate::local::{self, HANDOVER};
 use crate::stream::{Next, Stream};
 use crate::wire::{Following, Subscriber};
 use crate::{ControlError, Host, SessionChange, SessionError, Viewer, Watch};
@@ -241,7 +241,10 @@ impl Client {
     async fn stream(&self, operation: Operation) -> Result<Stream, SessionError> {
         let envelope = self.envelope(operation);
         match &self.host.0 {
-            Place::Here(_) => Ok(Stream::Socket(exchange(envelope).await?.1)),
+            Place::Here(local) => {
+                let (_, connection) = local::live(&local.here, envelope).await?;
+                Ok(Stream::Socket(connection))
+            }
             Place::Door(_) => Err("a sandboxed command cannot follow a session".into()),
             Place::Remote(remote) => remote.stream(envelope).await,
         }

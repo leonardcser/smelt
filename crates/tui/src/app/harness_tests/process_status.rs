@@ -199,7 +199,7 @@ async fn public_status_completed_survives_focus_until_next_turn() {
     assert_ne!(app.public_status_state_reason().0, PublicState::Completed);
     app.start_turn(3);
     request_session_completion(&app, 3).await;
-    app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled);
+    app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled { by: None });
     assert_ne!(app.public_status_state_reason().0, PublicState::Completed);
     app.start_turn(4);
     request_session_completion(&app, 4).await;

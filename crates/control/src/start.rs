@@ -83,9 +83,9 @@ impl Start {
     }
 
     /// Whether giving the task again after `error` cannot give it twice.
-    fn may_repeat(&self, error: ControlError) -> bool {
+    fn may_repeat(&self, error: &ControlError) -> bool {
         match error {
-            ControlError::UnknownSession => true,
+            ControlError::UnknownSession | ControlError::NotRunning { .. } => true,
             ControlError::Disconnected => self.key.is_some(),
             _ => false,
         }
@@ -148,7 +148,7 @@ impl Launcher {
             match given {
                 // Its process ended meanwhile.
                 Err(SessionError::Control(error))
-                    if start.may_repeat(error) && Instant::now() < deadline => {}
+                    if start.may_repeat(&error) && Instant::now() < deadline => {}
                 given => return given,
             }
             sleep(Duration::from_millis(20)).await;

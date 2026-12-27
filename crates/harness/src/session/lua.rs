@@ -4,7 +4,7 @@
 use super::Session;
 use scoped_tls_hkt::scoped_thread_local;
 use smelt_control::wire::Operation;
-use smelt_control::Observer;
+use smelt_control::{Actor, EndedHow, Observer};
 use smelt_core::busy::BusyToken;
 use smelt_core::host::{
     EngineState, ExitStatus, LuaPart, LuaRunningSession, LuaSession, PendingReply, SessionChange,
@@ -46,7 +46,7 @@ impl smelt_core::host::LuaHost for Host {
 
 impl LuaPart for Session {
     fn quit(&mut self, status: Option<ExitStatus>) {
-        self.request_quit(status);
+        self.request_quit(EndedHow::Stopped { by: Actor::Itself }, status);
     }
 
     fn detach(&mut self, next: Option<String>) -> Result<(), String> {
@@ -190,11 +190,11 @@ impl LuaSession for Session {
     }
 
     fn cancel_work(&mut self) {
-        self.cancel_engine_work();
+        self.cancel_engine_work(Actor::Itself);
     }
 
     fn rewind_to(&mut self, history_index: usize) {
-        self.rewind_to_history_index(history_index);
+        self.rewind_to_history_index(history_index, Actor::Itself);
     }
 
     fn resume_argv(&self) -> Option<Vec<String>> {

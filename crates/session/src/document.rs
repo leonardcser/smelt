@@ -511,18 +511,21 @@ impl<R: RecordLog> SessionDocument<R> {
         id: u64,
         outcome: protocol::session::Outcome,
         pause: Option<protocol::session::TurnPause>,
+        cancelled_by: Option<protocol::session::Actor>,
         finished_at_ms: u64,
         answer: Option<usize>,
-    ) -> Option<protocol::session::TurnSummary> {
-        let summary = std::sync::Arc::make_mut(&mut self.session.turns).finish(
+    ) -> Option<super::turns::Turn> {
+        let turn = std::sync::Arc::make_mut(&mut self.session.turns).finish(
             id,
             outcome,
             pause,
+            cancelled_by,
             finished_at_ms,
             answer,
         );
+        let turn = turn.cloned();
         self.changes.record(None);
-        summary
+        turn
     }
 
     /// Whether the whole task of the session is done. A turn that starts makes

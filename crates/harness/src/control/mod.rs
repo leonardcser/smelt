@@ -14,7 +14,7 @@ use crate::session::{
     Session,
 };
 use smelt_control::wire::{Envelope, Operation, Reply, Subscriber};
-use smelt_control::{approval, Action, Decision, Request, SubmissionId, Usage};
+use smelt_control::{approval, Action, Decision, EndedHow, Request, SubmissionId, Usage};
 #[cfg(feature = "harness")]
 pub mod link;
 mod socket;
@@ -312,6 +312,11 @@ impl Call {
         if session.clients.feed.has_ended() && matches!(operation, Operation::Act { .. }) {
             return;
         }
+        // Nor would anything do what it is asked for from now on.
+        if session.clients.feed.has_ended() && starts_something(&operation) {
+            let _ = reply.send(Err(session.gone().into()));
+            return;
+        }
         let response = admitted(session, &id, &operation, caller.shows)
             .and_then(|()| dispatch(operation, session, caller));
         let accepted = response.is_ok();
@@ -321,6 +326,19 @@ impl Call {
             let _ = tokio::time::timeout(Duration::from_secs(1), flushed).await;
         }
     }
+}
+
+/// Whether the session has to do something, now or later, for `operation`.
+fn starts_something(operation: &Operation) -> bool {
+    matches!(
+        operation,
+        Operation::Send { .. }
+            | Operation::Message { .. }
+            | Operation::Steer { .. }
+            | Operation::Ask { .. }
+            | Operation::Run { .. }
+            | Operation::Change(_)
+    )
 }
 
 /// Whether `operation` is for controllers alone. A UI shows and does what the
@@ -458,7 +476,8 @@ fn dispatch(
                 _ => ExitIntent::Stop,
             };
             session.check_exit(intent)?;
-            session.exit_for_control(intent)?;
+            let by = session.asked_by(from, controls);
+            session.exit_for_control(intent, EndedHow::Stopped { by })?;
             Ok(accepted())
         }
         Operation::Ask { text } => {
@@ -486,7 +505,8 @@ fn dispatch(
             let Submitted::Live(receipt) = conversation.submission(&submission)? else {
                 return Err("submission is no longer active".into());
             };
-            session.withdraw(&receipt)?;
+            let by = session.asked_by(from, controls);
+            session.withdraw(&receipt, by)?;
             Ok(accepted())
         }
         Operation::Messages {
@@ -516,7 +536,8 @@ fn dispatch(
             Err(ControlError::StaleTurn.into())
         }
         Operation::Cancel { .. } => {
-            session.cancel_turn();
+            let by = session.asked_by(from, controls);
+            session.cancel_turn(by);
             Ok(accepted())
         }
         Operation::Act { action, key } => {
@@ -696,13 +717,12 @@ fn dispatch(
             } else {
                 ConfirmChoice::No
             };
-            session.settle_approval(
-                handle,
-                Approval {
-                    choice,
-                    message: None,
-                },
-            )?;
+            let approval = Approval {
+                choice,
+                message: None,
+            };
+            let by = session.asked_by(from, controls);
+            session.settle_approval(handle, approval, by)?;
             Ok(accepted())
         }
     }

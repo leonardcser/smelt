@@ -904,7 +904,7 @@ fn cancelled_wait_leaves_background_summary_for_the_next_turn() {
         panic!("one background summary starts before the threshold");
     };
     let _waiting = prepare_request_at(&mut app, 90);
-    app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled);
+    app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled { by: None });
 
     app.start_turn(43);
     let mut due = prepare_request_at(&mut app, 90);
@@ -2129,7 +2129,7 @@ fn cancelled_turn_without_usage_preserves_context_token_baseline() {
     app.set_context_token_baseline(Some(500));
     app.start_turn(7);
 
-    app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled);
+    app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled { by: None });
 
     assert_eq!(app.session_snapshot().context_tokens, Some(500));
     assert_eq!(app.session_snapshot().context_tokens_history_len, Some(2));
@@ -2180,7 +2180,7 @@ fn late_compaction_callbacks_preserve_new_preview() {
             delta: "OLD_SUMMARY".into(),
         });
         if replace_turn {
-            app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled);
+            app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled { by: None });
             app.start_turn(43);
         }
 

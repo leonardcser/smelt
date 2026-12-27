@@ -510,7 +510,10 @@ async fn run(name: &str, args: &Matches, exe: Option<&Path>) -> Result<(), Sessi
 
     let required = |key| args.value(key).expect("required operand");
     let host = Host::door().unwrap_or_else(here);
-    let client = host.find(required("session")).await?;
+    let mut client = host.find(required("session")).await?;
+    if let Ok(caller) = std::env::var(protocol::event::CONTROL_SESSION_ENV) {
+        client = client.from_session(caller);
+    }
     if name == "get" {
         return get(client, args).await;
     }

@@ -4,7 +4,7 @@ use super::handoff::Handoff;
 use super::request_hooks::PendingRequest;
 use super::turn::TurnEnd;
 use super::Session;
-use smelt_control::Afterwards;
+use smelt_control::{Afterwards, ControlError, EndedHow, Ending, SubmissionState};
 use smelt_core::part::Part;
 use smelt_lifecycle::exit::{ExitKind, ExitStatus, NextProcess};
 use std::time::Duration;
@@ -20,6 +20,8 @@ const FIRST_FAREWELL: Duration = Duration::from_secs(3);
 pub(super) struct Exit {
     kind: ExitKind,
     status: Option<ExitStatus>,
+    /// What ended the session first.
+    ending: Option<Ending>,
     /// What a restart hands to the new process.
     handoff: Handoff,
     /// The model request where the running turn stopped. The new process sends
@@ -29,8 +31,8 @@ pub(super) struct Exit {
 
 impl Session {
     /// Quit at the next pass of the main loop, with `status` if given.
-    pub fn request_quit(&mut self, status: Option<ExitStatus>) {
-        let exit = self.exit.get_or_insert_default();
+    pub fn request_quit(&mut self, how: EndedHow, status: Option<ExitStatus>) {
+        let exit = self.end_as(ExitKind::Quit, how);
         if status.is_some() {
             exit.status = status;
         }
@@ -57,9 +59,11 @@ impl Session {
             return Ok(());
         }
         self.lifetime.restart_after_step = false;
+        let ending = self.ending_as(EndedHow::Restarting);
         let exit = self.exit.get_or_insert_default();
         if exit.kind == ExitKind::Quit {
             exit.kind = ExitKind::Restart;
+            exit.ending = Some(ending);
         }
         Ok(())
     }
@@ -104,6 +108,7 @@ impl Session {
         self.queue_mut().settle_turn();
         self.exit = Some(Exit {
             kind: ExitKind::Restart,
+            ending: Some(self.ending_as(EndedHow::Restarting)),
             held: Some(request),
             ..Exit::default()
         });
@@ -116,7 +121,9 @@ impl Session {
             return;
         }
         let queued = self.queue_mut().take_for_interrupt();
-        self.discard_turn(TurnEnd::Cancelled);
+        let by = self.exit.as_ref().and_then(|exit| exit.ending.as_ref());
+        let by = by.and_then(|ending| ending.how.by());
+        self.discard_turn(TurnEnd::Cancelled { by });
         self.queue_mut().restore_interrupted(queued);
     }
 
@@ -149,8 +156,46 @@ impl Session {
         self.turn_is_held().then(|| self.held_turn())
     }
 
-    pub(super) fn exit_as(&mut self, kind: ExitKind) {
-        self.exit.get_or_insert_default().kind = kind;
+    /// End as `kind`. A plain quit leaves the kind of an exit that is under way.
+    pub(super) fn end_as(&mut self, kind: ExitKind, how: EndedHow) -> &mut Exit {
+        let ending = self.ending_as(how);
+        let exit = self.exit.get_or_insert_default();
+        if kind != ExitKind::Quit {
+            exit.kind = kind;
+        }
+        exit.ending.get_or_insert(ending);
+        exit
+    }
+
+    fn ending_as(&self, how: EndedHow) -> Ending {
+        Ending {
+            at_ms: protocol::clock::unix_time_ms(self.core.clock.as_ref()),
+            how,
+        }
+    }
+
+    /// How the process ends, once it does.
+    pub(super) fn ending(&self) -> Option<Ending> {
+        self.exit.as_ref()?.ending.clone()
+    }
+
+    /// Why this process does nothing more. After a restart, another one does.
+    pub(crate) fn gone(&self) -> ControlError {
+        match self.ended().ending {
+            None => ControlError::Disconnected,
+            ended => ControlError::NotRunning { ended },
+        }
+    }
+
+    /// Tells whoever waits for queued input, which is saved with the session,
+    /// that this process does not get to it.
+    pub(super) fn leave_queue(&self) {
+        for (_, input) in self.queue().pending() {
+            if let Some(reply) = input.reply() {
+                let error = self.gone().into();
+                reply.settle(SubmissionState::Failed { error });
+            }
+        }
     }
 
     /// The last word to whoever follows the session.
@@ -187,6 +232,7 @@ impl Session {
             restarts: self.restarts(),
             code,
             message,
+            ending: self.ending().filter(|_| !self.restarts()),
         }
     }
 

@@ -3,7 +3,8 @@
 use std::rc::Rc;
 
 use protocol::{TokenUsage, TurnMeta};
-use smelt_core::host::{SessionError, TurnAnswer, TurnPause, TurnReceipt, TurnReply};
+use smelt_control::Actor;
+use smelt_core::host::{SubmissionState, TurnPause, TurnReceipt, TurnReply};
 use smelt_core::signals;
 use smelt_session::document::{TurnStateMutation, UsageMutation};
 
@@ -308,20 +309,21 @@ impl Session {
         };
         let document = self.conversation.document_mut();
         let pause = end.pause();
-        let summary = document.turn_finished(id, end.into(), pause, now, running.answer);
-        running.reply.finish(match pause {
-            None => running
-                .answer
-                .map_or(Ok(None), |index| document.answer_text(index))
-                .map(|text| TurnAnswer {
-                    turn: id,
-                    text,
-                    text_omitted: false,
-                })
-                .map_err(SessionError::from),
-            Some(pause) => Err(SessionError::Turn { turn: id, pause }),
-        });
-        if let Some(summary) = summary {
+        let outcome = TurnOutcome::from(&end);
+        let cancelled_by = match end {
+            TurnEnd::Cancelled { by } => by,
+            _ => None,
+        };
+        let turn = document.turn_finished(id, outcome, pause, cancelled_by, now, running.answer);
+        // Without it, dropping the reply tells whoever waits.
+        let Some(turn) = turn else {
+            return;
+        };
+        let state = turn.state(|index| document.answer_text(index));
+        running
+            .reply
+            .settle(state.unwrap_or_else(|error| SubmissionState::Failed { error }));
+        if let Some(summary) = turn.end {
             self.clients.observations.ended(summary);
         }
     }
@@ -333,8 +335,9 @@ impl Session {
         let Some(id) = turns.active.take() else {
             return;
         };
+        let complete = end == TurnEnd::Complete;
         self.settle_turn(id, end);
-        let complete = end == TurnEnd::Complete && self.completion_can_apply();
+        let complete = complete && self.completion_can_apply();
         let session_id = self.conversation.id();
         let control = &mut self.core.session_control;
         match control.finish_turn(session_id, id, complete) {
@@ -375,11 +378,11 @@ impl Session {
 
     /// Return unread steers to the queue and publish the outcome to Lua. The
     /// pause must be visible before the signal is delivered.
-    pub fn record_turn_end(&mut self, end: TurnEnd) {
+    pub fn record_turn_end(&mut self, end: &TurnEnd) {
         self.conversation.queue.settle_turn();
         let turns = &mut self.conversation.turns;
         turns.pause = end.pause();
-        let (kind, retry_at_ms) = match end {
+        let (kind, retry_at_ms) = match *end {
             TurnEnd::Errored { kind, retry_at_ms } => (kind, retry_at_ms),
             _ => (None, None),
         };
@@ -419,21 +422,25 @@ impl Session {
 
 pub use smelt_control::Outcome as TurnOutcome;
 
-impl From<TurnEnd> for TurnOutcome {
-    fn from(end: TurnEnd) -> Self {
+impl From<&TurnEnd> for TurnOutcome {
+    fn from(end: &TurnEnd) -> Self {
         match end {
             TurnEnd::Complete => Self::Complete,
-            TurnEnd::Cancelled => Self::Cancelled,
+            TurnEnd::Cancelled { .. } => Self::Cancelled,
             TurnEnd::Errored { .. } | TurnEnd::NotStarted => Self::Failed,
         }
     }
 }
 
 /// The terminal outcome of a submitted turn, including retry information.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TurnEnd {
     Complete,
-    Cancelled,
+    /// `by` is unknown for a turn that made way for another message
+    /// or a restart.
+    Cancelled {
+        by: Option<Actor>,
+    },
     /// The request failed before the engine accepted it.
     NotStarted,
     Errored {
@@ -449,11 +456,11 @@ impl TurnEnd {
         retry_at_ms: None,
     };
 
-    fn pause(self) -> Option<TurnPause> {
-        let (kind, retry_at_ms) = match self {
+    fn pause(&self) -> Option<TurnPause> {
+        let (kind, retry_at_ms) = match *self {
             Self::Complete => return None,
             Self::NotStarted => (None, None),
-            Self::Cancelled => (Some(protocol::ModelErrorKind::Cancelled), None),
+            Self::Cancelled { .. } => (Some(protocol::ModelErrorKind::Cancelled), None),
             Self::Errored { kind, retry_at_ms } => (kind, retry_at_ms),
         };
         Some(TurnPause { kind, retry_at_ms })

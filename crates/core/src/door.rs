@@ -314,7 +314,9 @@ impl Grant {
         let address = host.map_or_else(|| id.to_owned(), |host| format!("{host}/{id}"));
         let status = match self.starter.client(&address).status().await {
             Err(SessionError::Control(
-                ControlError::UnknownSession | ControlError::Disconnected,
+                ControlError::UnknownSession
+                | ControlError::NotRunning { .. }
+                | ControlError::Disconnected,
             )) => return Ok(()),
             status => status?.report,
         };

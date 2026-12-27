@@ -304,7 +304,7 @@ fn compaction_request_hook_completes_all_exit_paths() {
                     )
                     .is_ok()),
                 "cancel" => {
-                    app.session.finish_turn(TurnEnd::Cancelled);
+                    app.session.finish_turn(TurnEnd::Cancelled { by: None });
                 }
                 _ => unreachable!(),
             }

@@ -659,7 +659,7 @@ fn cancelled_sequential_tool_discards_its_pending_cwd_change() {
     }));
     assert!(app.cwd_change_pending());
 
-    app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled);
+    app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled { by: None });
     assert_eq!(app.workspace_probe().cwd(), original_cwd);
     assert!(!app.cwd_change_pending());
     app.drain_idle_work();

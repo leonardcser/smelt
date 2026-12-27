@@ -491,7 +491,7 @@ fn history_a_native_session_records_as_its_turn_is_cancelled_is_kept() {
     app.start_submitted_turn("first");
     let turn_id = app.current_turn_id().unwrap();
     let session_id = native_session(&mut app, true, true);
-    app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled);
+    app.discard_turn(smelt_harness::session::turn::TurnEnd::Cancelled { by: None });
     let appended = |index, text: &str| {
         protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
             turn_id,

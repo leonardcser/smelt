@@ -123,7 +123,7 @@ impl PendingHistory {
     /// Settles the notes that arrived during a turn. A cancelled turn drops
     /// its context updates, but what happened still joins the history, and a
     /// mode selection stays pending for the session.
-    pub fn finish(&mut self, end: super::turn::TurnEnd) -> FinishedNotes {
+    pub fn finish(&mut self, end: &super::turn::TurnEnd) -> FinishedNotes {
         use super::turn::TurnEnd;
         match end {
             TurnEnd::NotStarted => FinishedNotes::default(),
@@ -138,7 +138,7 @@ impl PendingHistory {
                 history: self.take(),
                 follow_up: None,
             },
-            TurnEnd::Cancelled => {
+            TurnEnd::Cancelled { .. } => {
                 let (modes, ended): (Vec<_>, Vec<_>) = self
                     .take()
                     .into_iter()
@@ -193,7 +193,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            pending.finish(crate::session::turn::TurnEnd::Cancelled),
+            pending.finish(&crate::session::turn::TurnEnd::Cancelled { by: None }),
             FinishedNotes {
                 history: vec![delivery],
                 follow_up: None,
@@ -214,7 +214,7 @@ mod tests {
         }
         pending.acknowledge(&delivery("third").item);
         assert_eq!(
-            pending.finish(crate::session::turn::TurnEnd::Complete),
+            pending.finish(&crate::session::turn::TurnEnd::Complete),
             FinishedNotes {
                 history: vec![delivery("first")],
                 follow_up: Some(HistoryNote::notice("second")),

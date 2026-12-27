@@ -6,7 +6,10 @@ use super::next::Next;
 use super::{part, status, Viewer};
 use protocol::feed::{Ended, Found, Moved, Update};
 use smelt_control::wire::Operation;
-use smelt_control::{Action, Client, ControlError, Followed, Prompt, SessionChange, SessionError};
+use smelt_control::{
+    Action, Actor, Client, ControlError, EndedHow, Ending, Followed, Prompt, SessionChange,
+    SessionError,
+};
 use smelt_core::projects::SavedProjects;
 use smelt_transcript::transcript_model::BlockHistory;
 use std::time::{Duration, Instant};
@@ -107,8 +110,17 @@ impl Viewer {
                 self.known.restarts = true;
                 None
             }
-            Heard::Followed(Followed::Ended(Ended { code, message, .. })) => {
-                Some(News::Ended { code, message })
+            Heard::Followed(Followed::Ended(Ended {
+                code,
+                message,
+                ending,
+                ..
+            })) => {
+                let told = ending.as_ref().and_then(surprise);
+                Some(News::Ended {
+                    code,
+                    message: message.or(told),
+                })
             }
             Heard::Gone { error, before } => Some(self.lost(error, before)),
             Heard::Answered(answered) => Some(self.answered(answered)),
@@ -325,4 +337,17 @@ impl Viewer {
             Some(Heard::Projects { roots, projects })
         });
     }
+}
+
+/// What the user in front of a UI should know of how its session ended, if it
+/// was not their doing.
+fn surprise(ending: &Ending) -> Option<String> {
+    let told = matches!(
+        ending.how,
+        EndedHow::Signal
+            | EndedHow::Stopped {
+                by: Actor::Session { .. } | Actor::Program
+            }
+    );
+    told.then(|| format!("the session ended: {}", ending.how))
 }

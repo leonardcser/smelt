@@ -188,6 +188,11 @@ impl SessionReader {
         self.json_value("turns")
     }
 
+    /// The queue as last committed.
+    pub fn queue(&self) -> Result<Option<serde_json::Value>> {
+        self.json_value("queue")
+    }
+
     fn side_rows(&self, table: SideTable) -> Result<Vec<(u64, serde_json::Value)>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT key, value FROM side_rows WHERE sid = ?1 AND tbl = ?2 ORDER BY key",

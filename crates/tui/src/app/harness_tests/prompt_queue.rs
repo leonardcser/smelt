@@ -643,7 +643,7 @@ fn input_after_a_stopped_turn_starts_a_new_turn() {
         app.flush_persist();
         let release = app.pause_persistence();
         app.discard_turn(if cancelled {
-            TurnEnd::Cancelled
+            TurnEnd::Cancelled { by: None }
         } else {
             TurnEnd::Complete
         });
@@ -672,7 +672,7 @@ fn ctrl_c_can_quit_while_a_stopped_turn_is_being_persisted() {
         app.flush_persist();
         let release = app.pause_persistence();
         app.discard_turn(if cancelled {
-            TurnEnd::Cancelled
+            TurnEnd::Cancelled { by: None }
         } else {
             TurnEnd::Complete
         });
@@ -754,7 +754,7 @@ fn command_after_cancellation_dispatches_without_an_extra_enter() {
         app.start_submitted_turn("initial request");
         app.flush_persist();
         let release = app.pause_persistence();
-        app.discard_turn(TurnEnd::Cancelled);
+        app.discard_turn(TurnEnd::Cancelled { by: None });
         app.type_text("/follow-up");
         app.press_mod(KeyCode::Enter, modifiers);
         app.wait_for_turn_dispatch();

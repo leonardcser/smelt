@@ -8,6 +8,7 @@ use futures_util::future::{FutureExt, Shared};
 use protocol::ask::{Approval, Ask};
 use serde_json::{json, Value};
 use smelt_control::wire::Reply;
+use smelt_control::Actor;
 use smelt_control::{Acted, Action, Prompt};
 use smelt_core::lua::ApiCaller;
 use smelt_core::part::Part;
@@ -124,7 +125,7 @@ impl Session {
                 Ok(())
             }),
             Action::Rewind { history_index } => self.act_for_user(|session| {
-                session.rewind_to_history_index(history_index);
+                session.rewind_to_history_index(history_index, Actor::User);
                 Ok(())
             }),
             Action::Answer { request, answer } => {
@@ -201,7 +202,7 @@ impl Session {
             Some(RequestId::Tool(id)) => {
                 let approval: Approval =
                     serde_json::from_value(answer).map_err(|error| error.to_string())?;
-                self.settle_approval(id, approval)
+                self.settle_approval(id, approval, Actor::User)
             }
             Some(RequestId::Question(id)) => {
                 let question = self.core.questions.take(id).ok_or(SETTLED)?;

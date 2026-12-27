@@ -103,6 +103,9 @@ pub struct Ended {
     /// What its user should read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// Who ended the session, unless it restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ending: Option<crate::session::Ending>,
 }
 
 /// Something that happened in the session. It changes nothing by itself.

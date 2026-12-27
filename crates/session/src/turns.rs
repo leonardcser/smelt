@@ -1,8 +1,8 @@
 //! The latest turns a session ran and the submissions that started them,
 //! saved with it.
 use protocol::session::{
-    ControlError, Outcome, SessionError, SubmissionId, SubmissionInfo, SubmissionState, TurnAnswer,
-    TurnPage, TurnPause, TurnRecord, TurnSummary, MAX_TURNS,
+    Actor, ControlError, Outcome, SessionError, SubmissionId, SubmissionInfo, SubmissionState,
+    TurnAnswer, TurnPage, TurnPause, TurnRecord, TurnSummary, MAX_TURNS,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -30,6 +30,20 @@ impl Submission {
     }
 }
 
+/// The submissions that wait in a saved `queue`, oldest first. What else its
+/// entries hold is up to the process that runs the session.
+pub(crate) fn queued(queue: Option<serde_json::Value>) -> Vec<Submission> {
+    #[derive(Deserialize)]
+    struct Entry {
+        submission: Option<Submission>,
+    }
+    let entries = queue.and_then(|queue| Vec::<serde_json::Value>::deserialize(queue).ok());
+    let entries = entries.into_iter().flatten();
+    entries
+        .filter_map(|entry| Entry::deserialize(entry).ok()?.submission)
+        .collect()
+}
+
 /// A caller's name for one text. Sending both again finds the first submission.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetryKey {
@@ -45,6 +59,8 @@ pub struct Turn {
     pub submission: Option<Submission>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<TurnSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancelled_by: Option<Actor>,
     /// Where the history holds the final answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<usize>,
@@ -77,7 +93,11 @@ impl Turn {
             Some(TurnSummary {
                 pause: Some(pause), ..
             }) => SubmissionState::Failed {
-                error: SessionError::Turn { turn, pause },
+                error: SessionError::Turn {
+                    turn,
+                    pause,
+                    cancelled_by: self.cancelled_by.clone(),
+                },
             },
             Some(_) => SubmissionState::Complete(TurnAnswer {
                 turn,
@@ -99,6 +119,7 @@ impl Turn {
         };
         Ok(TurnRecord {
             summary,
+            cancelled_by: self.cancelled_by.clone(),
             text,
             text_omitted,
         })
@@ -188,6 +209,7 @@ impl TurnLog {
             started_at_ms,
             submission,
             end: None,
+            cancelled_by: None,
             answer: None,
             rewound: false,
         });
@@ -202,11 +224,13 @@ impl TurnLog {
         id: u64,
         outcome: Outcome,
         pause: Option<TurnPause>,
+        cancelled_by: Option<Actor>,
         finished_at_ms: u64,
         answer: Option<usize>,
-    ) -> Option<TurnSummary> {
+    ) -> Option<&Turn> {
         let turn = self.turns.iter_mut().rev().find(|turn| turn.id == id)?;
         turn.answer = answer;
+        turn.cancelled_by = cancelled_by;
         turn.end = Some(TurnSummary {
             turn: id,
             outcome,
@@ -214,7 +238,7 @@ impl TurnLog {
             finished_at_ms,
             pause,
         });
-        turn.end
+        Some(turn)
     }
 
     /// Whether [`Self::forget_answers`] would change anything.
@@ -257,7 +281,8 @@ fn catch_up_skips_running_turns_and_reports_expired_ones() {
     for id in 2..=MAX_TURNS as u64 + 2 {
         log.start(id, 11, None);
         assert_ne!(log.last_finished().map(|turn| turn.turn), Some(id));
-        log.finish(id, Outcome::Cancelled, None, 12, None).unwrap();
+        log.finish(id, Outcome::Cancelled, None, None, 12, None)
+            .unwrap();
     }
     assert!(matches!(log.find(2), Err(ControlError::TurnExpired)));
     assert!(matches!(log.find(9999), Err(ControlError::UnknownTurn)));

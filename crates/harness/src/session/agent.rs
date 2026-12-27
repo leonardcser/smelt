@@ -11,6 +11,7 @@ use super::working::{TurnOutcome, TurnPhase};
 use super::{Event, Session};
 use protocol::{Content, HistoryItem};
 use smelt_buffer::attached::AttachedText;
+use smelt_control::Actor;
 use smelt_core::confirms::Origin;
 use smelt_core::part::Part;
 use smelt_core::signals::{EventStub, NoticeInvalidation, NotificationOperation};
@@ -1142,12 +1143,12 @@ impl Session {
     /// Cancels the turn under way, running or still being prepared, before the
     /// conversation is rewound or left. What waited for a running turn goes
     /// with it.
-    pub(crate) fn abandon_turn(&mut self) {
+    pub(crate) fn abandon_turn(&mut self, by: Actor) {
         if !self.agent_is_running() && !self.turn_submission_is_pending() {
             return;
         }
         self.queue_mut().clear();
-        self.discard_turn(TurnEnd::Cancelled);
+        self.discard_turn(TurnEnd::Cancelled { by: Some(by) });
     }
 
     pub fn resume_paused_turn(&mut self, token: Option<u64>) -> bool {
@@ -1191,7 +1192,7 @@ impl Session {
             if start_queued {
                 self.start_next_queued_input_if_idle();
             }
-        } else if matches!(end, TurnEnd::Cancelled) {
+        } else if matches!(end, TurnEnd::Cancelled { .. }) {
             self.conversation.turns.pause_cancelled();
             self.cancel_turn_work();
             // Archive an interrupted outcome so the prompt bar shows
@@ -1212,7 +1213,7 @@ impl Session {
         self.flush_runtime_sync();
 
         match end {
-            TurnEnd::Cancelled => self.cancel_turn_work(),
+            TurnEnd::Cancelled { .. } => self.cancel_turn_work(),
             TurnEnd::Complete | TurnEnd::Errored { .. } | TurnEnd::NotStarted => {
                 self.platform.set_sleep_inhibited(false);
             }
@@ -1220,8 +1221,8 @@ impl Session {
 
         // The turn's steers end with it: the engine reported each one it
         // committed, so the rest wait for the next turn again.
-        self.record_turn_end(end);
-        self.end_once(end);
+        self.record_turn_end(&end);
+        self.end_once(&end);
         self.cleared_steer = None;
         self.interrupting_steer = None;
         self.give_back_returned();
@@ -1237,18 +1238,14 @@ impl Session {
             self.conversation.finalize_tools();
         }
 
-        let notes = self.conversation.pending.finish(end);
+        let notes = self.conversation.pending.finish(&end);
         if let Some(note) = notes.follow_up {
             self.queue_mut()
                 .push_front(QueueStage::Turn, QueuedInput::Delivery(note));
         }
 
-        let meta = self.working.finish(match end {
-            TurnEnd::Complete => TurnOutcome::Complete,
-            TurnEnd::Cancelled => TurnOutcome::Cancelled,
-            TurnEnd::Errored { .. } | TurnEnd::NotStarted => TurnOutcome::Failed,
-        });
-        if matches!(end, TurnEnd::Cancelled) {
+        let meta = self.working.finish(TurnOutcome::from(&end));
+        if matches!(end, TurnEnd::Cancelled { .. }) {
             self.return_queue();
             self.restore_session_metadata_after_rewind(self.session_history_len());
         }
@@ -1257,8 +1254,9 @@ impl Session {
         self.apply_history_appends(notes.history);
         self.sync_agent_mode_applied();
         self.sync_reasoning_effort_applied();
+        let complete = end == TurnEnd::Complete;
         self.retire_turn(end);
-        if matches!(end, TurnEnd::Complete) {
+        if complete {
             self.schedule_session_save();
         } else {
             self.save_session();

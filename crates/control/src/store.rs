@@ -1,6 +1,7 @@
 //! What sessions saved, read without anyone running them.
 use crate::wire::{Operation, Reply};
 use crate::SessionError;
+use protocol::session::Ending;
 use protocol::UsageTotal;
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +14,9 @@ pub trait Store: Send + Sync {
     /// [`ControlError::TurnRunning`](crate::ControlError::TurnRunning) while an
     /// owner that this process cannot reach works on what was asked for.
     fn read(&self, session: &str, operation: Operation) -> Reply;
+
+    /// Why no process answers for `session`.
+    fn silence(&self, session: &str) -> SessionError;
 
     /// Every session, or those that `started_by` started, newest first.
     fn list(&self, started_by: Option<&str>) -> Result<Vec<SavedSession>, SessionError>;
@@ -83,6 +87,9 @@ pub struct SavedSession {
     pub parent_id: Option<String>,
     /// The session that started it, as it named itself.
     pub started_by: Option<String>,
+    /// How it ended. `None` while it runs, or if that is unknown.
+    #[serde(default)]
+    pub ended: Option<Ending>,
     pub updated_at_ms: u64,
     pub created_at_ms: u64,
     pub size_bytes: Option<u64>,

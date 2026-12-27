@@ -665,6 +665,9 @@ impl Session {
 
     pub fn shutdown_persist(&mut self) -> Result<(), String> {
         self.save_session();
+        if let Some(ending) = self.ending() {
+            self.conversation.open_mut().end(&ending);
+        }
         let deadline =
             std::time::Instant::now() + smelt_session::writer::DEFAULT_PERSISTENCE_DEADLINE;
         self.conversation

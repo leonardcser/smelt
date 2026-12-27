@@ -3,6 +3,7 @@
 
 use super::turn::TurnEnd;
 use super::{Event, Session};
+use protocol::session::{Actor, EndedHow};
 use protocol::EngineEvent;
 use smelt_core::part::Part;
 use smelt_core::signals::NoticeEvent;
@@ -105,7 +106,7 @@ impl Session {
     /// own code.
     fn run_shell_once(&mut self, command: String) {
         if command.is_empty() {
-            self.request_quit(None);
+            self.request_quit(EndedHow::Done, None);
             return;
         }
         let workspace = self.core.workspace.clone();
@@ -134,27 +135,31 @@ impl Session {
     }
 
     /// Ends the session with the turn of its message.
-    pub(super) fn end_once(&mut self, end: TurnEnd) {
+    pub(super) fn end_once(&mut self, end: &TurnEnd) {
         if self.lifetime.once.is_none() || self.quit_is_pending() {
             return;
         }
-        self.request_quit(quits_with(match end {
-            TurnEnd::Complete => 0,
-            TurnEnd::Cancelled => INTERRUPTED,
-            TurnEnd::NotStarted => FAILED,
-            TurnEnd::Errored { .. } => TURN_FAILED,
-        }));
+        let (code, how) = match end {
+            TurnEnd::Complete => (0, EndedHow::Done),
+            TurnEnd::Cancelled { by } => {
+                let by = by.clone().unwrap_or(Actor::Itself);
+                (INTERRUPTED, EndedHow::Stopped { by })
+            }
+            TurnEnd::NotStarted => (FAILED, EndedHow::Failed),
+            TurnEnd::Errored { .. } => (TURN_FAILED, EndedHow::Failed),
+        };
+        self.request_quit(how, quits_with(code));
     }
 
     /// The message came to nothing, as a notice told.
     pub(super) fn fail_once(&mut self) {
-        self.request_quit(quits_with(FAILED));
+        self.request_quit(EndedHow::Failed, quits_with(FAILED));
     }
 
     /// A signal ends the session before its message was dealt with.
     pub(super) fn interrupt_once(&mut self) {
         if self.lifetime.once.is_some() {
-            self.request_quit(quits_with(INTERRUPTED));
+            self.request_quit(EndedHow::Signal, quits_with(INTERRUPTED));
         }
     }
 }

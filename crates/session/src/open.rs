@@ -485,6 +485,13 @@ impl<R: RecordLog> OpenSession<R> {
 
     // Closing.
 
+    /// Keeps how the session ended with it, until it is opened again.
+    pub fn end(&mut self, ending: &protocol::session::Ending) {
+        if let Some(saver) = &mut self.saver {
+            saver.end(serde_json::json!(ending));
+        }
+    }
+
     /// Closes the writer by `deadline`, once every change is durable.
     pub fn close_until(&mut self, deadline: std::time::Instant) -> Result<(), String> {
         let Some(saver) = self.saver.as_ref() else {

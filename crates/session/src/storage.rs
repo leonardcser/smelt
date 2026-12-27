@@ -346,7 +346,10 @@ impl SessionStorage {
                 .sessions
                 .into_iter()
                 .filter(|session| !hide_agents || !self.is_agent_session(&session.id))
-                .map(list_meta)
+                .map(|session| {
+                    let ended = self.ending(&session);
+                    list_meta(session, ended)
+                })
                 .collect(),
             next_cursor: page.next_cursor.map(|cursor| SessionListCursor {
                 updated_at_ms: cursor.updated_at.max(0) as u64,
@@ -516,7 +519,10 @@ fn corrupt(what: &str) -> impl Fn(String) -> SessionStoreError + '_ {
     }
 }
 
-fn list_meta(session: smelt_store::CatalogSession) -> SessionListMeta {
+fn list_meta(
+    session: smelt_store::CatalogSession,
+    ended: Option<protocol::session::Ending>,
+) -> SessionListMeta {
     SessionListMeta {
         id: session.id,
         title: session.title,
@@ -534,6 +540,7 @@ fn list_meta(session: smelt_store::CatalogSession) -> SessionListMeta {
         cwd: session.cwd,
         parent_id: session.parent_id,
         started_by: session.started_by,
+        ended,
         display_context_tokens: session
             .context_tokens
             .and_then(|tokens| u32::try_from(tokens).ok()),

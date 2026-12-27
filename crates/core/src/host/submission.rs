@@ -39,8 +39,13 @@ impl TurnReply {
         self.0.send_replace(SubmissionState::Running { turn });
     }
 
+    /// Tells whoever waits how it ended.
+    pub fn settle(&self, state: SubmissionState) {
+        self.0.send_replace(state);
+    }
+
     pub fn finish(self, result: Result<TurnAnswer, SessionError>) {
-        self.0.send_replace(match result {
+        self.settle(match result {
             Ok(answer) => SubmissionState::Complete(answer),
             Err(error) => SubmissionState::Failed { error },
         });

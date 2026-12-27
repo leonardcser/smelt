@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use smelt_control::Afterwards;
+use smelt_control::{Actor, Afterwards, EndedHow};
 use smelt_lifecycle::exit::{ExitKind, ExitStatus};
 
 use super::control::ExitIntent;
@@ -22,13 +22,39 @@ pub enum Stay {
     Background(Option<Duration>),
 }
 
-/// How long an attended session waits for the UI that started it.
-const FIRST_VIEWER: Duration = Duration::from_secs(60);
-/// How long it waits for one that lost its connection.
-const RECONNECT: Duration = Duration::from_secs(10);
-/// How long it stays once its user left and it has nothing left to do, so that
-/// what follows the end of a turn still starts.
-const LEFT_BEHIND: Duration = Duration::from_secs(1);
+/// Why no UI shows an attended session.
+#[derive(Clone, Copy)]
+enum Absence {
+    /// The one that started it is yet to come, or lost its connection.
+    Expected { patience: Duration },
+    /// Its user left.
+    Left,
+}
+
+const FIRST_VIEWER: Absence = Absence::Expected {
+    patience: Duration::from_secs(60),
+};
+const RECONNECT: Absence = Absence::Expected {
+    patience: Duration::from_secs(10),
+};
+
+impl Absence {
+    /// How long the session stays for it with nothing left to do.
+    fn patience(self) -> Duration {
+        match self {
+            Self::Expected { patience } => patience,
+            // What follows the end of a turn still starts.
+            Self::Left => Duration::from_secs(1),
+        }
+    }
+
+    fn ending(self) -> EndedHow {
+        match self {
+            Self::Expected { .. } => EndedHow::Disconnected,
+            Self::Left => EndedHow::Left,
+        }
+    }
+}
 
 pub struct Lifetime {
     pub(super) once: Option<Once>,
@@ -37,8 +63,7 @@ pub struct Lifetime {
     background: bool,
     idle_exit: Option<Duration>,
     idle_since: Option<Instant>,
-    /// How long an attended session waits for a UI.
-    patience: Duration,
+    absence: Absence,
     /// A restart waits until the running turn can go on in another process.
     pub(super) restart_after_step: bool,
     /// The turn that the previous process of the session left for this one.
@@ -59,7 +84,7 @@ impl From<Stay> for Lifetime {
             background: false,
             idle_exit: None,
             idle_since: None,
-            patience: FIRST_VIEWER,
+            absence: FIRST_VIEWER,
             restart_after_step: false,
             held_turn: None,
         };
@@ -101,16 +126,20 @@ impl Session {
         match then {
             Afterwards::Keep => self.lifetime.background = true,
             _ if !self.unseen() => {}
-            Afterwards::End => self.request_quit(None),
+            Afterwards::End => {
+                self.request_quit(EndedHow::Stopped { by: Actor::User }, None);
+            }
             Afterwards::Finish if self.lifetime.background => {}
-            Afterwards::Finish if self.works_alone() => self.lifetime.patience = LEFT_BEHIND,
-            Afterwards::Finish => self.exit_as(ExitKind::Closed),
+            Afterwards::Finish if self.works_alone() => self.lifetime.absence = Absence::Left,
+            Afterwards::Finish => {
+                self.end_as(ExitKind::Closed, EndedHow::Left);
+            }
         }
     }
 
     /// The connection of a UI ended without a word.
     pub(super) fn viewer_lost(&mut self) {
-        self.lifetime.patience = RECONNECT;
+        self.lifetime.absence = RECONNECT;
     }
 
     /// Show `session` in the UIs of this one, which stays only for what it has
@@ -120,7 +149,7 @@ impl Session {
             return Err("no UI shows this session".into());
         }
         self.clients.feed.send_to(session);
-        self.lifetime.patience = LEFT_BEHIND;
+        self.lifetime.absence = Absence::Left;
         Ok(())
     }
 
@@ -147,7 +176,7 @@ impl Session {
             (self.lifetime.idle_exit?, works)
         } else {
             // Nobody is expected back to answer what it asks.
-            (self.lifetime.patience, self.works_alone())
+            (self.lifetime.absence.patience(), self.works_alone())
         };
         if works {
             self.lifetime.idle_since = None;
@@ -161,12 +190,16 @@ impl Session {
         }
         self.lifetime.idle_since = None;
         if !background {
-            self.exit_as(ExitKind::Closed);
+            self.end_as(ExitKind::Closed, self.lifetime.absence.ending());
             return Some(Duration::ZERO);
         }
         // What the session still waits for keeps it for another while. A
         // session that cannot be saved would never end otherwise.
-        if self.check_no_work().is_ok() && self.exit_for_control(ExitIntent::Stop).is_ok() {
+        if self.check_no_work().is_ok()
+            && self
+                .exit_for_control(ExitIntent::Stop, EndedHow::Idle)
+                .is_ok()
+        {
             return Some(Duration::ZERO);
         }
         Some(limit)
@@ -178,7 +211,8 @@ impl Session {
         if self.lifetime.once.is_some() {
             self.fail_once();
         } else if self.unseen() && self.lifetime.background {
-            self.request_quit(Some(ExitStatus::failure(format!("error: {reason}"))));
+            let status = ExitStatus::failure(format!("error: {reason}"));
+            self.request_quit(EndedHow::Failed, Some(status));
         }
     }
 }

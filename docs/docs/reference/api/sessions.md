@@ -65,14 +65,16 @@ smelt.sessions.list(opts?: smelt.sessions.ListOpts): table[]?, string?
 List saved sessions other than the current one, newest first, reading
 the store off the main thread. Must run in a yieldable task. Rows are
 `{ id, host?, title?, slug?, subtitle?, mode?, cwd?, project?, worktree?, gone,
-parent_id?, started_by?, updated_at_ms, created_at_ms, size_bytes? }`;
+parent_id?, started_by?, ended?, updated_at_ms, created_at_ms, size_bytes? }`;
 `subtitle` is the start of the first user message. `project` is
 `{ name, root, current }`: the repository's main checkout the session
 ran in (the directory itself outside Git), and whether it is the
 current working directory's project. `worktree` names the linked
 worktree the session ran in. `gone` is true once that directory, or
 that worktree, no longer exists. `parent_id` is the session it was forked
-from, `started_by` the one that started it.
+from, `started_by` the one that started it. `ended` tells how it ended, as
+`{ at_ms, how, by? }`, unless it runs or that is unknown. `by`, for
+`how = "stopped"`, is `"user"`, `"program"`, `"itself"` or `{ session = { id, title? } }`.
 Returns `nil, err` when the store cannot be read.
 
 Types: [`smelt.sessions.ListOpts`](sessions.md#smeltsessionslistopts)

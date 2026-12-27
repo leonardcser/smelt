@@ -163,7 +163,7 @@ impl TestApp {
         }
         if self.session.conversation.id() != id {
             if show.leaves == Some(Afterwards::End) {
-                self.session.discard_turn(TurnEnd::Cancelled);
+                self.session.discard_turn(TurnEnd::Cancelled { by: None });
             }
             self.run_session(&id, new);
         }

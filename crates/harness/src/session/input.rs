@@ -8,7 +8,7 @@ use super::queue::{InputSource, QueuedInput, Recovery};
 use super::status::Intake;
 use super::turn::TurnEnd;
 use super::Session;
-use smelt_control::Prompt;
+use smelt_control::{Actor, Prompt};
 use smelt_core::confirms::Origin;
 use smelt_core::part::Part;
 use smelt_core::typed::{self, Submission};
@@ -21,7 +21,7 @@ impl Session {
         if let Some(exec) = &self.exec {
             exec.cancel();
         } else if !self.rewind_active_user_turn_if_no_output() {
-            self.cancel_engine_work();
+            self.cancel_engine_work(Actor::User);
         }
     }
 
@@ -141,7 +141,7 @@ impl Session {
         }
         // The cancel ends every steer of the turn, which the next turns take up.
         let interrupted = self.queue_mut().take_for_interrupt();
-        self.discard_turn(TurnEnd::Cancelled);
+        self.discard_turn(TurnEnd::Cancelled { by: None });
         if self.queue_mut().restore_interrupted(interrupted) {
             self.conversation.turns.pause = None;
             self.start_next_queued_input();
@@ -185,17 +185,17 @@ impl Session {
         else {
             return false;
         };
-        self.rewind_to_history_index(history_idx);
+        self.rewind_to_history_index(history_idx, Actor::User);
         true
     }
 
     /// Cancels the turn the way its user does: what they queued comes back
     /// first, and the turn stops if nothing did.
-    pub(crate) fn cancel_engine_work(&mut self) {
+    pub(crate) fn cancel_engine_work(&mut self, by: Actor) {
         if self.conversation.turns.pause.is_some() {
             self.cancel_turn_work();
         } else if !self.return_queue() {
-            self.discard_turn(TurnEnd::Cancelled);
+            self.discard_turn(TurnEnd::Cancelled { by: Some(by) });
         }
     }
 

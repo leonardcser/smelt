@@ -8,6 +8,7 @@ use crate::transcript::RESIDENT_BYTES;
 use protocol::history::ImagePlacement;
 use protocol::{AgentMode, Content, HistoryItem};
 use smelt_buffer::attached::AttachedText;
+use smelt_control::Actor;
 use smelt_core::busy::BusyToken;
 use smelt_core::host::TurnPause;
 use smelt_core::lua::index::LuaIndex;
@@ -421,11 +422,11 @@ impl Session {
     }
 
     /// Rewinds to the message at `history_idx`, which goes back to the user who
-    /// asked for it.
-    pub fn rewind_to_history_index(&mut self, history_idx: usize) {
+    /// asked for it. The turn under way ends because of `by`.
+    pub fn rewind_to_history_index(&mut self, history_idx: usize, by: Actor) {
         let sender = self.sender.take();
         self.cancel_pending_rewind();
-        self.abandon_turn();
+        self.abandon_turn(by);
         // A rewind restarts the native agent, which stops its background work.
         let native_stopped = self.core.native_background_work_count();
         self.cancel_native_session();

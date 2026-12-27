@@ -15,6 +15,7 @@ use protocol::history::ImagePlacement;
 use protocol::session::TurnPause;
 use protocol::Content;
 use smelt_buffer::attached::AttachedText;
+use smelt_control::Actor;
 use smelt_core::host::{TurnReceipt, TurnReply};
 use smelt_core::typed::Submission;
 use smelt_kernel::queue::{InputQueue, QueueInput, QueueStage};
@@ -325,9 +326,9 @@ impl Session {
     }
 
     /// Cancel exactly one submission, whether it waits, prepares or runs.
-    pub(crate) fn withdraw(&mut self, receipt: &TurnReceipt) -> Result<(), String> {
+    pub(crate) fn withdraw(&mut self, receipt: &TurnReceipt, by: Actor) -> Result<(), String> {
         if receipt.controls(self.conversation.turns.active_id()) {
-            self.cancel_turn();
+            self.cancel_turn(by);
             return Ok(());
         }
         let submitted =

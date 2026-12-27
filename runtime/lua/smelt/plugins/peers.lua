@@ -129,7 +129,15 @@ smelt.tools.register({
         target = id
       end
     end
-    if not target then return error_result('Peer not found') end
+    if not target then
+      local known = not to:find('/', 1, true)
+      for _, host in ipairs(options.hosts) do known = known or to:match('^(.*)/') == host end
+      if not known then return error_result('Peer not found') end
+      -- It may have ended since the agent heard of it.
+      local answer = smelt.task.timeout(3000, function() return table.pack(smelt.sessions.get(to):status()) end)
+      local why = answer and answer[2]
+      return error_result(why and 'Peer not found: ' .. why or 'Peer not found')
+    end
     local result = smelt.task.timeout(3000, function()
       local from = short(self, width)
       if target:find('/', 1, true) and options.name then from = options.name .. '/' .. from end

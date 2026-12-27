@@ -178,6 +178,9 @@ a later turn.
 - **Ending:** An idle owner accepts `stop` and `restart` even while it still
   saves, and finishes the save before it exits. It refuses while it has work or
   after a failed save.
+- **Ended by:** The owner saves who ended it with its last save, as `ended`. While it runs,
+  that is `null`, so a session that nobody owns and that says `null` crashed. A turn that
+  was cancelled keeps by whom in the turn log. Neither gives rights.
 - **Access:** From Lua, a started session never gets more access than its
   caller, and works only where its caller may. A resumed one brings its attached
   projects, so they count too. Sandboxed commands cannot reach the control sockets below `full`

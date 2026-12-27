@@ -48,7 +48,7 @@ version can't read, with or without control. Requests to it fail with
 
 `session` is always the full session ID from `sessions/list`. It names the
 conversation, not the process: it still works after the session restarts, and
-fails with `unknown_session` while no controllable process has it open. The
+fails with `not_running` while no process has it open. The
 methods that read [saved results](#saved-results) work without one.
 
 ## Other machines
@@ -67,12 +67,12 @@ asks. It is only a label.
 
 ## Find a session
 
-| Method            | Parameters            | Result                                                                                                 |
-| ----------------- | --------------------- | ------------------------------------------------------------------------------------------------------ |
-| `sessions/list`   | None                  | `{sessions, incompatible}`: what runs                                                                  |
-| `sessions/find`   | `session`             | `{session}`: the full ID for one cut to 8 or more characters, running or saved                         |
-| `sessions/saved`  | Optional `started_by` | `{sessions}`: saved ones, newest first, or only those that this session started                        |
-| `sessions/search` | `text`                | `{matches}`: `{session, history_index, user_match}` for each saved session whose conversation has it   |
+| Method            | Parameters            | Result                                                                                                                                |
+| ----------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `sessions/list`   | None                  | `{sessions, incompatible}`: what runs                                                                                                 |
+| `sessions/find`   | `session`             | `{session}`: the full ID for one cut to 8 or more characters, running or saved                                                        |
+| `sessions/saved`  | Optional `started_by` | `{sessions}`: saved ones, newest first, or only those that this session started. `ended` tells [how each ended](#how-a-session-ended) |
+| `sessions/search` | `text`                | `{matches}`: `{session, history_index, user_match}` for each saved session whose conversation has it                                  |
 
 ## Usage
 
@@ -293,7 +293,7 @@ An update has these fields. All but `cursor` can be absent:
 | `unread`     | `true` if the entries you asked for can't be read now. The session tries again, and they follow in `page`.                                                                                        |
 | `agent`      | `{session, cursor, reset?, transcript}` of the agent that you watch. It has a cursor of its own.                                                                                                  |
 | `moved`      | `{session}`: the user [went on to another session](#when-the-user-moves-on).                                                                                                                      |
-| `ended`      | `{restarts?, code, message?}`: the process ends. If it `restarts`, updates go on by themselves.                                                                                                   |
+| `ended`      | `{restarts?, code, message?, ending?}`: the process ends. If it `restarts`, updates go on by themselves, else `ending` tells [how it ended](#how-a-session-ended).                                |
 
 | Part                                       | Content                                                                                           |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------- |
@@ -432,24 +432,34 @@ cancelled message, and what a `call` returned.
 
 ## Errors
 
-| `error.data.kind`     | Meaning                                                            |
-| --------------------- | ------------------------------------------------------------------ |
-| `unknown_session`     | No controllable process has this session open                      |
-| `unsupported`         | The session runs a smelt version that can't take the request       |
-| `outdated`            | The session runs a smelt from before other terminals could show it |
-| `stale_turn`          | The turn to steer or cancel no longer runs                         |
-| `turn_running`        | The turn hasn't finished                                           |
-| `turn_expired`        | The turn is older than the latest 128                              |
-| `unknown_turn`        | The session never ran this turn                                    |
-| `unknown_submission`  | The submission doesn't exist or its turn expired                   |
-| `disconnected`        | The session's process ended before it answered                     |
-| `submission_conflict` | The retry key was used with different text                         |
-| `response_too_large`  | The encoded response exceeds the 16 MiB frame limit                |
+| `error.data.kind`     | Meaning                                                                                                    |
+| --------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `unknown_session`     | No controllable process has this session open                                                              |
+| `not_running`         | The session is saved, but no process runs it. `ended` tells [how it ended](#how-a-session-ended), if known |
+| `unsupported`         | The session runs a smelt version that can't take the request                                               |
+| `outdated`            | The session runs a smelt from before other terminals could show it                                         |
+| `stale_turn`          | The turn to steer or cancel no longer runs                                                                 |
+| `turn_running`        | The turn hasn't finished                                                                                   |
+| `turn_expired`        | The turn is older than the latest 128                                                                      |
+| `unknown_turn`        | The session never ran this turn                                                                            |
+| `unknown_submission`  | The submission doesn't exist or its turn expired                                                           |
+| `disconnected`        | The session's process ended before it answered                                                             |
+| `submission_conflict` | The retry key was used with different text                                                                 |
+| `response_too_large`  | The encoded response exceeds the 16 MiB frame limit                                                        |
 
 A failed or cancelled turn answers `wait` with an error whose `data` has
 `turn`, a `kind` such as `cancelled` or `rate_limited` and, when known,
-`retry_at_ms` (Unix milliseconds).
+`retry_at_ms` (Unix milliseconds). For a cancelled one, `cancelled_by` tells who did it, in the
+form of [`by`](#how-a-session-ended). It is absent for a turn that made way for another message or a restart.
 
 A session allows 12 concurrent waits, refreshes and event streams, and a
 connection 60, leaving room for approvals and cancellation. A side question
 counts until it finishes, even after disconnect.
+
+### How a session ended
+
+A saved session keeps `{at_ms, how, by?}` from when its process ended until one runs it
+again. It is missing if an older smelt ran it last. A restart does not end a session.
+
+- `how`: `stopped` by someone, `left` by its user with nothing to do, `idle` for too long, `disconnected` from its terminal, `done` with its one task, `failed`, or `signal`. `crashed` if its process was gone without a word, with `at_ms` from its last save. `restarting` if no other process went on with it.
+- `by`: who `stopped` it, and absent for any other `how`. `"user"` in a UI that showed it, `{"session": {id, title?}}` for the `caller` that did, `"program"` for one that gave no `caller`, or `"itself"`. A `caller` is a label, not proof.

@@ -93,6 +93,18 @@ impl SessionWriter {
         })
     }
 
+    /// Keeps how the session ended with it. `null` while it runs, so that it
+    /// stays if the process dies. Does nothing for one that was never saved.
+    pub fn set_ending(&mut self, ending: &serde_json::Value) -> Result<()> {
+        let Some(sid) = self.sid else {
+            return Ok(());
+        };
+        let tx = db::begin_write(&mut self.conn)?;
+        write_value(&tx, sid, "ended", Some(&serde_json::to_string(ending)?))?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn append_request(
         &mut self,
         entry: &RequestLogEntry,
@@ -582,7 +594,7 @@ pub(crate) fn fork(
     for sql in [
         "INSERT INTO session_values (sid, name, value)
          SELECT ?2, name, value FROM session_values
-         WHERE sid = ?1 AND name NOT IN ('turns', 'queue', 'started_by')",
+         WHERE sid = ?1 AND name NOT IN ('turns', 'queue', 'started_by', 'ended')",
         "INSERT INTO history (sid, idx, users, user_turn, visible, note_kind, context, mode,
              base_mode, text_bytes, body, chain)
          SELECT ?2, idx, users, user_turn, visible, note_kind, context, mode, base_mode,

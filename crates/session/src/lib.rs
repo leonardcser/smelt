@@ -306,6 +306,8 @@ pub struct SessionListMeta {
     pub cwd: Option<String>,
     pub parent_id: Option<String>,
     pub started_by: Option<String>,
+    /// How it ended. `None` while it runs, or if that is unknown.
+    pub ended: Option<protocol::session::Ending>,
     #[serde(rename = "context_tokens")]
     pub display_context_tokens: Option<u32>,
     pub history_len: Option<usize>,

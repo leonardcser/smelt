@@ -3,6 +3,7 @@
 use super::turn::TurnEnd;
 use super::Session;
 use protocol::ask::{Approval, ToolRequest};
+use smelt_control::Actor;
 use smelt_core::confirms::{ConfirmEntry, Origin};
 use smelt_core::lua::PermissionTarget;
 use smelt_core::part::Part;
@@ -71,7 +72,12 @@ impl Session {
     /// Applies the user's decision on approval `handle`. Only that can grant
     /// access. Path grants use the scope the policy recorded when asking, never
     /// a path supplied by a client.
-    pub fn settle_approval(&mut self, handle: u64, approval: Approval) -> Result<(), String> {
+    pub fn settle_approval(
+        &mut self,
+        handle: u64,
+        approval: Approval,
+        by: Actor,
+    ) -> Result<(), String> {
         let Approval { choice, message } = approval;
         let entry = self.core.settle_confirm(handle, choice.as_str());
         let entry = entry.ok_or("permission request is no longer pending")?;
@@ -115,7 +121,7 @@ impl Session {
                 }),
             );
             self.conversation.drop_pending_tools(Origin::Turn);
-            self.discard_turn(TurnEnd::Cancelled);
+            self.discard_turn(TurnEnd::Cancelled { by: Some(by) });
             return Ok(());
         }
         self.show_decision(&request, approved);

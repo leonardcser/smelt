@@ -80,8 +80,8 @@ smelt session send <id> --key review-1 'Review the parser'
 
 The key returns the first submission's ID, or its answer with `--wait`,
 instead of queuing the text again.
-It is remembered as long as its turn. Input that never started a turn is lost
-when smelt exits.
+It is remembered as long as its turn. Input that never started a turn stays
+queued with a saved session, for when it is resumed.
 
 Results outlive the process. While nobody runs a session, `wait`, `last` and
 the resources `messages`, `turns` and `submissions` read what it saved, and
@@ -190,6 +190,19 @@ keeps its ID, so the same commands work once it is back.
 `stop --now` ends a busy session: its turn, its background commands and what is
 queued. It also drops the drafts and dialogs of whoever has it open. The history
 stays, so the session can resume later. Sandboxed agents cannot use it.
+
+### Who ended a session
+
+A saved session remembers who ended it: you, another session, a command outside smelt, or
+the session itself, for example after `--idle-exit`. Commands that need a running session say so:
+
+```text
+error: the session is saved but not running: the user closed it, 4 minutes ago; resume it only if the user asks
+```
+
+Resuming the session clears this. If its process crashed or was killed, it says that.
+A cancelled turn tells who cancelled it too, as in `turn 5 cancelled by the user`.
+A stop that you run in a shell inside smelt counts as done by the session of that shell.
 
 ### In the background
 

@@ -738,6 +738,9 @@ smelt.tools.register({
   parameters = {type='object', properties={}},
   execute = function() return { content = 'stepped' } end,
 })
+if smelt.frontend.runs_session() then
+  smelt.events.on('reload', function() smelt.notify.info('the session knows') end)
+end
 "#,
         3,
     );
@@ -772,6 +775,8 @@ smelt.tools.register({
         &mut screen,
         "reloads before the next model request",
     );
+    // The UI says so before the session hears it.
+    wait_screen(&mut pty, &mut screen, "the session knows");
     call_tool(second, "step", json!({}));
     let (third, body) = request();
     assert!(tools(&body).contains("added_later"));
@@ -1084,6 +1089,45 @@ fn peers_message_each_other_while_the_terminal_refuses_control() {
         "{refused}"
     );
     drop(stream);
+    assert!(rpc.finish().success());
+}
+
+#[test]
+fn a_message_to_a_peer_that_ended_tells_who_ended_it() {
+    let dir = Home::new();
+    let home = dir.path();
+    let (_, request) = model(home, "require('smelt.plugins.peers')", 4);
+    let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
+    let mut start = |mode: &str, task: &str| {
+        let start = json!({"cwd":home, "model":"test/test-model", "mode":mode, "task":task});
+        let started = rpc.call("sessions/start", start).0;
+        let session = started["session"].as_str().unwrap().to_owned();
+        (session, request().0)
+    };
+    let (peer, stream) = start("read", "first");
+    answer(stream, "done");
+    let stopped = session_cli(home, &["stop", &peer, "--now"]);
+    assert!(stopped.status.success(), "{stopped:?}");
+    wait_ended(home, &peer);
+
+    let (_agent, stream) = start("write", "tell your peer");
+    let message = json!({"to":&peer[..8], "message":"is CI green?"});
+    call_tool(stream, "send_peer_message", message);
+    let (stream, body) = request();
+    let told = |body: &Value| {
+        let last = body["messages"].as_array().unwrap().last().unwrap();
+        last["content"].as_str().unwrap().to_owned()
+    };
+    assert!(
+        told(&body).contains("a command outside smelt stopped it"),
+        "{body}"
+    );
+
+    // Only the machines of its config are asked.
+    let message = json!({"to":format!("elsewhere/{peer}"), "message":"and there?"});
+    call_tool(stream, "send_peer_message", message);
+    let (_, body) = request();
+    assert_eq!(told(&body), "Peer not found");
     assert!(rpc.finish().success());
 }
 
@@ -1934,7 +1978,7 @@ fn questions_and_cancellation_during_an_active_turn() {
     assert_eq!(replies[0]["id"], 201);
     assert_eq!(
         replies[0]["error"]["data"],
-        json!({"turn":turn, "kind":"cancelled"}),
+        json!({"turn":turn, "kind":"cancelled", "cancelled_by":"program"}),
         "{replies:?}"
     );
     assert_eq!(replies[1]["result"]["accepted"], true);
@@ -2075,6 +2119,228 @@ fn wait_ended(home: &Path, session: &str) {
         assert!(Instant::now() < deadline, "{session} still runs");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+#[test]
+fn a_cancelled_turn_tells_who_cancelled_it() {
+    let dir = Home::new();
+    let home = dir.path();
+    let (_, request) = model(home, "", 3);
+    let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
+    let started = json!({"cwd":home, "model":"test/test-model"});
+    let started = rpc.call("sessions/start", started).0;
+    let session = started["session"].as_str().unwrap().to_owned();
+    let mut show = command(home);
+    show.args(["--resume", &session])
+        .env("TERM", "xterm-256color")
+        .env("NO_COLOR", "1");
+    let (mut pty, _process) = spawn_in_pty(show);
+    let mut screen = pty_terminal();
+
+    let other = "1234567890abcdef";
+    let cancels = [
+        (
+            Some(other),
+            json!({"session":{"id":other}}),
+            "cancelled by session 1234567890abcdef",
+        ),
+        (None, json!("user"), "cancelled by the user"),
+    ];
+    for (caller, by, told) in cancels {
+        let sent = json!({"session":session, "text":told});
+        let job = rpc.call("sessions/send", sent).0["submission"].clone();
+        // It has begun to answer, so cancelling keeps the turn.
+        let (mut stream, _) = request();
+        let begun = stream_event(json!({"choices":[{"delta":{"content":"half an answer\n\n"}}]}));
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n{begun}"
+        )
+        .unwrap();
+        wait_screen(&mut pty, &mut screen, told);
+        wait_screen(&mut pty, &mut screen, "half an answer");
+        let live = rpc.call("sessions/get", json!({"session":session})).0;
+        let turn = live["activity"]["turn"].as_u64().unwrap();
+        match caller {
+            Some(caller) => {
+                let cancel = json!({"session":session, "turn":turn, "caller":caller});
+                rpc.call("sessions/cancel", cancel);
+            }
+            None => pty.write_all(b"\x03").unwrap(),
+        }
+        rpc.send(json!({"jsonrpc":"2.0", "id":700, "method":"sessions/wait",
+            "params":{"session":session, "submission":job}}));
+        let error = next(&rpc)["error"].take();
+        assert_eq!(error["message"], format!("turn {turn} {told}"));
+        assert_eq!(error["data"]["cancelled_by"], by);
+        let turn = json!({"session":session, "turn":turn});
+        assert_eq!(rpc.call("sessions/turn", turn).0["cancelled_by"], by);
+    }
+
+    // A restart that does not wait for the turn cancels it, but not as anyone.
+    let sent = json!({"session":session, "text":"the last one"});
+    rpc.call("sessions/send", sent);
+    let _unanswered = request();
+    wait_screen(&mut pty, &mut screen, "the last one");
+    pty.write_all(b"/restart now\r").unwrap();
+    wait_turns(&mut rpc, &session, 3);
+    let turns = rpc.call("sessions/turns", json!({"session":session})).0;
+    let turn = json!({"session":session, "turn":turns["turns"][2]["turn"]});
+    let turn = rpc.call("sessions/turn", turn).0;
+    assert_eq!(turn["outcome"], "cancelled");
+    assert_eq!(turn["cancelled_by"], Value::Null);
+    assert!(rpc.finish().success());
+}
+
+/// What the list of saved sessions tells about `session`.
+fn saved_row(rpc: &mut RpcPeer, session: &str) -> Value {
+    let saved = rpc.call("sessions/saved", json!({})).0;
+    let mut rows = saved["sessions"].as_array().unwrap().iter();
+    rows.find(|row| row["id"] == session).unwrap().clone()
+}
+
+fn ending(rpc: &mut RpcPeer, session: &str) -> Value {
+    saved_row(rpc, session)["ended"].clone()
+}
+
+#[test]
+fn a_saved_session_tells_who_ended_it_until_it_runs_again() {
+    let dir = Home::new();
+    let home = dir.path();
+    let (_, request) = model(home, "", 3);
+    let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
+    let start = json!({"cwd":home, "model":"test/test-model", "task":"first"});
+    let started = rpc.call("sessions/start", start).0;
+    let session = started["session"].as_str().unwrap().to_owned();
+    answer(request().0, "first answer");
+    wait_turns(&mut rpc, &session, 1);
+
+    // Another session does it, by the name that its commands get.
+    let other = "1234567890abcdef";
+    let stopped = command(home)
+        .env("SMELT_SESSION_ID", other)
+        .args(["session", "stop", &session])
+        .output()
+        .unwrap();
+    assert!(stopped.status.success(), "{stopped:?}");
+    wait_ended(home, &session);
+    let ended = ending(&mut rpc, &session);
+    assert_eq!(ended["by"], json!({"session":{"id":other}}));
+    for args in [vec!["get", &session], vec!["send", &session, "hello?"]] {
+        let refused = session_cli(home, &args);
+        let error: Value = serde_json::from_slice(&refused.stderr).unwrap();
+        assert_eq!(error["data"]["kind"], "not_running", "{error}");
+        assert_eq!(error["data"]["ended"], ended);
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains(&format!("session {other} stopped it")));
+    }
+
+    // Whoever waits for work that this interrupts hears it too.
+    rpc.call("sessions/start", json!({"resume":session}));
+    assert_eq!(ending(&mut rpc, &session), Value::Null);
+    let waits = command(home)
+        .args(["session", "send", &session, "second", "--wait"])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _unanswered = request();
+    let stopped = session_cli(home, &["stop", &session, "--now"]);
+    assert!(stopped.status.success(), "{stopped:?}");
+    let failed = waits.wait_with_output().unwrap();
+    let told = String::from_utf8_lossy(&failed.stderr).into_owned();
+    assert!(
+        told.contains("turn 2 cancelled by a command outside smelt"),
+        "{told}"
+    );
+    wait_ended(home, &session);
+    assert_eq!(ending(&mut rpc, &session)["by"], "program");
+
+    // Its user leaves it in a terminal.
+    let show = || {
+        let mut show = command(home);
+        show.args(["--control", "--resume", &session])
+            .env("TERM", "xterm-256color")
+            .env("NO_COLOR", "1");
+        let (mut pty, process) = spawn_in_pty(show);
+        let mut screen = pty_terminal();
+        wait_screen(&mut pty, &mut screen, "first answer");
+        (pty, screen, process)
+    };
+    let (mut pty, _, mut process) = show();
+    pty.write_all(b"/exit\r").unwrap();
+    process.child.wait().unwrap();
+    wait_ended(home, &session);
+    assert_eq!(ending(&mut rpc, &session)["by"], "user");
+    let refused = session_cli(home, &["get", &session]);
+    let told = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(told.contains("resume it only if the user asks"), "{told}");
+
+    // The user hears it when someone else ends what the terminal shows.
+    let (mut pty, mut screen, _process) = show();
+    let stopped = session_cli(home, &["stop", &session, "--now"]);
+    assert!(stopped.status.success(), "{stopped:?}");
+    wait_screen(&mut pty, &mut screen, "a command outside smelt stopped it");
+    wait_ended(home, &session);
+
+    // A process that dies at work leaves no word, and the last one is gone.
+    let before = saved_row(&mut rpc, &session)["updated_at_ms"].as_u64();
+    rpc.call("sessions/start", json!({"resume":session, "task":"third"}));
+    let _unanswered = request();
+    let deadline = smelt_test_support::wait::deadline();
+    while saved_row(&mut rpc, &session)["updated_at_ms"].as_u64() <= before {
+        assert!(Instant::now() < deadline, "the third task is not saved");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let live = rpc.call("sessions/get", json!({"session":session})).0;
+    let pid = live["pid"].as_i64().unwrap() as i32;
+    // SAFETY: signals the session that this test started.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    wait_ended(home, &session);
+    assert_eq!(ending(&mut rpc, &session)["how"], "crashed");
+    assert!(rpc.finish().success());
+}
+
+#[test]
+fn whoever_waits_for_a_queued_task_hears_that_its_session_ended() {
+    let dir = Home::new();
+    let home = dir.path();
+    let (_, request) = model(home, "", 1);
+    let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
+    let start = json!({"cwd":home, "model":"test/test-model", "task":"first"});
+    let session = rpc.call("sessions/start", start).0["session"].clone();
+    let _unanswered = request();
+    let queued = json!({"session":session, "text":"queued"});
+    let queued = rpc.call("sessions/send", queued).0["submission"].clone();
+    rpc.send(json!({"jsonrpc":"2.0", "id":700, "method":"sessions/wait",
+        "params":{"session":session, "submission":queued}}));
+
+    let stopped = session_cli(home, &["stop", session.as_str().unwrap(), "--now"]);
+    assert!(stopped.status.success(), "{stopped:?}");
+    let told = |error: &Value| {
+        assert_eq!(error["data"]["kind"], "not_running", "{error}");
+        assert_eq!(error["data"]["ended"]["by"], "program", "{error}");
+    };
+    told(&next(&rpc)["error"]);
+
+    // It stays queued, so asking later says the same.
+    let session = session.as_str().unwrap();
+    wait_ended(home, session);
+    let mut refused = |method: &str, params: Value| {
+        rpc.send(json!({"jsonrpc":"2.0", "id":701, "method":method, "params":params}));
+        told(&next(&rpc)["error"]);
+    };
+    refused(
+        "sessions/wait",
+        json!({"session":session, "submission":queued}),
+    );
+    refused(
+        "sessions/subscribe",
+        json!({"session":session, "events":true}),
+    );
+    let listed = rpc.call("sessions/submissions", json!({"session":session}));
+    let listed = listed.0.to_string();
+    assert!(listed.contains(r#""state":"queued""#), "{listed}");
+    assert!(rpc.finish().success());
 }
 
 #[test]

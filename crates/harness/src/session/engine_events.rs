@@ -771,7 +771,7 @@ impl Session {
                 self.conversation.turns.completed(meta.clone());
                 self.announce_complete(meta);
                 EventEffect::end(if self.conversation.turns.interrupted() {
-                    TurnEnd::Cancelled
+                    TurnEnd::Cancelled { by: None }
                 } else {
                     TurnEnd::Complete
                 })
@@ -1172,7 +1172,7 @@ impl Session {
     ) {
         self.working.finish(TurnOutcome::Failed);
         if is_resumable_turn_error(kind) {
-            self.record_turn_end(TurnEnd::Errored { kind, retry_at_ms });
+            self.record_turn_end(&TurnEnd::Errored { kind, retry_at_ms });
             self.save_session();
         }
         self.report_turn_error(message, kind);

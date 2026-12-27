@@ -3,7 +3,7 @@ use crate::public_status::{read_all_statuses, Inventory, StatusReport};
 use crate::socket::Connection;
 use crate::store::Store;
 use crate::wire::{self, Envelope, Operation, Reply};
-use crate::{ControlError, Launcher, SessionError, Start};
+use crate::{ControlError, EndedHow, Launcher, SessionError, Start};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -89,33 +89,66 @@ pub(crate) async fn start(here: &Here, mut start: Start) -> Result<wire::Started
     here.launcher()?.start(start).await
 }
 
+/// Asks the process that owns the session, or tells why there is none.
+pub(crate) async fn live(
+    here: &Here,
+    envelope: Envelope,
+) -> Result<(Value, Connection), SessionError> {
+    // A UI looks for a session that has no process now by itself.
+    let shows = matches!(
+        envelope.operation,
+        Operation::Act { .. } | Operation::Follow(_)
+    );
+    let session = envelope.session.clone();
+    match exchange(envelope).await {
+        Err(SessionError::Control(ControlError::UnknownSession))
+            if !shows && here.store.is_some() =>
+        {
+            Err(read(here, move |store| Ok(store.silence(&session))).await?)
+        }
+        reply => reply,
+    }
+}
+
 /// Runs one operation, however the session can answer it now.
 pub(crate) async fn call(here: &Here, envelope: Envelope) -> Reply {
-    let live = |envelope| async { exchange(envelope).await.map(|(value, _)| value) };
     let operation = envelope.operation.clone();
     if here.store.is_none() || !operation.reads_saved() {
-        return live(envelope).await;
+        return live(here, envelope).await.map(|(value, _)| value);
     }
     let waits = matches!(operation, Operation::Wait { .. });
-    let deadline = Instant::now() + HANDOVER;
+    let mut deadline = Instant::now() + HANDOVER;
     loop {
-        match live(envelope.clone()).await {
-            // Nobody answers for the session, its owner just ended, or it runs
-            // another version of smelt.
+        match exchange(envelope.clone()).await {
+            // Its owner just ended, however long that took.
+            Err(SessionError::Control(ControlError::Disconnected)) => {
+                deadline = Instant::now() + HANDOVER;
+            }
+            // Nobody answers for the session, or it runs another version of
+            // smelt.
             Err(SessionError::Control(
-                ControlError::UnknownSession
-                | ControlError::Disconnected
-                | ControlError::Unsupported,
+                ControlError::UnknownSession | ControlError::Unsupported,
             )) => {}
-            reply => return reply,
+            reply => return reply.map(|(value, _)| value),
         }
         let (session, operation) = (envelope.session.clone(), operation.clone());
         match read(here, move |store| store.read(&session, operation)).await {
-            Err(SessionError::Control(ControlError::TurnRunning))
-                if waits && Instant::now() < deadline => {}
+            Err(SessionError::Control(error))
+                if waits && goes_on(&error) && Instant::now() < deadline => {}
             reply => return reply,
         }
         sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Whether another process may be about to take the session over.
+fn goes_on(error: &ControlError) -> bool {
+    match error {
+        ControlError::TurnRunning => true,
+        ControlError::NotRunning { ended } => ended
+            .as_ref()
+            .is_some_and(|ended| matches!(ended.how, EndedHow::Restarting)),
+        _ => false,
     }
 }
 

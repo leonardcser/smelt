@@ -257,6 +257,7 @@ impl Session {
             id: id.to_owned(),
             parent_id: self.parent.clone(),
             started_by: None,
+            ended: None,
             title: self.metadata.title.clone(),
             slug: None,
             first_user_message: self.first_user_message.clone(),

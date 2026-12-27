@@ -260,7 +260,7 @@ fn failed_rename_transition_keeps_committed_state_and_can_be_retried() {
                 matches!(response.try_recv().unwrap().decision, RequestDecision::Abort(error)
                 if error.contains("rename config rejected"))
             );
-            app.discard_turn(TurnEnd::Cancelled);
+            app.discard_turn(TurnEnd::Cancelled { by: None });
         } else {
             app.schedule_lua_reload(false);
             app.wait_for_workspace();
@@ -364,7 +364,7 @@ fn prepared_tool_cwd_retains_input_and_discards_cancelled_results() {
             Action::EngineSend(command) if matches!(command.as_ref(), protocol::UiCommand::ToolResult { .. }))));
 
         if cancel {
-            app.discard_turn(TurnEnd::Cancelled);
+            app.discard_turn(TurnEnd::Cancelled { by: None });
             drop(held);
             app.feed_one(SourceEvent::LuaWakeup);
             assert_eq!(app.core_probe().env.cwd(), original_cwd);

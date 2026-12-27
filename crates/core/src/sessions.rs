@@ -64,6 +64,7 @@ fn describe(meta: SessionListMeta, places: &mut Placer) -> (SavedSession, bool) 
         cwd: meta.cwd,
         parent_id: meta.parent_id,
         started_by: meta.started_by,
+        ended: meta.ended,
         updated_at_ms: meta.updated_at_ms,
         created_at_ms: meta.created_at_ms,
         size_bytes: meta.text_bytes,
@@ -98,13 +99,29 @@ impl Store for Saved {
             Operation::Turn { turn } => json!(session.turn(turn)?),
             Operation::Turns { after, limit } => json!(session.turns().page(after, limit)?),
             Operation::Submission { submission } => json!(session.submission(&submission)?),
-            Operation::Submissions => json!(session.turns().submissions().collect::<Vec<_>>()),
+            Operation::Submissions => json!(session.submissions()),
             Operation::Wait { submission } => {
                 let state = session.submission(&submission)?;
-                json!(state.result().ok_or(ControlError::TurnRunning)??)
+                match state.result() {
+                    Some(result) => json!(result?),
+                    // Its owner works on it, unless nobody does.
+                    None => {
+                        return Err(match self.0.silence(id).map_err(unreadable)? {
+                            ControlError::UnknownSession => ControlError::TurnRunning,
+                            stopped => stopped,
+                        }
+                        .into())
+                    }
+                }
             }
             _ => return Err(ControlError::UnknownSession.into()),
         })
+    }
+
+    fn silence(&self, id: &str) -> SessionError {
+        // Nothing that can be read is saved under this name either.
+        let why = self.0.silence(id);
+        why.unwrap_or(ControlError::UnknownSession).into()
     }
 
     fn list(&self, started_by: Option<&str>) -> Result<Vec<SavedSession>, SessionError> {

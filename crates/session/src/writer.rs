@@ -184,6 +184,7 @@ enum Command {
     Pause(Receiver<()>),
     #[cfg(any(test, feature = "harness"))]
     FailNextSave(smelt_store::StoreError),
+    End(serde_json::Value),
     Close,
 }
 
@@ -364,6 +365,11 @@ impl SessionSaver {
             .flatten()
     }
 
+    /// Says how the session ended, after the saves so far.
+    pub fn end(&mut self, ending: serde_json::Value) {
+        let _ = self.tx.send(Command::End(ending));
+    }
+
     /// Finishes the writer, waiting until `deadline` for pending saves.
     pub fn close(&mut self, deadline: Instant) -> PersistenceFlushOutcome {
         let _ = self.tx.send(Command::Close);
@@ -434,11 +440,13 @@ fn run(
     let mut actor = Actor {
         writer,
         failed: false,
+        marked: false,
         pending_audits: Vec::new(),
         shared,
         #[cfg(any(test, feature = "harness"))]
         fail_next_saves: VecDeque::new(),
     };
+    actor.mark_running();
     while let Ok(command) = commands.recv() {
         match command {
             Command::Save(save) => actor.save(*save),
@@ -450,6 +458,8 @@ fn run(
             }
             #[cfg(any(test, feature = "harness"))]
             Command::FailNextSave(error) => actor.fail_next_saves.push_back(error),
+            // Nobody can act on a failure, and the session loses nothing.
+            Command::End(ending) => drop(actor.writer.set_ending(&ending)),
             Command::Close => break,
         }
     }
@@ -461,6 +471,8 @@ struct Actor<'a> {
     writer: smelt_store::SessionWriter,
     /// A save failed; later saves build on it and must wait for a resync.
     failed: bool,
+    /// The stored session says that it runs.
+    marked: bool,
     pending_audits: Vec<QueuedAudit>,
     shared: &'a Shared,
     #[cfg(any(test, feature = "harness"))]
@@ -468,6 +480,15 @@ struct Actor<'a> {
 }
 
 impl Actor<'_> {
+    /// Has the session tell of a crash, unless it ends in order. That takes a
+    /// session that is saved.
+    fn mark_running(&mut self) {
+        if !self.marked && self.writer.exists() {
+            let running = serde_json::Value::Null;
+            self.marked = self.writer.set_ending(&running).is_ok();
+        }
+    }
+
     /// Whether every handled save is durable, or why not.
     fn saved(&self) -> Result<(), PersistenceCause> {
         if !self.failed {
@@ -498,6 +519,7 @@ impl Actor<'_> {
         match self.writer.commit(&save.identity, &save.commit) {
             Ok(head) => {
                 self.failed = false;
+                self.mark_running();
                 self.shared.update(|status| {
                     status.durable = Some(DurableSave {
                         seq: save.seq,

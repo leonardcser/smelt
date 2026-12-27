@@ -86,9 +86,9 @@ pub use protocol::ask::{Approval, Ask, ConfirmChoice, ToolRequest};
 pub use protocol::feed;
 pub use protocol::managed_usage::{CachedUsage, ManagedUsageReport, PricingSource, Rates};
 pub use protocol::session::{
-    ControlError, DirectoryAccess, Outcome, Page, Role, Row, SessionChange, SessionError,
-    SubmissionId, SubmissionInfo, SubmissionState, TurnAnswer, TurnPage, TurnPause, TurnRecord,
-    TurnSummary, View,
+    Actor, ControlError, DirectoryAccess, EndedHow, Ending, Outcome, Page, Role, Row,
+    SessionChange, SessionError, SubmissionId, SubmissionInfo, SubmissionState, TurnAnswer,
+    TurnPage, TurnPause, TurnRecord, TurnSummary, View,
 };
 pub use protocol::{Access, AgentMode, ReasoningEffort, UsageTotal};
 pub use start::{detach, Launcher, Start, Started};

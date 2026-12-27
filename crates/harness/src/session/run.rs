@@ -4,6 +4,7 @@ use super::platform_runtime::PlatformEvent;
 use super::prompt;
 use super::{Event, Session};
 use crate::control::Endpoint;
+use smelt_control::EndedHow;
 use smelt_core::lua::BringUpKind;
 use smelt_core::part::Part;
 use smelt_core::signals::{EventStub, NotificationOperation};
@@ -37,6 +38,8 @@ impl Session {
                 self.next_event(more).await;
             }
         }
+        // Whoever waits for what this stops can tell why.
+        self.publish_public_status();
         self.stop_for_exit();
         self.end().await;
     }
@@ -211,6 +214,7 @@ impl Session {
         self.prepare_restart().await;
         self.publish_public_status();
         let unsaved = self.finalize_graceful_shutdown().err();
+        self.leave_queue();
         let session_id = self.conversation.id().to_owned();
         let archived = tokio::time::timeout(
             smelt_session::writer::DEFAULT_PERSISTENCE_DEADLINE,
@@ -278,9 +282,15 @@ impl Session {
             Event::OwnershipRecoveryReady => self.poll_ownership_recovery(),
             Event::ContextWindow(update) => self.apply_context_window_update(*update),
             Event::RewindPrepared(result) => self.handle_rewind_worker_result(*result),
-            Event::ShellEnded(status) => self.request_quit(Some(status)),
+            Event::ShellEnded(status) => {
+                let how = match status.code {
+                    0 => EndedHow::Done,
+                    _ => EndedHow::Failed,
+                };
+                self.request_quit(how, Some(status));
+            }
             Event::Terminate => {
-                self.exit_as(ExitKind::Terminated);
+                self.end_as(ExitKind::Terminated, EndedHow::Signal);
                 self.interrupt_once();
             }
         }
