@@ -873,6 +873,7 @@ fn resolve<P: Configured + ?Sized>(
         registered_modes: &desired.modes,
         selections,
         previous,
+        runs_session: core.frontend.runs_session(),
     })
     .map_err(|error| format!("runtime config reconciliation failed: {error}"))?;
     managed_models.mark_missing_credentials(&mut runtime);

@@ -613,6 +613,7 @@ impl TestAppBuilder {
             registered_modes: &mode_cycle,
             selections: &selections,
             previous: None,
+            runs_session: true,
         })
         .unwrap();
         let startup_overrides = smelt_core::StartupOverrides {
