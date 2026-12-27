@@ -80,12 +80,19 @@ jobs:
         run: cargo clippy --locked -p smelt-sdk --all-targets --all-features -- -D warnings
 
   linux-static:
-    name: Linux static build
-    runs-on: ubuntu-24.04
+    name: Linux static build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-24.04
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
     env:
       RUSTFLAGS: -D warnings
-      TARGET: x86_64-unknown-linux-musl
+      TARGET: ${{ matrix.target }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7

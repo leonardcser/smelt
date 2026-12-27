@@ -1,2 +1,7 @@
 [alias]
 xtask = "run --package xtask --"
+
+[env]
+# GCC otherwise calls helpers for atomics that need glibc, and then jemalloc
+# finds no atomics at all.
+CFLAGS_aarch64_unknown_linux_musl = "-mno-outline-atomics"
