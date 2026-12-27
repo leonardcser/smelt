@@ -367,6 +367,35 @@ fn picker_wheel_pans_viewport_when_unfocused() {
 }
 
 #[test]
+fn a_scroll_over_a_closed_picker_does_not_go_on_in_the_transcript() {
+    let mut app = super::transcript_scroll::long_transcript_app(100, 80, 24);
+    app.fixed_wheel(3);
+    let leaf = open_test_picker(&mut app, "items = {'a','b','c','d'}");
+    app.render();
+    let rect = app
+        .paint_rect(smelt_edit::PaintId::from(leaf))
+        .expect("picker leaf has a rect after render");
+    let wheel = |app: &mut TestApp| {
+        app.mouse(
+            crossterm::event::MouseEventKind::ScrollUp,
+            (rect.x + 1, rect.y + 1),
+        );
+        app.render();
+        app.transcript_window().scroll_top()
+    };
+    let before = app.transcript_window().scroll_top();
+    assert!(before > 0);
+    assert_eq!(wheel(&mut app), before);
+    app.press(KeyCode::Esc);
+    assert!(app.ui_probe().win(leaf).is_none());
+    app.render();
+    let before = app.transcript_window().scroll_top();
+    assert_eq!(wheel(&mut app), before);
+    app.clock.advance(Duration::from_millis(300));
+    assert!(wheel(&mut app) < before);
+}
+
+#[test]
 fn picker_dismiss_releases_window() {
     let mut app = TestApp::builder().build();
     let leaf = open_test_picker(&mut app, "items = {'a','b'}");

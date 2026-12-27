@@ -18,6 +18,7 @@ pub mod session;
 pub mod snapshot;
 pub mod surface;
 mod tty;
+mod wheel;
 
 pub use color_depth::{color_depth, detect_color_depth, ColorDepth, COLOR_ENV};
 pub use colors::{ColorQuery, TerminalColors};
@@ -45,3 +46,4 @@ pub use surface::Surface;
 #[cfg(unix)]
 pub use tty::open as open_terminal;
 pub use tty::{size, window_size, WindowSize};
+pub use wheel::WheelLatch;

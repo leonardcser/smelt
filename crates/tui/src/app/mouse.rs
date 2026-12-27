@@ -295,9 +295,20 @@ impl TuiApp {
         me
     }
 
-    pub(crate) fn handle_mouse(&mut self, me: MouseEvent) -> EventOutcome {
+    /// Takes a mouse event from the terminal, and returns it at the cell smelt
+    /// laid out. `None` for the rest of a scroll that began over another view.
+    pub(super) fn receive_mouse(&mut self, me: MouseEvent) -> Option<MouseEvent> {
         self.paint_timeline.pointer = Some((me.column, me.row));
         let me = self.unmap_pointer(me);
+        let over = || match self.ui.hit_test(me.column, me.row) {
+            Some(HitTarget::Scrollbar { owner }) => Some(HitTarget::Window(owner)),
+            hit => hit,
+        };
+        let now = self.core.clock.instant_now();
+        self.wheel_latch.admits(&me, now, over).then_some(me)
+    }
+
+    pub(crate) fn handle_mouse(&mut self, me: MouseEvent) -> EventOutcome {
         if let Some(outcome) = self.handle_program_mouse(me) {
             return outcome;
         }

@@ -111,6 +111,7 @@ impl TuiApp {
             attachment: Some(attachment),
             focused: false,
         });
+        self.wheel_latch.enter(self.core.clock.instant_now());
         self.follow_terminal_size();
         // A preview hears from its terminal when the user comes to it.
         self.set_terminal_focus(!self.previews());

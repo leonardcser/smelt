@@ -49,13 +49,22 @@ impl TuiApp {
             return false;
         }
 
-        if !matches!(ev, Event::Mouse(_)) {
-            self.scroll.cancel();
-        }
+        let ev = match ev {
+            Event::Mouse(me) => match self.receive_mouse(me) {
+                Some(me) => Event::Mouse(me),
+                None => return false,
+            },
+            ev => {
+                self.scroll.cancel();
+                ev
+            }
+        };
         if matches!(ev, Event::FocusGained | Event::FocusLost) {
             let focused = matches!(ev, Event::FocusGained);
             self.set_terminal_focus(focused);
-            if !focused {
+            if focused {
+                self.wheel_latch.enter(self.core.clock.instant_now());
+            } else {
                 self.ui.cancel_pointer_interaction();
             }
             // Paints read focus from `ctx.focused`.

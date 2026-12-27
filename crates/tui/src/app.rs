@@ -119,6 +119,8 @@ pub struct TuiApp {
     pub(crate) paint_registry: crate::lua::paint::PaintRegistry,
     pub(crate) paint_timeline: crate::lua::paint::PaintTimeline,
     scroll: scroll::ScrollState,
+    /// Which view under the pointer the wheel scrolls.
+    wheel_latch: smelt_term::WheelLatch<Option<smelt_edit::HitTarget>>,
     /// Leaf under the pointer while hover events are subscribed.
     pub(crate) hovered_leaf: Option<smelt_edit::WinId>,
     /// A mouse button held down on a program.
@@ -475,6 +477,7 @@ impl TuiApp {
             paint_registry: crate::lua::paint::PaintRegistry::default(),
             paint_timeline: crate::lua::paint::PaintTimeline::default(),
             scroll: scroll::ScrollState::default(),
+            wheel_latch: Default::default(),
             hovered_leaf: None,
             program_press: None,
             layout: crate::content::layout::LayoutState::default(),

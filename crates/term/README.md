@@ -91,6 +91,8 @@ Full signatures are on [docs.rs](https://docs.rs/smelt-term). Start here:
   (`grid.as_mut_slice()` covers the whole grid).
 - `Split`: resizable panes. `SplitInteraction` drives drags outside `Surface`.
 - `HitRegistry<P>`: map mouse positions back to your own payloads.
+- `WheelLatch<T>`: keep a scroll with the view it began in, so the momentum of a
+  trackpad does not scroll what shows next.
 - `SnapshotFrame`: text snapshots of a `Grid` for tests.
 - `kitty`: inline images through the Kitty graphics protocol.
 - `colors`: ask the terminal for its foreground, background, and ANSI colors.
