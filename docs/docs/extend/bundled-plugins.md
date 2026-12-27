@@ -62,7 +62,7 @@ To turn one on, add `require("smelt.plugins.<name>")` to `init.lua`.
 | `smelt.plugins.grep` | Search file contents with the grep tool. |
 | `smelt.plugins.lsp` | Optional LSP tool facade for agent code navigation. |
 | `smelt.plugins.notebook` | Optional notebook editing: edit_notebook with cell previews, staleness preflight, and per-path locking. |
-| `smelt.plugins.peers` | Discover and message independent live smelt sessions in this repository. |
+| `smelt.plugins.peers` | Discover and message independent live smelt sessions. |
 | `smelt.plugins.plot` | Optional plot tool: line, area, scatter, bar, histogram and heatmap charts drawn as text, sized to the transcript width. |
 | `smelt.plugins.show_ansi` | Optional show_ansi tool: shows ANSI-colored text, from a file of program output or hand-written escapes. |
 | `smelt.plugins.which_key` | Show possible next keys in a chord, from local to global bindings. |
@@ -237,18 +237,17 @@ what that mode allows is up to that machine. smelt waits when the connection dro
 require("smelt.plugins.peers")
 ```
 
-Lets the agents of your running smelt sessions message each other, across the worktrees
-of a repository or within one directory. Add it to each session. It needs Linux or
-macOS.
+Lets the agents of your running smelt sessions message each other. Add it to each
+session. It needs Linux or macOS.
 
-- `list_peers` finds the other sessions.
-- `send_peer_message` sends one of them up to 4 KiB. It needs write access, so Read
+- `list_peers` finds the other sessions of the project, across its worktrees. With `all_projects`, it finds those of every project.
+- `send_peer_message` sends one of them up to 4 KiB, whatever project it works in. It needs write access, so Read
   mode asks first. Success means the message was queued, not answered.
 
 Sessions with [control](../guide/control.md) on can be reached too, even without the
 plugin.
 
-With `hosts`, sessions on other machines are peers too, if they work in a project of the same name.
+With `hosts`, sessions on other machines are peers too. There, projects of the same name count as the same.
 `name` is what those machines call this one, so that peers there can answer if they list it:
 
 ```lua

@@ -1,4 +1,4 @@
--- Discover and message independent live smelt sessions in this repository.
+-- Discover and message independent live smelt sessions.
 local json = smelt.json
 local MAX_BYTES = 4096
 -- How long another machine may take to say what runs there.
@@ -9,7 +9,7 @@ local M = {}
 
 --- Options of the plugin.
 ---@class smelt.plugins.peers.Options
----@field hosts? string[] Other machines whose sessions are peers too, by the names `ssh` knows them by, if they work in a project of the same name. Defaults to none.
+---@field hosts? string[] Other machines whose sessions are peers too, by the names `ssh` knows them by. Defaults to none.
 ---@field name? string What those machines call this one, so that peers there can answer.
 
 ---@type smelt.plugins.peers.Options
@@ -37,14 +37,14 @@ local function short(address, width)
   return (host or "") .. (id or address):sub(1, width)
 end
 
--- The other sessions of this project by ID, this session's ID, the shortest
+-- The other sessions here and on `hosts` by ID, this session's ID, the shortest
 -- display width of at least 8 that keeps all of them distinct, and why some
 -- machines did not answer.
-local function discover()
+local function discover(hosts)
   local rows, err = smelt.sessions.live()
   if not rows then return nil, err end
   local unreachable, asks = {}, {}
-  for _, host in ipairs(options.hosts) do
+  for _, host in ipairs(hosts) do
     asks[#asks + 1] = function()
       local answer = smelt.task.timeout(REACH_MS, function() return table.pack(smelt.sessions.live({ host = host })) end)
       if not (answer and answer[1]) then unreachable[host] = answer and answer[2] or "no answer in time" end
@@ -55,7 +55,7 @@ local function discover()
   local self = smelt.session.id()
   local peers, ids = {}, { [self] = true }
   for _, row in ipairs(rows) do
-    if row.messages and row.same_project and row.id ~= self then
+    if row.id ~= self then
       peers[row.id] = row
       ids[row.id] = true
     end
@@ -80,17 +80,24 @@ smelt.agent.add_system_prompt('Peers cannot see your local responses. When a rep
 
 smelt.tools.register({
   name = 'list_peers', access = 'read',
-  description = 'List live smelt peers in this project, including linked worktrees. The ID of one on another machine starts with the name of that machine.',
-  parameters = { type = 'object', properties = {} },
-  execute = function()
-    local peers, self, width, unreachable = discover()
+  description = 'List live smelt peers in this project, including linked worktrees, or in all projects. The ID of one on another machine starts with the name of that machine.',
+  parameters = {
+    type = 'object',
+    properties = {
+      all_projects = { type = 'boolean', description = 'Also list peers in other projects. Default false.' },
+    },
+  },
+  execute = function(args)
+    local peers, self, width, unreachable = discover(options.hosts)
     if not peers then return error_result('Peer discovery unavailable: ' .. self) end
     local listing = json.array()
     for id, peer in pairs(peers) do
-      listing[#listing + 1] = {
-        id = short(id, width), title = peer.title, path = peer.cwd,
-        branch = peer.branch, status = peer.state,
-      }
+      if peer.messages and (peer.same_project or args.all_projects) then
+        listing[#listing + 1] = {
+          id = short(id, width), title = peer.title, project = peer.project,
+          path = peer.cwd, branch = peer.branch, status = peer.state,
+        }
+      end
     end
     table.sort(listing, function(a, b) return a.id < b.id end)
     return json.encode({
@@ -106,11 +113,11 @@ smelt.tools.register({
   preview = function(args)
     if type(args.message) == 'string' then return smelt.layout.text(args.message) end
   end,
-  description = 'Send a message to a live peer without waiting for a reply. It is queued and joins the peer’s conversation: the peer reads it in its running turn, or starts one if idle. Any reply arrives later as a peer message. The transcript shows the message; avoid repeating it or announcing success.',
+  description = 'Send a message to a live peer, in this project or another, without waiting for a reply. It is queued and joins the peer’s conversation: the peer reads it in its running turn, or starts one if idle. Any reply arrives later as a peer message. The transcript shows the message; avoid repeating it or announcing success.',
   parameters = {
     type = 'object', required = { 'to', 'message' },
     properties = {
-      to = { type = 'string', description = 'Session ID from list_peers or unique prefix of at least 8 characters.' },
+      to = { type = 'string', description = 'Session ID from list_peers, the user or a peer message, or unique prefix of at least 8 characters. On another machine: HOST/ID.' },
       message = { type = 'string', description = 'Message to deliver (up to 4096 bytes).' },
     },
   },
@@ -119,9 +126,17 @@ smelt.tools.register({
     if type(to) ~= 'string' or #to:match('[^/]*$') < 8 or type(text) ~= 'string' or not text:find('%S') or #text > MAX_BYTES then
       return error_result('Expected a peer ID prefix and a nonempty message up to 4096 bytes')
     end
-    local peers, self, width = discover()
+    local host = to:match('^(.*)/')
+    local listed = not host
+    for _, name in ipairs(options.hosts) do listed = listed or name == host end
+    if not listed then
+      return error_result(('`%s` is not one of the machines with peers: %s'):format(
+        host, #options.hosts > 0 and table.concat(options.hosts, ', ') or 'none are set up'))
+    end
+    local peers, self, width, unreachable = discover({ host })
     if not peers then return error_result('Peer discovery unavailable: ' .. self) end
     if self:sub(1, #to) == to then return error_result('Use another peer’s ID from list_peers') end
+    if unreachable[host] then return error_result(('Cannot reach `%s`: %s'):format(host, unreachable[host])) end
     local target
     for id in pairs(peers) do
       if id:sub(1, #to) == to then
@@ -130,17 +145,15 @@ smelt.tools.register({
       end
     end
     if not target then
-      local known = not to:find('/', 1, true)
-      for _, host in ipairs(options.hosts) do known = known or to:match('^(.*)/') == host end
-      if not known then return error_result('Peer not found') end
       -- It may have ended since the agent heard of it.
       local answer = smelt.task.timeout(3000, function() return table.pack(smelt.sessions.get(to):status()) end)
       local why = answer and answer[2]
       return error_result(why and 'Peer not found: ' .. why or 'Peer not found')
     end
+    if not peers[target].messages then return error_result('That session does not accept messages') end
     local result = smelt.task.timeout(3000, function()
       local from = short(self, width)
-      if target:find('/', 1, true) and options.name then from = options.name .. '/' .. from end
+      if host and options.name then from = options.name .. '/' .. from end
       return table.pack(smelt.sessions.get(target):message(text, { from = from }))
     end)
     if not result then return error_result('Delivery unconfirmed; the message may have arrived') end

@@ -1127,7 +1127,7 @@ fn a_message_to_a_peer_that_ended_tells_who_ended_it() {
     let message = json!({"to":format!("elsewhere/{peer}"), "message":"and there?"});
     call_tool(stream, "send_peer_message", message);
     let (_, body) = request();
-    assert_eq!(told(&body), "Peer not found");
+    assert!(told(&body).contains("`elsewhere` is not one of"), "{body}");
     assert!(rpc.finish().success());
 }
 

@@ -441,7 +441,7 @@ fn a_shell_uses_the_sessions_of_another_machine_by_their_addresses() {
 }
 
 #[test]
-fn peers_message_each_other_across_machines() {
+fn peers_message_each_other_across_machines_and_projects() {
     let machines = Machines::new();
     let (here, there) = (machines.here.path(), machines.there.path());
     let (_, elsewhere) = model(there, "require('smelt.plugins.peers')", 1);
@@ -453,15 +453,14 @@ smelt.tools.register({
   parameters = { type = "object", properties = {} },
   execute = function() return smelt.json.encode(assert(smelt.sessions.search("anyone", { host = "box" }))) end,
 })"#,
-        5,
+        6,
     );
-    // The name of the project makes them peers.
-    for machine in [here, there] {
-        std::fs::create_dir(machine.join("work")).unwrap();
+    for project in [here.join("work"), there.join("play")] {
+        std::fs::create_dir(project).unwrap();
     }
     let _peer = worker({
         let mut peer = command(there);
-        peer.args(["-C", "work", "--model", "test/test-model"]);
+        peer.args(["-C", "play", "--model", "test/test-model"]);
         peer
     });
     let mut rpc = RpcPeer::start(there, command(there).args(["control", "--stdio"]));
@@ -474,6 +473,11 @@ smelt.tools.register({
     call_tool(request().0, "list_peers", json!({}));
     let (stream, body) = request();
     let listing: Value = serde_json::from_str(&tool_result(&body)).unwrap();
+    assert_eq!(listing["peers"], json!([]), "{listing}");
+    call_tool(stream, "list_peers", json!({"all_projects":true}));
+    let (stream, body) = request();
+    let listing: Value = serde_json::from_str(&tool_result(&body)).unwrap();
+    assert_eq!(listing["peers"][0]["project"], "play", "{listing}");
     let found = listing["peers"][0]["id"].as_str().unwrap();
     assert!(format!("box/{peer}").starts_with(found), "{listing}");
     assert!(listing["unreachable"]["gone"].is_string(), "{listing}");
