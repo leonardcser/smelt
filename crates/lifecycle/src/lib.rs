@@ -56,6 +56,7 @@ pub struct Lifecycle<O> {
     pub workspace: Workspace,
     pub auto_reload: AutoReload,
     startup_selections: RuntimeSelections,
+    ignored_options: Option<String>,
     pending: Option<Pending<O>>,
     reconcile: bool,
 }
@@ -70,9 +71,16 @@ impl<O> Lifecycle<O> {
             workspace,
             auto_reload,
             startup_selections,
+            ignored_options: None,
             pending: None,
             reconcile: false,
         }
+    }
+
+    /// Why the config cannot satisfy the options of the command line, which
+    /// this process therefore runs without.
+    pub fn ignored_options(&self) -> Option<&str> {
+        self.ignored_options.as_deref()
     }
 
     pub fn transition(&self) -> Option<&LuaTransition<O>> {
@@ -832,6 +840,7 @@ fn resolve_candidate<P: Configured + ?Sized>(
         let dropped = std::mem::replace(overrides, config_only);
         if let Ok(resolved) = resolve(part, desired, launch) {
             let ignored = format!("command-line options ignored: {error}");
+            part.lifecycle_mut().ignored_options = Some(error);
             return Ok((resolved, Some(ignored)));
         }
         part.parts_mut().0.startup_overrides = dropped;

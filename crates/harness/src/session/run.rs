@@ -81,8 +81,14 @@ impl Session {
                 self.end_unseen(&failure.to_string());
             } else if let Some(error) = &auth_error {
                 self.end_unseen(error);
-            } else if !has_model && self.lifetime.background() {
-                self.end_unseen("no model is available");
+            } else if self.lifetime.background() {
+                // It would do its work with other options than its starter chose.
+                let ignored = self.lifecycle.ignored_options().map(str::to_owned);
+                if let Some(error) = ignored {
+                    self.end_unseen(&error);
+                } else if !has_model {
+                    self.end_unseen("no model is available");
+                }
             }
         }
         if let Some(error) = auth_error {

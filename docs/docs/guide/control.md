@@ -208,6 +208,9 @@ It is a session like any other, without a terminal. Show it in one with
 `smelt --resume <id>`, and leave it again with `/detach` or by closing the
 terminal.
 
+If your config can't satisfy an option, such as a model or a reasoning effort,
+the start fails and says why.
+
 - **When it needs you:** It waits until you attach and answer, or an approver [signs](#permission-decisions) (`--approver KEY`). With `--unattended`, it denies tool calls that need confirmation, and the model can't ask you questions. Use that when nobody is going to look. This stays so while a terminal shows it.
 - **When it ends:** `--idle-exit` ends it after that many seconds without a terminal and without work, such as a turn. Reading, watching or waiting for a result is not work. Without the flag, it runs until you `stop` it or quit it in a terminal. With `--wait`, the flag defaults to 60. Either way it stays saved.
 - **Resuming:** `--resume` continues a session in its directory and fails if that is gone. If the session still runs, `--resume` prints its ID and changes nothing.

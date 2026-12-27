@@ -2165,6 +2165,20 @@ fn a_started_session_outlives_its_starter_exits_idle_and_keeps_its_answers() {
     assert!(rpc.finish().success());
 }
 
+#[test]
+fn a_session_starts_with_the_options_its_starter_chose_or_not_at_all() {
+    let dir = Home::new();
+    let home = dir.path();
+    let _model = model(home, "", 0);
+    let refused = session_cli(home, &["start", "--model", "test/missing"]);
+    assert!(!refused.status.success(), "{refused:?}");
+    let error = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(error.contains("test/missing"), "{error}");
+    let listed = session_cli(home, &["list"]);
+    let listed: Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(listed["sessions"], json!([]));
+}
+
 fn wait_turns(rpc: &mut RpcPeer, session: &str, count: usize) {
     let deadline = smelt_test_support::wait::deadline();
     let turns = json!({"session":session});
