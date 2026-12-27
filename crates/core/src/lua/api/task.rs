@@ -22,6 +22,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     m.private_fn("in_task", &[], |_, ()| {
         Ok(crate::lua::current_task_cancel().is_some())
     })?;
+    m.private_fn("in_command", &[], |_, ()| {
+        Ok(crate::lua::current_command_queue_target().is_some())
+    })?;
     {
         let s = shared.clone();
         m.fn_(

@@ -65,4 +65,4 @@ local function open_skills()
   })
 end
 
-smelt.cmd.register("skills", function() smelt.spawn(open_skills) end, { description = "show loaded skills" })
+smelt.cmd.register("skills", open_skills, { description = "show loaded skills" })

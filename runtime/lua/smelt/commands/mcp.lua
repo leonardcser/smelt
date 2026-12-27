@@ -122,4 +122,4 @@ local function open_mcp()
   })
 end
 
-smelt.cmd.register("mcp", function() smelt.spawn(open_mcp) end, { description = "show MCP servers and tools" })
+smelt.cmd.register("mcp", open_mcp, { description = "show MCP servers and tools" })

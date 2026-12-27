@@ -305,6 +305,40 @@ fn smelt_work_busy_pushes_token_and_flips_work_cells() {
 }
 
 #[test]
+fn a_command_that_waits_for_the_session_says_that_it_loads() {
+    let mut app = TestApp::builder().build();
+    app.sync();
+    let source = crate::commands::CommandSource::Prompt(smelt_kernel::queue::QueueStage::Turn);
+    app.tui.run_command_line("/skills", source);
+    let shown = |app: &mut TestApp| {
+        app.tui.tick_timers();
+        app.tui.publish_diff_signals();
+        let read =
+            r#"return smelt.signal.get("work_state") .. " " .. smelt.signal.get("work_label")"#;
+        app.eval_lua::<String>(read).expect("work signals")
+    };
+    assert_eq!(shown(&mut app), "idle ", "a fast answer needs no notice");
+    app.clock.advance(std::time::Duration::from_millis(200));
+    assert_eq!(shown(&mut app), "busy loading");
+
+    app.drive_lua_tasks();
+    app.wait_for_lua_dialog();
+    assert_eq!(shown(&mut app), "idle ");
+}
+
+#[test]
+fn fast_mode_shows_before_the_session_answers() {
+    let mut app = TestApp::builder().build();
+    app.sync();
+    app.tui
+        .change_session(smelt_control::SessionChange::SetFastMode { enabled: true });
+    let shown: bool = app
+        .eval_lua(r#"return smelt.signal.get("fast_mode")"#)
+        .expect("fast mode");
+    assert!(shown);
+}
+
+#[test]
 fn custom_mode_get_returns_a_copy_with_default_style() {
     let mut app = TestApp::builder().build();
     let group: String = app

@@ -2,6 +2,7 @@
 
 use super::Viewer;
 use super::{TuiApp, PROMPT_WIN};
+use smelt_control::Work;
 
 impl TuiApp {
     pub(crate) fn publish_diff_signals(&mut self) {
@@ -33,7 +34,17 @@ impl TuiApp {
             return;
         };
         let queue_revision = viewer.queue_revision();
-        let work = viewer.work(now);
+        let mut work = viewer.work(now);
+        // What the session does comes first.
+        if let Some(label) = self.core.busy.top_label().filter(|_| !work.running) {
+            let elapsed = self.core.busy.elapsed().unwrap_or_default();
+            work = Work {
+                state: "busy".into(),
+                label,
+                elapsed_ms: elapsed.as_millis() as u64,
+                ..Work::default()
+            };
+        }
         let signals = &mut self.core.signals;
         signals.publish_if_changed("work_busy", busy);
         signals.publish_if_changed("prompt_queue_revision", queue_revision);
@@ -63,6 +74,7 @@ impl TuiApp {
         signals.publish_if_changed("reasoning", status.reasoning);
         signals.publish_if_changed("mode_pending", status.mode_pending);
         signals.publish_if_changed("reasoning_pending", status.reasoning_pending);
+        signals.publish_if_changed("fast_mode", status.fast_mode);
         let Some(snapshot) = snapshot else {
             return;
         };
@@ -74,7 +86,6 @@ impl TuiApp {
             _ => slug.clone(),
         };
         signals.publish_if_changed("cwd", snapshot.report.workspace.cwd);
-        signals.publish_if_changed("fast_mode", snapshot.fast_mode);
         signals.publish_if_changed("session_title", session.title.unwrap_or_default());
         signals.publish_if_changed("session_slug", slug);
         signals.publish_if_changed("task_label", task_label);

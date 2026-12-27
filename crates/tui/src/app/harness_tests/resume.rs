@@ -846,3 +846,23 @@ fn resume_preview_mouse_drag_paints_selection_and_copies() {
         "selectable line 17\n\nresume selectable"
     );
 }
+
+#[test]
+fn resume_works_again_after_the_sessions_could_not_be_listed() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        _G.lists = 0
+        smelt.sessions.list = function()
+            _G.lists = _G.lists + 1
+            error("the connection is lost", 0)
+        end
+        "#,
+    )
+    .expect("fail to list sessions");
+    for lists in 1..=2 {
+        app.run_prompt_command("/resume");
+        app.drive_lua_tasks();
+        assert_eq!(app.lua_int_global("lists"), Some(lists));
+    }
+}

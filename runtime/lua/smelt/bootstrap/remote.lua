@@ -393,10 +393,26 @@ local function known(path, view, own)
   end
 end
 
+-- How long a command waits for the session before it says so.
+local LOADING_MS = 150
+
+-- Run `fn`. If a command has to wait for it, the indicator of the prompt tells
+-- that it loads.
+local function loading(fn, ...)
+  if not internal.task.in_command() then return fn(...) end
+  local busy
+  local timer = smelt.timer.after(LOADING_MS, function() busy = smelt.work.busy("loading") end)
+  local results = table.pack(pcall(fn, ...))
+  timer:remove()
+  if busy then busy:remove() end
+  if not results[1] then error(results[2], 0) end
+  return table.unpack(results, 2, results.n)
+end
+
 local function wait(path)
   return function(...)
     internal.require_yieldable("smelt." .. path)
-    return elsewhere(path, table.pack(...))
+    return loading(elsewhere, path, table.pack(...))
   end
 end
 
