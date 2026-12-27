@@ -453,7 +453,7 @@ smelt.tools.register({
   parameters = { type = "object", properties = {} },
   execute = function() return smelt.json.encode(assert(smelt.sessions.search("anyone", { host = "box" }))) end,
 })"#,
-        6,
+        8,
     );
     for project in [here.join("work"), there.join("play")] {
         std::fs::create_dir(project).unwrap();
@@ -474,7 +474,17 @@ smelt.tools.register({
     let (stream, body) = request();
     let listing: Value = serde_json::from_str(&tool_result(&body)).unwrap();
     assert_eq!(listing["peers"], json!([]), "{listing}");
-    call_tool(stream, "list_peers", json!({"all_projects":true}));
+    let mut stream = stream;
+    for (query, status) in [("p.ay", "idle"), ("LAY", "busy")] {
+        let filters = json!({"all_projects":true, "query":query, "status":status});
+        call_tool(stream, "list_peers", filters);
+        let (next, body) = request();
+        let listing: Value = serde_json::from_str(&tool_result(&body)).unwrap();
+        assert_eq!(listing["peers"], json!([]), "{listing}");
+        stream = next;
+    }
+    let filters = json!({"all_projects":true, "query":"LAY", "status":"idle"});
+    call_tool(stream, "list_peers", filters);
     let (stream, body) = request();
     let listing: Value = serde_json::from_str(&tool_result(&body)).unwrap();
     assert_eq!(listing["peers"][0]["project"], "play", "{listing}");

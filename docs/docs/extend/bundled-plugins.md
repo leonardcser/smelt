@@ -240,7 +240,9 @@ require("smelt.plugins.peers")
 Lets the agents of your running smelt sessions message each other. Add it to each
 session. It needs Linux or macOS.
 
-- `list_peers` finds the other sessions of the project, across its worktrees. With `all_projects`, it finds those of every project.
+- `list_peers` finds the other sessions of the project, across its worktrees. Set `all_projects` to search every project.
+  Use `query` to match part of a title, project, branch or path. Matching ignores case for ASCII letters.
+  Combine it with `status` to narrow results further, for example `{"query":"auth","status":"idle"}`.
 - `send_peer_message` sends one of them up to 4 KiB, whatever project it works in. It needs write access, so Read
   mode asks first. Success means the message was queued, not answered.
 
