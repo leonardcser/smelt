@@ -3,7 +3,7 @@
 use super::asks::Asks;
 use super::line::{Answered, Heard};
 use super::next::Next;
-use super::{part, status, Viewer};
+use super::{part, Viewer};
 use protocol::feed::{Ended, Found, Moved, Update};
 use smelt_control::wire::Operation;
 use smelt_control::{
@@ -226,7 +226,7 @@ impl Viewer {
         prompt: Option<Prompt>,
         request: Option<String>,
     ) {
-        let what = status::What::of(&action);
+        let what = self.shown_of(&action);
         let (key, acted) = self.line.session.act_named(action);
         self.change_status(|status| status.sent(key.clone(), what));
         self.line.expect(async move {
@@ -258,7 +258,17 @@ impl Viewer {
             self.line.session.start_over();
             return None;
         }
-        Some(self.learn(update, now))
+        let changes = self.learn(update, now);
+        self.show_sent(history);
+        Some(changes)
+    }
+
+    /// Shows in `history` the messages that the user sent and no update brought
+    /// yet, after something else than an update changed which those are.
+    pub fn show_sent(&mut self, history: &mut BlockHistory) {
+        let blocks = self.known.status.started();
+        let blocks = blocks.map(|(number, block)| (number, block.clone()));
+        self.known.replica.show_sent(history, blocks);
     }
 
     /// Takes what `update` tells besides entries.

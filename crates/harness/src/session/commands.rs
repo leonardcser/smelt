@@ -2,7 +2,8 @@
 
 use super::queue::QueuedInput;
 use super::Session;
-use smelt_core::commands::{parse_command_line, ParsedCommand};
+use smelt_control::Prompt;
+use smelt_core::commands::{parse_command_line, session_command_line, ParsedCommand};
 use smelt_core::lua::CommandBusyBehavior;
 use smelt_core::part::Part;
 use smelt_kernel::queue::QueueStage;
@@ -35,16 +36,9 @@ impl Exec {
 }
 
 impl Session {
-    /// `text` as the command it runs, if it is one. A `!` that was pasted is
-    /// just text.
-    pub(super) fn command_line<'a>(&self, text: &'a str, pasted: bool) -> Option<&'a str> {
-        let line = smelt_buffer::text::trim_whitespace(text);
-        let runs = match parse_command_line(line) {
-            ParsedCommand::Slash { name, .. } => !name.is_empty() && self.lua.has_command(name),
-            ParsedCommand::Shell { .. } => !pasted,
-            _ => false,
-        };
-        runs.then_some(line)
+    /// The command that `prompt` runs, if it is one.
+    pub(super) fn command_line<'a>(&self, prompt: &'a Prompt) -> Option<&'a str> {
+        session_command_line(prompt, |name| self.lua.has_command(name))
     }
 
     pub(super) fn run_command_line(&mut self, line: &str, stage: QueueStage, sent_at_ms: u64) {

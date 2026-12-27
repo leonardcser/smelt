@@ -28,6 +28,7 @@ use pages::Left;
 use protocol::feed::{self, Update};
 use smelt_control::{Afterwards, Client, FollowHandle, Queued, SessionChange, Snapshot, Work};
 use smelt_core::host::{EngineState, SessionInfo};
+use smelt_kernel::queue::QueueStage;
 use smelt_transcript::feed::Replica;
 use smelt_transcript::transcript_model::BlockHistory;
 use std::collections::HashMap;
@@ -139,9 +140,9 @@ impl Viewer {
     /// Has `change` change the status, which knows some of what is queued.
     fn change_status<T>(&mut self, change: impl FnOnce(&mut status::Status) -> T) -> T {
         let status = &mut self.known.status;
-        let early = status.early().count();
+        let queued = status.queued().count();
         let changed = change(status);
-        if status.early().count() != early {
+        if status.queued().count() != queued {
             self.queue_revision += 1;
         }
         changed
@@ -186,13 +187,33 @@ impl Viewer {
         self.queue_revision
     }
 
+    /// What waits in the session, in the order in which it runs, with what the
+    /// user sent since it said so.
     pub fn queued(&self) -> Vec<Queued> {
-        let early = self.known.status.early();
-        self.known.queued.iter().chain(early).cloned().collect()
+        let mut queued = self.known.queued.clone();
+        for sent in self.known.status.queued() {
+            let steers = sent.stage == QueueStage::Request.as_str();
+            // One for the next request goes before those for the next turn.
+            let at = match steers {
+                true => queued.iter().rposition(|it| it.stage == sent.stage),
+                false => queued.len().checked_sub(1),
+            };
+            queued.insert(at.map_or(0, |last| last + 1), sent.clone());
+        }
+        queued
     }
 
+    /// What the session does. A message that starts a turn counts as soon as the
+    /// user sent it.
     pub fn work(&self, now: Instant) -> Work {
         let mut work = self.known.work.clone();
+        if !work.running && self.works() {
+            return Work {
+                state: "working".into(),
+                running: true,
+                ..Work::default()
+            };
+        }
         let passed = self
             .known
             .work_at
@@ -288,19 +309,15 @@ impl Viewer {
         self.line.session.watch_agent(agent);
     }
 
-    /// Whether the session works, as far as this UI knows.
+    /// Whether the session works, or will once it has a message that starts a
+    /// turn.
     pub fn works(&self) -> bool {
-        self.known.work.running
+        self.known.work.running || self.known.status.starts_turn()
     }
 
-    /// Whether a turn runs, as far as the session told.
-    pub fn turn_is_active(&self) -> bool {
-        self.known.turn.turn_active
-    }
-
-    /// Whether anything waits in the session.
+    /// Whether anything waits in the queue of the session.
     pub fn has_queued(&self) -> bool {
-        !self.known.queued.is_empty()
+        !self.known.queued.is_empty() || self.known.status.has_queued()
     }
 
     pub fn info(&self) -> Option<&SessionInfo> {

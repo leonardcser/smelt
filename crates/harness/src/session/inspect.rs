@@ -37,6 +37,7 @@ impl Session {
                 desc: cmd.description.clone(),
                 args: cmd.args.clone(),
                 busy: cmd.busy.as_str().to_owned(),
+                busy_varies: cmd.busy_fn.is_some(),
                 headless: cmd.headless,
                 spec: cmd.spec.as_ref().map(|spec| spec.discovery()),
             })

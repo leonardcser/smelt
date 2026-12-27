@@ -7,7 +7,7 @@ use protocol::Audience;
 use smelt_control::public_status::{
     LiveActivity, PublicReason, PublicSession, PublicState, PublicWorkspace, StatusReport,
 };
-use smelt_core::host::EngineState;
+use smelt_core::host::{EngineState, Queues};
 
 /// What becomes of input that arrives now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -476,7 +476,25 @@ impl Session {
         self.conversation.turns.engine_state(
             self.turn_lifecycle_is_active(),
             self.conversation.command.name.clone(),
+            self.queues(),
         )
+    }
+
+    /// What [`Self::submit`] queues now.
+    fn queues(&self) -> Queues {
+        let works = self.input_is_busy();
+        let connects = self.intake() == Intake::Idle && self.mcp_tools_are_due();
+        Queues {
+            messages: works || connects || self.conversation.turns.waits_for_limit(),
+            commands: works,
+            steers: self.takes_steers(),
+        }
+    }
+
+    /// Whether input for the next model request joins the active turn, or waits
+    /// for a limited one to resume.
+    pub(super) fn takes_steers(&self) -> bool {
+        self.turn_input_is_active() || self.conversation.turns.waits_for_limit()
     }
 
     /// Which tools the session can run.

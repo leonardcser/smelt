@@ -43,6 +43,9 @@ pub struct CommandInfo {
     pub desc: Option<String>,
     pub args: Vec<String>,
     pub busy: String,
+    /// The arguments can make it act otherwise than `busy` says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub busy_varies: bool,
     pub headless: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spec: Option<Value>,

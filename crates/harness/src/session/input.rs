@@ -26,7 +26,7 @@ impl Session {
     }
 
     pub(super) fn submit(&mut self, prompt: Prompt, stage: QueueStage) {
-        let pasted = prompt.pasted;
+        let line = self.command_line(&prompt).map(str::to_owned);
         let typed = typed::attached(prompt);
         if typed.is_empty() {
             if stage == QueueStage::Turn {
@@ -36,21 +36,17 @@ impl Session {
         }
         let sent_at_ms = self.now_ms();
         let submission = Submission::from(&typed);
-        let text = submission.content.text_content().into_owned();
-        let line = self.command_line(&text, pasted);
-        let has_images = submission.content.image_count() > 0;
         let queued = QueuedInput::request(submission, sent_at_ms);
-        match (self.intake(), line) {
-            (Intake::Idle, Some(line)) => self.run_command_line(line, stage, sent_at_ms),
+        match (self.intake(), line.as_deref()) {
+            (Intake::Idle | Intake::Paused, Some(line)) => {
+                self.run_command_line(line, stage, sent_at_ms)
+            }
             (Intake::Idle, None) if !self.wait_for_mcp_tools() => {
                 if let Err(queued) = self.start_queued_input(QueueStage::Turn, queued) {
                     self.give_back(QueueStage::Turn, queued);
                 }
             }
-            (Intake::Paused, Some(line)) if !has_images => {
-                self.run_command_line(line, stage, sent_at_ms)
-            }
-            (Intake::TurnActive | Intake::BackgroundBusy, Some(line)) if !has_images => {
+            (Intake::TurnActive | Intake::BackgroundBusy, Some(line)) => {
                 self.run_command_line_while_busy(line, stage, sent_at_ms)
             }
             _ => {

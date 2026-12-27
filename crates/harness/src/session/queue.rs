@@ -256,11 +256,13 @@ impl Session {
     }
 
     /// Queue an input someone sent. Accepting it moves on from a cancelled or
-    /// failed turn. Input for the next model request joins the active turn or
-    /// waits for a limited one to resume. Without either, it starts a turn.
+    /// failed turn. Input for the next model request starts a turn if none takes
+    /// it.
     pub fn enqueue(&mut self, stage: QueueStage, input: QueuedInput) -> bool {
-        let joins = self.turn_input_is_active() || self.conversation.turns.waits_for_limit();
-        let stage = if joins { stage } else { QueueStage::Turn };
+        let stage = match self.takes_steers() {
+            true => stage,
+            false => QueueStage::Turn,
+        };
         let accepted = self.conversation.queue.try_push(stage, input);
         if accepted {
             if stage == QueueStage::Request {

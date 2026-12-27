@@ -321,15 +321,18 @@ impl Session {
         self.poll_pending_rewind();
     }
 
+    /// Whether the first turn is still to come, and MCP servers still connect.
+    pub(super) fn mcp_tools_are_due(&self) -> bool {
+        let manager = self.core.mcp.as_ref().filter(|_| !self.mcp_awaited);
+        manager.is_some_and(|manager| !manager.controller_status().is_ready())
+    }
+
     /// Holds back the first turn while MCP servers still connect, so that it
     /// has their tools. Returns whether it waits.
     pub(super) fn wait_for_mcp_tools(&mut self) -> bool {
-        if std::mem::replace(&mut self.mcp_awaited, true) {
-            return false;
-        }
-        let manager = self.core.mcp.clone();
-        let Some(manager) = manager.filter(|manager| !manager.controller_status().is_ready())
-        else {
+        let due = self.mcp_tools_are_due();
+        self.mcp_awaited = true;
+        let Some(manager) = self.core.mcp.clone().filter(|_| due) else {
             return false;
         };
         let wait = self.core.busy.push_token("connecting MCP tools".into());

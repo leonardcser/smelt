@@ -183,7 +183,7 @@ Every method here requires `session`.
 | `sessions/modes`       | None                                                     | Registered modes with access and above-limit policy                                          |
 | `sessions/permissions` | None                                                     | Projects, roots, directory grants, tool and path approvals                                   |
 | `sessions/usage`       | Optional `refresh` provider name                         | `tokens`, `cost_usd` and `accounts` with `fetched_at_ms` and `report`                        |
-| `sessions/commands`    | None                                                     | Array of `{name, desc, args, spec?, busy, headless}`                                         |
+| `sessions/commands`    | None                                                     | Array of `{name, desc, args, spec?, busy, busy_varies?, headless}`                           |
 | `sessions/requests`    | None                                                     | Requests that wait for a decision                                                            |
 | `sessions/restart`     | None                                                     | Accepted if idle                                                                             |
 | `sessions/stop`        | Optional `now` to end running work too                   | Accepted if idle or `now`                                                                    |
@@ -295,17 +295,17 @@ An update has these fields. All but `cursor` can be absent:
 | `moved`      | `{session}`: the user [went on to another session](#when-the-user-moves-on).                                                                                                                      |
 | `ended`      | `{restarts?, code, message?, ending?}`: the process ends. If it `restarts`, updates go on by themselves, else `ending` tells [how it ended](#how-a-session-ended).                                |
 
-| Part                                       | Content                                                                                           |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `status`                                   | The same as `sessions/get`                                                                        |
-| `info`                                     | What `smelt.session.info()` returns there                                                         |
-| `work`                                     | What the agent does now, and since when                                                           |
-| `turn`                                     | `turn_active`, and `pause` if the last turn stopped early                                         |
-| `requests`                                 | What waits for the user                                                                           |
-| `queue`                                    | Input that waits, as `{stage, text, sent_at_ms}`                                                  |
-| `signals`                                  | Values that plugins share with every UI, by name                                                  |
-| `model.*`, `mcp.status`, `process.list`, … | What a Lua function of that name returns there. A UI that runs Lua answers its plugins with them. |
-| `commands`                                 | The same as `sessions/commands`                                                                   |
+| Part                                       | Content                                                                                                                                                                          |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `status`                                   | The same as `sessions/get`                                                                                                                                                       |
+| `info`                                     | What `smelt.session.info()` returns there                                                                                                                                        |
+| `work`                                     | What the agent does now, and since when                                                                                                                                          |
+| `turn`                                     | `turn_active`, `pause` if the last turn stopped early, and `queues`, which tells whether `messages` and `commands` wait if they are sent now, and whether `steers` join the turn |
+| `requests`                                 | What waits for the user                                                                                                                                                          |
+| `queue`                                    | Input that waits, as `{stage, text, sent_at_ms}`                                                                                                                                 |
+| `signals`                                  | Values that plugins share with every UI, by name                                                                                                                                 |
+| `model.*`, `mcp.status`, `process.list`, … | What a Lua function of that name returns there. A UI that runs Lua answers its plugins with them.                                                                                |
+| `commands`                                 | The same as `sessions/commands`                                                                                                                                                  |
 
 The transcript is a list of entries `{id, kind, streaming?, saved, waiting?, history?, block, tool?}`.
 IDs never change. An entry that is `waiting` is a note that the model did not get yet, and stays last until then. `block` is the content, such as `{"Text":{"content":"…"}}`, and `tool` the status and output of a

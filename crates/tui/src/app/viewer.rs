@@ -95,6 +95,7 @@ impl TuiApp {
                     self.notify_error(error);
                 }
                 self.publish_status_signals();
+                self.change_transcript(Viewer::show_sent);
                 if let Some(prompt) = back {
                     self.take_back(prompt);
                 }
@@ -592,13 +593,14 @@ impl TuiApp {
         if text.is_empty() {
             return;
         }
+        let waits = self.viewer().and_then(|viewer| viewer.waits_as(stage));
         self.send_prompt(
             typed::prompt(&text, self.prompt.input.skip_shell_escape()),
             stage,
         );
         self.commit_prompt_submission(cut);
         self.prompt.history.push(typed);
-        self.emit_prompt_submit(self.session_works().then_some(stage));
+        self.emit_prompt_submit(waits);
     }
 
     /// Has the session run the command or shell script `line`.
@@ -612,6 +614,7 @@ impl TuiApp {
         if let Some(viewer) = self.viewer_mut() {
             let action = Action::Submit { prompt, steer };
             viewer.act("send the message", action, Some(back));
+            self.change_transcript(Viewer::show_sent);
         }
     }
 
@@ -652,7 +655,8 @@ impl TuiApp {
 
     /// Whether the session does something besides a turn.
     pub(crate) fn session_is_busy(&self) -> bool {
-        self.session_works() && self.viewer().is_some_and(|viewer| !viewer.turn_is_active())
+        let viewer = self.viewer();
+        viewer.is_some_and(|viewer| viewer.works() && !viewer.engine_state().turn_active)
     }
 
     /// The ID of the session shown, empty without one.

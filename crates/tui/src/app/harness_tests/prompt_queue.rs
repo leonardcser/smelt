@@ -45,6 +45,174 @@ fn queued_input_waits_for_a_usable_model() {
     assert!(app.queue_is_empty());
 }
 
+/// What the queue holds once the prompt with `text` is submitted, before the
+/// session hears of it and after it answered. The first is also what the next
+/// frame shows.
+fn queued_before_and_after_answer(
+    app: &mut TestApp,
+    text: &str,
+    stage: QueueStage,
+) -> [Vec<String>; 2] {
+    app.sync();
+    app.tui.submit_prompt(Some(text.into()), stage);
+    app.tui.render_normal_to(&mut std::io::sink());
+    let frame = app.presented_frame().text();
+    let before = app.queued_texts();
+    for text in &before {
+        assert!(frame.contains(text), "{text} is not in the frame:\n{frame}");
+    }
+    app.sync();
+    [before, app.queued_texts()]
+}
+
+#[test]
+fn a_message_shows_in_the_queue_before_the_session_answers() {
+    let mut app = TestApp::builder().build();
+    app.start_turn(1);
+    let queued = queued_before_and_after_answer(&mut app, "after this", QueueStage::Turn);
+    assert_eq!(queued, [["after this"], ["after this"]]);
+
+    let queued = queued_before_and_after_answer(&mut app, "right now", QueueStage::Request);
+    let both = ["right now", "after this"];
+    assert_eq!(queued, [both, both]);
+}
+
+#[test]
+fn what_starts_at_once_shows_in_the_transcript_before_the_session_answers() {
+    for (line, shown, state) in [("begin", "begin", "working"), ("!true", "true", "idle")] {
+        let mut app = TestApp::builder().build();
+        app.sync();
+        let entries = |app: &TestApp| {
+            let history = app.tui.transcript.history();
+            let blocks = history.blocks().iter().map(|id| history.block(*id));
+            let texts = blocks.map(|block| match block {
+                Some(Block::User { text, .. }) => text.clone(),
+                Some(Block::Exec { command, .. }) => command.clone(),
+                other => panic!("unexpected entry {other:?}"),
+            });
+            texts.collect::<Vec<_>>()
+        };
+        app.tui.submit_prompt(Some(line.into()), QueueStage::Turn);
+        app.tui.publish_diff_signals();
+        app.tui.render_normal_to(&mut std::io::sink());
+        assert_eq!(entries(&app), [shown]);
+        assert!(app.queued_texts().is_empty());
+        let told: String = app
+            .eval_lua(r#"return smelt.signal.get("work_state")"#)
+            .expect("work state");
+        assert_eq!(told, state, "{line}");
+
+        // Only one waits for the turn that the first one starts.
+        if line == "begin" {
+            app.tui.submit_prompt(Some("then".into()), QueueStage::Turn);
+            assert_eq!(app.queued_texts(), ["then"]);
+        }
+        app.sync();
+        assert_eq!(entries(&app), [shown], "{line}");
+    }
+}
+
+#[test]
+fn a_message_can_be_cancelled_before_the_session_answers() {
+    let mut app = TestApp::builder().build();
+    app.sync();
+    app.tui
+        .submit_prompt(Some("not yet".into()), QueueStage::Turn);
+    app.dispatch_term(crossterm::event::Event::Key(
+        crossterm::event::KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+    ));
+    app.sync();
+    assert!(!app.agent_running());
+    assert_eq!(app.state().prompt_text, "not yet");
+    assert!(app.tui.transcript.is_empty());
+}
+
+#[test]
+fn a_message_that_waits_for_a_provider_limit_shows_in_the_queue_at_once() {
+    let mut app = TestApp::builder().build();
+    app.session.conversation.turns.pause = Some(TurnPause {
+        kind: Some(protocol::ModelErrorKind::Quota),
+        retry_at_ms: None,
+    });
+    let queued = queued_before_and_after_answer(&mut app, "later", QueueStage::Turn);
+    assert_eq!(queued, [["later"], ["later"]]);
+}
+
+#[test]
+fn a_steer_shows_behind_other_messages_while_no_turn_takes_it() {
+    let mut app = TestApp::builder().build();
+    let works = r#"_G.works = smelt.work.busy("indexing")"#;
+    assert!(app.run_session_lua(works).is_ok());
+    for (text, stage, waits) in [
+        ("first", QueueStage::Turn, vec!["first"]),
+        ("steer", QueueStage::Request, vec!["first", "steer"]),
+    ] {
+        let queued = queued_before_and_after_answer(&mut app, text, stage);
+        assert_eq!(queued, [waits.clone(), waits]);
+    }
+    assert_eq!(queue_stages(&app), ["turn", "turn"]);
+}
+
+#[test]
+fn a_command_with_an_image_is_a_message_even_while_the_session_is_idle() {
+    let mut app = TestApp::builder().build();
+    let register =
+        r#"smelt.cmd.register("probe", function() _G.ran = true end, { home = "session" })"#;
+    assert!(app.run_session_lua(register).is_ok());
+    app.sync();
+    app.type_text("/probe ");
+    insert_prompt_image(&mut app, "pic.png");
+    app.press(KeyCode::Enter);
+    app.sync();
+    let ran: bool = app
+        .session
+        .eval_lua("return _G.ran == true")
+        .expect("whether it ran");
+    assert!(!ran);
+    assert!(app.agent_running());
+}
+
+#[test]
+fn a_command_shows_in_the_queue_at_once_only_if_it_waits_for_the_turn() {
+    let mut app = TestApp::builder().build();
+    for busy in ["run", "reject", "queue_command"] {
+        let register = format!(
+            r#"smelt.cmd.register("{busy}", function() end, {{ busy = "{busy}", home = "session" }})"#
+        );
+        assert!(app.run_session_lua(&register).is_ok());
+    }
+    let varies = r#"smelt.cmd.register("varies", function() end, {
+        busy = "queue_command", busy_fn = function() return "run" end, home = "session",
+    })"#;
+    assert!(app.run_session_lua(varies).is_ok());
+    app.start_turn(1);
+    for (line, waits) in [
+        ("/varies now", false),
+        ("/run", false),
+        ("/reject", false),
+        ("!true", false),
+        ("/queue_command", true),
+    ] {
+        let [before, after] = queued_before_and_after_answer(&mut app, line, QueueStage::Turn);
+        assert_eq!(before, after, "{line}");
+        assert_eq!(before.contains(&line.to_owned()), waits, "{line}");
+    }
+}
+
+#[test]
+fn a_message_can_be_taken_back_before_the_session_answers() {
+    let mut app = TestApp::builder().build();
+    app.start_turn(1);
+    app.sync();
+    app.tui
+        .submit_prompt(Some("not yet".into()), QueueStage::Turn);
+    assert!(app.tui.unqueue());
+    app.sync();
+    assert!(app.queue_is_empty());
+    assert_eq!(app.state().prompt_text, "not yet");
+    assert!(app.agent_running());
+}
+
 #[test]
 fn empty_enter_promotes_turn_queue_to_request_queue() {
     let mut app = TestApp::builder().build();

@@ -1,3 +1,5 @@
+use smelt_control::Prompt;
+
 /// Parsed shape of a raw command line typed into the prompt or cmdline.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ParsedCommand<'a> {
@@ -27,6 +29,19 @@ fn split_name_arg(body: &str) -> (&str, Option<&str>) {
     };
     let arg = smelt_buffer::text::trim_whitespace(&body[start + separator.len()..]);
     (&body[..start], (!arg.is_empty()).then_some(arg))
+}
+
+/// The command line that a session runs for `prompt`, if it is one. `knows` tells
+/// whether the session has a command. A `!` that was pasted is just text, and so
+/// is anything with images, which no command takes.
+pub fn session_command_line(prompt: &Prompt, knows: impl FnOnce(&str) -> bool) -> Option<&str> {
+    let line = smelt_buffer::text::trim_whitespace(&prompt.text);
+    let runs = match parse_command_line(line) {
+        ParsedCommand::Slash { name, .. } => !name.is_empty() && knows(name),
+        ParsedCommand::Shell { .. } => !prompt.pasted,
+        _ => false,
+    };
+    (runs && prompt.images.is_empty()).then_some(line)
 }
 
 /// Classify a raw command line without dispatching it. Prompt `/name` runs the

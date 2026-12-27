@@ -114,12 +114,14 @@ impl SessionTurns {
         &self,
         turn_active: bool,
         command: Option<String>,
+        queues: smelt_core::host::Queues,
     ) -> smelt_core::host::EngineState {
         smelt_core::host::EngineState {
             turn_active,
             continuation_token: self.continuation,
             pause: self.pause,
             command,
+            queues: Some(queues),
         }
     }
 

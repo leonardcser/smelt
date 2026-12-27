@@ -353,7 +353,7 @@ impl TestApp {
         goes_on
     }
 
-    fn dispatch_term(&mut self, ev: Event) {
+    pub(crate) fn dispatch_term(&mut self, ev: Event) {
         if self
             .tui
             .dispatch_batched_terminal_event(ev, &mut std::io::sink())

@@ -30,7 +30,13 @@ pub struct Replica {
     prompt_known: bool,
     /// The calls that run, with how long each ran by when the session said so.
     running: HashMap<BlockId, (Duration, Instant)>,
+    /// The entries at the end of the history that the session does not know yet.
+    sent: Vec<BlockId>,
 }
+
+/// The entries that a client adds itself have IDs from here on, which no session
+/// reaches.
+const SENT_IDS: u64 = 1 << 62;
 
 impl Replica {
     /// Saved entries of the whole transcript.
@@ -136,6 +142,36 @@ impl Replica {
         }
     }
 
+    /// Makes `blocks` the ones that the user sent and no update brought yet. Each
+    /// has a number that stays the same. They end the transcript, so they only
+    /// show while its end does, and until the next update arrives.
+    pub fn show_sent(
+        &mut self,
+        history: &mut BlockHistory,
+        blocks: impl IntoIterator<Item = (u64, Block)>,
+    ) {
+        let blocks = blocks.into_iter().filter(|_| self.started && self.end);
+        let blocks = blocks.map(|(number, block)| (BlockId::new(SENT_IDS + number), block));
+        let blocks = blocks.collect::<Vec<_>>();
+        if self.sent.iter().eq(blocks.iter().map(|(id, _)| id)) {
+            return;
+        }
+        self.hide_sent(history);
+        for (id, block) in blocks {
+            let streaming = matches!(block, Block::Exec { .. });
+            let after = history.last_transcript_block_id();
+            history.insert_copy(id, after, block, Some(BlockOrigin::Accepted));
+            history.set_streaming(id, streaming);
+            self.sent.push(id);
+        }
+    }
+
+    fn hide_sent(&mut self, history: &mut BlockHistory) {
+        for id in self.sent.drain(..) {
+            history.remove_block(id);
+        }
+    }
+
     /// Shows how long the running calls take by `now`, of which the session
     /// says nothing.
     pub fn pass_time(&mut self, history: &mut BlockHistory, now: Instant) {
@@ -173,6 +209,7 @@ impl Replica {
     }
 
     fn try_apply(&mut self, history: &mut BlockHistory, update: &Update) -> Result<(), Desync> {
+        self.hide_sent(history);
         if update.reset {
             history.clear();
             *self = Self {

@@ -128,8 +128,9 @@ session decides, and the result shows in the feed of every client.
   for its end stays unanswered, and the UI sends it again to the process that goes on.
   After a crash nothing is sent again: a message without an answer returns to the prompt.
 - An answer comes after an update that shows what the request did, so a UI never has to
-  guess. Until then it shows its own request as waiting, in one list that the updates
-  clear.
+  guess. Until then it shows its own request, in one list that the updates clear. The
+  session tells what it would queue, so a message shows where it lands: in the queue, or
+  at the end of the transcript. A command that waits for an answer says that it loads.
 - Input that a cancelled turn gives back returns to the UI that sent it.
 - The first answer to a request wins. It leaves `requests`, which closes the
   dialog in every UI.

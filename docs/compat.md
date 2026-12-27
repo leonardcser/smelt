@@ -65,3 +65,10 @@ release after `0.13` ships.
 
 A UI names the session with each action it sends. A session of `0.12` takes no action
 without it. Drop the field one minor release after `0.13` ships.
+
+## `turn-queues`
+
+A session tells in the `turn` part of its updates which input would wait in the queue, so a UI shows a
+message where it lands before the session answers. A session of `0.12` does not tell, so the UI takes
+it that everything waits while the session works. Make `queues` a plain value one minor release after
+`0.13` ships.
