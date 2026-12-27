@@ -8,6 +8,7 @@ description = "Observe and control opted-in local smelt sessions"
 
 [dependencies]
 libc.workspace = true
+notify.workspace = true
 ring = "0.17.14"
 serde.workspace = true
 serde_json.workspace = true

@@ -1,13 +1,17 @@
 //! The running sessions, as they come, change and go.
 use crate::host::Place;
-use crate::public_status::Inventory;
+use crate::public_status::{status_dir, Inventory};
 use crate::remote::{Arrived, Remote, Subscription};
 use crate::{Host, SessionError};
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::json;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Notify;
 use tokio::time::{sleep, sleep_until, Instant};
 
-/// How often to look at the sessions of this machine.
+/// How often to look at the sessions of this machine, if nothing says that they
+/// changed. One that crashed does not.
 const TICK: Duration = Duration::from_millis(250);
 
 /// Reports only the latest inventory to whoever reads it late.
@@ -17,6 +21,7 @@ pub struct Watch {
     session: Option<String>,
     /// When to look again.
     next: Instant,
+    records: Records,
     subscription: Option<Subscription>,
     last: Option<Inventory>,
 }
@@ -27,6 +32,7 @@ impl Watch {
             host,
             session: None,
             next: Instant::now(),
+            records: Records::default(),
             subscription: None,
             last: None,
         }
@@ -44,7 +50,11 @@ impl Watch {
             let mut current = match &self.host.0 {
                 Place::Remote(remote) => changed(remote, &mut self.subscription).await?,
                 _ => {
-                    sleep_until(self.next).await;
+                    self.records.follow();
+                    tokio::select! {
+                        () = sleep_until(self.next) => {}
+                        () = self.records.changed.notified() => {}
+                    }
                     self.next = Instant::now() + TICK;
                     self.host.list().await?
                 }
@@ -57,6 +67,35 @@ impl Watch {
                 return Ok(self.last.insert(current));
             }
         }
+    }
+}
+
+/// Tells when a session of this machine writes or removes its record. One that
+/// ends says so only for a moment.
+#[derive(Default)]
+struct Records {
+    changed: Arc<Notify>,
+    watcher: Option<RecommendedWatcher>,
+}
+
+impl Records {
+    /// Starts once there is a directory to watch.
+    fn follow(&mut self) {
+        let directory = status_dir();
+        if self.watcher.is_some() || !directory.is_dir() {
+            return;
+        }
+        let changed = Arc::clone(&self.changed);
+        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            // Whoever reads the records opens them too.
+            if event.is_ok_and(|event| !event.kind.is_access()) {
+                changed.notify_one();
+            }
+        });
+        self.watcher = watcher.ok().and_then(|mut watcher| {
+            let watched = watcher.watch(&directory, RecursiveMode::NonRecursive);
+            watched.is_ok().then_some(watcher)
+        });
     }
 }
 
@@ -79,5 +118,30 @@ async fn changed(
                 sleep(Duration::from_millis(100)).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::public_status::{tests::idle, StatusPublisher, StatusReport};
+
+    #[tokio::test]
+    async fn a_change_is_seen_at_once() {
+        let environment = smelt_test_support::ProcessEnvironmentGuard::capture();
+        let dir = tempfile::tempdir().unwrap();
+        environment.set_var("XDG_RUNTIME_DIR", dir.path());
+        let mut session = StatusPublisher::new().unwrap();
+        session.publish(idle()).unwrap();
+        let mut watch = Host::here().watch();
+        assert_eq!(watch.changed().await.unwrap().sessions.len(), 1);
+
+        watch.next = Instant::now() + Duration::from_secs(3600);
+        let ending = StatusReport {
+            ending: true,
+            ..idle()
+        };
+        session.publish(ending).unwrap();
+        assert!(watch.changed().await.unwrap().sessions[0].report.ending);
     }
 }

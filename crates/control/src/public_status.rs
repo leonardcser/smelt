@@ -446,11 +446,11 @@ fn staging_path(path: &Path) -> PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    fn idle() -> StatusReport {
+    pub(crate) fn idle() -> StatusReport {
         StatusReport {
             control: None,
             messages: false,

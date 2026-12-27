@@ -2563,6 +2563,7 @@ name = "smelt-control"
 version = "0.0.0-dev"
 dependencies = [
  "libc",
+ "notify",
  "ring",
  "serde",
  "serde_json",
