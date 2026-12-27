@@ -435,7 +435,7 @@ fn dispatch(
     let ready = |value| Ok(Response::Ready(value));
     match operation {
         Operation::Get => ready(json!(session.snapshot())),
-        Operation::Models => ready(json!(inspect::models(&session.core))),
+        Operation::Models => ready(json!(inspect::models(&session.core.config))),
         Operation::Providers => ready(json!(Providers::read(session).list())),
         Operation::Modes => ready(json!(session.mode_infos())),
         Operation::Permissions => ready(json!(inspect::permissions(&session.core))),

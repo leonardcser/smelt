@@ -54,9 +54,12 @@ fn configured_upgrade_channel(
     lua: smelt_core::lua::LuaRuntime,
     env: Arc<smelt_core::env::RuntimeEnv>,
 ) -> Result<upgrade::Channel, String> {
-    let settings = tui::app::TuiApp::user_settings(lua, env)
-        .map_err(|err| format!("{err}\nhint: fix the config, or pass --channel stable|unstable"))?;
-    Ok(match settings.autoupgrade_channel.as_str() {
+    let desired =
+        tui::app::TuiApp::preview_config(lua, env, smelt_core::lua::LoadSource::UserConfig)
+            .map_err(|err| {
+                format!("{err}\nhint: fix the config, or pass --channel stable|unstable")
+            })?;
+    Ok(match desired.config.settings.autoupgrade_channel.as_str() {
         "unstable" => upgrade::Channel::Unstable,
         _ => upgrade::Channel::Stable,
     })
@@ -70,12 +73,32 @@ fn run_config_command(
     match command {
         ConfigCommand::Default => setup::print_default_config(),
         ConfigCommand::Check => {
-            if let Err(err) = tui::app::TuiApp::user_settings(lua, env) {
+            if let Err(err) =
+                tui::app::TuiApp::preview_config(lua, env, smelt_core::lua::LoadSource::UserConfig)
+            {
                 eprintln!("error: {err}");
                 std::process::exit(1);
             }
         }
     }
+}
+
+fn run_models_command(
+    json: bool,
+    lua: smelt_core::lua::LuaRuntime,
+    env: Arc<smelt_core::env::RuntimeEnv>,
+) -> Result<(), String> {
+    let desired = tui::app::TuiApp::preview_config(lua, env, smelt_core::lua::LoadSource::Config)?;
+    let startup =
+        smelt_lifecycle::startup::resolve(&Default::default(), desired.config, &desired.modes)?;
+    let models = smelt_harness::session::models(&startup.runtime);
+    if json {
+        return print_json(&models);
+    }
+    for model in models {
+        println!("{}", model.key);
+    }
+    Ok(())
 }
 
 fn run_export_command(command: ExportCommand) {
@@ -456,6 +479,13 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
             }
             Commands::Export(command) => {
                 run_export_command(command);
+                return None;
+            }
+            Commands::Models { json } => {
+                if let Err(err) = run_models_command(json, lua_runtime, env) {
+                    eprintln!("error: {err}");
+                    std::process::exit(1);
+                }
                 return None;
             }
             Commands::Session(command) => {

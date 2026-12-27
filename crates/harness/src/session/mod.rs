@@ -65,6 +65,7 @@ pub(crate) mod viewers;
 pub mod working;
 
 pub use agent::CommandScope;
+pub use inspect::models;
 pub use lifetime::Stay;
 pub use once::Report;
 pub use queue::QueuedInput;

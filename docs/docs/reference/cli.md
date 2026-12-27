@@ -85,6 +85,7 @@ These also work with a command, such as `smelt config check --clean`.
 | `smelt auth`                                       | Add a provider, sign in or sign out            |
 | `smelt config default`                             | Print an example `init.lua` with every setting |
 | `smelt config check`                               | Load your config and report errors             |
+| `smelt models [--json]`                            | List keys for `--model` or full model details  |
 | [`smelt diff`](#smelt-diff-files-and-search)       | Review changes                                 |
 | [`smelt edit`](#smelt-diff-files-and-search)       | Edit a file                                    |
 | [`smelt open`](#smelt-diff-files-and-search)       | View a file                                    |

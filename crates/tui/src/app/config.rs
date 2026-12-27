@@ -226,13 +226,12 @@ impl TuiApp {
         }
     }
 
-    /// Settings from the user's own config, loaded as a launch loads it but
-    /// into a UI without a terminal or a session. Fails with the config's
-    /// first load error.
-    pub fn user_settings(
+    /// Read launch declarations without a terminal or a session.
+    pub fn preview_config(
         lua: smelt_core::lua::LuaRuntime,
         env: std::sync::Arc<smelt_core::env::RuntimeEnv>,
-    ) -> Result<ResolvedSettings, String> {
+        source: smelt_core::lua::LoadSource,
+    ) -> Result<smelt_core::lua::LuaDesiredState, String> {
         let startup = smelt_lifecycle::startup::resolve(
             &Default::default(),
             lua.to_config(),
@@ -246,7 +245,7 @@ impl TuiApp {
             env,
             super::TuiAppOptions::default(),
         );
-        app.load_user_settings()
+        app.preview_config(source)
     }
 
     /// The generation whose Lua code runs against the TUI: a candidate while

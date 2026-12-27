@@ -155,6 +155,7 @@ pub enum Commands {
     Auth,
     Config(ConfigCommand),
     Export(ExportCommand),
+    Models { json: bool },
     Session(SessionCommand),
     Status(status::StatusArgs),
     Upgrade(upgrade::UpgradeArgs),
@@ -173,6 +174,9 @@ impl Commands {
                 ("history", matches) => ExportCommand::History(ExportJsonlArgs::read(matches)),
                 (_, matches) => ExportCommand::Requests(ExportJsonlArgs::read(matches)),
             }),
+            "models" => Self::Models {
+                json: matches.flag("json"),
+            },
             "session" => Self::Session(match subcommand(matches) {
                 ("complete", _) => SessionCommand::Complete,
                 ("doctor", matches) => SessionCommand::Doctor(SessionDoctorArgs {
@@ -311,7 +315,7 @@ pub fn command() -> Command {
             Flag::new("model")
                 .short('m')
                 .value("MODEL")
-                .help("Model to use"),
+                .help("Model key from `smelt models`"),
         )
         .flag(
             Flag::new("mode")
@@ -482,6 +486,11 @@ pub fn command() -> Command {
                     "requests",
                     "Export request audit entries as JSONL",
                 )),
+        )
+        .command(
+            Command::new("models")
+                .about("List configured model keys for --model")
+                .flag(Flag::new("json").help("Include capabilities, reasoning efforts and pricing as JSON")),
         )
         .command(
             crate::control::session_commands(Command::new("session"))

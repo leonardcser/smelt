@@ -3571,6 +3571,45 @@ fn isolated_smelt_command(home: &Path) -> Command {
     command
 }
 
+#[test]
+fn models_lists_configured_keys_and_capabilities() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("init.lua");
+    std::fs::write(
+        &config,
+        r#"
+smelt.provider.register("probe", {
+  type = "openai-compatible", api_base = "http://127.0.0.1:9/v1",
+  models = { "second", { name = "first", supports_reasoning = true, supported_reasoning_efforts = { "low", "high" } } },
+})
+"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let output = isolated_smelt_command(home.path())
+            .env("PATH", home.path())
+            .arg("--config")
+            .arg(&config)
+            .arg("models")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(run(&[]), "probe/first\nprobe/second\n");
+    let models: serde_json::Value = serde_json::from_str(&run(&["--json"])).unwrap();
+    assert_eq!(models[0]["key"], "probe/first");
+    assert_eq!(
+        models[0]["capabilities"]["reasoning_efforts"],
+        serde_json::json!(["low", "high"])
+    );
+}
+
 fn run_prompt_file_cli(home: &Path, args: &[&str]) -> std::process::Output {
     isolated_smelt_command(home)
         .args(args)

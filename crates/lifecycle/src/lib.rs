@@ -341,13 +341,11 @@ pub trait Configured: Part {
         failure
     }
 
-    /// Settings from the user's own config, loaded as a launch loads it. The
-    /// generation is dropped before it goes live, so none of its effects
-    /// happen. Fails with the config's first load error.
-    fn load_user_settings(&mut self) -> Result<smelt_core::config::ResolvedSettings, String> {
+    /// Read launch declarations without committing the generation or its effects.
+    fn preview_config(&mut self, source: LoadSource) -> Result<LuaDesiredState, String> {
         let inputs = launch_inputs(self);
-        load_candidate(self, &inputs, LoadSource::UserConfig, None)
-            .map(|(generation, _)| generation.desired().config.settings.clone())
+        load_candidate(self, &inputs, source, None)
+            .map(|(generation, _)| generation.desired().clone())
             .map_err(|failed| failed.message)
     }
 

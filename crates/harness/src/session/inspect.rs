@@ -7,7 +7,7 @@ use smelt_control::{
 };
 use smelt_core::host::SessionInfo;
 use smelt_core::lua::RegisteredCommand;
-use smelt_core::{ActiveModel, Core, SessionCore};
+use smelt_core::{ActiveModel, RuntimeState, SessionCore};
 use std::collections::BTreeMap;
 
 impl Session {
@@ -126,17 +126,16 @@ fn model_info(model: &ActiveModel, window: Option<u32>) -> ModelInfo {
     }
 }
 
-pub fn models(core: &Core) -> Vec<ModelInfo> {
-    let active = core.config.active_model();
-    let mut models: Vec<_> = core
-        .config
+pub fn models(config: &RuntimeState) -> Vec<ModelInfo> {
+    let active = config.active_model();
+    let mut models: Vec<_> = config
         .available_models
         .iter()
         .filter(|m| active.is_none_or(|a| a.key != m.key))
         .map(|m| model_info(&ActiveModel::from_resolved(m), None))
         .collect();
     if let Some(active) = active {
-        models.push(model_info(active, core.config.context_window));
+        models.push(model_info(active, config.context_window));
     }
     models.sort_by(|a, b| a.key.cmp(&b.key));
     models

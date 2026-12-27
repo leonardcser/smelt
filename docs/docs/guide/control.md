@@ -217,7 +217,15 @@ smelt session send "$worker" --wait 'Now fix the first bug'
 smelt session start --resume "$worker" --idle-exit 600
 ```
 
-It is a session like any other, without a terminal. Show it in one with
+`smelt models` lists model keys from local config and cached catalogs without
+starting a session. Pass a key to `smelt session start --model`.
+For known reasoning efforts, use the same JSON fields as `session get <id> models`:
+
+```bash
+smelt models --json | jq '.[] | {key, efforts: .capabilities.reasoning_efforts}'
+```
+
+A background session runs without a terminal. Show it in one with
 `smelt --resume <id>`, and leave it again with `/detach` or by closing the
 terminal.
 

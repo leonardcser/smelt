@@ -93,12 +93,12 @@ pub fn session_commands(mut parent: Command) -> Command {
                         .value("SESSION")
                         .help("Continue this session in its directory, unless it already runs"),
                 )
-                .flag(Flag::new("model").value("MODEL").help("Model to use"))
+                .flag(Flag::new("model").value("MODEL").help("Model key from `smelt models`"))
                 .flag(Flag::new("mode").value("MODE").help("Agent mode"))
                 .flag(
                     Flag::new("reasoning-effort")
                         .value("EFFORT")
-                        .help("Reasoning effort"),
+                        .help("Reasoning effort (see `smelt models --json`)"),
                 )
                 .flag(
                     Flag::new("idle-exit")
