@@ -124,10 +124,8 @@ pub fn render_code_block_range(
                 if dim {
                     out.set_dim();
                 }
-                let cols = print_split_regions(out, &vrow, Some(bg));
-                if cols < width {
-                    out.fill_line_bg(bg);
-                }
+                print_split_regions(out, &vrow, Some(bg));
+                out.fill_line_bg(bg);
                 out.pop_style();
             });
             out.newline();
@@ -288,13 +286,7 @@ fn print_spans_range(
     out.pop_style();
 }
 
-fn print_split_regions(
-    out: &mut LineBuilder,
-    regions: &[(Color, String)],
-    bg: Option<Color>,
-) -> usize {
-    let col =
-        smelt_buffer::cell_width::joined_text_width(regions.iter().map(|(_, text)| text.as_str()));
+fn print_split_regions(out: &mut LineBuilder, regions: &[(Color, String)], bg: Option<Color>) {
     out.save_style();
     for (fg, text) in regions {
         if text.is_empty() {
@@ -307,7 +299,6 @@ fn print_split_regions(
         out.print(text);
     }
     out.pop_style();
-    col
 }
 
 #[cfg(test)]

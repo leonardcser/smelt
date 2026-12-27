@@ -36,7 +36,6 @@ fn visible_transcript_record_word(app: &TestApp) -> VisibleTranscriptWord {
         .materialized_rows()
         .expect("the transcript should be row-backed");
     let scroll_top = win.scroll_top();
-    let pad_left = win.gutter_pad_left;
     let buf = app.ui_probe().buf(win.buf).expect("transcript buffer");
     let local_scroll = win.local_row(scroll_top) as usize;
     let visible_end = local_scroll
@@ -64,12 +63,7 @@ fn visible_transcript_record_word(app: &TestApp) -> VisibleTranscriptWord {
     let abs_row = materialized.absolute_row(line_idx as RowIndex);
     VisibleTranscriptWord {
         screen_row: vp.rect.y + abs_row.saturating_sub(scroll_top) as u16,
-        screen_col: vp
-            .rect
-            .x
-            .saturating_add(vp.gutter_width)
-            .saturating_add(pad_left)
-            .saturating_add(hit_col),
+        screen_col: vp.text_rect().x.saturating_add(hit_col),
         abs_row,
         byte_col,
         text,

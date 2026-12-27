@@ -28,6 +28,32 @@ pub struct Gutters {
     pub scrollbar: bool,
 }
 
+/// Horizontal layout in window-local cells. Text and row backgrounds start
+/// together, but only text needs to stay clear of the scrollbar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowColumns {
+    pub gutter_width: u16,
+    /// Start of text and background, after the gutter and left padding.
+    pub offset: u16,
+    pub text_width: u16,
+    pub background_width: u16,
+}
+
+impl WindowColumns {
+    pub fn plain(width: u16) -> Self {
+        Self {
+            gutter_width: 0,
+            offset: 0,
+            text_width: width,
+            background_width: width,
+        }
+    }
+
+    fn clamp_text_col(self, col: i32) -> u16 {
+        col.clamp(0, i32::from(self.text_width.saturating_sub(1))) as u16
+    }
+}
+
 impl Default for Gutters {
     /// Any buffer-backed window is scrollable by default. The scrollbar paints
     /// only when content overflows; the column it occupies is reserved either
@@ -52,34 +78,29 @@ impl Gutters {
         }
     }
 
-    /// Width inside the left padding (still includes the scrollbar column if any).
-    pub fn layer_width(&self, total: u16) -> u16 {
-        total.saturating_sub(self.pad_left)
-    }
-
     /// The scrollbar occupies the outermost cell of the right padding.
-    pub(crate) fn right_inset(&self) -> u16 {
+    fn right_inset(&self) -> u16 {
         self.pad_right.max(self.scrollbar_width())
     }
 
-    pub fn content_width(&self, total: u16) -> u16 {
-        self.layer_width(total).saturating_sub(self.right_inset())
-    }
-
-    /// Inner content width after a data-driven gutter column has been reserved.
-    pub fn content_width_with_gutter(&self, total: u16, gutter_width: u16) -> u16 {
-        self.content_width(total.saturating_sub(gutter_width))
-    }
-
-    /// Where text sits in a row `total` cells wide after a `gutter_width`
-    /// column: its start column and width.
-    pub fn text_columns(&self, total: u16, gutter_width: u16) -> (u16, u16) {
+    /// Explicit padding bounds both regions. The scrollbar overlays the
+    /// background and reserves text space even when there is no overflow.
+    pub fn columns(&self, total: u16, gutter_width: u16) -> WindowColumns {
         let gutter_width = gutter_width.min(total);
-        let offset = gutter_width + self.pad_left.min(total - gutter_width);
-        let width = self
-            .content_width_with_gutter(total, gutter_width)
-            .min(total - offset);
-        (offset, width)
+        let offset = gutter_width.saturating_add(self.pad_left).min(total);
+        let remaining = total - offset;
+        WindowColumns {
+            gutter_width,
+            offset,
+            text_width: total.saturating_sub(self.text_insets(gutter_width)),
+            background_width: remaining.saturating_sub(self.pad_right),
+        }
+    }
+
+    pub(crate) fn text_insets(&self, gutter_width: u16) -> u16 {
+        gutter_width
+            .saturating_add(self.pad_left)
+            .saturating_add(self.right_inset())
     }
 }
 
@@ -219,12 +240,6 @@ pub enum CursorScreenRowSelection {
 pub struct DocumentViewScreenRowRestore {
     pub cursor: Option<u16>,
     pub cursor_selection: CursorScreenRowSelection,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ViewportHit {
-    Scrollbar,
-    Content { row: u16, col: u16 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -440,58 +455,52 @@ impl ScrollbarState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowViewport {
     pub rect: Rect,
-    pub content_width: u16,
+    pub columns: WindowColumns,
     pub total_rows: RowIndex,
     pub scroll_top: RowIndex,
     pub scrollbar: Option<ScrollbarState>,
-    /// Cells reserved on the left for the data-driven gutter column (line numbers, signs, …),
-    /// before `Gutters::pad_left`. Zero when no `GutterProvider` is attached.
-    pub gutter_width: u16,
 }
 
 impl WindowViewport {
     pub fn new(
         rect: Rect,
-        content_width: u16,
+        columns: WindowColumns,
         total_rows: RowIndex,
         scroll_top: RowIndex,
         scrollbar: Option<ScrollbarState>,
     ) -> Self {
         Self {
             rect,
-            content_width,
+            columns,
             total_rows,
             scroll_top,
             scrollbar,
-            gutter_width: 0,
         }
     }
 
-    pub fn with_gutter_width(mut self, gutter_width: u16) -> Self {
-        self.gutter_width = gutter_width;
-        self
+    /// Keep off-screen distances for drag autoscroll. Clamp only at a text hit.
+    fn text_col(&self, screen_x: u16) -> i32 {
+        i32::from(screen_x) - i32::from(self.rect.x) - i32::from(self.columns.offset)
     }
 
-    fn contains(&self, x: u16, y: u16) -> bool {
-        self.rect.contains(x, y)
+    pub fn text_rect(&self) -> Rect {
+        Rect::new(
+            self.rect.x.saturating_add(self.columns.offset),
+            self.rect.y,
+            self.columns.text_width,
+            self.rect.height,
+        )
     }
 
-    pub(crate) fn hit(&self, x: u16, y: u16) -> Option<ViewportHit> {
-        if !self.contains(x, y) {
+    fn content_row_at(&self, x: u16, y: u16) -> Option<u16> {
+        if !self.rect.contains(x, y)
+            || self
+                .scrollbar
+                .is_some_and(|bar| bar.contains(self.rect, x, y))
+        {
             return None;
         }
-        if let Some(bar) = self.scrollbar {
-            if bar.contains(self.rect, x, y) {
-                return Some(ViewportHit::Scrollbar);
-            }
-        }
-        let rel_row = y - self.rect.y;
-        let rel_col = x.saturating_sub(self.rect.x);
-        let max_col = self.content_width.saturating_sub(1);
-        Some(ViewportHit::Content {
-            row: rel_row,
-            col: rel_col.min(max_col),
-        })
+        Some(y - self.rect.y)
     }
 }
 
@@ -1589,7 +1598,7 @@ impl Window {
     /// display column across soft wraps, and `H`, `M` and `L` take the first
     /// non-blank of a visible row.
     fn screen_target(&mut self, buf: &Buffer, motion: ScreenMotion) -> ScreenTarget {
-        let width = self.viewport.map(|v| v.content_width).unwrap_or(80);
+        let width = self.viewport.map(|v| v.columns.text_width).unwrap_or(80);
         self.ensure_layout(buf, width);
         if let ScreenMotion::Rows(delta) = motion {
             return self.display_rows_target(buf, delta);
@@ -1638,13 +1647,7 @@ impl Window {
     /// viewport inside the gutter column and left padding. Row `r` of it
     /// shows absolute row `scroll_top() + r`. `None` before the first layout.
     pub fn text_rect(&self) -> Option<Rect> {
-        let viewport = self.viewport?;
-        let rect = viewport.rect;
-        let (offset, width) = self
-            .config
-            .gutters
-            .text_columns(rect.width, viewport.gutter_width);
-        Some(Rect::new(rect.x + offset, rect.y, width, rect.height))
+        Some(self.viewport?.text_rect())
     }
 
     pub fn scroll_state(&self) -> VerticalScroll {
@@ -1710,6 +1713,12 @@ impl Window {
             viewport.scroll_top = row;
         }
         self.follow_tail();
+    }
+
+    /// Measure the current buffer's gutter, if available, before layout.
+    pub fn columns(&self, buf: Option<&Buffer>, width: u16) -> WindowColumns {
+        let gutter_width = buf.map_or(0, |buf| self.gutter_width(buf));
+        self.config.gutters.columns(width, gutter_width)
     }
 
     /// Reserved cells for the gutter column for this buffer; `0` when no provider attached.
@@ -2148,8 +2157,7 @@ impl Window {
     /// that row's last cell.
     pub fn caret_position(&self, buf: &Buffer, width: u16, height: u16) -> Option<(u16, u16)> {
         let viewport_height = self.prepared_viewport_height.unwrap_or(height).min(height);
-        let gutter_width = self.gutter_width(buf).min(width);
-        let (content_offset, content_width) = self.config.gutters.text_columns(width, gutter_width);
+        let cols = self.columns(Some(buf), width);
         let (visual_row, col) = self.cursor_visual(buf, self.effective_endpoint());
         // When the layout doesn't match, fall back to identity (vrow == logical).
         let logical_row = self
@@ -2167,12 +2175,12 @@ impl Window {
             return None;
         }
         let col = col - self.scroll_left;
-        let col = if col == content_width {
+        let col = if col == cols.text_width {
             col.saturating_sub(1)
         } else {
             col
         };
-        (col < content_width).then_some((row, content_offset + col))
+        (col < cols.text_width).then_some((row, cols.offset + col))
     }
 
     fn cursor_visual(&self, buf: &Buffer, cpos: usize) -> (RowIndex, u16) {
@@ -2216,59 +2224,16 @@ impl Window {
         text: &str,
         mode: MouseEndpointMode,
     ) -> Option<MouseTextEndpoint> {
-        let viewport_hit = viewport.hit(event.column, event.row);
-        let (rel_row, rel_col, hit_is_content) = match mode {
-            MouseEndpointMode::RequireContentHit => {
-                let ViewportHit::Content {
-                    row,
-                    col: viewport_rel_col,
-                } = viewport_hit?
-                else {
-                    return None;
-                };
-                let col = viewport_rel_col
-                    .saturating_sub(viewport.gutter_width)
-                    .saturating_sub(self.config.gutters.pad_left);
-                (row, col, true)
-            }
-            MouseEndpointMode::ClampToContent => {
-                if viewport.rect.height == 0 {
-                    return None;
-                }
-                let row = event
-                    .row
-                    .saturating_sub(viewport.rect.y)
-                    .min(viewport.rect.height.saturating_sub(1));
-                let col = event
-                    .column
-                    .saturating_sub(viewport.rect.x)
-                    .saturating_sub(viewport.gutter_width)
-                    .saturating_sub(self.config.gutters.pad_left)
-                    .min(viewport.content_width.saturating_sub(1));
-                (
-                    row,
-                    col,
-                    matches!(viewport_hit, Some(ViewportHit::Content { .. })),
-                )
-            }
+        let content_row = viewport.content_row_at(event.column, event.row);
+        let row = match (content_row, mode) {
+            (Some(row), _) => row,
+            (None, MouseEndpointMode::RequireContentHit) => return None,
+            (None, MouseEndpointMode::ClampToContent) => event
+                .row
+                .saturating_sub(viewport.rect.y)
+                .min(viewport.rect.height.checked_sub(1)?),
         };
-
-        let visual_total = self.visual_row_total(buf);
-        let vrow = self
-            .local_row(self.scroll_top.saturating_add(rel_row as RowIndex))
-            .min(visual_total.max(1).saturating_sub(1));
-        let vcell = rel_col as usize + self.scroll_left as usize;
-        let clamped_hit = self.text_hit_at_visual(buf, row_to_usize(vrow), vcell);
-        let hit = if hit_is_content {
-            clamped_hit
-        } else {
-            TextHit {
-                row: self.absolute_row(vrow),
-                cell_col: vcell,
-                cpos: clamped_hit.cpos,
-                kind: TextHitKind::Outside,
-            }
-        };
+        let hit = self.text_hit_on_row(buf, viewport, row, event.column);
         let cpos = self.adjust_vim_mouse_endpoint_for_hit(text, hit.cpos, hit);
         Some(MouseTextEndpoint {
             cpos,
@@ -2292,7 +2257,7 @@ impl Window {
         y: u16,
         viewport: WindowViewport,
     ) -> TextHit<usize> {
-        let Some(hit) = viewport.hit(x, y) else {
+        let Some(row) = viewport.content_row_at(x, y) else {
             return TextHit {
                 row: 0,
                 cell_col: 0,
@@ -2300,21 +2265,17 @@ impl Window {
                 kind: TextHitKind::Outside,
             };
         };
-        let ViewportHit::Content {
-            row: rel_row,
-            col: viewport_rel_col,
-        } = hit
-        else {
-            return TextHit {
-                row: 0,
-                cell_col: 0,
-                cpos: 0,
-                kind: TextHitKind::Outside,
-            };
-        };
-        let rel_col = viewport_rel_col
-            .saturating_sub(viewport.gutter_width)
-            .saturating_sub(self.config.gutters.pad_left);
+        self.text_hit_on_row(buf, viewport, row, x)
+    }
+
+    fn text_hit_on_row(
+        &self,
+        buf: &Buffer,
+        viewport: WindowViewport,
+        rel_row: u16,
+        screen_x: u16,
+    ) -> TextHit<usize> {
+        let rel_col = viewport.columns.clamp_text_col(viewport.text_col(screen_x));
         let visual_total = self.visual_row_total(buf);
         let vrow = self
             .local_row(self.scroll_top.saturating_add(rel_row as RowIndex))
@@ -3107,7 +3068,7 @@ impl Window {
             }
         }
         let total_rows = self.scroll_row_total(buf);
-        let viewport_cols = self.viewport.map(|v| v.content_width).unwrap_or(0);
+        let viewport_cols = self.viewport.map(|v| v.columns.text_width).unwrap_or(0);
         self.keep_cursor_visible(buf, total_rows, viewport_rows, viewport_cols);
     }
 
@@ -3414,7 +3375,7 @@ impl Window {
         clipboard: &mut Clipboard,
         now: std::time::Instant,
     ) -> Status {
-        let width = self.viewport.map(|v| v.content_width).unwrap_or(80);
+        let width = self.viewport.map(|v| v.columns.text_width).unwrap_or(80);
         let viewport_rows = self.viewport.map(|v| v.rect.height).unwrap_or(1);
         let action = self.handle_vim_key(buf, clipboard, k, now);
         if matches!(action, Action::Passthrough) {
@@ -3445,7 +3406,7 @@ impl Window {
         text.cursor_row = row;
         text.cursor_col = col;
         let total_rows = self.scroll_row_total(buf);
-        let viewport_cols = self.viewport.map(|v| v.content_width).unwrap_or(0);
+        let viewport_cols = self.viewport.map(|v| v.columns.text_width).unwrap_or(0);
         match action {
             // `zz` recenters the cursor row; horizontal still tracks the cursor.
             Action::CenterScroll => {
@@ -3729,7 +3690,7 @@ impl Window {
         self.set_vim_mode(VimMode::Normal);
         let (width, height) = self
             .viewport
-            .map_or((0, 1), |view| (view.content_width, view.rect.height));
+            .map_or((0, 1), |view| (view.columns.text_width, view.rect.height));
         self.ensure_layout(buf, width);
         self.pin_scroll(top);
         self.set_scroll(top, buf);
@@ -3758,9 +3719,12 @@ impl Window {
         let height = slice.height();
         let viewport_height = self.prepared_viewport_height.unwrap_or(height).min(height);
         let scroll = row_to_usize(self.local_scroll_top());
-        let gutter_width = self.gutter_width(buf).min(width);
-        // `content_offset` is where source text begins on each row.
-        let (content_offset, content_width) = self.config.gutters.text_columns(width, gutter_width);
+        let WindowColumns {
+            gutter_width,
+            offset: content_offset,
+            text_width: content_width,
+            background_width,
+        } = self.columns(Some(buf), width);
         // The host's prep pass refreshes the layout before paint. Tests that
         // skip the prep pass build a one-shot fallback so render stays correct
         // without requiring &mut self.
@@ -3880,18 +3844,12 @@ impl Window {
                 },
                 None => content_row_base,
             };
-            // `base_row_style` covers the whole slice (gutter and right margin)
-            // so cursor/normal highlights span every column. `fill_bg` is a
-            // layout-scoped decoration: it only overrides the content region
-            // so the bg lines up with `pad_row_to_layout_width`-padded rows
-            // and doesn't leak into chrome columns.
             if base_row_style != Style::default() {
                 slice.fill_row(row, base_row_style);
             }
             if row_style != base_row_style {
-                let end = content_offset.saturating_add(content_width).min(width);
-                let content = Rect::new(content_offset, row, end.saturating_sub(content_offset), 1);
-                slice.fill(content, ' ', row_style);
+                let background = Rect::new(content_offset, row, background_width, 1);
+                slice.fill(background, ' ', row_style);
             }
             if let (Some(prefix), Some((_, chunk))) = (self.config.prefix.as_ref(), logical) {
                 let text = if absolute_visual_row == 0 && chunk == 0 {
@@ -4042,7 +4000,7 @@ impl Window {
                     let rest = Rect::new(
                         content_offset.saturating_add(end),
                         row,
-                        content_width.saturating_sub(end),
+                        background_width.saturating_sub(end),
                         1,
                     );
                     slice.fill(rest, ' ', style);
@@ -4416,6 +4374,26 @@ mod tests {
     }
 
     #[test]
+    fn scrollbar_shares_explicit_padding_without_insetting_backgrounds() {
+        let mut gutters = Gutters {
+            pad_left: 1,
+            ..Default::default()
+        };
+        for (pad_right, text_width, background_width) in [(0, 7, 8), (1, 7, 7), (2, 6, 6)] {
+            gutters.pad_right = pad_right;
+            assert_eq!(
+                gutters.columns(12, 3),
+                WindowColumns {
+                    gutter_width: 3,
+                    offset: 4,
+                    text_width,
+                    background_width
+                }
+            );
+        }
+    }
+
+    #[test]
     fn viewport_metrics_drive_scrollbar_geometry() {
         let metrics = ViewportMetrics::new(40, 100, 20);
         assert_eq!(metrics.max_scroll, 80);
@@ -4458,8 +4436,7 @@ mod tests {
     fn viewport(width: u16, height: u16) -> WindowViewport {
         WindowViewport {
             rect: Rect::new(0, 0, width, height),
-            gutter_width: 0,
-            content_width: width,
+            columns: WindowColumns::plain(width),
             scroll_top: 0,
             total_rows: height as RowIndex,
             scrollbar: None,
@@ -4652,6 +4629,24 @@ mod tests {
     }
 
     #[test]
+    fn text_hits_reach_last_column_after_gutter_and_padding() {
+        let mut w = make_win();
+        w.config.gutters = Gutters {
+            pad_left: 1,
+            ..Default::default()
+        };
+        let buf = make_buf(vec!["abcd".into()]);
+        let columns = w.config.gutters.columns(8, 2);
+        let vp = WindowViewport::new(Rect::new(10, 2, 8, 1), columns, 1, 0, None);
+        // A pending configuration change must not move the painted text.
+        w.configure(|c| c.gutters.pad_left = 3);
+        // Three leading cells, four text cells, one reserved scrollbar cell.
+        for (x, expected) in [(13, 0), (15, 2), (16, 3), (17, 3)] {
+            assert_eq!(w.text_hit_at_cell(&buf, x, 2, vp).cpos, expected, "x={x}");
+        }
+    }
+
+    #[test]
     fn text_hit_at_mouse_distinguishes_selectable_text_from_chrome() {
         let w = make_win();
         let mut buf = make_buf(vec!["abc----xyz".into()]);
@@ -4821,7 +4816,7 @@ mod tests {
         let viewport = 10;
         w.viewport = Some(WindowViewport::new(
             Rect::new(0, 0, 80, viewport),
-            80,
+            WindowColumns::plain(80),
             30,
             0,
             None,
@@ -4887,7 +4882,7 @@ mod tests {
         let mut w = make_win();
         w.viewport = Some(WindowViewport::new(
             Rect::new(0, 0, 20, 10),
-            20,
+            WindowColumns::plain(20),
             100,
             5,
             ScrollbarState::new(19, 100, 10),
@@ -4906,7 +4901,7 @@ mod tests {
         w.ensure_layout(&buf, 20);
         w.viewport = Some(WindowViewport::new(
             Rect::new(0, 0, 20, 10),
-            20,
+            WindowColumns::plain(20),
             100,
             5,
             ScrollbarState::new(19, 100, 10),
@@ -4925,7 +4920,7 @@ mod tests {
         w.ensure_layout(&buf, 20);
         w.viewport = Some(WindowViewport::new(
             Rect::new(0, 0, 20, 10),
-            20,
+            WindowColumns::plain(20),
             100,
             9,
             ScrollbarState::new(19, 100, 10),
@@ -5036,7 +5031,7 @@ mod tests {
         let viewport = 2;
         w.viewport = Some(WindowViewport::new(
             Rect::new(0, 0, 80, viewport),
-            80,
+            WindowColumns::plain(80),
             rows.len() as RowIndex,
             0,
             None,
@@ -5791,7 +5786,13 @@ mod tests {
         let ctx = MouseCtx {
             soft_breaks: &[],
             hard_breaks: &[],
-            viewport: WindowViewport::new(Rect::new(0, 0, 20, 5), 20, 100, 45, None),
+            viewport: WindowViewport::new(
+                Rect::new(0, 0, 20, 5),
+                WindowColumns::plain(20),
+                100,
+                45,
+                None,
+            ),
             click_count: 1,
         };
 
@@ -5851,7 +5852,13 @@ mod tests {
         let ctx = MouseCtx {
             soft_breaks: &[],
             hard_breaks: &[],
-            viewport: WindowViewport::new(Rect::new(0, 0, 20, 2), 20, 12, 10, None),
+            viewport: WindowViewport::new(
+                Rect::new(0, 0, 20, 2),
+                WindowColumns::plain(20),
+                12,
+                10,
+                None,
+            ),
             click_count: 1,
         };
         let now = Instant::now();
@@ -5882,7 +5889,13 @@ mod tests {
     }
 
     fn viewport_for(rows: &[String], rect: Rect) -> WindowViewport {
-        WindowViewport::new(rect, rect.width, rows.len() as RowIndex, 0, None)
+        WindowViewport::new(
+            rect,
+            WindowColumns::plain(rect.width),
+            rows.len() as RowIndex,
+            0,
+            None,
+        )
     }
 
     fn hard_breaks(rows: &[String]) -> Vec<usize> {
@@ -5962,6 +5975,44 @@ mod tests {
             ctx,
         );
         assert_eq!(range, Some((0, 3)));
+    }
+
+    #[test]
+    fn dragging_past_text_includes_the_last_cell_with_or_without_scrollbar() {
+        let buf = make_buf(vec!["abcd".into()]);
+        let rect = Rect::new(0, 0, 5, 1);
+        for (rows, x) in [(2, 3), (2, 4), (2, 5), (1, 4)] {
+            let viewport = WindowViewport::new(
+                rect,
+                Gutters::default().columns(5, 0),
+                rows,
+                0,
+                ScrollbarState::new(4, rows, 1),
+            );
+            let ctx = MouseCtx {
+                soft_breaks: &[],
+                hard_breaks: &[],
+                viewport,
+                click_count: 1,
+            };
+            let mut text = make_win();
+            let mut doc = make_win();
+            // Start with a partial slice to enter document mode even when it later fits.
+            doc.set_materialized_rows(0, 1, 2);
+            doc.set_materialized_rows(0, 1, rows);
+            let now = Instant::now();
+            for event in [
+                click_event(MouseEventKind::Down(MouseButton::Left), 0, 0),
+                click_event(MouseEventKind::Drag(MouseButton::Left), x, 0),
+            ] {
+                text.handle_mouse(&buf, event, ctx);
+                row_mouse(&mut doc, &buf, event, ctx, now);
+            }
+            let up = click_event(MouseEventKind::Up(MouseButton::Left), x, 0);
+            assert_eq!(text.handle_mouse(&buf, up, ctx).1, Some((0, 4)));
+            let range = row_mouse(&mut doc, &buf, up, ctx, now).1.unwrap();
+            assert_eq!((range.start.byte_col, range.end.byte_col), (0, 4));
+        }
     }
 
     #[test]
@@ -6176,7 +6227,13 @@ mod tests {
         let mut buf = Buffer::new(BufId(1), BufCreateOpts::default());
         buf.set_all_lines(vec!["alpha".into(), "bravo".into(), "charlie".into()]);
         let mut w = make_win();
-        w.viewport = Some(WindowViewport::new(Rect::new(0, 0, 10, 1), 10, 3, 0, None));
+        w.viewport = Some(WindowViewport::new(
+            Rect::new(0, 0, 10, 1),
+            WindowColumns::plain(10),
+            3,
+            0,
+            None,
+        ));
         assert_eq!(w.retain_prepared_viewport_height(), Some(1));
         let mut grid = Grid::new(10, 3);
         let mut slice = grid.slice_mut(Rect::new(0, 0, 10, 3));
@@ -6569,8 +6626,7 @@ mod tests {
 
         let viewport = WindowViewport {
             rect: Rect::new(0, 0, 40, 10),
-            gutter_width: 0,
-            content_width: 40,
+            columns: WindowColumns::plain(40),
             scroll_top: 0,
             total_rows: 20,
             scrollbar: None,
@@ -6624,8 +6680,7 @@ mod tests {
 
         let viewport = WindowViewport {
             rect: Rect::new(0, 0, 40, 10),
-            gutter_width: 0,
-            content_width: 40,
+            columns: WindowColumns::plain(40),
             scroll_top: 0,
             total_rows: 20,
             scrollbar: None,
@@ -6688,8 +6743,7 @@ mod tests {
 
         let viewport = WindowViewport {
             rect: Rect::new(0, 0, 40, 10),
-            gutter_width: 0,
-            content_width: 40,
+            columns: WindowColumns::plain(40),
             scroll_top: 0,
             total_rows: 4,
             scrollbar: None,
@@ -6747,8 +6801,7 @@ mod tests {
         // Start a drag with the endpoint at the bottom edge (viewport height = 10).
         let viewport = WindowViewport {
             rect: Rect::new(0, 0, 40, 10),
-            gutter_width: 0,
-            content_width: 40,
+            columns: WindowColumns::plain(40),
             scroll_top: 0,
             total_rows: 20,
             scrollbar: None,
@@ -6801,8 +6854,7 @@ mod tests {
 
         let viewport = WindowViewport {
             rect: Rect::new(0, 0, 40, 10),
-            gutter_width: 0,
-            content_width: 40,
+            columns: WindowColumns::plain(40),
             scroll_top: 0,
             total_rows: 30,
             scrollbar: None,
@@ -6859,8 +6911,7 @@ mod tests {
 
         let mut viewport = WindowViewport {
             rect: Rect::new(0, 0, 40, 10),
-            gutter_width: 0,
-            content_width: 40,
+            columns: WindowColumns::plain(40),
             scroll_top: 50,
             total_rows: 100,
             scrollbar: None,
@@ -6933,8 +6984,7 @@ mod tests {
 
         let viewport = WindowViewport {
             rect: Rect::new(0, 0, 40, 10),
-            gutter_width: 0,
-            content_width: 40,
+            columns: WindowColumns::plain(40),
             scroll_top: 5,
             total_rows: 20,
             scrollbar: None,
@@ -6970,8 +7020,7 @@ mod tests {
 
         let viewport = WindowViewport {
             rect: Rect::new(0, 0, 40, 10),
-            gutter_width: 0,
-            content_width: 40,
+            columns: WindowColumns::plain(40),
             scroll_top: 5,
             total_rows: 20,
             scrollbar: None,
@@ -7008,8 +7057,7 @@ mod tests {
 
         let viewport = WindowViewport {
             rect: Rect::new(0, 0, 40, 10),
-            gutter_width: 0,
-            content_width: 40,
+            columns: WindowColumns::plain(40),
             scroll_top: 0,
             total_rows: 20,
             scrollbar: None,
@@ -7975,7 +8023,7 @@ mod tests {
         let mut w = make_win();
         w.viewport = Some(WindowViewport::new(
             Rect::new(0, 0, 20, 10),
-            19,
+            Gutters::default().columns(20, 0),
             40,
             0,
             ScrollbarState::new(19, 40, 10),
@@ -8035,17 +8083,16 @@ mod tests {
         let mut w = Window::new(WinId(1), BufId(1), WindowConfig::default());
         w.configure(|c| c.gutter = Some(std::sync::Arc::new(FixedGutter)));
         let rect = Rect::new(0, 0, 8, 3);
-        let gutter_width = w.gutter_width(&buf);
-        let content_width = w
-            .config
-            .gutters
-            .content_width_with_gutter(rect.width, gutter_width);
-        assert_eq!(content_width, 4);
-        w.ensure_layout(&buf, content_width);
-        w.viewport = Some(
-            WindowViewport::new(rect, content_width, 10, 0, ScrollbarState::new(7, 10, 3))
-                .with_gutter_width(gutter_width),
-        );
+        let columns = w.columns(Some(&buf), rect.width);
+        assert_eq!(columns.text_width, 4);
+        w.ensure_layout(&buf, columns.text_width);
+        w.viewport = Some(WindowViewport::new(
+            rect,
+            columns,
+            10,
+            0,
+            ScrollbarState::new(7, 10, 3),
+        ));
 
         let thumb_bg = crate::grid::Color::AnsiValue(220);
         let track_bg = crate::grid::Color::AnsiValue(238);
@@ -8084,7 +8131,7 @@ mod tests {
         // 5 rows fit in 10 row viewport; ScrollbarState::new returns None.
         w.viewport = Some(WindowViewport::new(
             Rect::new(0, 0, 20, 10),
-            20,
+            WindowColumns::plain(20),
             5,
             0,
             ScrollbarState::new(19, 5, 10),

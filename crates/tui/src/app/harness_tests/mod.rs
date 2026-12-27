@@ -196,14 +196,7 @@ fn prompt_content_cell(app: &mut TestApp) -> (u16, u16) {
         .window_snapshot(crate::app::PROMPT_WIN)
         .expect("prompt window after render");
     let vp = prompt.viewport.expect("prompt viewport after render");
-    let pad_left = prompt.gutter_pad_left;
-    (
-        vp.rect.y,
-        vp.rect
-            .x
-            .saturating_add(vp.gutter_width)
-            .saturating_add(pad_left),
-    )
+    (vp.rect.y, vp.text_rect().x)
 }
 
 fn row_document_transcript_app(rows: usize, vim: bool) -> TestApp {
@@ -296,10 +289,8 @@ fn drag_transcript_text(
             (
                 viewport.rect.y + viewport_row as u16,
                 viewport
-                    .rect
+                    .text_rect()
                     .x
-                    .saturating_add(viewport.gutter_width)
-                    .saturating_add(win.gutter_pad_left)
                     .saturating_add(smelt_buffer::text::byte_to_cell(
                         &buf.lines()[local_row],
                         byte_col,

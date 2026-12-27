@@ -732,7 +732,7 @@ impl TuiApp {
         else {
             return;
         };
-        let usable = vp.content_width as usize;
+        let usable = vp.columns.text_width as usize;
         let hard = {
             let Some(buf_id) = self.ui.win(crate::app::PROMPT_WIN).map(|win| win.buf) else {
                 return;
@@ -950,8 +950,13 @@ mod tests {
                 smelt_edit::LayoutTree::leaf(crate::app::PROMPT_WIN),
             ),
         ]));
-        let vp =
-            smelt_edit::WindowViewport::new(smelt_edit::Rect::new(0, 0, 20, 1), 20, 1, 0, None);
+        let vp = smelt_edit::WindowViewport::new(
+            smelt_edit::Rect::new(0, 0, 20, 1),
+            smelt_edit::WindowColumns::plain(20),
+            1,
+            0,
+            None,
+        );
         let buf_id = app.ui.buf_create(smelt_edit::BufCreateOpts::default());
         {
             let buf = app.ui.buf_mut(buf_id).expect("top bar buf");
@@ -1067,7 +1072,7 @@ mod tests {
             .win(top)
             .and_then(|w| w.viewport)
             .expect("prompt top viewport");
-        let width = vp.content_width.clamp(1, 8);
+        let width = vp.columns.text_width.clamp(1, 8);
         let buf_id = app.ui.win(top).expect("top bar win").buf;
         {
             let buf = app.ui.buf_mut(buf_id).expect("top bar buf");
@@ -1847,7 +1852,7 @@ mod tests {
             .unwrap();
         let local_top = win.local_row(top) as usize;
         let row_at = |local: usize| viewport.rect.y + (local - local_top) as u16;
-        let column = viewport.rect.x + viewport.gutter_width + 2;
+        let column = viewport.text_rect().x + 2;
         let down = MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             row: row_at(before_row),

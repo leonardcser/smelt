@@ -3,4 +3,4 @@ source: crates/tui/tests/storybook/mod.rs
 expression: frame.styles_text()
 ---
 dim: 12 3
-  0   0  11 bg=DarkBlue
+  0   0  12 bg=DarkBlue

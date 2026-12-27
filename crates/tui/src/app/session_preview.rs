@@ -646,8 +646,7 @@ impl TuiApp {
                 width: render.width,
                 ..Rect::default()
             },
-            gutter_width: 0,
-            content_width: render.width,
+            columns: smelt_edit::WindowColumns::plain(render.width),
             scroll_top: window.scroll_top(),
             follow_tail,
         };

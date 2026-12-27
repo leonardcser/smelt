@@ -174,7 +174,7 @@ fn wrapped_menu_uses_its_layout_width_before_first_paint() {
             let frame = app.render_to_frame().text();
             let win = app.ui_probe().win(app.ui_probe().focus().unwrap()).unwrap();
             let buf = app.ui_probe().buf(win.buf).unwrap();
-            let content_width = usize::from(win.viewport.unwrap().content_width);
+            let content_width = usize::from(win.viewport.unwrap().columns.text_width);
             assert!(content_width < usize::from(width) / 2);
             assert!(buf.line_count() > 2, "{frame}");
             for row in 0..buf.line_count() {
@@ -353,7 +353,7 @@ fn retained_overlay_renderer_sees_resolved_size_before_paint() {
         let viewport = win.viewport.unwrap();
         let expected = format!(
             "{} x {} : {}",
-            viewport.rect.width, viewport.rect.height, viewport.content_width
+            viewport.rect.width, viewport.rect.height, viewport.columns.text_width
         );
         assert!(frame.text().contains(&expected), "{}", frame.text());
         assert_eq!(app.lua_int_global("render_calls"), Some(step as i64 + 1));
@@ -644,7 +644,7 @@ fn structured_list_fits_rows_before_first_paint_and_resize() {
             "refitting must re-anchor the cursor byte position"
         );
         let buf = app.ui_probe().buf(win.buf).unwrap();
-        let width = usize::from(win.viewport.unwrap().content_width);
+        let width = usize::from(win.viewport.unwrap().columns.text_width);
         for row in 0..buf.line_count() {
             assert!(smelt_buffer::cell_width::text_width(buf.get_line(row).unwrap()) <= width);
         }
@@ -667,7 +667,7 @@ fn rewind_long_messages_keep_selection_visible_across_navigation_and_resize() {
         let line = buf.get_line(win.cursor_row() as usize).unwrap();
         assert!(line.starts_with(&prefix[1..]), "{line:?}");
         assert!(dialog.contains(&prefix), "{frame}");
-        let width = usize::from(win.viewport.unwrap().content_width);
+        let width = usize::from(win.viewport.unwrap().columns.text_width);
         for row in 0..buf.line_count() {
             let line = buf.get_line(row).unwrap();
             assert!(

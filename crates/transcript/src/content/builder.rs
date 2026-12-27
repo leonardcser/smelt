@@ -331,31 +331,8 @@ impl<'a> LineBuilder<'a> {
 
     // ── Per-line decorations ────────────────────────────────────────
 
-    /// Emit trailing spaces with `meta` and the currently active style until
-    /// the row reaches `layout_width()`. The primitive for "fill row to the
-    /// right edge with the active bg" - callers don't recompute trailing
-    /// widths per row, and the cells inherit whatever style is set (bg, dim,
-    /// …). Pass `SpanMeta::unselectable()` for chrome pad so
-    /// cursor/selection/copy skip it.
-    ///
-    /// Use this when the row text needs the pad cells *in the buffer* (so
-    /// inline highlights/selection cover them). For buffers whose text must
-    /// stay clean - set the bg via `fill_line_bg` and let paint draw it.
-    pub fn pad_row_to_layout_width(&mut self, meta: SpanMeta) {
-        let remaining = self.layout_width.saturating_sub(self.cur_visible_cols) as usize;
-        if remaining == 0 {
-            return;
-        }
-        self.print_with_meta(&" ".repeat(remaining), meta);
-    }
-
-    /// Record a row-level bg fill: paint draws `bg` across the layout
-    /// content region (same span as `pad_row_to_layout_width`) without
-    /// writing trailing cells into the buffer text. Gutter and right-margin
-    /// columns keep the row's cursor/normal style so chrome stays uniform
-    /// across rows. Pick this when the buffer text needs to stay free of
-    /// trailing pad (e.g. split-diff rows that are read back as logical
-    /// content, or blank padding rows whose clipboard yank should be empty).
+    /// Paint the row beneath the scrollbar, excluding gutters and padding,
+    /// without adding trailing spaces to the buffer or copied text.
     pub fn fill_line_bg(&mut self, bg: Color) {
         debug_assert!(
             self.cur_decoration.fill_bg.is_none(),

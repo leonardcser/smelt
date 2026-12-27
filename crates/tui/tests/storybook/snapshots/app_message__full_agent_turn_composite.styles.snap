@@ -5,10 +5,11 @@ expression: frame.styles_text()
 dim: 70 22
   0   0  61 bg=AnsiValue(236)
   0  61   8 fg=Rgb { r: 128, g: 128, b: 128 } bg=AnsiValue(236)
+  0  69   1 bg=AnsiValue(236)
   1   0   1 bg=AnsiValue(236)
   1   1  29 bg=AnsiValue(236) attrs=bold
-  1  30  39 bg=AnsiValue(236)
-  2   0  69 bg=AnsiValue(236)
+  1  30  40 bg=AnsiValue(236)
+  2   0  70 bg=AnsiValue(236)
   4   0  68 attrs=dim|italic
   8   0   1 fg=AnsiValue(77)
   8   1  10 attrs=dim
@@ -30,7 +31,7 @@ dim: 70 22
   9  28   1 fg=Rgb { r: 102, g: 217, b: 239 } bg=Rgb { r: 60, g: 20, b: 20 }
   9  29   2 fg=Rgb { r: 102, g: 217, b: 239 } bg=Rgb { r: 110, g: 35, b: 35 }
   9  31   1 fg=Rgb { r: 248, g: 248, b: 242 } bg=Rgb { r: 60, g: 20, b: 20 }
-  9  32  37 bg=Rgb { r: 60, g: 20, b: 20 }
+  9  32  38 bg=Rgb { r: 60, g: 20, b: 20 }
  10   0   2 bg=Rgb { r: 20, g: 50, b: 20 }
  10   2   6 fg=AnsiValue(244) bg=Rgb { r: 20, g: 50, b: 20 }
  10   8   2 fg=Green bg=Rgb { r: 20, g: 50, b: 20 }
@@ -49,7 +50,7 @@ dim: 70 22
  10  36   1 fg=Rgb { r: 102, g: 217, b: 239 } bg=Rgb { r: 20, g: 50, b: 20 }
  10  37   2 fg=Rgb { r: 102, g: 217, b: 239 } bg=Rgb { r: 35, g: 95, b: 35 }
  10  39   1 fg=Rgb { r: 248, g: 248, b: 242 } bg=Rgb { r: 20, g: 50, b: 20 }
- 10  40  29 bg=Rgb { r: 20, g: 50, b: 20 }
+ 10  40  30 bg=Rgb { r: 20, g: 50, b: 20 }
  18   0   1 fg=AnsiValue(237)
  18   2   1 fg=Rgb { r: 39, g: 27, b: 27 } attrs=bold
  18   4   1 fg=Rgb { r: 150, g: 150, b: 150 } attrs=bold

@@ -289,7 +289,7 @@ impl TuiApp {
                 win.scroll_left,
                 win.scroll_policy(),
                 win.viewport
-                    .map(|viewport| viewport.content_width)
+                    .map(|viewport| viewport.columns.text_width)
                     .unwrap_or(0),
                 cursor,
             )

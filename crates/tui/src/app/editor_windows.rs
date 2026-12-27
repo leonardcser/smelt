@@ -100,12 +100,12 @@ impl TuiApp {
         match outcome {
             Outcome::CenterScroll => ctx.win.pending_recenter = true,
             Outcome::PanColumns(delta) => {
-                let cols = ctx.win.viewport.map(|v| v.content_width).unwrap_or(0);
+                let cols = ctx.win.viewport.map(|v| v.columns.text_width).unwrap_or(0);
                 ctx.win.pan_by_columns(delta, cols);
             }
             _ => {}
         }
-        let width = ctx.win.viewport.map_or(80, |v| v.content_width);
+        let width = ctx.win.viewport.map_or(80, |v| v.columns.text_width);
         let rows = ctx.win.viewport.map_or(0, |v| v.rect.height);
         ctx.buf.sync_after_edit(width);
         ctx.win.ensure_layout(ctx.buf, width);

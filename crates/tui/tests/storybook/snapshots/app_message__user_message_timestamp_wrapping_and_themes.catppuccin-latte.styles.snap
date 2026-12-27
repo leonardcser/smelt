@@ -5,21 +5,17 @@ expression: frame.styles_text()
 dim: 44 16
   0   0  35 fg=Rgb { r: 76, g: 79, b: 105 } bg=Rgb { r: 215, g: 217, b: 221 }
   0  35   8 fg=Rgb { r: 125, g: 127, b: 146 } bg=Rgb { r: 215, g: 217, b: 221 }
-  0  43   1 fg=Rgb { r: 76, g: 79, b: 105 }
+  0  43   1 fg=Rgb { r: 76, g: 79, b: 105 } bg=Rgb { r: 215, g: 217, b: 221 }
   1   0   1 fg=Rgb { r: 76, g: 79, b: 105 } bg=Rgb { r: 215, g: 217, b: 221 }
   1   1  41 fg=Rgb { r: 76, g: 79, b: 105 } bg=Rgb { r: 215, g: 217, b: 221 } attrs=bold
-  1  42   1 fg=Rgb { r: 76, g: 79, b: 105 } bg=Rgb { r: 215, g: 217, b: 221 }
-  1  43   1 fg=Rgb { r: 76, g: 79, b: 105 }
+  1  42   2 fg=Rgb { r: 76, g: 79, b: 105 } bg=Rgb { r: 215, g: 217, b: 221 }
   2   0   1 fg=Rgb { r: 76, g: 79, b: 105 } bg=Rgb { r: 215, g: 217, b: 221 }
   2   1  18 fg=Rgb { r: 76, g: 79, b: 105 } bg=Rgb { r: 215, g: 217, b: 221 } attrs=bold
-  2  19  24 fg=Rgb { r: 76, g: 79, b: 105 } bg=Rgb { r: 215, g: 217, b: 221 }
-  2  43   1 fg=Rgb { r: 76, g: 79, b: 105 }
+  2  19  25 fg=Rgb { r: 76, g: 79, b: 105 } bg=Rgb { r: 215, g: 217, b: 221 }
   3   0   1 fg=Rgb { r: 76, g: 79, b: 105 } bg=Rgb { r: 215, g: 217, b: 221 }
   3   1  29 fg=Rgb { r: 76, g: 79, b: 105 } bg=Rgb { r: 215, g: 217, b: 221 } attrs=bold
-  3  30  13 fg=Rgb { r: 76, g: 79, b: 105 } bg=Rgb { r: 215, g: 217, b: 221 }
-  3  43   1 fg=Rgb { r: 76, g: 79, b: 105 }
-  4   0  43 fg=Rgb { r: 76, g: 79, b: 105 } bg=Rgb { r: 215, g: 217, b: 221 }
-  4  43   1 fg=Rgb { r: 76, g: 79, b: 105 }
+  3  30  14 fg=Rgb { r: 76, g: 79, b: 105 } bg=Rgb { r: 215, g: 217, b: 221 }
+  4   0  44 fg=Rgb { r: 76, g: 79, b: 105 } bg=Rgb { r: 215, g: 217, b: 221 }
   5   0  44 fg=Rgb { r: 76, g: 79, b: 105 }
   6   0  44 fg=Rgb { r: 76, g: 79, b: 105 }
   7   0  44 fg=Rgb { r: 76, g: 79, b: 105 }

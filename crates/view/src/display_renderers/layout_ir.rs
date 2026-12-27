@@ -3165,24 +3165,32 @@ fn render_bounded_layout_edge_to_buffer(
     (buf, line_count, truncated)
 }
 
-fn render_panel_edge_row(
+fn render_panel_row(
     out: &mut LineBuilder,
     child: Option<(&Buffer, usize)>,
     child_width: u16,
     panel_style: &protocol::SpanStyle,
     panel_bg: smelt_buffer::style::Color,
-    padding: u16,
+    padding: &str,
 ) {
     out.save_style();
     out.apply_span_style(panel_style);
-    if padding > 0 {
-        out.print_with_meta(&" ".repeat(usize::from(padding)), SpanMeta::unselectable());
+    if !padding.is_empty() {
+        out.print_with_meta(padding, SpanMeta::unselectable());
     }
+    let mut fill = panel_bg;
     if let Some((buf, row)) = child {
         apply_temp_decoration(out, buf, row, false);
-        emit_buffer_row_clipped(buf, row, child_width, out, None);
+        let child_fill = buf.decoration_at(row).fill_bg;
+        if !padding.is_empty() && child_fill.is_some() {
+            // Confine a nested band to the child's cells, inside the panel padding.
+            emit_hbox_cell(out, buf, Some(row), child_width, &mut Vec::new());
+        } else {
+            fill = child_fill.unwrap_or(panel_bg);
+            emit_buffer_row_clipped(buf, row, child_width, out, None);
+        }
     }
-    out.fill_line_bg(panel_bg);
+    out.fill_line_bg(fill);
     out.pop_style();
     out.newline();
 }
@@ -3371,8 +3379,9 @@ fn render_bounded_layout_edge_inner(
                 };
                 (top, child_window.row_count, bottom)
             };
+            let pad_text = " ".repeat(padding);
             for _ in 0..top_rows {
-                render_panel_edge_row(out, None, child_width, &spec.style, panel_bg, spec.padding);
+                render_panel_row(out, None, child_width, &spec.style, panel_bg, &pad_text);
             }
             if child_limit > 0 {
                 let (buf, line_count, _) = render_bounded_layout_edge_to_buffer(
@@ -3385,18 +3394,18 @@ fn render_bounded_layout_edge_inner(
                     depth.saturating_add(1),
                 );
                 for row in 0..line_count {
-                    render_panel_edge_row(
+                    render_panel_row(
                         out,
                         Some((&buf, row)),
                         child_width,
                         &spec.style,
                         panel_bg,
-                        spec.padding,
+                        &pad_text,
                     );
                 }
             }
             for _ in 0..bottom_rows {
-                render_panel_edge_row(out, None, child_width, &spec.style, panel_bg, spec.padding);
+                render_panel_row(out, None, child_width, &spec.style, panel_bg, &pad_text);
             }
         }
         BlockLayout::Style { child, spec } => {
@@ -3949,6 +3958,46 @@ mod tests {
             smelt_buffer::copy::copy_byte_range(&buf, 0, text.len()),
             "abcdef"
         );
+    }
+
+    #[test]
+    fn panel_keeps_child_fill_inside_its_padding() {
+        use smelt_buffer::style::Color;
+        let theme = Theme::default();
+        let mut child = Buffer::new(BufId(0), BufCreateOpts::default());
+        let mut band = LineBuilder::new(&mut child, &theme, 4);
+        band.fill_line_bg(Color::DarkGreen);
+        band.print("+a");
+        band.finish();
+        for padding in ["", " "] {
+            let mut buf = Buffer::new(BufId(1), BufCreateOpts::default());
+            let mut out =
+                LineBuilder::new(&mut buf, &theme, if padding.is_empty() { 4 } else { 6 });
+            render_panel_row(
+                &mut out,
+                Some((&child, 0)),
+                4,
+                &protocol::SpanStyle::group("Normal"),
+                Color::Blue,
+                padding,
+            );
+            out.finish();
+            if padding.is_empty() {
+                assert_eq!(buf.decoration_at(0).fill_bg, Some(Color::DarkGreen));
+                assert_eq!(buf.lines()[0], "+a");
+            } else {
+                assert_eq!(buf.decoration_at(0).fill_bg, Some(Color::Blue));
+                let mut spans = Vec::new();
+                buf.highlights_at_into(0, &mut spans);
+                assert!(spans
+                    .iter()
+                    .any(|s| s.col_end == 5 && theme.resolve(s.hl).bg == Some(Color::DarkGreen)));
+            }
+            assert_eq!(
+                smelt_buffer::copy::copy_byte_range(&buf, 0, buf.text().len()),
+                "+a"
+            );
+        }
     }
 
     #[test]

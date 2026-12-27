@@ -106,7 +106,7 @@ impl StoryCtx {
         let (term_w, term_h) = self.ui.terminal_size();
         let viewport = WindowViewport::new(
             Rect::new(0, 0, term_w, term_h),
-            term_w,
+            smelt_edit::WindowColumns::plain(term_w),
             rows.len() as RowIndex,
             0,
             None,

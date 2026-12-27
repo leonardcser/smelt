@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use crate::{text, BufId, Buffer, WinId};
+use crate::{text, BufId, Buffer, WinId, WindowColumns};
 use smelt_buffer::buffer::{CopyOutput, SpanAction};
 use smelt_buffer::copy::BlockMarkdown;
 use smelt_buffer::text::slice;
@@ -1026,8 +1026,7 @@ pub struct MaterializeRequest {
     pub buf: BufId,
     pub document_handle: Option<DocumentHandle>,
     pub rect: Rect,
-    pub gutter_width: u16,
-    pub content_width: u16,
+    pub columns: WindowColumns,
     pub scroll_top: RowIndex,
     pub follow_tail: bool,
 }
@@ -1041,8 +1040,7 @@ pub struct PreparedWindowRequest {
     pub rect: Rect,
     /// Committed interactive viewport, which may retain a smaller exact row window.
     pub viewport_rect: Rect,
-    pub gutter_width: u16,
-    pub content_width: u16,
+    pub columns: WindowColumns,
 }
 
 pub fn row_to_usize(row: RowIndex) -> usize {

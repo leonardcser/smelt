@@ -245,7 +245,7 @@ pub(super) fn project_transcript_window(
     let settled_search_match;
     {
         let _p = smelt_perf::perf::begin("compositor:project_transcript");
-        let width = request.content_width.max(1);
+        let width = request.columns.text_width.max(1);
         let mut search_anchor = search.filter(|_| !request.follow_tail);
         if let Some(search) = &mut search_anchor {
             transcript.prepare_search_jump(lua, width, theme, search);
@@ -354,7 +354,7 @@ impl TuiApp {
                                 transcript.projected_view_is_current(
                                     &lua,
                                     buf,
-                                    request.content_width.max(1),
+                                    request.columns.text_width.max(1),
                                     request.rect.height,
                                     request.scroll_top,
                                     win.materialized_rows(),
@@ -366,7 +366,7 @@ impl TuiApp {
                         if !request.follow_tail {
                             transcript.prime_local_scroll_base(
                                 &lua,
-                                request.content_width.max(1),
+                                request.columns.text_width.max(1),
                                 request.rect.height,
                                 request.scroll_top,
                             );
@@ -374,7 +374,7 @@ impl TuiApp {
                         #[cfg(any(test, feature = "harness"))]
                         transcript.trace_retained_frame(
                             &lua,
-                            request.content_width.max(1),
+                            request.columns.text_width.max(1),
                             request.rect.height,
                         );
                         sync_retained_transcript_window(ui, request);
@@ -399,7 +399,7 @@ impl TuiApp {
             if let Some(scroll_top) = adjusted_scroll {
                 self.transcript.reanchor_retained_viewport(
                     &lua,
-                    prepared.content_width.max(1),
+                    prepared.columns.text_width.max(1),
                     prepared.viewport_rect.height,
                     scroll_top,
                 );
@@ -431,7 +431,9 @@ impl TuiApp {
             let viewport = visible.then_some(win.viewport).flatten();
             let width = viewport.map(|viewport| viewport.rect.width).unwrap_or(0);
             let height = viewport.map(|viewport| viewport.rect.height).unwrap_or(0);
-            let content_width = viewport.map(|viewport| viewport.content_width).unwrap_or(0);
+            let content_width = viewport
+                .map(|viewport| viewport.columns.text_width)
+                .unwrap_or(0);
             let total = self
                 .ui
                 .buf(win.buf)
@@ -521,7 +523,7 @@ impl TuiApp {
             .text(crate::app::PROMPT_WIN)
             .is_none_or(str::is_empty);
         let ctx = crate::input::prompt_ctx_mut(&mut self.ui);
-        let usable = ctx.win.config().gutters.content_width(width);
+        let usable = ctx.win.columns(Some(ctx.buf), width).text_width;
         ctx.buf.ensure_rendered_at(usable);
         ctx.win.wrap_cursor_padding = !ctx.buf.source().is_empty() || placeholder_is_empty;
         ctx.win.ensure_layout(ctx.buf, usable);
@@ -1126,20 +1128,13 @@ impl TuiApp {
     /// Populate the input-leaf buffer, cursor, and viewport. Cursor positions are content-local;
     /// the leaf's gutter shift is applied by `Window::render`.
     fn sync_input_layer(&mut self, prompt_rect: smelt_edit::Rect, has_prompt_cursor: bool) {
-        let gutters = self
-            .ui
-            .win(crate::app::PROMPT_WIN)
-            .map(|w| w.config().gutters)
-            .unwrap_or_default();
-        // Use the same content width the auto-attach pre-pass will use - both pad
-        // gutters AND the reserved scrollbar column. PromptBufferParser now
-        // emits unwrapped display rows; Window::ensure_layout owns wrapping at
-        // this exact width so cursor projection and paint agree.
-        let content_width = gutters.content_width(prompt_rect.width);
-
         {
             let now = self.core.clock.instant_now();
             let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
+            let content_width = pctx
+                .win
+                .columns(Some(pctx.buf), prompt_rect.width)
+                .text_width;
             pctx.buf.ensure_rendered_at(content_width);
             crate::text_edit::sync_overlays(pctx.buf, pctx.win, now);
             pctx.win.ensure_layout(pctx.buf, content_width);
@@ -1465,14 +1460,8 @@ mod tests {
 
         let mut app = TestApp::builder().with_vim(false).build();
         let width = 80;
-        let usable = app
-            .tui
-            .ui
-            .win(crate::app::PROMPT_WIN)
-            .unwrap()
-            .config()
-            .gutters
-            .content_width(width);
+        let ctx = crate::input::prompt_ctx_mut(&mut app.tui.ui);
+        let usable = ctx.win.columns(Some(ctx.buf), width).text_width;
         let text = "x".repeat(usable as usize);
         app.tui
             .set_placeholder(crate::app::PROMPT_WIN, text.clone());
@@ -1499,7 +1488,11 @@ mod tests {
             .ui
             .win_mut(crate::app::PROMPT_WIN)
             .unwrap()
-            .configure(|c| c.gutters.pad_left += 2);
+            .configure(|c| {
+                c.gutter = Some(std::sync::Arc::new(
+                    smelt_edit::gutter::LineNumberGutter::every_line(),
+                ));
+            });
         assert_eq!(app.tui.measure_prompt_input_rows(width), 2);
         assert_eq!(
             app.tui

@@ -7,11 +7,11 @@ dim: 60 20
   1   0  53 attrs=dim
   2   0  24 attrs=dim
   4   0   1 bg=AnsiValue(236) attrs=dim
-  4   1  58 bg=AnsiValue(236)
+  4   1  59 bg=AnsiValue(236)
   5   0  19 bg=AnsiValue(236) attrs=dim
-  5  19  40 bg=AnsiValue(236)
+  5  19  41 bg=AnsiValue(236)
   6   0   1 bg=AnsiValue(236) attrs=dim
-  6   1  58 bg=AnsiValue(236)
+  6   1  59 bg=AnsiValue(236)
   8   0  33 attrs=dim
  10   0   1 fg=AnsiValue(77) attrs=dim
  10   1  37 attrs=dim

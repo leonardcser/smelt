@@ -290,11 +290,7 @@ pub struct LineDecoration {
     pub horizontal_rule: bool,
     /// Background across the entire window row, including gutters and padding.
     pub window_bg: Option<Color>,
-    /// Background fill across the content region, excluding gutters and padding.
-    /// Set via `Buffer::set_decoration` for buffers that aren't built through
-    /// `LineBuilder` (e.g. the cmdline status bar). Transcript content blocks
-    /// pad with inline styled spaces via `LineBuilder::pad_row_to_layout_width`
-    /// instead, so the bg, content, and chrome cells share one mechanism.
+    /// Row background inside the gutter and padding, beneath the scrollbar.
     pub fill_bg: Option<Color>,
     pub soft_wrapped: bool,
     /// Rows with this bit opt into chrome-delimited region selection. A

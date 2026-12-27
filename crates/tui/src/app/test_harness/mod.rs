@@ -121,7 +121,6 @@ pub struct WindowSnapshot {
     pub vim_mode: VimMode,
     pub selection_anchor: Option<usize>,
     pub viewport: Option<smelt_edit::WindowViewport>,
-    pub gutter_pad_left: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,7 +143,6 @@ pub(crate) struct TranscriptWindowSnapshot {
     pub row_cursor: Option<smelt_edit::DocPosition>,
     pub materialized_rows: Option<smelt_edit::MaterializedRows>,
     pub vim_mode: VimMode,
-    pub gutter_pad_left: u16,
     pub effective_endpoint: usize,
     cursor_absolute_row: Option<smelt_edit::RowIndex>,
     pub search_ranges: Vec<smelt_edit::SelectionRange>,

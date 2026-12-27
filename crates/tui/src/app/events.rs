@@ -612,7 +612,7 @@ impl TuiApp {
     fn pan_prompt_columns(&mut self, delta: isize) {
         let win_id = crate::app::PROMPT_WIN;
         if let Some(win) = self.ui.win_mut(win_id) {
-            let viewport_cols = win.viewport.map(|v| v.content_width).unwrap_or(0);
+            let viewport_cols = win.viewport.map(|v| v.columns.text_width).unwrap_or(0);
             win.pan_by_columns(delta, viewport_cols);
         }
     }

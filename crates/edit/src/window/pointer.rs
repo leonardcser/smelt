@@ -186,7 +186,6 @@ struct PointerCell {
 #[derive(Clone, Copy, Debug)]
 pub struct PointerView {
     pub viewport: WindowViewport,
-    pub gutter_pad_left: u16,
     pub scroll_top: RowIndex,
     pub scroll_left: u16,
 }
@@ -205,12 +204,9 @@ enum PointerHit {
 impl PointerView {
     fn cell(&self, event: MouseEvent) -> PointerCell {
         let rect = self.viewport.rect;
-        let left = i32::from(rect.x)
-            + i32::from(self.viewport.gutter_width)
-            + i32::from(self.gutter_pad_left);
         PointerCell {
             row: i32::from(event.row) - i32::from(rect.y),
-            col: i32::from(event.column) - left,
+            col: self.viewport.text_col(event.column),
         }
     }
 
@@ -241,10 +237,10 @@ impl PointerView {
         if row > last || (cell.row >= height && row == last) {
             return PointerHit::PastEnd;
         }
-        let width = i32::from(self.viewport.content_width.max(1));
         PointerHit::Cell {
             row,
-            cell: cell.col.clamp(0, width - 1) as usize + usize::from(self.scroll_left),
+            cell: usize::from(self.viewport.columns.clamp_text_col(cell.col))
+                + usize::from(self.scroll_left),
         }
     }
 
@@ -634,8 +630,13 @@ mod tests {
 
     fn view(height: u16, scroll_top: RowIndex) -> PointerView {
         PointerView {
-            viewport: WindowViewport::new(Rect::new(0, 0, 20, height), 20, 0, scroll_top, None),
-            gutter_pad_left: 0,
+            viewport: WindowViewport::new(
+                Rect::new(0, 0, 20, height),
+                crate::WindowColumns::plain(20),
+                0,
+                scroll_top,
+                None,
+            ),
             scroll_top,
             scroll_left: 0,
         }

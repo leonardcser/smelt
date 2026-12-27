@@ -46,7 +46,6 @@ pub(super) fn render_ir_panel(
     let end = row_start.saturating_add(row_count).min(total);
     let panel_bg = panel_background(out, &spec.style);
     let pad_text = " ".repeat(spec.padding as usize);
-    let pad_meta = SpanMeta::unselectable();
     let child_panel_start = usize::from(spec.padding);
     let child_panel_end = child_panel_start.saturating_add(child_rows);
     let requested_child_start = row_start.max(child_panel_start);
@@ -74,27 +73,20 @@ pub(super) fn render_ir_panel(
         if let Some(gutter) = gutter {
             out.print_gutter(&gutter.text);
         }
-        out.save_style();
-        out.apply_span_style(&spec.style);
-        if !pad_text.is_empty() {
-            out.print_with_meta(&pad_text, pad_meta.clone());
-        }
-        if let Some(child_row) = panel_row
-            .checked_sub(child_panel_start)
-            .filter(|row| *row < child_rows)
-        {
-            let (buf, line_count, child_row_start) = child_render
-                .as_ref()
-                .expect("requested panel child row was rendered");
-            let rendered_row = child_row.saturating_sub(*child_row_start);
-            if rendered_row < *line_count {
-                apply_temp_decoration(out, buf, rendered_row, false);
-                emit_buffer_row_clipped(buf, rendered_row, child_width, out, None);
-            }
-        }
-        out.fill_line_bg(panel_bg);
-        out.pop_style();
-        out.newline();
+        let child_row = child_render.as_ref().and_then(|(buf, count, start)| {
+            let row = panel_row
+                .checked_sub(child_panel_start)?
+                .checked_sub(*start)?;
+            (row < *count).then_some((buf, row))
+        });
+        render_panel_row(
+            out,
+            child_row,
+            child_width,
+            &spec.style,
+            panel_bg,
+            &pad_text,
+        );
         rows = rows.saturating_add(1);
     }
     rows

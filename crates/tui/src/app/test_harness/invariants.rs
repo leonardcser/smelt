@@ -70,7 +70,7 @@ impl TestApp {
                     );
                 }
             }
-            let width = viewport.content_width;
+            let width = viewport.columns.text_width;
             if width < 40 {
                 continue;
             }

@@ -140,7 +140,7 @@ pub(crate) fn sync_display_coords(ctx: &mut EditCtx<'_>, viewport_rows: u16) {
         let s = cursor_line.saturating_sub(rows / 2);
         ctx.win.pin_scroll(s.min(max_scroll));
     } else {
-        let viewport_cols = ctx.win.viewport.map(|v| v.content_width).unwrap_or(0);
+        let viewport_cols = ctx.win.viewport.map(|v| v.columns.text_width).unwrap_or(0);
         ctx.win
             .keep_cursor_visible(ctx.buf, total_rows, viewport_rows, viewport_cols);
     }

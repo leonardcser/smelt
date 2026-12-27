@@ -267,7 +267,7 @@ impl mlua::UserData for LuaWin {
                 crate::lua::with_app(|app| {
                     if let Some(win) = app.ui.win_mut(this.id) {
                         if !win.wrap() {
-                            let columns = win.viewport.map_or(0, |v| v.content_width);
+                            let columns = win.viewport.map_or(0, |v| v.columns.text_width);
                             win.pan_by_columns(delta as isize, columns);
                         }
                     }

@@ -411,7 +411,6 @@ impl Window {
     pub fn pointer_view(&self) -> Option<PointerView> {
         Some(PointerView {
             viewport: self.viewport?,
-            gutter_pad_left: self.config.gutters.pad_left,
             scroll_top: self.scroll_top,
             scroll_left: self.scroll_left,
         })
@@ -532,10 +531,7 @@ impl Window {
     ) -> Option<DocPosition> {
         let view = self.pointer_view()?;
         let viewport = view.viewport;
-        let rel_row = match viewport.hit(event.column, event.row) {
-            Some(ViewportHit::Content { row, .. }) => row,
-            _ => return None,
-        };
+        let rel_row = viewport.content_row_at(event.column, event.row)?;
         let total_rows = if self.document_view_state_ref().active {
             self.document_view_state_ref().materialized.total_rows
         } else {
@@ -751,7 +747,7 @@ impl Window {
         let local_cursor_synced = self.resync_row_display_coords(buf);
         if viewport_rows > 0 {
             let viewport_cols = if local_cursor_synced {
-                self.viewport.map(|v| v.content_width).unwrap_or(0)
+                self.viewport.map(|v| v.columns.text_width).unwrap_or(0)
             } else {
                 0
             };
@@ -1099,7 +1095,7 @@ impl Window {
                 self.scroll_cursor_row_to(buf, total_rows, viewport_rows, at);
             }
             DocumentCommand::PanColumns(delta) => {
-                let viewport_cols = self.viewport.map(|v| v.content_width).unwrap_or(0);
+                let viewport_cols = self.viewport.map(|v| v.columns.text_width).unwrap_or(0);
                 self.pan_by_columns(delta, viewport_cols);
             }
             DocumentCommand::OpenAction
@@ -1167,7 +1163,7 @@ impl Window {
             return None;
         }
         if let DocumentCommand::PanColumns(delta) = command {
-            let viewport_cols = self.viewport.map(|v| v.content_width).unwrap_or(0);
+            let viewport_cols = self.viewport.map(|v| v.columns.text_width).unwrap_or(0);
             self.pan_by_columns(delta, viewport_cols);
             return None;
         }
@@ -1177,7 +1173,7 @@ impl Window {
         let mut scroll_top = self.scroll_top;
         let mut scroll_left = self.scroll_left;
         let scroll = self.scroll_policy();
-        let viewport_cols = self.viewport.map(|v| v.content_width).unwrap_or(0);
+        let viewport_cols = self.viewport.map(|v| v.columns.text_width).unwrap_or(0);
         let copy = DocumentViewExecutor::execute(
             &mut state,
             &mut document,
@@ -2345,7 +2341,6 @@ mod tests {
     fn pointer_view(viewport: WindowViewport, scroll_top: RowIndex) -> PointerView {
         PointerView {
             viewport,
-            gutter_pad_left: 0,
             scroll_top,
             scroll_left: 0,
         }
@@ -2354,7 +2349,7 @@ mod tests {
     fn test_viewport(rows: u16) -> WindowViewport {
         WindowViewport::new(
             smelt_term::Rect::new(0, 0, 80, rows),
-            80,
+            crate::WindowColumns::plain(80),
             rows as RowIndex,
             0,
             None,

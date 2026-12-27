@@ -609,24 +609,15 @@ impl TuiApp {
 
     /// Width available for transcript content (window width minus gutter and scrollbar columns).
     pub(crate) fn transcript_width(&self) -> usize {
-        self.ui
+        let width = self
+            .ui
             .win_content_width(TRANSCRIPT_WIN)
-            .map(|width| (width as usize).max(1))
             .unwrap_or_else(|| {
                 let (terminal_width, _) = self.ui.terminal_size();
                 let win = self.transcript_win();
-                let gutter_width = self
-                    .ui
-                    .buf(win.buf)
-                    .map(|buf| win.gutter_width(buf))
-                    .unwrap_or(0)
-                    .min(terminal_width);
-                let width = win
-                    .config()
-                    .gutters
-                    .content_width_with_gutter(terminal_width, gutter_width);
-                (width as usize).max(1)
-            })
+                win.columns(self.ui.buf(win.buf), terminal_width).text_width
+            });
+        usize::from(width.max(1))
     }
 
     /// Resolves a raw leaf id to a live `Window` or a registered paint region (`None` if unrecognised).

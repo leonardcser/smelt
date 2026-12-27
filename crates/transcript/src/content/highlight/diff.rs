@@ -18,7 +18,6 @@ use crate::style::Color;
 use crate::transcript_content::{
     ContentRead, ContentTextRow, ContentTextWindow, SharedContentSlice, TranscriptContent,
 };
-use smelt_buffer::buffer::SpanMeta;
 
 pub(crate) mod diff_inline;
 
@@ -648,9 +647,7 @@ fn print_syntax_spans(
     spans: &[RenderSpan],
     row_bg: Option<Color>,
     inline_bg: Option<Color>,
-) -> usize {
-    let col =
-        smelt_buffer::cell_width::joined_text_width(spans.iter().map(|span| span.text.as_str()));
+) {
     out.save_style();
     for span in spans {
         if span.text.is_empty() {
@@ -668,7 +665,6 @@ fn print_syntax_spans(
         out.print(&span.text);
     }
     out.pop_style();
-    col
 }
 
 fn split_syntax_spans_into_rows_with_highlights(
@@ -813,7 +809,7 @@ fn print_retained_line(
                 cursor = next;
             }
             out.pop_style();
-            if let Some(bg) = bg.filter(|_| end - start < width) {
+            if let Some(bg) = bg {
                 out.fill_line_bg(bg);
             }
             out.newline();
@@ -826,8 +822,8 @@ fn print_retained_line(
         syntax_spans_for_line_with_highlights(line, &syntax.collect::<Vec<_>>(), plain, &[]);
     visit_render_span_rows(spans, width, rows, |visual_row, row| {
         prefix(out, visual_row);
-        let cols = print_syntax_spans(out, row, bg, None);
-        if let Some(bg) = bg.filter(|_| cols < width) {
+        print_syntax_spans(out, row, bg, None);
+        if let Some(bg) = bg {
             out.fill_line_bg(bg);
         }
         out.newline();
@@ -1310,7 +1306,6 @@ pub fn print_diff_ir(
                     highlights,
                     max_content,
                 );
-                let pad_meta = SpanMeta::unselectable();
                 for (vi, vrow) in visual_rows.iter().enumerate() {
                     if seen_rows < skip {
                         seen_rows = seen_rows.saturating_add(1);
@@ -1319,14 +1314,10 @@ pub fn print_diff_ir(
                     if emitted >= emit_limit {
                         break 'lines;
                     }
-                    // For delete/insert rows the bg extends under the indent
-                    // (the leftmost cells of the row) and across the trailing
-                    // pad, so the strip reads as a single change-band. Indent
-                    // and pad cells stay non-selectable; `pad_row_to_layout_width`
-                    // emits the trailing spaces with the active bg.
                     out.save_style();
-                    if let Some(bgv) = bg {
-                        out.set_bg(bgv);
+                    if let Some(bg) = bg {
+                        out.fill_line_bg(bg);
+                        out.set_bg(bg);
                     }
                     out.print_gutter(&indent);
                     emit_diff_prefix(out, gutter, source_line, vi, lineno_digits);
@@ -1342,9 +1333,6 @@ pub fn print_diff_ir(
                             out.print("  ");
                         }
                         print_syntax_spans(out, vrow, bg, inline_bg);
-                        if bg.is_some() {
-                            out.pad_row_to_layout_width(pad_meta.clone());
-                        }
                     } else {
                         out.print("  ");
                         print_syntax_spans(out, vrow, None, None);

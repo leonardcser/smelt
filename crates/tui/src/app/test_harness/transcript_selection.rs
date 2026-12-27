@@ -300,9 +300,9 @@ impl TestApp {
         let vp = self.tui.transcript_win().viewport?;
         let (term_w, term_h) = self.tui.ui.terminal_size();
         let rel_row = i32::from(rel_row).rem_euclid(i32::from(vp.rect.height) + 4) - 2;
-        let rel_col = i32::from(rel_col).rem_euclid(i32::from(vp.content_width) + 4) - 2;
+        let rel_col = i32::from(rel_col).rem_euclid(i32::from(vp.columns.text_width) + 4) - 2;
         let row = i32::from(vp.rect.y) + rel_row;
-        let col = i32::from(vp.rect.x) + i32::from(vp.gutter_width) + rel_col;
+        let col = i32::from(vp.text_rect().x) + rel_col;
         Some((
             row.clamp(0, i32::from(term_h.max(1)) - 1) as u16,
             col.clamp(0, i32::from(term_w.max(1)) - 1) as u16,

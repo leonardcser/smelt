@@ -123,7 +123,8 @@ pub use window::{
     DocumentViewExecutor, DocumentViewScreenRowRestore, DocumentViewState, DrawContext, EventCtx,
     Gutters, MouseCtx, PadPrefix, PointerView, RowHighlight, RowHighlightMode, RowHighlightRows,
     RowHighlightWidth, RowYankFlash, Screen, ScrollPolicy, ScrollTo, ScrollbarState,
-    VerticalScroll, ViewportMetrics, Window, WindowConfig, WindowSurface, WindowViewport,
+    VerticalScroll, ViewportMetrics, Window, WindowColumns, WindowConfig, WindowSurface,
+    WindowViewport,
 };
 
 /// Byte offsets of hard `\n` line breaks in `text`.
@@ -1081,7 +1082,7 @@ impl Ui {
                 theme: self.theme(),
                 width: window
                     .viewport
-                    .map(|viewport| viewport.content_width)
+                    .map(|viewport| viewport.columns.text_width)
                     .or_else(|| self.win_content_width(win))
                     .unwrap_or(0),
             }));
@@ -1097,23 +1098,12 @@ impl Ui {
         self.wins
             .get(&win)?
             .viewport
-            .map(|viewport| viewport.content_width)
+            .map(|viewport| viewport.columns.text_width)
     }
 
     fn win_content_width_at(&self, win: WinId, width: u16) -> Option<u16> {
         let window = self.wins.get(&win)?;
-        let gutter_width = self
-            .bufs
-            .get(&window.buf)
-            .map(|buf| window.gutter_width(buf))
-            .unwrap_or(0)
-            .min(width);
-        Some(
-            window
-                .config()
-                .gutters
-                .content_width_with_gutter(width, gutter_width),
-        )
+        Some(window.columns(self.bufs.get(&window.buf), width).text_width)
     }
 
     /// Resolve mounted windows' content widths and rectangles in one layout pass.
@@ -2009,7 +1999,7 @@ impl Ui {
         }
         let leaf_info = self.wins.get(&w).and_then(|win| {
             win.viewport
-                .map(|vp| (win.buf, vp.rect.height, vp.content_width))
+                .map(|vp| (win.buf, vp.rect.height, vp.columns.text_width))
         });
         let Some((buf_id, vp_height, vp_width)) = leaf_info else {
             return false;
@@ -2043,7 +2033,7 @@ impl Ui {
         };
         let vp_width = self.wins.get(&w).and_then(|win| {
             win.supports_wheel_scroll()
-                .then(|| win.viewport.map(|vp| vp.content_width))?
+                .then(|| win.viewport.map(|vp| vp.columns.text_width))?
         });
         let Some(vp_width) = vp_width else {
             return false;
@@ -3038,23 +3028,14 @@ impl Ui {
         win.begin_viewport_prepare();
         let buf_id = win.buf;
         let document_handle = win.document_handle();
-        let gutter_width = self
-            .bufs
-            .get(&buf_id)
-            .map(|buf| win.gutter_width(buf))
-            .unwrap_or(0)
-            .min(rect.width);
-        let content_width = win
-            .config()
-            .gutters
-            .content_width_with_gutter(rect.width, gutter_width);
+        let columns = win.columns(self.bufs.get(&buf_id), rect.width);
+        let content_width = columns.text_width;
         let request = MaterializeRequest {
             win: win_id,
             buf: buf_id,
             document_handle,
             rect,
-            gutter_width,
-            content_width,
+            columns,
             scroll_top: win.scroll_top(),
             follow_tail,
         };
@@ -3068,16 +3049,8 @@ impl Ui {
         let win = self.wins.get(&win_id)?;
         let buf_id = win.buf;
         let document_handle = win.document_handle();
-        let gutter_width = self
-            .bufs
-            .get(&buf_id)
-            .map(|buf| win.gutter_width(buf))
-            .unwrap_or(0)
-            .min(rect.width);
-        let content_width = win
-            .config()
-            .gutters
-            .content_width_with_gutter(rect.width, gutter_width);
+        let columns = win.columns(self.bufs.get(&buf_id), rect.width);
+        let content_width = columns.text_width;
         // Materialized metadata can establish or change the gutter. Format native
         // rows at the resulting content width before exposing this viewport.
         if content_width != prepared_width {
@@ -3127,16 +3100,13 @@ impl Ui {
             } else {
                 None
             };
-            win.viewport = Some(
-                window::WindowViewport::new(
-                    viewport_rect,
-                    content_width,
-                    total_rows,
-                    win.scroll_top(),
-                    scrollbar,
-                )
-                .with_gutter_width(gutter_width),
-            );
+            win.viewport = Some(WindowViewport::new(
+                viewport_rect,
+                columns,
+                total_rows,
+                win.scroll_top(),
+                scrollbar,
+            ));
         }
         let viewport_rect = self.wins.get(&win_id)?.viewport?.rect;
         Some(PreparedWindowRequest {
@@ -3145,8 +3115,7 @@ impl Ui {
             document_handle,
             rect,
             viewport_rect,
-            gutter_width,
-            content_width,
+            columns,
         })
     }
 
@@ -3159,16 +3128,6 @@ impl Ui {
         let Some(win) = self.wins.get(&win_id) else {
             return false;
         };
-        let gutter_width = self
-            .bufs
-            .get(&win.buf)
-            .map(|buf| win.gutter_width(buf))
-            .unwrap_or(0)
-            .min(rect.width);
-        let content_width = win
-            .config()
-            .gutters
-            .content_width_with_gutter(rect.width, gutter_width);
         request.win == win_id
             && request.buf == win.buf
             && request.document_handle == win.document_handle()
@@ -3176,8 +3135,7 @@ impl Ui {
             && win
                 .viewport
                 .is_some_and(|viewport| viewport.rect == request.viewport_rect)
-            && request.gutter_width == gutter_width
-            && request.content_width == content_width
+            && request.columns == win.columns(self.bufs.get(&win.buf), rect.width)
     }
 
     /// Prepare one split window without painting a frame. Hosts with committed
@@ -4150,7 +4108,7 @@ impl Ui {
             let Some(vp) = w.viewport else {
                 continue;
             };
-            let cur = (vp.rect, vp.content_width);
+            let cur = (vp.rect, vp.columns.text_width);
             if w.last_emitted_resize == Some(cur) {
                 continue;
             }
@@ -4160,7 +4118,7 @@ impl Ui {
                 y: vp.rect.y,
                 width: vp.rect.width,
                 height: vp.rect.height,
-                content_width: vp.content_width,
+                content_width: vp.columns.text_width,
             };
             self.fire_win_event(win, WinEvent::Resized, payload, lua_invoke);
         }
@@ -4610,11 +4568,7 @@ impl<'a> layout::LeafSizer for UiLeafSizer<'a> {
         let Some(buf) = self.bufs.get(&win.buf) else {
             return (0, 0);
         };
-        let gutters = win.config().gutters;
-        let chrome = gutters
-            .pad_left
-            .saturating_add(gutters.right_inset())
-            .saturating_add(win.gutter_width(buf));
+        let chrome = win.config().gutters.text_insets(win.gutter_width(buf));
         let h = if cap.1 == 0 {
             // A fit-width probe does not need the wrapped row count.
             0
@@ -5244,10 +5198,10 @@ mod tests {
                 let viewport = ui.win(win).unwrap().viewport.unwrap();
                 assert_eq!(
                     sizes.get(&win),
-                    Some(&(viewport.content_width, viewport.rect)),
+                    Some(&(viewport.columns.text_width, viewport.rect)),
                     "{win:?} at {width}x{height}"
                 );
-                assert_eq!(ui.win_content_width(win), Some(viewport.content_width));
+                assert_eq!(ui.win_content_width(win), Some(viewport.columns.text_width));
             }
         }
     }
@@ -6862,7 +6816,7 @@ mod tests {
         let original_bar = ScrollbarState::new(39, 100, 20).expect("overflowing scrollbar");
         ui.win_mut(win).unwrap().viewport = Some(WindowViewport::new(
             Rect::new(0, 10, 40, 20),
-            39,
+            Gutters::default().columns(40, 0),
             100,
             0,
             Some(original_bar),
@@ -6872,7 +6826,7 @@ mod tests {
         let refined_bar = ScrollbarState::new(39, 1_000, 8).expect("overflowing scrollbar");
         ui.win_mut(win).unwrap().viewport = Some(WindowViewport::new(
             Rect::new(0, 2, 40, 8),
-            39,
+            Gutters::default().columns(40, 0),
             1_000,
             0,
             Some(refined_bar),
@@ -7099,7 +7053,7 @@ mod tests {
             .and_then(|w| w.viewport)
             .expect("viewport populated before render");
         assert_eq!(vp.rect, Rect::new(20, 7, 40, 10));
-        assert_eq!(vp.content_width, 39);
+        assert_eq!(vp.columns.text_width, 39);
     }
 
     #[test]
@@ -7293,7 +7247,13 @@ mod tests {
         let rect = layout::Rect::new(0, 0, 20, 10);
         let bar = window::ScrollbarState::new(19, 100, 10).unwrap();
         let w = ui.win_mut(win).unwrap();
-        w.viewport = Some(window::WindowViewport::new(rect, 19, 100, 0, Some(bar)));
+        w.viewport = Some(window::WindowViewport::new(
+            rect,
+            Gutters::default().columns(rect.width, 0),
+            100,
+            0,
+            Some(bar),
+        ));
         win
     }
 
@@ -7370,7 +7330,7 @@ mod tests {
         let changed_bar = window::ScrollbarState::new(19, 1000, 10).unwrap();
         ui.win_mut(win).unwrap().viewport = Some(window::WindowViewport::new(
             rect,
-            19,
+            Gutters::default().columns(rect.width, 0),
             1000,
             initial_scroll,
             Some(changed_bar),
@@ -7670,11 +7630,10 @@ mod tests {
         let rect = Rect::new(0, 0, 20, 10);
         ui.wins.get_mut(&win).unwrap().viewport = Some(WindowViewport {
             rect,
-            content_width: 20,
+            columns: WindowColumns::plain(20),
             total_rows: 21,
             scroll_top: 0,
             scrollbar: None,
-            gutter_width: 0,
         });
         ui.wins
             .get_mut(&win)
@@ -7719,11 +7678,10 @@ mod tests {
         )]));
         ui.wins.get_mut(&win).unwrap().viewport = Some(WindowViewport {
             rect: Rect::new(0, 0, 20, 10),
-            content_width: 20,
+            columns: WindowColumns::plain(20),
             total_rows: 100,
             scroll_top: 55,
             scrollbar: None,
-            gutter_width: 0,
         });
         ui.wins
             .get_mut(&win)
@@ -7823,8 +7781,13 @@ mod tests {
         )]));
         let rect = layout::Rect::new(0, 0, 20, 10);
         let bar = window::ScrollbarState::new(19, 50, 10).unwrap();
-        ui.win_mut(win).unwrap().viewport =
-            Some(window::WindowViewport::new(rect, 19, 50, 0, Some(bar)));
+        ui.win_mut(win).unwrap().viewport = Some(window::WindowViewport::new(
+            rect,
+            Gutters::default().columns(rect.width, 0),
+            50,
+            0,
+            Some(bar),
+        ));
         // Start at top in tail-follow mode.
         ui.win_mut(win).unwrap().pin_scroll(0);
         ui.win_mut(win).unwrap().follow_tail();
@@ -7872,8 +7835,13 @@ mod tests {
         let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         let rect = layout::Rect::new(0, 0, 20, 10);
         let bar = window::ScrollbarState::new(19, 50, 10).unwrap();
-        ui.win_mut(win).unwrap().viewport =
-            Some(window::WindowViewport::new(rect, 19, 50, 0, Some(bar)));
+        ui.win_mut(win).unwrap().viewport = Some(window::WindowViewport::new(
+            rect,
+            Gutters::default().columns(rect.width, 0),
+            50,
+            0,
+            Some(bar),
+        ));
         ui.win_mut(win).unwrap().pin_scroll(0);
         ui.win_mut(win).unwrap().follow_tail();
         ui.set_capture(HitTarget::Scrollbar { owner: win });
@@ -7981,7 +7949,7 @@ mod tests {
         let w = ui.win_mut(win).unwrap();
         w.viewport = Some(window::WindowViewport::new(
             layout::Rect::new(0, 0, 80, 24),
-            80,
+            WindowColumns::plain(80),
             100,
             50,
             None,

@@ -21,6 +21,14 @@ app_story!(text_block_markdown_with_code_fence, |ctx| {
     ctx.assert_snapshot();
 });
 
+app_story!(code_fill_short_exact_and_wrapped, |ctx| {
+    ctx.set_viewport(24, 16);
+    ctx.engine(EngineEvent::Turn(TurnEvent::Text {
+        content: format!("```txt\nshort\n{}\n{}\n```", "x".repeat(23), "y".repeat(26)),
+    }));
+    ctx.assert_snapshot();
+});
+
 app_story!(text_block_markdown_code_fence_no_blank_line, |ctx| {
     // Markdown without a blank line before the fence must still render
     // with a gap because the markdown renderer virtually enforces spacing

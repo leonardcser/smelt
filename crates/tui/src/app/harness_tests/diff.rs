@@ -3593,9 +3593,10 @@ fn native_view_demand_tracks_mounts_and_copy_uses_each_window_width() {
             .unwrap()
             .viewport
             .unwrap()
-            .content_width;
+            .columns
+            .text_width;
         let window = app.ui_probe().win(win).unwrap();
-        assert_eq!(window.viewport.unwrap().gutter_width, 6);
+        assert_eq!(window.viewport.unwrap().columns.gutter_width, 6);
         assert_eq!(
             app.ui_probe().buf(window.buf).unwrap().lines()[0],
             format!("width {width}"),

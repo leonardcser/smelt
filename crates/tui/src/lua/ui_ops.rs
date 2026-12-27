@@ -965,7 +965,7 @@ fn edit_input_line(
     };
     buf.adopt_lines_as_source();
     edit(&mut EditCtx { buf, win });
-    buf.sync_after_edit(win.viewport.map_or(80, |v| v.content_width));
+    buf.sync_after_edit(win.viewport.map_or(80, |v| v.columns.text_width));
     let new = buf.source().to_owned();
     win.set_cursor_byte_single_line(&new, win.cpos());
     if !new.is_empty() {

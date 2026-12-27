@@ -4,9 +4,9 @@ expression: frame.styles_text()
 ---
 dim: 60 12
   2   0   5 fg=Rgb { r: 248, g: 248, b: 242 } bg=AnsiValue(233)
-  2   5  54 bg=AnsiValue(233)
+  2   5  55 bg=AnsiValue(233)
   3   0   5 fg=Rgb { r: 248, g: 248, b: 242 } bg=AnsiValue(233)
-  3   5  54 bg=AnsiValue(233)
+  3   5  55 bg=AnsiValue(233)
   8   0   1 fg=AnsiValue(237)
   8   2   1 fg=Rgb { r: 34, g: 24, b: 27 } attrs=bold
   8   4   1 fg=Rgb { r: 150, g: 150, b: 150 } attrs=bold

@@ -199,11 +199,7 @@ fn expanding_streaming_preview_at_tail_holds_view_until_collapsed() {
             .saturating_sub(window.scroll_top)
             .min(viewport.rect.height.saturating_sub(1).into()) as u16,
     );
-    let click_col = viewport
-        .rect
-        .x
-        .saturating_add(viewport.gutter_width)
-        .saturating_add(2);
+    let click_col = viewport.text_rect().x.saturating_add(2);
     for kind in [
         MouseEventKind::Down(MouseButton::Left),
         MouseEventKind::Up(MouseButton::Left),
@@ -282,11 +278,7 @@ fn collapsing_bottom_pinned_block_hides_jump_to_bottom_pill() {
         .is_none());
 
     let row = viewport.rect.bottom().saturating_sub(1);
-    let column = viewport
-        .rect
-        .x
-        .saturating_add(viewport.gutter_width)
-        .saturating_add(2);
+    let column = viewport.text_rect().x.saturating_add(2);
     for kind in [
         MouseEventKind::Down(MouseButton::Left),
         MouseEventKind::Up(MouseButton::Left),

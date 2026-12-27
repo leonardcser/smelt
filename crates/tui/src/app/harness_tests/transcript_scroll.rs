@@ -76,7 +76,7 @@ fn transcript_pinned_bottom_resize_click_selects_clicked_row_without_tail_snap()
         .viewport
         .expect("transcript viewport after resize");
     let click_row = vp.rect.y.saturating_add(2);
-    let click_col = vp.rect.x.saturating_add(vp.gutter_width).saturating_add(3);
+    let click_col = vp.text_rect().x.saturating_add(3);
     let mouse = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         row: click_row,
@@ -131,7 +131,7 @@ fn transcript_scroll_state_does_not_request_tail_repin_when_pinned_at_bottom() {
     app.feed_one(SourceEvent::Term(Event::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         row: vp.rect.bottom().saturating_sub(2),
-        column: vp.rect.x.saturating_add(vp.gutter_width).saturating_add(3),
+        column: vp.text_rect().x.saturating_add(3),
         modifiers: KeyModifiers::empty(),
     })));
     assert!(
@@ -185,7 +185,7 @@ fn cursor_only_click_reuses_the_retained_row_tape() {
     app.feed_one(SourceEvent::Term(Event::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         row: vp.rect.y.saturating_add(2),
-        column: vp.rect.x.saturating_add(vp.gutter_width).saturating_add(3),
+        column: vp.text_rect().x.saturating_add(3),
         modifiers: KeyModifiers::empty(),
     })));
     app.render_silent();
@@ -235,7 +235,7 @@ fn transcript_fast_scroll_jump_bottom_then_click_preserves_bottom_viewport() {
     let mouse = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         row: vp.rect.bottom().saturating_sub(2),
-        column: vp.rect.x.saturating_add(vp.gutter_width).saturating_add(3),
+        column: vp.text_rect().x.saturating_add(3),
         modifiers: KeyModifiers::empty(),
     };
     let expected = app
@@ -273,7 +273,7 @@ fn a_click_at_the_bottom_keeps_the_clicked_row_and_the_viewport() {
         .viewport
         .expect("transcript viewport");
     let click_row = vp.rect.bottom().saturating_sub(1);
-    let click_col = vp.rect.x.saturating_add(vp.gutter_width).saturating_add(3);
+    let click_col = vp.text_rect().x.saturating_add(3);
     let rel_row = click_row.saturating_sub(vp.rect.y) as smelt_edit::RowIndex;
     let before_scroll = app.transcript_window().scroll_top;
     let total_rows = app
@@ -1883,7 +1883,7 @@ fn transcript_content_point(app: &TestApp, rel_row: u16) -> (u16, u16) {
         vp.rect
             .y
             .saturating_add(rel_row.min(vp.rect.height.saturating_sub(1))),
-        vp.rect.x.saturating_add(vp.gutter_width).saturating_add(1),
+        vp.text_rect().x.saturating_add(1),
     )
 }
 
@@ -1910,7 +1910,7 @@ fn start_transcript_edge_drag(app: &mut TestApp, edge: TranscriptDragEdge) {
         .transcript_window()
         .viewport
         .expect("transcript viewport");
-    let col = vp.rect.x.saturating_add(vp.gutter_width).saturating_add(1);
+    let col = vp.text_rect().x.saturating_add(1);
     let down_row = vp.rect.y.saturating_add(vp.rect.height / 2);
     // Just past the viewport, or on its edge row at the terminal edge.
     let edge_row = match edge {
@@ -3656,7 +3656,7 @@ pub(super) fn wheel_transcript(app: &mut TestApp, kind: crossterm::event::MouseE
         crossterm::event::MouseEvent {
             kind,
             row: vp.rect.y.saturating_add(1),
-            column: vp.rect.x.saturating_add(vp.gutter_width).saturating_add(1),
+            column: vp.text_rect().x.saturating_add(1),
             modifiers: KeyModifiers::empty(),
         },
     )));

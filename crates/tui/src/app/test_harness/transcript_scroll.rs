@@ -83,7 +83,6 @@ impl TestApp {
             row_cursor: win.row_cursor(),
             materialized_rows: win.materialized_rows(),
             vim_mode: win.vim_mode(),
-            gutter_pad_left: win.config().gutters.pad_left,
             effective_endpoint: win.effective_endpoint(),
             cursor_absolute_row: win
                 .cursor_screen_row(u16::MAX)
@@ -444,7 +443,7 @@ impl TestApp {
             .transcript_win()
             .viewport
             .expect("transcript viewport");
-        let col = vp.rect.x.saturating_add(vp.gutter_width).saturating_add(1);
+        let col = vp.text_rect().x.saturating_add(1);
         let down_row = vp.rect.y.saturating_add(vp.rect.height / 2);
         // Just past the viewport, or on its edge row at the terminal edge.
         let edge_row = match edge {
@@ -695,11 +694,10 @@ impl TestApp {
             .rect
             .y
             .saturating_add(rel_row.min(vp.rect.height.saturating_sub(1)));
-        let col = vp
-            .rect
+        let text = vp.text_rect();
+        let col = text
             .x
-            .saturating_add(vp.gutter_width)
-            .saturating_add(rel_col.min(vp.content_width.saturating_sub(1)));
+            .saturating_add(rel_col.min(text.width.saturating_sub(1)));
         (row, col)
     }
 }

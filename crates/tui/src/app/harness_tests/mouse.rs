@@ -358,7 +358,6 @@ fn transcript_triple_click_event_pipeline_yanks_clicked_display_line() {
     let vp = transcript_win
         .viewport
         .expect("transcript viewport after render");
-    let pad_left = transcript_win.gutter_pad_left;
     let scroll_top = transcript_win.scroll_top() as usize;
     let buf = app
         .ui_probe()
@@ -371,12 +370,7 @@ fn transcript_triple_click_event_pipeline_yanks_clicked_display_line() {
         .expect("target line rendered");
     assert!(line_idx >= scroll_top, "target line should be visible");
     let row = vp.rect.y + (line_idx - scroll_top) as u16;
-    let column = vp
-        .rect
-        .x
-        .saturating_add(vp.gutter_width)
-        .saturating_add(pad_left)
-        .saturating_add(3);
+    let column = vp.text_rect().x.saturating_add(3);
 
     for _ in 0..3 {
         app.feed_one(SourceEvent::Term(Event::Mouse(MouseEvent {
@@ -412,7 +406,7 @@ fn transcript_cell_of(app: &TestApp, needle: &str, byte_offset: usize) -> (u16, 
     let line = buf.get_line(line_idx).expect("line");
     let cell = smelt_buffer::text::byte_to_cell(line, byte_col + byte_offset) as u16;
     let row = vp.rect.y + (line_idx - local_scroll) as u16;
-    let column = vp.rect.x + vp.gutter_width + win.gutter_pad_left + cell;
+    let column = vp.text_rect().x + cell;
     (row, column)
 }
 
@@ -637,7 +631,6 @@ fn transcript_triple_click_wrapped_markdown_highlights_and_copies_paragraph() {
         let vp = win.viewport.expect("transcript viewport");
         let materialized = win.materialized_rows().expect("row-backed transcript");
         let scroll_top = win.scroll_top();
-        let pad_left = win.gutter_pad_left;
         let buf = app.ui_probe().buf(win.buf).expect("transcript buffer");
         let local_scroll = win.local_row(scroll_top) as usize;
         let visible_end = local_scroll
@@ -651,11 +644,7 @@ fn transcript_triple_click_wrapped_markdown_highlights_and_copies_paragraph() {
         let hit_col = smelt_buffer::text::byte_to_cell(line, line.find("curly").unwrap()) as u16;
         (
             vp.rect.y + abs_row.saturating_sub(scroll_top) as u16,
-            vp.rect
-                .x
-                .saturating_add(vp.gutter_width)
-                .saturating_add(pad_left)
-                .saturating_add(hit_col),
+            vp.text_rect().x.saturating_add(hit_col),
         )
     };
 
@@ -728,11 +717,7 @@ fn user_message_padding_click_snaps_cursor_after_left_pad() {
     let vp = transcript_win
         .viewport
         .expect("transcript viewport after render");
-    let column = vp
-        .rect
-        .x
-        .saturating_add(vp.gutter_width)
-        .saturating_add(transcript_win.gutter_pad_left);
+    let column = vp.text_rect().x;
 
     app.feed_one(SourceEvent::Term(Event::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -771,7 +756,6 @@ fn user_message_drag_to_line_end_does_not_select_bottom_padding_row() {
     let vp = transcript_win
         .viewport
         .expect("transcript viewport after render");
-    let pad_left = transcript_win.gutter_pad_left;
     let buf = app
         .ui_probe()
         .buf(transcript_win.buf)
@@ -786,12 +770,7 @@ fn user_message_drag_to_line_end_does_not_select_bottom_padding_row() {
         buf.lines()[text_row].find("hello").unwrap(),
     ) as u16;
     let row = vp.rect.y + text_row as u16;
-    let column = vp
-        .rect
-        .x
-        .saturating_add(vp.gutter_width)
-        .saturating_add(pad_left)
-        .saturating_add(text_col);
+    let column = vp.text_rect().x.saturating_add(text_col);
 
     app.feed_one(SourceEvent::Term(Event::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -839,13 +818,8 @@ fn transcript_click_drag_in_vim_survives_multiple_drag_events() {
     let vp = transcript_win
         .viewport
         .expect("transcript viewport after render");
-    let pad_left = transcript_win.gutter_pad_left;
     let row = vp.rect.y;
-    let column = vp
-        .rect
-        .x
-        .saturating_add(vp.gutter_width)
-        .saturating_add(pad_left);
+    let column = vp.text_rect().x;
 
     app.feed_one(SourceEvent::Term(Event::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),

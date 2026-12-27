@@ -1,0 +1,22 @@
+---
+source: crates/tui/tests/storybook/app_ctx.rs
+expression: frame.styles_text()
+---
+dim: 24 16
+  0   0   5 fg=Rgb { r: 248, g: 248, b: 242 } bg=AnsiValue(233)
+  0   5  19 bg=AnsiValue(233)
+  1   0  23 fg=Rgb { r: 248, g: 248, b: 242 } bg=AnsiValue(233)
+  1  23   1 bg=AnsiValue(233)
+  2   0  23 fg=Rgb { r: 248, g: 248, b: 242 } bg=AnsiValue(233)
+  2  23   1 bg=AnsiValue(233)
+  3   0   3 fg=Rgb { r: 248, g: 248, b: 242 } bg=AnsiValue(233)
+  3   3  21 bg=AnsiValue(233)
+ 12   0   1 fg=AnsiValue(237)
+ 12   2   1 fg=Rgb { r: 34, g: 24, b: 27 } attrs=bold
+ 12   4   1 fg=Rgb { r: 150, g: 150, b: 150 } attrs=bold
+ 12   6  18 fg=AnsiValue(237)
+ 13   1   1 fg=Black bg=White
+ 14   0  24 fg=AnsiValue(237)
+ 15   0   8 fg=AnsiValue(244) bg=AnsiValue(234)
+ 15   8   8 bg=AnsiValue(233)
+ 15  16   8 fg=AnsiValue(244) bg=AnsiValue(233)

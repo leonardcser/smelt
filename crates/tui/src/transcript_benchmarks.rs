@@ -1045,7 +1045,7 @@ fn blocks_after_cursor(app: &mut TestApp) -> Option<usize> {
 
     let win = app.tui.transcript_win();
     let row = win.row_cursor()?.row;
-    let width = win.viewport?.content_width.max(1);
+    let width = win.viewport?.columns.text_width.max(1);
     let pane = &mut app.tui.transcript;
     let anchor = pane.viewport_anchor_at_row(&app.tui.lua, width, row);
     let TranscriptViewportAnchor::Content { block_id, .. } = anchor else {
