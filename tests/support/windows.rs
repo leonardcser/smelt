@@ -85,9 +85,7 @@ impl Screen {
             assert!(Instant::now() < deadline, "{}", self.contents());
             self.read();
         }
-        // The old process drew what is left.
-        self.read();
-        self.parser = pty_terminal();
+        // The old process took its picture along when it left the full screen.
         self.wait_for(text);
     }
 
