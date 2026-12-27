@@ -1268,20 +1268,14 @@ mod tests {
                 args: std::collections::HashMap::new().into(),
             },
             ToolState {
-                status: ToolStatus::Ok,
                 elapsed: Some(std::time::Duration::from_secs(65)),
-                called_at_ms: None,
-                elapsed_active: false,
                 output: Some(Box::new(ToolOutput {
                     content: output.into(),
                     is_error: false,
                     metadata: None,
                     content_fields: Vec::new(),
                 })),
-                user_message: None,
-                preview_output: None,
-                in_background: false,
-                background_outcome: None,
+                ..ToolState::new(ToolStatus::Ok)
             },
         )
     }
@@ -1700,17 +1694,7 @@ mod tests {
             Block::ToolCall { args, .. } => args.string_field("content").unwrap().content.id(),
             _ => unreachable!(),
         };
-        let state = ToolState {
-            status: ToolStatus::Ok,
-            elapsed: None,
-            called_at_ms: None,
-            elapsed_active: false,
-            output: None,
-            user_message: None,
-            preview_output: None,
-            in_background: false,
-            background_outcome: None,
-        };
+        let state = ToolState::new(ToolStatus::Ok);
 
         let node = smelt_core::lua::runtime::transcript_block_render_node(
             BlockId::new(7),
@@ -2305,10 +2289,7 @@ mod tests {
             args: std::collections::HashMap::new().into(),
         };
         let state = ToolState {
-            status: ToolStatus::Ok,
             elapsed: Some(std::time::Duration::from_secs(65)),
-            called_at_ms: None,
-            elapsed_active: false,
             output: Some(Box::new(ToolOutput {
                 content: "hi".into(),
                 is_error: false,
@@ -2316,9 +2297,7 @@ mod tests {
                 content_fields: Vec::new(),
             })),
             user_message: Some("done".into()),
-            preview_output: None,
-            in_background: false,
-            background_outcome: None,
+            ..ToolState::new(ToolStatus::Ok)
         };
         let layout = render_transcript_block(&rt, &tool, Some(&state));
         let BlockLayout::Vbox(items) = layout else {

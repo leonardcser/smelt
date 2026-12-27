@@ -186,15 +186,8 @@ mod tests {
 
     fn state(output: ToolOutput) -> ToolState {
         ToolState {
-            status: ToolStatus::Ok,
-            elapsed: None,
-            called_at_ms: None,
-            elapsed_active: false,
             output: Some(Box::new(output)),
-            user_message: None,
-            preview_output: None,
-            in_background: false,
-            background_outcome: None,
+            ..ToolState::new(ToolStatus::Ok)
         }
     }
 

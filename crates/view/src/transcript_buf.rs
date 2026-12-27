@@ -4181,20 +4181,14 @@ pub mod tests {
                 args: args.into(),
             },
             ToolState {
-                status,
                 elapsed: Some(std::time::Duration::from_millis(25)),
-                called_at_ms: None,
-                elapsed_active: false,
                 output: Some(Box::new(ToolOutput {
                     content: format!("{summary} output").into(),
                     is_error,
                     metadata: None,
                     content_fields: Vec::new(),
                 })),
-                user_message: None,
-                preview_output: None,
-                in_background: false,
-                background_outcome: None,
+                ..ToolState::new(status)
             },
         );
     }
@@ -4245,15 +4239,9 @@ pub mod tests {
                 args: std::collections::HashMap::new().into(),
             },
             ToolState {
-                status: ToolStatus::Pending,
                 elapsed: Some(std::time::Duration::from_millis(1)),
-                called_at_ms: None,
                 elapsed_active: true,
-                output: None,
-                user_message: None,
-                preview_output: None,
-                in_background: false,
-                background_outcome: None,
+                ..ToolState::new(ToolStatus::Pending)
             },
         );
         let tool_block_id = transcript
@@ -5962,20 +5950,13 @@ pub mod tests {
                 args: std::collections::HashMap::new().into(),
             },
             ToolState {
-                status: ToolStatus::Ok,
-                elapsed: None,
-                called_at_ms: None,
-                elapsed_active: false,
                 output: Some(Box::new(ToolOutput {
                     content: prefix_output.into(),
                     is_error: false,
                     metadata: None,
                     content_fields: Vec::new(),
                 })),
-                user_message: None,
-                preview_output: None,
-                in_background: false,
-                background_outcome: None,
+                ..ToolState::new(ToolStatus::Ok)
             },
         );
         let target_output = (0..60)
@@ -5990,20 +5971,13 @@ pub mod tests {
                 args: std::collections::HashMap::new().into(),
             },
             ToolState {
-                status: ToolStatus::Ok,
-                elapsed: None,
-                called_at_ms: None,
-                elapsed_active: false,
                 output: Some(Box::new(ToolOutput {
                     content: target_output.into(),
                     is_error: false,
                     metadata: None,
                     content_fields: Vec::new(),
                 })),
-                user_message: None,
-                preview_output: None,
-                in_background: false,
-                background_outcome: None,
+                ..ToolState::new(ToolStatus::Ok)
             },
         );
         let target = transcript.history.blocks()[1];
@@ -6069,20 +6043,13 @@ pub mod tests {
                     args: std::collections::HashMap::new().into(),
                 },
                 ToolState {
-                    status: ToolStatus::Ok,
-                    elapsed: None,
-                    called_at_ms: None,
-                    elapsed_active: false,
                     output: Some(Box::new(ToolOutput {
                         content: estimated_large_output.clone().into(),
                         is_error: false,
                         metadata: None,
                         content_fields: Vec::new(),
                     })),
-                    user_message: None,
-                    preview_output: None,
-                    in_background: false,
-                    background_outcome: None,
+                    ..ToolState::new(ToolStatus::Ok)
                 },
             );
         }

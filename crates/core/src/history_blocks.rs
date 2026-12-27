@@ -447,15 +447,11 @@ fn push_assistant_blocks(
                 args: args.into(),
             },
             ToolState {
-                status,
                 elapsed: elapsed_ms.map(Duration::from_millis),
                 called_at_ms: inv.called_at_ms,
-                elapsed_active: false,
                 output: Some(Box::new(output)),
                 user_message: inv.result.denial_reason().map(str::to_owned),
-                preview_output: None,
-                in_background: false,
-                background_outcome: None,
+                ..ToolState::new(status)
             },
             BlockOrigin::History(history_index),
         );

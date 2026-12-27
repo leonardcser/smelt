@@ -4807,10 +4807,6 @@ mod tests {
             args: tool_args,
         };
         let tool_state = ToolState {
-            status: ToolStatus::Ok,
-            elapsed: None,
-            called_at_ms: None,
-            elapsed_active: false,
             output: Some(Box::new(ToolOutput {
                 content: tool_output,
                 is_error: false,
@@ -4826,10 +4822,7 @@ mod tests {
                     },
                 ],
             })),
-            user_message: None,
-            preview_output: None,
-            in_background: false,
-            background_outcome: None,
+            ..ToolState::new(ToolStatus::Ok)
         };
         let tool_node =
             transcript_block_render_node(BlockId::new(4), 3, &tool_block, Some(&tool_state));
@@ -4912,15 +4905,10 @@ mod tests {
             args: HashMap::new().into(),
         };
         let mut state = ToolState {
-            status: ToolStatus::Pending,
             elapsed: Some(std::time::Duration::from_millis(1_250)),
             called_at_ms: Some(1_700_000_000_123),
             elapsed_active: true,
-            output: None,
-            user_message: None,
-            preview_output: None,
-            in_background: false,
-            background_outcome: None,
+            ..ToolState::new(ToolStatus::Pending)
         };
 
         let active_node = transcript_block_render_node(BlockId::new(1), 0, &block, Some(&state));

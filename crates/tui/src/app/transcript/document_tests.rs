@@ -444,20 +444,14 @@ fn a_position_in_a_group_follows_its_first_block_into_another_group() {
                 args: HashMap::new().into(),
             },
             ToolState {
-                status: ToolStatus::Ok,
                 elapsed: Some(Duration::from_millis(1)),
-                called_at_ms: None,
-                elapsed_active: false,
                 output: Some(Box::new(ToolOutput {
                     content: format!("{name} output").into(),
                     is_error: false,
                     metadata: None,
                     content_fields: Vec::new(),
                 })),
-                user_message: None,
-                preview_output: None,
-                in_background: false,
-                background_outcome: None,
+                ..ToolState::new(ToolStatus::Ok)
             },
         );
     }

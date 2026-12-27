@@ -121,20 +121,14 @@ fn diff_records(count: usize) -> Vec<smelt_core::TranscriptBlockRecord> {
                         args: args.into(),
                     },
                     ToolState {
-                        status: ToolStatus::Ok,
                         elapsed: Some(Duration::from_millis(5)),
-                        called_at_ms: None,
-                        elapsed_active: false,
                         output: Some(Box::new(ToolOutput {
                             content: format!("{marker} wrote {path}").into(),
                             is_error: false,
                             metadata: Some(serde_json::json!({ "path": path })),
                             content_fields: fields,
                         })),
-                        user_message: None,
-                        preview_output: None,
-                        in_background: false,
-                        background_outcome: None,
+                        ..ToolState::new(ToolStatus::Ok)
                     },
                 );
             }

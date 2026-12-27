@@ -206,20 +206,6 @@ mod tests {
     use super::*;
     use crate::transcript_model::ToolStatus;
 
-    fn tool_state() -> ToolState {
-        ToolState {
-            status: ToolStatus::Pending,
-            elapsed: None,
-            called_at_ms: None,
-            elapsed_active: false,
-            output: None,
-            user_message: None,
-            preview_output: None,
-            in_background: false,
-            background_outcome: None,
-        }
-    }
-
     fn block_at(history: &BlockHistory, index: usize) -> &Block {
         history.block_at(index).expect("materialized test block")
     }
@@ -361,7 +347,7 @@ mod tests {
                 summary: "ls".into(),
                 args: Default::default(),
             },
-            tool_state(),
+            ToolState::new(ToolStatus::Pending),
         );
         assert_eq!(t.history.blocks().len(), 1);
         assert!(t.history.tool_state(t.history.blocks()[0]).is_some());

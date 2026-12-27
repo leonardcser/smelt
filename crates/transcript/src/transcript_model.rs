@@ -330,6 +330,21 @@ impl BackgroundState {
 }
 
 impl ToolState {
+    /// A call with `status` and nothing else to tell yet.
+    pub fn new(status: ToolStatus) -> Self {
+        Self {
+            status,
+            elapsed: None,
+            called_at_ms: None,
+            elapsed_active: false,
+            output: None,
+            user_message: None,
+            preview_output: None,
+            in_background: false,
+            background_outcome: None,
+        }
+    }
+
     /// The job a successful call left running in the background, named by
     /// its result's `metadata.background_id`.
     pub fn background_id(&self) -> Option<&str> {
@@ -3649,25 +3664,19 @@ mod tests {
                 args: HashMap::new().into(),
             },
             ToolState {
-                status: ToolStatus::Pending,
-                elapsed: None,
-                called_at_ms: None,
-                elapsed_active: false,
                 output: Some(Box::new(ToolOutput {
                     content: output,
                     is_error: false,
                     metadata: None,
                     content_fields: Vec::new(),
                 })),
-                user_message: None,
                 preview_output: Some(Box::new(ToolOutput {
                     content: preview,
                     is_error: false,
                     metadata: None,
                     content_fields: Vec::new(),
                 })),
-                in_background: false,
-                background_outcome: None,
+                ..ToolState::new(ToolStatus::Pending)
             },
         );
         assert!(history.content_by_id(output_id).is_some());
@@ -3745,15 +3754,8 @@ mod tests {
         output_text.push_str("short output");
         let output_capacity = output_text.capacity();
         let state = ToolState {
-            status: ToolStatus::Ok,
-            elapsed: None,
-            called_at_ms: None,
-            elapsed_active: false,
             output: Some(Box::new(ToolOutput::new(output_text, false, None))),
-            user_message: None,
-            preview_output: None,
-            in_background: false,
-            background_outcome: None,
+            ..ToolState::new(ToolStatus::Ok)
         };
         assert!(
             tool_state_retained_bytes(&state)
@@ -3808,15 +3810,8 @@ mod tests {
                 args: HashMap::new().into(),
             },
             ToolState {
-                status: ToolStatus::Ok,
-                elapsed: None,
-                called_at_ms: None,
-                elapsed_active: false,
                 output: Some(Box::new(output)),
-                user_message: None,
-                preview_output: None,
-                in_background: false,
-                background_outcome: None,
+                ..ToolState::new(ToolStatus::Ok)
             },
         );
 
@@ -3926,15 +3921,10 @@ mod tests {
                 content_hash: 0,
                 origin: Some(BlockOrigin::History(1)),
                 tool_state: Some(ToolState {
-                    status: ToolStatus::Pending,
-                    elapsed: None,
-                    called_at_ms: None,
-                    elapsed_active: false,
                     output: Some(output()),
                     user_message: Some("captured message".into()),
                     preview_output: Some(output()),
-                    in_background: false,
-                    background_outcome: None,
+                    ..ToolState::new(ToolStatus::Pending)
                 }),
                 tool_render_revision: 3,
             },
@@ -4079,17 +4069,7 @@ mod tests {
                 summary: protocol::StyledLines::default(),
                 args: HashMap::new().into(),
             },
-            ToolState {
-                status: ToolStatus::Pending,
-                elapsed: None,
-                called_at_ms: None,
-                elapsed_active: false,
-                output: None,
-                user_message: None,
-                preview_output: None,
-                in_background: false,
-                background_outcome: None,
-            },
+            ToolState::new(ToolStatus::Pending),
         );
         let before_attach = history.sidecar_hash(id);
         let revision = history.patch_revision();
@@ -4152,17 +4132,7 @@ mod tests {
                 summary: protocol::StyledLines::default(),
                 args: HashMap::new().into(),
             },
-            ToolState {
-                status: ToolStatus::Pending,
-                elapsed: None,
-                called_at_ms: None,
-                elapsed_active: false,
-                output: None,
-                user_message: None,
-                preview_output: None,
-                in_background: false,
-                background_outcome: None,
-            },
+            ToolState::new(ToolStatus::Pending),
         );
         for index in 0..3_000 {
             history.append_live_output_line(
@@ -4959,35 +4929,21 @@ mod tests {
             .collect()
     }
 
-    fn pending_state() -> ToolState {
-        ToolState {
-            status: ToolStatus::Pending,
-            elapsed: None,
-            called_at_ms: None,
-            elapsed_active: false,
-            output: None,
-            user_message: None,
-            preview_output: None,
-            in_background: false,
-            background_outcome: None,
-        }
-    }
-
     #[test]
     fn tool_state_is_terminal_for_ok_err_denied_only() {
         for status in [ToolStatus::Ok, ToolStatus::Err, ToolStatus::Denied] {
             let s = ToolState {
                 status,
-                ..pending_state()
+                ..ToolState::new(ToolStatus::Pending)
             };
             assert!(s.is_terminal());
         }
-        assert!(!pending_state().is_terminal());
+        assert!(!ToolState::new(ToolStatus::Pending).is_terminal());
     }
 
     #[test]
     fn tool_presentation_revision_ignores_elapsed_and_persists() {
-        let mut state = pending_state();
+        let mut state = ToolState::new(ToolStatus::Pending);
         state.output = Some(Box::new(ToolOutput {
             content: "visible output".repeat(4_096).into(),
             is_error: false,
@@ -5050,7 +5006,7 @@ mod tests {
             },
             ToolState {
                 called_at_ms: Some(1_000),
-                ..pending_state()
+                ..ToolState::new(ToolStatus::Pending)
             },
         );
         assert!(history.apply_tool_state_mutation(
@@ -5116,7 +5072,7 @@ mod tests {
                 summary: protocol::StyledLines::default(),
                 args: HashMap::new().into(),
             },
-            pending_state(),
+            ToolState::new(ToolStatus::Pending),
         );
 
         let initial_revision = history.sidecar_hash(id);
@@ -5358,7 +5314,7 @@ mod tests {
                 summary: "s".into(),
                 args: HashMap::new().into(),
             },
-            pending_state(),
+            ToolState::new(ToolStatus::Pending),
         );
         history.push(Block::Text {
             content: "c".into(),
@@ -5491,7 +5447,7 @@ mod tests {
                 summary: "s".into(),
                 args: HashMap::new().into(),
             },
-            pending_state(),
+            ToolState::new(ToolStatus::Pending),
         );
         assert!(history.tool_states.contains_key(&tool_id));
 

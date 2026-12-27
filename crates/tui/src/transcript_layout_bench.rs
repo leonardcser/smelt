@@ -105,20 +105,14 @@ fn push_large_mixed_transcript_fixture(transcript: &mut Transcript, target_bytes
                     args: std::collections::HashMap::new().into(),
                 },
                 ToolState {
-                    status: ToolStatus::Ok,
                     elapsed: Some(std::time::Duration::from_millis(1_250)),
-                    called_at_ms: None,
-                    elapsed_active: false,
                     output: Some(Box::new(ToolOutput {
                         content: output.into(),
                         is_error: false,
                         metadata: None,
                         content_fields: Vec::new(),
                     })),
-                    user_message: None,
-                    preview_output: None,
-                    in_background: false,
-                    background_outcome: None,
+                    ..ToolState::new(ToolStatus::Ok)
                 },
             );
         }
@@ -214,20 +208,14 @@ fn push_tool_output_heavy_transcript_fixture(
                 args: std::collections::HashMap::new().into(),
             },
             ToolState {
-                status: ToolStatus::Ok,
                 elapsed: Some(std::time::Duration::from_millis(2_000 + i as u64)),
-                called_at_ms: None,
-                elapsed_active: false,
                 output: Some(Box::new(ToolOutput {
                     content: output.into(),
                     is_error: false,
                     metadata: None,
                     content_fields: Vec::new(),
                 })),
-                user_message: None,
-                preview_output: None,
-                in_background: false,
-                background_outcome: None,
+                ..ToolState::new(ToolStatus::Ok)
             },
         );
         i += 1;

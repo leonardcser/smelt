@@ -1849,20 +1849,14 @@ mod tests {
                 content_hash: 0,
                 origin: None,
                 tool_state: Some(ToolState {
-                    status,
-                    elapsed: None,
                     called_at_ms: Some(1_234),
-                    elapsed_active: false,
                     output: Some(Box::new(ToolOutput {
                         content: "first\nsecond".into(),
                         is_error,
                         metadata: None,
                         content_fields: Vec::new(),
                     })),
-                    user_message: None,
-                    preview_output: None,
-                    in_background: false,
-                    background_outcome: None,
+                    ..ToolState::new(status)
                 }),
                 tool_render_revision: 7,
             };

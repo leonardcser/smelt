@@ -329,15 +329,10 @@ impl StreamParser {
             args: arguments,
         };
         let state = ToolState {
-            status: ToolStatus::Pending,
-            elapsed: None,
             called_at_ms: Some(called_at_ms),
             elapsed_active: true,
-            output: None,
-            user_message: None,
             preview_output,
-            in_background: false,
-            background_outcome: None,
+            ..ToolState::new(ToolStatus::Pending)
         };
         history.rewrite_with_tool_state(block_id, block, state);
         history.set_status(block_id, Status::Streaming);
@@ -371,15 +366,10 @@ impl StreamParser {
             args: args.into(),
         };
         let state = ToolState {
-            status: ToolStatus::Pending,
-            elapsed: None,
             called_at_ms: Some(called_at_ms),
             elapsed_active: true,
-            output: None,
-            user_message: None,
             preview_output,
-            in_background: false,
-            background_outcome: None,
+            ..ToolState::new(ToolStatus::Pending)
         };
         let block_id = history.push_with_state(block, state);
         history.set_status(block_id, Status::Streaming);
