@@ -94,7 +94,7 @@ Everything a config or plugin can call, under the global `smelt` table. New to i
 - [`smelt.path`](path.md): Pure path arithmetic: normalize, join, relative, expand, display, etc.
 - [`smelt.process`](process.md): Run subprocesses and manage contained shell jobs.
 - [`smelt.rpc`](rpc.md): JSON-RPC 2.0 with a child process over its stdin and stdout, each message framed with a `Content-Length` header as in LSP, for language servers and other stdio servers.
-- [`smelt.shell`](shell.md): POSIX shell command quoting.
+- [`smelt.shell`](shell.md): POSIX shell command quoting and parsing.
 - [`smelt.sqlite`](sqlite.md): Asynchronous SQLite databases and read-only usage data.
 
 ## Utilities

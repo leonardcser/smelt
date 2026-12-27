@@ -1,4 +1,4 @@
-//! `smelt.shell` - shell command quoting.
+//! `smelt.shell` - shell command quoting and parsing.
 
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
@@ -9,7 +9,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         lua,
         smelt,
         "shell",
-        "POSIX shell command quoting.",
+        "POSIX shell command quoting and parsing.",
         Tier::Host,
     )?;
     m.fn_(
@@ -21,6 +21,12 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 mlua::Error::runtime("smelt.shell.join: arguments cannot contain NUL bytes")
             })
         },
+    )?;
+    m.fn_(
+        "parse",
+        "Split a command line into the arguments of each command: `\"git log | head -5\"` gives `{ { \"git\", \"log\" }, { \"head\", \"-5\" } }`. Commands may be joined by `|`, `&&`, `||`, `;` and newlines; `2>&1` is left out. Returns `nil` for any other shell syntax, such as variables, globs, assignments or redirections.",
+        &["command"],
+        |_, command: String| Ok(smelt_tools::shell::parse(&command)),
     )?;
     Ok(())
 }

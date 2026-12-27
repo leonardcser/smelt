@@ -461,6 +461,26 @@ fn wrapped_permission_check_overrides_the_default() {
 }
 
 #[test]
+fn shell_parse_gives_a_policy_every_command_or_nil() {
+    let rt = fresh();
+    let (programs, unparsed): (Vec<String>, bool) = rt
+        .lua
+        .load(
+            r#"
+            local programs = {}
+            for _, argv in ipairs(smelt.shell.parse("git log | head -5; ls 'a b'")) do
+              programs[#programs + 1] = argv[1] .. ":" .. argv[2]
+            end
+            return programs, smelt.shell.parse("git log $(rm x)") == nil
+            "#,
+        )
+        .eval()
+        .unwrap();
+    assert_eq!(programs, ["git:log", "head:-5", "ls:a b"]);
+    assert!(unparsed);
+}
+
+#[test]
 fn a_ui_name_raises_a_clear_error_once_the_config_is_loaded() {
     let env =
         smelt_core::env::RuntimeEnv::snapshot().with_user_config(smelt_paths::UserConfig::Clean);

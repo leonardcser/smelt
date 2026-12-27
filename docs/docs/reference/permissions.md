@@ -188,6 +188,19 @@ end)
 | `origin`         | Who runs it: `"smelt"`, `"mcp"`, `"claude-code"` or `"acp"`                           |
 | `native_tool`    | The agent's own name for it, such as `"Bash"` in Claude Code or `"execute"` over ACP  |
 
+For shell commands, use [`smelt.shell.parse`](api/shell.md#smeltshellparse) instead of
+matching the text. It returns `nil` for anything but plain commands:
+
+```lua
+smelt.extend("permissions.check", "my.sessions", function(next, call)
+  local commands = call.tool == "bash" and smelt.shell.parse(call.args.command)
+  if commands and #commands == 1 and smelt.shell.join(commands[1]) == "smelt session list" then
+    return "allow"
+  end
+  return next(call)
+end)
+```
+
 ## Access of each tool
 
 | Built-in tools                                                             | Access                                |

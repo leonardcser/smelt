@@ -1,4 +1,5 @@
-//! Shell syntax checks for the commands the bash tool runs.
+//! Shell syntax: a strict parser for plain commands, and checks for the
+//! commands the bash tool runs.
 
 use std::iter::Peekable;
 use std::str::Chars;
@@ -161,6 +162,177 @@ fn commands(line: &str) -> Vec<String> {
         .collect()
 }
 
+/// Words that start shell syntax instead of naming a program.
+const RESERVED_WORDS: &[&str] = &[
+    "!", "case", "coproc", "do", "done", "elif", "else", "esac", "fi", "for", "function", "if",
+    "in", "select", "then", "time", "until", "while",
+];
+
+/// A word being read. `quoted` is set once any part is quoted or escaped.
+#[derive(Default)]
+struct Word {
+    text: String,
+    quoted: bool,
+}
+
+/// The commands read so far by [`parse`].
+#[derive(Default)]
+struct Commands {
+    done: Vec<Vec<String>>,
+    argv: Vec<String>,
+    word: Option<Word>,
+}
+
+impl Commands {
+    fn word(&mut self) -> &mut Word {
+        self.word.get_or_insert_default()
+    }
+
+    /// Ends the current word. `None` when it is a reserved word.
+    fn end_word(&mut self) -> Option<()> {
+        if let Some(word) = self.word.take() {
+            if self.argv.is_empty() && !word.quoted && RESERVED_WORDS.contains(&word.text.as_str())
+            {
+                return None;
+            }
+            self.argv.push(word.text);
+        }
+        Some(())
+    }
+
+    /// Ends the current command. `None` when there is none.
+    fn end_command(&mut self) -> Option<()> {
+        self.end_word()?;
+        if self.argv.is_empty() {
+            return None;
+        }
+        self.done.push(std::mem::take(&mut self.argv));
+        Some(())
+    }
+
+    /// Whether `=` here would make the current word a variable assignment.
+    fn at_assignment(&self) -> bool {
+        self.argv.is_empty()
+            && self.word.as_ref().is_some_and(|word| {
+                let name = word.text.strip_suffix('+').unwrap_or(&word.text);
+                !word.quoted
+                    && !name.starts_with(|ch: char| ch.is_ascii_digit())
+                    && name
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            })
+    }
+}
+
+/// The arguments of every command in `line`, in order, or `None` unless the
+/// line is only literal words joined by `|`, `&&`, `||`, `;` and newlines.
+///
+/// Callers decide from the result whether a command may run, so this accepts
+/// only what every common shell reads the same way. Expansions, globs,
+/// assignments, redirections other than `2>&1`, background jobs, comments,
+/// compound commands and malformed lines are all `None`.
+pub fn parse(line: &str) -> Option<Vec<Vec<String>>> {
+    let mut commands = Commands::default();
+    // An operator that needs a command after it came last.
+    let mut dangling = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            ' ' | '\t' => commands.end_word()?,
+            '\n' => {
+                commands.end_word()?;
+                if !commands.argv.is_empty() {
+                    commands.end_command()?;
+                }
+                continue;
+            }
+            ';' => commands.end_command()?,
+            '|' => {
+                chars.next_if_eq(&'|');
+                commands.end_command()?;
+                dangling = true;
+                continue;
+            }
+            '&' => {
+                chars.next_if_eq(&'&')?;
+                commands.end_command()?;
+                dangling = true;
+                continue;
+            }
+            '\'' => {
+                let word = commands.word();
+                word.quoted = true;
+                loop {
+                    match chars.next()? {
+                        '\'' => break,
+                        '\0' => return None,
+                        ch => word.text.push(ch),
+                    }
+                }
+            }
+            '"' => {
+                let word = commands.word();
+                word.quoted = true;
+                loop {
+                    match chars.next()? {
+                        '"' => break,
+                        '$' | '`' | '\0' => return None,
+                        '\\' => match chars.next()? {
+                            '\n' => {}
+                            ch @ ('$' | '`' | '"' | '\\') => word.text.push(ch),
+                            '\0' => return None,
+                            ch => word.text.extend(['\\', ch]),
+                        },
+                        ch => word.text.push(ch),
+                    }
+                }
+            }
+            '\\' => match chars.next()? {
+                '\n' => continue,
+                '\0' => return None,
+                ch => {
+                    let word = commands.word();
+                    word.quoted = true;
+                    word.text.push(ch);
+                }
+            },
+            '>' if commands
+                .word
+                .as_ref()
+                .is_some_and(|word| !word.quoted && word.text == "2") =>
+            {
+                chars.next_if_eq(&'&')?;
+                chars.next_if_eq(&'1')?;
+                if !matches!(chars.peek(), None | Some(' ' | '\t' | '\n' | ';' | '|')) {
+                    return None;
+                }
+                commands.word = None;
+            }
+            '$' | '`' | '*' | '?' | '[' | ']' | '{' | '}' | '(' | ')' | '<' | '>' => return None,
+            // A comment, or an expansion of `=command` in zsh.
+            '#' | '=' if commands.word.is_none() => return None,
+            '=' if commands.at_assignment() => return None,
+            '~' if commands
+                .word
+                .as_ref()
+                .is_none_or(|word| word.text.ends_with(['=', ':'])) =>
+            {
+                return None
+            }
+            ch if ch.is_control() => return None,
+            ch => commands.word().text.push(ch),
+        }
+        if commands.word.is_some() {
+            dangling = false;
+        }
+    }
+    commands.end_word()?;
+    if !commands.argv.is_empty() {
+        commands.end_command()?;
+    }
+    (!dangling && !commands.done.is_empty()).then_some(commands.done)
+}
+
 /// A user-facing error when `command` would start an interactive program:
 /// an editor, REPL, pager or `git -i`.
 pub fn check_interactive(command: &str) -> Option<&'static str> {
@@ -211,6 +383,119 @@ mod tests {
             Some("smelt --resume 'a b' \"it's\"")
         );
         assert_eq!(crate::process::shell_join(&["a\0b"]), None);
+    }
+
+    #[test]
+    fn parse_returns_the_arguments_of_every_command() {
+        let cases: &[(&str, &[&[&str]])] = &[
+            (
+                "set -o pipefail; git log 2>&1 | grep -E 'a|b' | tail -20",
+                &[
+                    &["set", "-o", "pipefail"],
+                    &["git", "log"],
+                    &["grep", "-E", "a|b"],
+                    &["tail", "-20"],
+                ],
+            ),
+            ("a &&\n b || c;\n\nd;", &[&["a"], &["b"], &["c"], &["d"]]),
+            (r#"a 'x'"y"\ z '' "\$\n""#, &[&["a", "xy z", "", r"$\n"]]),
+            ("a \\\n b", &[&["a", "b"]]),
+            (
+                "git show HEAD~2 --format=%h a#b",
+                &[&["git", "show", "HEAD~2", "--format=%h", "a#b"]],
+            ),
+            (
+                "'if' x; echo if A=1",
+                &[&["if", "x"], &["echo", "if", "A=1"]],
+            ),
+        ];
+        for (line, expected) in cases {
+            assert_eq!(
+                parse(line).as_deref(),
+                Some(*expected)
+                    .map(|argvs| {
+                        argvs
+                            .iter()
+                            .map(|argv| argv.iter().map(|arg| arg.to_string()).collect())
+                            .collect::<Vec<Vec<String>>>()
+                    })
+                    .as_deref(),
+                "{line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_rejects_everything_but_literal_commands() {
+        for line in [
+            // Nothing to run, or malformed.
+            "",
+            " \n",
+            ";",
+            "a |",
+            "a &&\n",
+            "a ;; b",
+            "| a",
+            "a | ; b",
+            "a 'b",
+            "a \"b",
+            "a \\",
+            // Expansions and globs.
+            "a $b",
+            "a $(b)",
+            "a `b`",
+            "a \"$(b)\"",
+            "a \"`b`\"",
+            "a $'b'",
+            "a ~/b",
+            "a --b=~/c",
+            "a *",
+            "a ?",
+            "a [b]",
+            "a {b,c}",
+            "a =b",
+            // Redirections and background jobs.
+            "a > b",
+            "a 2> b",
+            "a < b",
+            "a <<E\nE",
+            "a &> b",
+            "a 2>&1b",
+            "a 2>&10",
+            "a x2>&1",
+            "a 2>&1&",
+            "a & b",
+            "a |& b",
+            "2>&1",
+            // Assignments, comments and compound commands.
+            "A=1 b",
+            "A+=1 b",
+            "A='1' b",
+            "a; A=1",
+            "a # b",
+            "# a",
+            "(a)",
+            "{ a; }",
+            "! a",
+            "if a; then b; fi",
+            "a() { b; }",
+            "time a",
+            // Characters shells do not agree on.
+            "a\0b",
+            "a '\0'",
+            "a\rb",
+        ] {
+            assert_eq!(parse(line), None, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn parse_inverts_join() {
+        let argv = [
+            "a b", "it's", "$x", "", "!", "~", "é\n", "\\", "*", "A=1", "\"^",
+        ];
+        let line = crate::process::shell_join(&argv).unwrap();
+        assert_eq!(parse(&line), Some(vec![argv.map(String::from).to_vec()]));
     }
 
     #[test]
