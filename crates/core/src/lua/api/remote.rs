@@ -80,6 +80,10 @@ pub(super) fn register(lua: &Lua, shared: &Arc<LuaShared>) -> LuaResult<()> {
     m.private_fn("_shows_session", &[], move |_, ()| -> LuaResult<bool> {
         Ok(frontend.frontend().shows_session())
     })?;
+    // The directory that the session works in, or nil until the UI knows.
+    m.private_fn("_session_cwd", &[], |_, ()| -> LuaResult<Option<String>> {
+        Ok(try_with_session_elsewhere(|session| session.cwd).flatten())
+    })?;
     let shared = Arc::clone(shared);
     // Start `path` with the packed `args` in the session. Each `call:next()` is
     // a wait for a table with either the `callback` that is called and its

@@ -514,8 +514,15 @@ if not smelt.frontend.on_session_machine() then
     return internal.program.open(here.program.new, argv, opts)
   end
 
+  -- A session that this UI just went to may not have told its directory yet.
   function smelt.os.cwd()
-    return smelt.phase() == "running" and smelt.session.info().session_cwd or own_cwd()
+    if smelt.phase() ~= "running" then return own_cwd() end
+    local cwd = internal.remote._session_cwd()
+    if cwd then return cwd end
+    if coroutine.isyieldable() and internal.task.in_task() then
+      return (elsewhere("os.cwd", table.pack()))
+    end
+    return own_cwd()
   end
 end
 

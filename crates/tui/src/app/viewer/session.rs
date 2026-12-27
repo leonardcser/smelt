@@ -89,6 +89,7 @@ impl LuaSession for ViewerAccess<'_> {
         SessionHome::Elsewhere(SessionElsewhere {
             line: &viewer.line.session,
             host: (!host.is_here()).then(|| host.clone()),
+            cwd: viewer.cwd().map(str::to_owned),
             is_busy: self.0.session_is_busy(),
         })
     }

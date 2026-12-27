@@ -356,6 +356,10 @@ fn a_terminal_reads_files_and_asks_aside_on_another_machine() {
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
     assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+
+    // A new session works in the same directory, also before it answers.
+    screen.type_text("/new\r/diff\r");
+    screen.wait_for("895 unchanged lines");
 }
 
 /// The result of the last tool call in a model request.

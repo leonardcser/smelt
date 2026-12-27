@@ -177,6 +177,8 @@ pub struct SessionElsewhere<'a> {
     pub line: &'a smelt_control::FollowHandle,
     /// Its machine, unless it is this one.
     pub host: Option<smelt_control::Host>,
+    /// The directory it works in, on its machine, once the UI knows.
+    pub cwd: Option<String>,
     /// Whether it does something besides a turn.
     pub is_busy: bool,
 }
