@@ -2615,17 +2615,22 @@ mod tests {
     }
 
     #[test]
-    fn autoload_registers_context_barrier_tools_as_sequential() {
+    fn autoload_runs_questions_concurrently_and_workspace_changes_sequentially() {
         let mut rt = LuaRuntime::new();
         rt.load_autoload();
         assert!(rt.load_error.is_none(), "load_error: {:?}", rt.load_error);
         let defs = rt.tool_defs(protocol::Audience::INTERACTIVE);
-        for name in ["ask_user_question", "enter_worktree", "switch_cwd"] {
+        use protocol::ToolExecutionMode::{Concurrent, Sequential};
+        for (name, mode) in [
+            ("ask_user_question", Concurrent),
+            ("enter_worktree", Sequential),
+            ("switch_cwd", Sequential),
+        ] {
             let tool = defs
                 .iter()
                 .find(|definition| definition.name == name)
                 .unwrap_or_else(|| panic!("{name} should be auto-registered"));
-            assert_eq!(tool.execution_mode, protocol::ToolExecutionMode::Sequential);
+            assert_eq!(tool.execution_mode, mode, "{name}");
         }
     }
 

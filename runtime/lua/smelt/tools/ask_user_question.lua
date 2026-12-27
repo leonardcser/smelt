@@ -1,5 +1,5 @@
--- Built-in ask_user_question tool. Sequential; blocks the LLM turn until the
--- user replies. Each UI that shows the session shows the questions, as the
+-- The model waits for the answer while other concurrent tools keep running.
+-- Each UI that shows the session shows the questions, as the
 -- question `ask_user_question` with `{ questions }`. The answer has one
 -- `{ selected, other? }` per question: the labels the user picked, and what
 -- they wrote instead or in addition.
@@ -9,7 +9,7 @@ local answers = require("smelt.answers")
 smelt.tools.register({
   name = "ask_user_question",
   description = "Ask the user for preferences, instruction clarification, or implementation decisions.",
-  execution_mode = "sequential",
+  execution_mode = "concurrent",
   headless = false,
   asks = true,
   access = "read",
