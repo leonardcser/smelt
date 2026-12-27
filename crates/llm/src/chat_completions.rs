@@ -22,6 +22,7 @@ fn parse_usage(u: &serde_json::Value) -> TokenUsage {
 const REASONING_FIELDS: &[&str] = &["reasoning_content", "reasoning", "reasoning_text"];
 
 pub(crate) struct Target<'a> {
+    provider: crate::ProviderKind,
     pub model: &'a str,
     pub origin: serde_json::Value,
 }
@@ -29,6 +30,7 @@ pub(crate) struct Target<'a> {
 impl<'a> Target<'a> {
     pub fn new(provider: crate::ProviderKind, endpoint: &str, model: &'a str) -> Self {
         Self {
+            provider,
             model,
             origin: reasoning_origin(provider, endpoint, model),
         }
@@ -199,7 +201,13 @@ pub fn build_body(
 ) -> serde_json::Value {
     let api_messages = chat_completions_messages(messages, &target.origin, config);
 
-    let mut body = serde_json::json!({ "model": target.model });
+    let fields = if target.provider == crate::ProviderKind::OpenAiCompatible {
+        config.extra_body.clone()
+    } else {
+        serde_json::Map::new()
+    };
+    let mut body = serde_json::Value::Object(fields);
+    body["model"] = target.model.into();
     body["messages"] = serde_json::Value::Array(api_messages);
 
     if !tools.is_empty() {
@@ -218,7 +226,12 @@ pub fn build_body(
         body["min_p"] = serde_json::json!(v);
     }
     if let Some(v) = config.repeat_penalty {
-        body["repeat_penalty"] = serde_json::json!(v);
+        let key = if body.get("repeat_penalty").is_some() {
+            "repeat_penalty"
+        } else {
+            "repetition_penalty"
+        };
+        body[key] = serde_json::json!(v);
     }
     if let Some(v) = config.max_tokens {
         body["max_tokens"] = serde_json::json!(v);
@@ -627,6 +640,7 @@ mod tests {
 
     fn replay_body(messages: &[Message], origin: &serde_json::Value) -> serde_json::Value {
         let target = Target {
+            provider: crate::ProviderKind::OpenAiCompatible,
             model: origin["model"].as_str().unwrap(),
             origin: origin.clone(),
         };
@@ -755,6 +769,7 @@ mod tests {
             ..Default::default()
         };
         let target = Target {
+            provider: crate::ProviderKind::OpenAiCompatible,
             model: "custom-model",
             origin,
         };
@@ -1159,7 +1174,7 @@ mod tests {
         assert_eq!(body["top_p"], 0.9);
         assert_eq!(body["top_k"], 40);
         assert_eq!(body["min_p"], 0.05);
-        assert_eq!(body["repeat_penalty"], 1.1);
+        assert_eq!(body["repetition_penalty"], 1.1);
     }
 
     #[test]

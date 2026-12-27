@@ -1356,6 +1356,7 @@
 ---@field env? table<string, string> Environment variables set on the `command` process.
 ---@field api_base? string Base URL the engine talks to.
 ---@field api_key_env? string Environment variable that holds the bearer token.
+---@field extra_body? table Default top-level JSON fields for all listed `openai-compatible` models.
 ---@field models? string|smelt.provider.Model[] Models offered by this provider.
 
 --- One model entry in a provider's `models` list. Plugin authors can pass either a bare model id string or a full table - the wrapper handles both forms transparently.
@@ -1365,7 +1366,8 @@
 ---@field top_p? number Default nucleus-sampling cutoff.
 ---@field top_k? integer Default top-k sampling cutoff.
 ---@field min_p? number Default minimum-probability cutoff.
----@field repeat_penalty? number Default repeat penalty.
+---@field extra_body? table JSON fields merged into the provider's `extra_body` for this model.
+---@field repeat_penalty? number Default repetition penalty. Sent as `repetition_penalty`.
 ---@field chat_template_kwargs? table JSON-compatible chat-template options forwarded to OpenAI-compatible servers, for example { enable_thinking = true }. Independent of reasoning_effort.
 ---@field tool_calling? boolean Whether the model supports tool calls.
 ---@field input_cost? number Cost per 1M input tokens in USD.

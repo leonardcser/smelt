@@ -49,6 +49,7 @@ Spec accepted by `smelt.provider.register`.
 | `env` | `table<string, string>` |  | Environment variables set on the `command` process. |
 | `api_base` | `string` |  | Base URL the engine talks to. |
 | `api_key_env` | `string` |  | Environment variable that holds the bearer token. |
+| `extra_body` | `table` |  | Default top-level JSON fields for all listed `openai-compatible` models. |
 | `models` | `string\|smelt.provider.Model[]` |  | Models offered by this provider. |
 
 ### `smelt.provider.Model`
@@ -62,7 +63,8 @@ One model entry in a provider's `models` list. Plugin authors can pass either a 
 | `top_p` | `number` |  | Default nucleus-sampling cutoff. |
 | `top_k` | `integer` |  | Default top-k sampling cutoff. |
 | `min_p` | `number` |  | Default minimum-probability cutoff. |
-| `repeat_penalty` | `number` |  | Default repeat penalty. |
+| `extra_body` | `table` |  | JSON fields merged into the provider's `extra_body` for this model. |
+| `repeat_penalty` | `number` |  | Default repetition penalty. Sent as `repetition_penalty`. |
 | `chat_template_kwargs` | `table` |  | JSON-compatible chat-template options forwarded to OpenAI-compatible servers, for example { enable_thinking = true }. Independent of reasoning_effort. |
 | `tool_calling` | `boolean` |  | Whether the model supports tool calls. |
 | `input_cost` | `number` |  | Cost per 1M input tokens in USD. |

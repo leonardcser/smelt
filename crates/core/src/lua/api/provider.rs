@@ -29,7 +29,9 @@ pub struct LuaProviderModel {
     pub top_k: Option<u32>,
     /// Default minimum-probability cutoff.
     pub min_p: Option<f64>,
-    /// Default repeat penalty.
+    /// JSON fields merged into the provider's `extra_body` for this model.
+    pub extra_body: Option<mlua::Table>,
+    /// Default repetition penalty. Sent as `repetition_penalty`.
     pub repeat_penalty: Option<f64>,
     /// JSON-compatible chat-template options forwarded to OpenAI-compatible servers, for example { enable_thinking = true }. Independent of reasoning_effort.
     pub chat_template_kwargs: Option<mlua::Table>,
@@ -114,6 +116,96 @@ impl mlua::FromLua for LuaThinkingBudgets {
 #[derive(Debug)]
 pub struct LuaModelEntry(pub ModelConfig);
 
+type Object = serde_json::Map<String, serde_json::Value>;
+
+fn object(lua: &Lua, table: mlua::Table, field: &str) -> LuaResult<Object> {
+    match value::table_to_json(lua, &table)? {
+        serde_json::Value::Object(fields) => Ok(fields),
+        _ => Err(mlua::Error::external(format!("{field} must be an object"))),
+    }
+}
+
+fn extra_body(lua: &Lua, table: Option<mlua::Table>) -> LuaResult<Object> {
+    let Some(table) = table else {
+        return Ok(Object::new());
+    };
+    let body = object(lua, table, "extra_body")?;
+    if body.contains_key("repeat_penalty") && body.contains_key("repetition_penalty") {
+        return Err(mlua::Error::external(
+            "extra_body accepts either repeat_penalty or repetition_penalty, not both",
+        ));
+    }
+    for key in [
+        "model",
+        "messages",
+        "tools",
+        "stream",
+        "stream_options",
+        "n",
+        "max_tokens",
+        "max_completion_tokens",
+        "reasoning_effort",
+    ] {
+        if body.contains_key(key) {
+            return Err(mlua::Error::external(format!(
+                "extra_body.{key} is managed by smelt"
+            )));
+        }
+    }
+    if body
+        .get("chat_template_kwargs")
+        .is_some_and(|v| !v.is_object() && !v.is_null())
+    {
+        return Err(mlua::Error::external(
+            "extra_body.chat_template_kwargs must be an object",
+        ));
+    }
+    Ok(body)
+}
+
+fn merge(base: &mut Object, overrides: Object) {
+    use serde_json::Value;
+    for (key, value) in overrides {
+        match value {
+            Value::Object(fields) => {
+                let mut nested = match base.remove(&key) {
+                    Some(Value::Object(existing)) => existing,
+                    _ => Object::new(),
+                };
+                merge(&mut nested, fields);
+                base.insert(key, Value::Object(nested));
+            }
+            Value::Null => {
+                base.remove(&key);
+            }
+            value => {
+                base.insert(key, value);
+            }
+        }
+    }
+}
+
+impl LuaModelEntry {
+    fn resolve(self, defaults: &Object) -> ModelConfig {
+        let mut model = self.0;
+        let mut body = defaults.clone();
+        if model.extra_body.contains_key("repetition_penalty") {
+            body.remove("repeat_penalty");
+        } else if model.extra_body.contains_key("repeat_penalty") {
+            body.remove("repetition_penalty");
+        }
+        merge(&mut body, model.extra_body);
+        if let Some(serde_json::Value::Object(mut kwargs)) = body.remove("chat_template_kwargs") {
+            if let Some(explicit) = model.chat_template_kwargs {
+                merge(&mut kwargs, explicit);
+            }
+            model.chat_template_kwargs = Some(kwargs);
+        }
+        model.extra_body = body;
+        model
+    }
+}
+
 impl FromLua for LuaModelEntry {
     fn from_lua(value: mlua::Value, lua: &Lua) -> LuaResult<Self> {
         match value {
@@ -154,16 +246,10 @@ impl FromLua for LuaModelEntry {
                     top_k: m.top_k,
                     min_p: m.min_p,
                     repeat_penalty: m.repeat_penalty,
+                    extra_body: extra_body(lua, m.extra_body)?,
                     chat_template_kwargs: m
                         .chat_template_kwargs
-                        .map(|table| {
-                            value::table_to_json(lua, &table)?
-                                .as_object()
-                                .cloned()
-                                .ok_or_else(|| {
-                                    mlua::Error::external("chat_template_kwargs must be an object")
-                                })
-                        })
+                        .map(|table| object(lua, table, "chat_template_kwargs"))
                         .transpose()?,
                     tool_calling: m.tool_calling,
                     input_cost: m.input_cost,
@@ -227,6 +313,8 @@ pub struct LuaProviderConfig {
     pub api_base: String,
     /// Environment variable that holds the bearer token.
     pub api_key_env: Option<String>,
+    /// Default top-level JSON fields for all listed `openai-compatible` models.
+    pub extra_body: Option<mlua::Table>,
     /// Models offered by this provider.
     #[lua(default)]
     pub models: Vec<LuaModelEntry>,
@@ -246,7 +334,14 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "register",
             "Declare a provider named `name`. Registering an existing name replaces that provider until the returned `Reg` is removed.",
             &["name", "cfg"],
-            move |_lua, (name, cfg): (String, LuaProviderConfig)| -> LuaResult<LuaReg> {
+            move |lua, (name, cfg): (String, LuaProviderConfig)| -> LuaResult<LuaReg> {
+                let mut defaults = Object::new();
+                merge(&mut defaults, extra_body(lua, cfg.extra_body)?);
+                if !matches!(cfg.provider_type.as_str(), "" | "openai-compatible")
+                    && (!defaults.is_empty() || cfg.models.iter().any(|m| !m.0.extra_body.is_empty())) {
+                    return Err(mlua::Error::external("extra_body requires an openai-compatible provider"));
+                }
+                let models = cfg.models.into_iter().map(|m| m.resolve(&defaults)).collect();
                 let acp = cfg.provider_type == smelt_llm::AgentKind::Acp.as_config_str();
                 let agent = match (acp, cfg.command) {
                     (true, Some(program)) => Some(protocol::AgentCommand {
@@ -271,7 +366,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     provider_type: Some(cfg.provider_type),
                     api_base: Some(cfg.api_base),
                     api_key_env: cfg.api_key_env,
-                    models: cfg.models.into_iter().map(|m| m.0).collect(),
+                    models,
                     agent,
                 };
                 let token = lock(&shared.providers).register(&name, provider);
@@ -324,6 +419,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                         row.set("top_k", m.top_k)?;
                         row.set("min_p", m.min_p)?;
                         row.set("repeat_penalty", m.repeat_penalty)?;
+                        if !m.extra_body.is_empty() {
+                            row.set("extra_body", value::from_json_preserving_nulls(lua, &serde_json::json!(m.extra_body))?)?;
+                        }
                         if let Some(kwargs) = &m.chat_template_kwargs {
                             row.set("chat_template_kwargs", value::from_json(lua, &serde_json::json!(kwargs))?)?;
                         }
@@ -363,6 +461,15 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extra_body_rejects_arrays_and_protocol_overrides() {
+        let lua = Lua::new();
+        for fields in ["'a'", "messages = {}", "stream = false", "tools = {}"] {
+            let source = format!("return {{ extra_body = {{ {fields} }} }}");
+            assert!(lua.load(source).eval::<LuaModelEntry>().is_err());
+        }
+    }
 
     #[test]
     fn model_parses_explicit_thinking_token_budget() {

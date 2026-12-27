@@ -90,6 +90,7 @@ export OPENAI_API_KEY=...
 | `type`                   | One of the types below. Defaults to `openai-compatible`.                                                                       |
 | `api_base`               | Base URL, without `/chat/completions`, `/responses` or `/messages`                                                             |
 | `api_key_env`            | Environment variable holding the API key. Omit for OAuth providers (`codex`, `copilot`, `kimi-code`), `claude-code` and `acp`. |
+| `extra_body`             | Default [request fields](#extra-request-fields) for listed `openai-compatible` models.                                         |
 | `models`                 | Model names. Optional for OAuth providers, `claude-code` and `acp`, which list their own models.                               |
 | `command`, `args`, `env` | The agent an `acp` provider starts.                                                                                            |
 
@@ -199,7 +200,8 @@ smelt.provider.register("ollama", {
 | ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
 | `name`                                                             | Model id as sent to the API                                                                                                       |
 | `temperature`, `top_p`, `top_k`                                    | Sampling                                                                                                                          |
-| `min_p`, `repeat_penalty`                                          | Sampling (`openai-compatible` only)                                                                                               |
+| `min_p`, `repeat_penalty`                                          | Sampling (`openai-compatible` only). smelt sends `repeat_penalty` as `repetition_penalty`.                                        |
+| `extra_body`                                                       | [Request fields](#extra-request-fields) that override provider defaults.                                                          |
 | `max_tokens`                                                       | Maximum output tokens. Defaults to the model's limit, or 4096 if unknown.                                                         |
 | `context_window`                                                   | Context size in tokens. Overrides provider metadata.                                                                              |
 | `tool_calling`                                                     | `false` disables tools for this model                                                                                             |
@@ -212,6 +214,18 @@ smelt.provider.register("ollama", {
 | `chat_template_kwargs`                                             | Chat-template options forwarded to OpenAI-compatible servers, e.g. `{ enable_thinking = true }`. Independent of reasoning effort. |
 | `supports_fast_mode`                                               | Enables `/fast` for this model                                                                                                    |
 | `input_modalities`                                                 | Accepted inputs, e.g. `{ "text", "image", "pdf" }`                                                                                |
+
+### Extra request fields
+
+For `openai-compatible` providers, add top-level request fields to a provider
+or model with `extra_body = { parallel_tool_calls = false, seed = 42 }`.
+Keep secrets out of `extra_body` because requests can appear in logs.
+
+Model values override provider defaults. Objects merge recursively, arrays
+replace, and `smelt.json.null` removes an inherited field. Explicit model
+settings and runtime overrides take precedence over `extra_body`.
+For servers that expect `repeat_penalty` instead of `repetition_penalty`,
+set `extra_body = { repeat_penalty = 1.1 }`.
 
 ### Custom reasoning models
 

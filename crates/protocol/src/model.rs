@@ -81,6 +81,9 @@ pub struct ModelConfig {
     pub top_k: Option<u32>,
     pub min_p: Option<f64>,
     pub repeat_penalty: Option<f64>,
+    /// Additional top-level fields for OpenAI-compatible chat completions.
+    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+    pub extra_body: serde_json::Map<String, serde_json::Value>,
     /// Chat-template options forwarded to OpenAI-compatible chat completions.
     pub chat_template_kwargs: Option<serde_json::Map<String, serde_json::Value>>,
     pub tool_calling: Option<bool>,

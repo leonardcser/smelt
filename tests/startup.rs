@@ -3344,7 +3344,7 @@ fn run_headless_stream_with_launch(
         home.path(),
         bodies,
         ending,
-        model,
+        &format!("models = {{ {model} }}"),
         format,
         provider_type,
         launch,
@@ -3356,7 +3356,7 @@ fn run_headless_stream_in(
     home: &Path,
     bodies: &[String],
     ending: StreamEnding,
-    model: &str,
+    provider_fields: &str,
     format: &str,
     provider_type: &str,
     launch: impl FnOnce(&Path, &mut Command),
@@ -3374,7 +3374,7 @@ smelt.provider.register("test", {{
   type = "{provider_type}",
   api_base = "http://{}/v1",
   api_key_env = "SMELT_STREAM_TEST_KEY",
-  models = {{ {model} }},
+  {provider_fields},
 }})
 smelt.tools.register({{
   name = "stream_probe",
@@ -4919,6 +4919,55 @@ fn headless_stream_empty_output_limit_after_tool_is_not_retried() {
 }
 
 #[test]
+fn headless_stream_sends_extra_body_with_explicit_sampling_settings() {
+    let response = format!(
+        "{}{}data: [DONE]\n\n",
+        stream_event(serde_json::json!({"choices": [{"delta": {"content": "done"}}]})),
+        stream_finish()
+    );
+    let home = tempfile::tempdir().unwrap();
+    let trial = run_headless_stream_in(
+        home.path(),
+        &[response],
+        StreamEnding::Eof,
+        r#"extra_body = {
+            temperature = 0.7, seed = 42, repetition_penalty = 1.2,
+            provider = { only = { "a", "b" }, allow_fallbacks = false },
+            chat_template_kwargs = { enable_thinking = true, mode = "fast" },
+        },
+        models = { {
+            name = "test-model", temperature = 0, repeat_penalty = 1.1,
+            chat_template_kwargs = { enable_thinking = false },
+            extra_body = {
+                seed = smelt.json.null, provider = { only = { "relace" } },
+                custom_params = { keep = 0, omit = smelt.json.null },
+                repeat_penalty = 1.3,
+            },
+        } }"#,
+        "json",
+        "openai-compatible",
+        |_, command| {
+            command.arg("exercise the stream");
+        },
+    );
+    assert_eq!(trial.status.code(), Some(0), "{}", trial.stderr);
+    let body = &trial.request_bodies[0];
+    assert_eq!(
+        body["provider"],
+        serde_json::json!({"only": ["relace"], "allow_fallbacks": false})
+    );
+    assert_eq!(body["temperature"], 0.0);
+    assert!(body.get("seed").is_none());
+    assert_eq!(body["custom_params"], serde_json::json!({"keep": 0}));
+    assert_eq!(
+        body["chat_template_kwargs"],
+        serde_json::json!({"enable_thinking": false, "mode": "fast"})
+    );
+    assert_eq!(body["repeat_penalty"], 1.1);
+    assert!(body.get("repetition_penalty").is_none());
+}
+
+#[test]
 fn headless_stream_thinking_disabled_replays_only_received_reasoning_fields() {
     for empty_reasoning in [false, true] {
         let reasoning = if empty_reasoning {
@@ -5494,7 +5543,7 @@ fn headless_resume_continues_saved_history_with_one_cwd_note() {
             home.path(),
             &[body],
             StreamEnding::Eof,
-            "\"test-model\"",
+            r#"models = { "test-model" }"#,
             "json",
             "openai-compatible",
             |_, command| {
