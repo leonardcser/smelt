@@ -2,27 +2,30 @@
 //! blocks pinned at a record before it.
 
 use super::BlockId;
-use std::cell::OnceCell;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Deref;
 
 /// Blocks in transcript order, each marked as a record or not, with their
 /// record count and an index of where each sits and how many records come
-/// before it. The count is always current; the index is built on first use
-/// after a change that moves it, and appending and popping keep it.
+/// before it. The count is always current. A change keeps the index of the
+/// blocks before it, and a lookup indexes on from there only as far as it
+/// needs, so a change next to the one before costs no walk through the run.
 #[derive(Debug, Default)]
 pub(super) struct BlockRun {
     ids: Vec<BlockId>,
     /// Whether each block of `ids` is a record.
     persisted: Vec<bool>,
     records: usize,
-    index: OnceCell<RunIndex>,
+    index: RefCell<RunIndex>,
 }
 
 #[derive(Debug, Default)]
 struct RunIndex {
+    /// Where each block sat when it was indexed. It is right when the block is
+    /// still there.
     position: HashMap<BlockId, usize>,
-    /// Records before each block of the run.
+    /// Records before each of the blocks that are indexed, the first of the run.
     records_before: Vec<usize>,
 }
 
@@ -51,29 +54,44 @@ impl BlockRun {
             records: persisted.iter().filter(|persisted| **persisted).count(),
             ids,
             persisted,
-            index: OnceCell::new(),
+            index: RefCell::default(),
         }
     }
 
-    fn index(&self) -> &RunIndex {
-        self.index.get_or_init(|| {
-            let mut index = RunIndex {
-                position: HashMap::with_capacity(self.ids.len()),
-                records_before: Vec::with_capacity(self.ids.len()),
-            };
-            let mut records = 0;
-            for (position, (id, persisted)) in self.ids.iter().zip(&self.persisted).enumerate() {
-                index.position.insert(*id, position);
-                index.records_before.push(records);
-                records += usize::from(*persisted);
+    /// Indexes the blocks after the indexed ones, up to one for which `done`
+    /// holds, or else all of them.
+    fn index_until(&self, index: &mut RunIndex, mut done: impl FnMut(usize, BlockId) -> bool) {
+        let mut records = self.indexed_records(index);
+        for at in index.records_before.len()..self.ids.len() {
+            index.position.insert(self.ids[at], at);
+            index.records_before.push(records);
+            records += usize::from(self.persisted[at]);
+            if done(at, self.ids[at]) {
+                return;
             }
-            index
+        }
+    }
+
+    /// Records among the indexed blocks.
+    fn indexed_records(&self, index: &RunIndex) -> usize {
+        index.records_before.last().map_or(0, |before| {
+            before + usize::from(self.persisted[index.records_before.len() - 1])
         })
     }
 
     /// Index of block `id` in the run.
     pub(super) fn position(&self, id: BlockId) -> Option<usize> {
-        self.index().position.get(&id).copied()
+        let mut index = self.index.borrow_mut();
+        let known = index.position.get(&id).copied();
+        if let Some(at) = known.filter(|at| self.ids.get(*at) == Some(&id)) {
+            return Some(at);
+        }
+        let mut found = None;
+        self.index_until(&mut index, |at, indexed| {
+            found = (indexed == id).then_some(at);
+            found.is_some()
+        });
+        found
     }
 
     /// Records of the run before index `index`; all of them at the end.
@@ -81,7 +99,11 @@ impl BlockRun {
         if index >= self.ids.len() {
             return self.records;
         }
-        self.index().records_before[index]
+        let mut indexed = self.index.borrow_mut();
+        if index >= indexed.records_before.len() {
+            self.index_until(&mut indexed, |at, _| at == index);
+        }
+        indexed.records_before[index]
     }
 
     /// Records of the run.
@@ -95,14 +117,18 @@ impl BlockRun {
         if nth >= self.records {
             return None;
         }
+        let mut index = self.index.borrow_mut();
+        let mut records = self.indexed_records(&index);
+        if records <= nth {
+            self.index_until(&mut index, |at, _| {
+                records += usize::from(self.persisted[at]);
+                records > nth
+            });
+        }
         // The last block with `nth` records before it is the record itself:
         // the block after it has one more.
-        Some(
-            self.index()
-                .records_before
-                .partition_point(|before| *before <= nth)
-                .saturating_sub(1),
-        )
+        let records_before = &index.records_before;
+        Some(records_before.partition_point(|before| *before <= nth) - 1)
     }
 
     /// Every block of the run with the records before it, its first record
@@ -122,26 +148,24 @@ impl BlockRun {
             })
     }
 
-    /// Puts `id` at `index`, a record when `persisted`. Appending keeps the
-    /// index.
+    /// Puts `id` at `index`, a record when `persisted`.
     pub(super) fn insert(&mut self, index: usize, id: BlockId, persisted: bool) {
-        let appended = index == self.ids.len();
-        let last_persisted = self.persisted.last().copied().unwrap_or(false);
         self.records += usize::from(persisted);
         self.ids.insert(index, id);
         self.persisted.insert(index, persisted);
-        match self.index.get_mut() {
-            Some(run_index) if appended => {
-                let records = run_index
-                    .records_before
-                    .last()
-                    .map_or(0, |before| before + usize::from(last_persisted));
-                run_index.position.insert(id, index);
-                run_index.records_before.push(records);
-            }
-            _ => {
-                self.index.take();
-            }
+        self.moved_from(index);
+    }
+
+    /// The blocks from `index` on are others, or sit elsewhere.
+    fn moved_from(&mut self, index: usize) {
+        self.index.get_mut().records_before.truncate(index);
+    }
+
+    /// Forgets where `ids`, which left the run, sat.
+    fn unindex(&mut self, ids: &[BlockId]) {
+        let position = &mut self.index.get_mut().position;
+        for id in ids {
+            position.remove(id);
         }
     }
 
@@ -149,19 +173,12 @@ impl BlockRun {
         self.insert(self.ids.len(), id, persisted);
     }
 
-    /// Takes the block at `index` out. Popping the last keeps the index.
+    /// Takes the block at `index` out.
     pub(super) fn remove(&mut self, index: usize) -> BlockId {
         let id = self.ids.remove(index);
         self.records -= usize::from(self.persisted.remove(index));
-        match self.index.get_mut() {
-            Some(run_index) if index == self.ids.len() => {
-                run_index.position.remove(&id);
-                run_index.records_before.pop();
-            }
-            _ => {
-                self.index.take();
-            }
-        }
+        self.moved_from(index);
+        self.unindex(&[id]);
         id
     }
 
@@ -172,8 +189,10 @@ impl BlockRun {
             .drain(..end)
             .filter(|persisted| *persisted)
             .count();
-        self.index.take();
-        self.ids.drain(..end).collect()
+        let ids = self.ids.drain(..end).collect::<Vec<_>>();
+        self.moved_from(0);
+        self.unindex(&ids);
+        ids
     }
 
     /// Takes out the blocks from index `len` on.
@@ -183,8 +202,10 @@ impl BlockRun {
             .drain(len..)
             .filter(|persisted| *persisted)
             .count();
-        self.index.take();
-        self.ids.drain(len..).collect()
+        let ids = self.ids.split_off(len);
+        self.moved_from(len);
+        self.unindex(&ids);
+        ids
     }
 
     pub(super) fn clear(&mut self) {
@@ -195,8 +216,7 @@ impl BlockRun {
     }
 
     /// Block `id`, when it is in the run, is a record when `persisted`, else
-    /// not. Only the blocks after it count it, so the last block moves no
-    /// index.
+    /// not.
     pub(super) fn set_persisted(&mut self, id: BlockId, persisted: bool) {
         let Some(at) = self.position(id) else {
             return;
@@ -210,21 +230,21 @@ impl BlockRun {
         } else {
             self.records -= 1;
         }
-        if at + 1 != self.ids.len() {
-            self.index.take();
-        }
+        // Only the blocks after it count it.
+        self.moved_from(at + 1);
     }
 
-    /// Whether the records, the count and any built index match the run as
+    /// Whether the records, the count and the index match the run as
     /// `persisted` says now.
     pub(super) fn is_consistent(&self, persisted: impl Fn(BlockId) -> bool) -> bool {
         let fresh = Self::new(self.ids.clone(), persisted);
         self.persisted == fresh.persisted
             && self.records == fresh.records
-            && self.index.get().is_none_or(|index| {
-                let rebuilt = fresh.index();
-                index.position == rebuilt.position && index.records_before == rebuilt.records_before
+            && self.ids.iter().enumerate().all(|(at, id)| {
+                self.position(*id) == Some(at)
+                    && self.records_before(at) == fresh.records_before(at)
             })
+            && self.index.borrow().position.len() == self.ids.len()
     }
 }
 
@@ -382,6 +402,27 @@ mod tests {
         assert!(run.is_consistent(|id| id.0.is_multiple_of(2) || id.0 == 3));
         assert_eq!(run.truncate(1), [BlockId(3), BlockId(4), BlockId(5)]);
         assert_eq!(run.records(), 1);
+    }
+
+    #[test]
+    fn a_lookup_indexes_no_further_than_the_block_it_finds() {
+        let mut run = BlockRun::new(ids(1_000), |_| true);
+        assert_eq!(run.position(BlockId(999)), Some(999));
+        let indexed = |run: &BlockRun| run.index.borrow().records_before.len();
+        for at in 0..3 {
+            let id = BlockId(2_000 + at as u64);
+            run.insert(at, id, true);
+            assert_eq!(run.position(id), Some(at));
+            assert_eq!(indexed(&run), at + 1);
+        }
+        assert_eq!(run.position(BlockId(0)), Some(3));
+        assert!(run.is_consistent(|_| true));
+        for at in (0..500).rev() {
+            assert_eq!(run.position(run[at]), Some(at));
+            run.remove(at);
+            assert_eq!(indexed(&run), at);
+        }
+        assert!(run.is_consistent(|_| true));
     }
 
     #[test]

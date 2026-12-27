@@ -20,10 +20,9 @@ const PERSIST: u32 = 60;
 /// characters while it opens one.
 const LONGEST: usize = 103 - 17;
 
-/// The `ssh` options that share the connection to `destination`, or none if its
-/// user has it shared already.
+/// The `ssh` options that share the connection to `destination`.
 pub(crate) fn options(lane: Lane, destination: &str) -> Vec<String> {
-    let Some(path) = path(lane, destination).filter(|_| !is_shared(destination)) else {
+    let Some(path) = path(lane, destination) else {
         return Vec::new();
     };
     let options = [
@@ -58,8 +57,8 @@ fn path(lane: Lane, destination: &str) -> Option<String> {
 }
 
 /// Whether the config of the user says how to share it, such as to log in only
-/// once with a second factor.
-fn is_shared(destination: &str) -> bool {
+/// once with a second factor. Blocks for as long as `ssh` takes to read it.
+pub(crate) fn by_user(destination: &str) -> bool {
     let config = Command::new("ssh")
         .args(["-G", "--", destination])
         .stdin(Stdio::null())

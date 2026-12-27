@@ -27,6 +27,10 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
+/// The error of a host that has too much to do for a request now.
+pub(crate) const BUSY: i64 = -32001;
+/// How long to wait for why a command ended.
+pub(crate) const LAST_WORDS: Duration = Duration::from_secs(1);
 /// The newest version of the protocol this one speaks.
 pub(crate) const PROTOCOL_VERSION: u64 = 1;
 /// Opening a connection may wake a machine or ask for a key's passphrase.
@@ -62,8 +66,8 @@ pub(crate) struct Remote {
 struct Link {
     name: String,
     way: Way,
-    /// The options for programs to share a connection, once needed.
-    shared: OnceLock<Vec<String>>,
+    /// Whether the config of the user shares the connections to it, once known.
+    shared: OnceLock<bool>,
     connection: tokio::sync::Mutex<Option<Arc<Connection>>>,
 }
 
@@ -179,10 +183,13 @@ impl Remote {
             program = program.over_ssh(options, name)?;
         }
         let name = &self.link.name;
-        let shared = || shared::options(Lane::Programs, name);
-        let shared = self.link.shared.get_or_init(shared);
+        let by_user = || shared::by_user(name);
+        let shared = match self.link.shared.get_or_init(by_user) {
+            true => Vec::new(),
+            false => shared::options(Lane::Programs, name),
+        };
         // The machines on the way know nothing of the sockets here.
-        program.over_ssh(&with(options, shared), name)
+        program.over_ssh(&with(options, &shared), name)
     }
 
     pub(crate) async fn find(&self, selector: &str) -> Result<String, SessionError> {
@@ -247,7 +254,7 @@ impl Remote {
 
     /// What the operation keeps sending.
     pub(crate) async fn stream(&self, envelope: Envelope) -> Result<Stream, SessionError> {
-        let updates = matches!(envelope.operation, Operation::Follow { .. });
+        let updates = matches!(envelope.operation, Operation::Follow(_));
         let (_, mut params) = parts(envelope)?;
         params[if updates { "updates" } else { "events" }] = true.into();
         Ok(Stream::Remote(self.subscribe(params).await?))
@@ -323,7 +330,7 @@ impl Link {
         match &self.way {
             Way::Guest => Err(ControlError::Disconnected.into()),
             Way::Command(command) => run(command()).await,
-            Way::Ssh => run(over_ssh(&self.name)).await,
+            Way::Ssh => run(self.over_ssh().await).await,
             Way::Reception => {
                 let name = &self.name;
                 let Some((input, output)) = reception::connect(name).await else {
@@ -335,14 +342,37 @@ impl Link {
             }
         }
     }
+
+    /// The `ssh` that serves the sessions of the machine.
+    async fn over_ssh(&self) -> Command {
+        let name = &self.name;
+        if self.shared.get().is_none() {
+            let name = name.clone();
+            let by_user = tokio::task::spawn_blocking(move || shared::by_user(&name)).await;
+            let _ = self.shared.set(by_user.unwrap_or(false));
+        }
+        let shared = match self.shared.get() {
+            Some(true) => Vec::new(),
+            _ => shared::options(Lane::Sessions, name),
+        };
+        let bridge = login_shell("exec smelt control --stdio");
+        let ssh = ssh(&with(&PIPES, &shared), name, bridge);
+        ssh.command().expect("it has a name")
+    }
 }
 
-/// The `ssh` that serves the sessions of the machine `destination`.
-fn over_ssh(destination: &str) -> Command {
-    let bridge = login_shell("exec smelt control --stdio");
-    let shared = shared::options(Lane::Sessions, destination);
-    let ssh = ssh(&with(&PIPES, &shared), destination, bridge);
-    ssh.command().expect("it has a name")
+/// Reads what a command prints as errors until it ends, since unread ones would
+/// block it. Returns the last of them.
+pub(crate) async fn last_errors(mut errors: impl AsyncRead + Unpin) -> String {
+    const LAST: usize = 64 * 1024;
+    let (mut last, mut read) = (Vec::new(), [0; 4096]);
+    while let Ok(count @ 1..) = errors.read(&mut read).await {
+        last.extend_from_slice(&read[..count]);
+        if last.len() > 2 * LAST {
+            last.drain(..last.len() - LAST);
+        }
+    }
+    String::from_utf8_lossy(&last).into_owned()
 }
 
 /// Talks to what `command` runs.
@@ -359,21 +389,15 @@ async fn run(mut command: Command) -> Result<Connection, SessionError> {
         })?;
     let input = child.stdin.take().expect("piped");
     let output = child.stdout.take().expect("piped");
-    let mut errors = child.stderr.take().expect("piped").take(64 * 1024);
+    let errors = tokio::spawn(last_errors(child.stderr.take().expect("piped")));
     let connection = Connection::new(output, input);
     let error = match connection.check(OPEN).await {
         Ok(()) => {
             let ended = connection.ended.clone();
             tokio::spawn(async move {
-                // Unread errors would block the command.
-                let drain = async {
-                    let _ = tokio::io::copy(errors.get_mut(), &mut tokio::io::sink()).await;
-                    std::future::pending::<()>().await;
-                };
                 tokio::select! {
                     _ = ended.cancelled() => {}
                     _ = child.wait() => {}
-                    _ = drain => {}
                 }
             });
             return Ok(connection);
@@ -382,8 +406,8 @@ async fn run(mut command: Command) -> Result<Connection, SessionError> {
     };
     // The command knows better why it failed.
     let _ = child.start_kill();
-    let mut printed = String::new();
-    let _ = timeout(Duration::from_secs(1), errors.read_to_string(&mut printed)).await;
+    let printed = timeout(LAST_WORDS, errors).await;
+    let printed = printed.ok().and_then(Result::ok).unwrap_or_default();
     Err(match printed.trim() {
         "" => error,
         printed => printed.into(),
@@ -411,12 +435,27 @@ struct Waiting {
 
 /// Who gets an answer.
 enum Waiter {
-    Caller(oneshot::Sender<Reply>),
+    Caller(oneshot::Sender<Result<Value, rpc::RpcError>>),
     /// A subscription, which asked it as `id`.
     Subscription {
         subscription: u64,
         id: u64,
     },
+    /// A subscription, which changed what it follows.
+    Change {
+        subscription: u64,
+    },
+}
+
+impl Waiter {
+    fn subscription(&self) -> Option<u64> {
+        match self {
+            Self::Caller(_) => None,
+            Self::Subscription { subscription, .. } | Self::Change { subscription } => {
+                Some(*subscription)
+            }
+        }
+    }
 }
 
 /// What arrives for a subscription.
@@ -501,6 +540,20 @@ impl Connection {
     }
 
     async fn send(&self, id: u64, method: &str, params: Value) -> Reply {
+        let reply = self.answer(id, method, params).await;
+        reply.map_or_else(
+            || Err(ControlError::Disconnected.into()),
+            |reply| reply.map_err(failure),
+        )
+    }
+
+    /// What the host answers, or `None` once the connection ended.
+    async fn answer(
+        &self,
+        id: u64,
+        method: &str,
+        params: Value,
+    ) -> Option<Result<Value, rpc::RpcError>> {
         let (reply, answered) = oneshot::channel();
         lock(&self.waiting.answers).insert(id, Waiter::Caller(reply));
         let mut request = Pending {
@@ -513,7 +566,7 @@ impl Connection {
             _ = self.ended.cancelled() => None,
         };
         request.id = None;
-        reply.unwrap_or_else(|| Err(ControlError::Disconnected.into()))
+        reply
     }
 
     async fn subscribe(self: &Arc<Self>, params: Value) -> Result<Subscription, SessionError> {
@@ -526,8 +579,14 @@ impl Connection {
             id,
             arrivals,
         };
-        self.send(id, "sessions/subscribe", params).await?;
-        Ok(subscription)
+        match self.answer(id, "sessions/subscribe", params).await {
+            None => Err(ControlError::Disconnected.into()),
+            // It does not know what this version asks for.
+            Some(Err(error)) if error.code == rpc::RpcError::INVALID_PARAMS => {
+                Err(ControlError::Unsupported.into())
+            }
+            Some(reply) => reply.map(|_| subscription).map_err(failure),
+        }
     }
 }
 
@@ -536,13 +595,20 @@ impl Waiting {
         match rpc::parse(frame) {
             Some(rpc::Incoming::Response { id, result }) => {
                 let waiter = lock(&self.answers).remove(&id);
-                let reply = result.map_err(failure);
                 match waiter {
-                    Some(Waiter::Caller(caller)) => drop(caller.send(reply)),
+                    Some(Waiter::Caller(caller)) => drop(caller.send(result)),
+                    // It never reached the session. The follower still knows it,
+                    // and says it when it follows again.
+                    Some(Waiter::Change { subscription })
+                        if result.as_ref().is_err_and(|error| error.code == BUSY) =>
+                    {
+                        lock(&self.subscriptions).remove(&subscription);
+                    }
                     Some(Waiter::Subscription { subscription, id }) => {
+                        let reply = result.map_err(failure);
                         self.deliver(subscription, Arrived::Answer { id, reply });
                     }
-                    None => {}
+                    Some(Waiter::Change { .. }) | None => {}
                 }
             }
             Some(rpc::Incoming::Notification { method, mut params }) if method == PART => {
@@ -622,7 +688,7 @@ impl Subscription {
                 Waiter::Subscription { subscription, id } => {
                     (*subscription == self.id && *id == forgotten).then_some(*request)
                 }
-                Waiter::Caller(_) => None,
+                _ => None,
             });
             if let Some(request) = request {
                 answers.remove(&request);
@@ -632,13 +698,12 @@ impl Subscription {
             return;
         }
         let request = connection.sequence.fetch_add(1, Ordering::Relaxed);
-        if let Say::Act { id, .. } = say {
-            let waiter = Waiter::Subscription {
-                subscription: self.id,
-                id,
-            };
-            lock(&connection.waiting.answers).insert(request, waiter);
-        }
+        let subscription = self.id;
+        let waiter = match say {
+            Say::Act { id, .. } => Waiter::Subscription { subscription, id },
+            _ => Waiter::Change { subscription },
+        };
+        lock(&connection.waiting.answers).insert(request, waiter);
         let mut params = json!(say);
         let name = params["say"].take();
         let method = format!("sessions/{}", name.as_str().unwrap_or_default());
@@ -652,9 +717,8 @@ impl Subscription {
 impl Drop for Subscription {
     fn drop(&mut self) {
         lock(&self.connection.waiting.subscriptions).remove(&self.id);
-        lock(&self.connection.waiting.answers).retain(|_, waiter| {
-            !matches!(waiter, Waiter::Subscription { subscription, .. } if *subscription == self.id)
-        });
+        lock(&self.connection.waiting.answers)
+            .retain(|_, waiter| waiter.subscription() != Some(self.id));
         let id = self.connection.sequence.fetch_add(1, Ordering::Relaxed);
         let params = json!({"subscription": self.id});
         let request = rpc::request(id, "sessions/unsubscribe", params);

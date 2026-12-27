@@ -1,6 +1,6 @@
 //! A UI linked to a session on the same thread, for tests of both. What each
 //! says reaches the other whenever the test lets it, without a connection.
-use super::socket::{answer, caller, Asked, Speaker};
+use super::socket::{Answering, Speaker};
 use super::{Call, Endpoint, Operation, Response};
 use crate::session::feed::Next;
 use crate::session::Session;
@@ -12,7 +12,7 @@ use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio_util::sync::CancellationToken;
+use tokio_util::sync::DropGuard;
 
 /// The session's end of the link.
 pub struct Link {
@@ -26,7 +26,7 @@ pub struct Link {
     update: Option<Following>,
     /// The session knows of the UI for as long as this exists.
     connection: Option<super::Connection>,
-    asked: FuturesUnordered<Asked>,
+    asked: FuturesUnordered<Answering>,
     /// What the session answered, until the UI saw what it did.
     answered: VecDeque<Delivery>,
     answers: HashMap<u64, Waiting>,
@@ -39,7 +39,7 @@ struct Waiting {
     /// Lua of the UI waits for it with a job.
     operation: bool,
     answers: Answers,
-    stop: Option<CancellationToken>,
+    _waits: DropGuard,
 }
 
 /// What `future` has by now. It is polled again on the next step, so nobody
@@ -50,6 +50,16 @@ fn now<F: Future + Unpin>(future: &mut F) -> Option<F::Output> {
     match pin!(tokio::task::unconstrained(future)).poll(&mut context) {
         Poll::Ready(output) => Some(output),
         Poll::Pending => None,
+    }
+}
+
+/// What `future` has once other threads did their part.
+fn finished<F: Future + Unpin>(future: &mut F) -> F::Output {
+    loop {
+        if let Some(output) = now(future) {
+            return output;
+        }
+        std::thread::yield_now();
     }
 }
 
@@ -91,26 +101,30 @@ impl Link {
                 Say::Act {
                     id, action, key, ..
                 } => {
-                    let operation = matches!(action, Action::Operation { .. });
-                    let (caller, stop) = caller(id, &action, &self.parts.0).unzip();
-                    let act = Operation::Act { action, key };
-                    let (call, response) = self.speaker.call(act, caller);
+                    let (operation, search) = match &action {
+                        Action::Operation { operation } => {
+                            let search = matches!(**operation, Operation::FindEntry(_));
+                            (!search, search)
+                        }
+                        _ => (false, false),
+                    };
+                    let (call, mut answer, waits) =
+                        self.speaker.ask(id, action, key, &self.parts.0);
                     if let Some(answers) = order.answers {
                         let waiting = Waiting {
                             operation,
                             answers,
-                            stop,
+                            _waits: waits,
                         };
                         self.answers.insert(id, waiting);
                     }
-                    self.asked.push(Box::pin(answer(id, Ok(response))));
                     serve(call, session);
-                }
-                Say::Forget { id } => {
-                    if let Some(stop) = self.answers.remove(&id).and_then(|asked| asked.stop) {
-                        stop.cancel();
+                    if search {
+                        answer = Box::pin(std::future::ready(finished(&mut answer)));
                     }
+                    self.asked.push(answer);
                 }
+                Say::Forget { id } => drop(self.answers.remove(&id)),
                 Say::Earlier(_) | Say::Later { .. } | Say::At { .. } => self.unread = false,
                 Say::Watch { .. } | Say::StartOver => {}
             }
@@ -159,8 +173,8 @@ impl Link {
         let viewer = self.connection.is_none().then(|| self.viewer.clone());
         let mut at = self.at.clone();
         at.wanted = at.wanted.filter(|_| !self.unread);
-        let operation = at.next(viewer);
-        let (call, mut response) = self.speaker.call(operation, None);
+        let operation = Operation::Follow(wire::Subscriber { at, viewer });
+        let (call, mut response) = self.speaker.call(operation);
         serve(call, session);
         match response.try_recv() {
             Ok(Ok(Response::Follow(update, connection))) => {

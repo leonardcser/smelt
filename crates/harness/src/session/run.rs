@@ -4,11 +4,11 @@ use super::platform_runtime::PlatformEvent;
 use super::prompt;
 use super::{Event, Session};
 use crate::control::Endpoint;
-use crate::lifecycle::exit::ExitKind;
-use crate::lifecycle::Configured;
 use smelt_core::lua::BringUpKind;
 use smelt_core::part::Part;
 use smelt_core::signals::{EventStub, NotificationOperation};
+use smelt_lifecycle::exit::ExitKind;
+use smelt_lifecycle::Configured;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 

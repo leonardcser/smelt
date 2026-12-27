@@ -5059,8 +5059,10 @@ fn run_scaling_sample(blocks: usize, saved: bool, reps: usize) -> Vec<ScalingOpS
         app.render_unchecked();
     }));
 
-    // The block in the middle with the kind the third slot holds.
-    let fold_id = app.tui.transcript.history().blocks()[blocks / 8 * 4 + 2];
+    // A block of the kind the third slot holds, halfway through those that the UI
+    // has now.
+    let known = app.tui.transcript.history().blocks();
+    let fold_id = known[known.len() / 8 * 4 + 2];
     samples.push(scaling_measure(&mut app, reps, |app, _| {
         let width = app.tui.transcript_width() as u16;
         app.tui.transcript.fold_node(

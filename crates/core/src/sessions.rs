@@ -9,6 +9,7 @@ use smelt_control::{
 use smelt_session::conversation::Query;
 use smelt_session::{SessionListMeta, SessionStorage, SessionStoreError};
 use smelt_worktree::{Place, Placer};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -141,32 +142,30 @@ impl Store for Saved {
         };
         let mut places = Placer::new(&smelt_paths::process_cwd(), None);
         let mut totals: Vec<UsageGroup> = Vec::new();
+        // Several directories may belong to one project.
+        let mut indexes = HashMap::new();
         for group in self.0.usage(&groups).map_err(unreadable)? {
             let cwd = group.cwd.as_deref();
-            let usage = UsageGroup {
-                start_ms: group.start_ms,
-                provider: group.provider,
-                model: group.model,
-                project: cwd.map(|cwd| project(places.lookup(cwd.as_ref()).0)),
-                session: group.session,
-                total: UsageTotal::default(),
-            };
-            // Several directories may belong to one project.
-            let same_time = totals
-                .iter_mut()
-                .rev()
-                .take_while(|it| it.start_ms == usage.start_ms);
-            let key = |it: &UsageGroup| UsageGroup {
-                total: UsageTotal::default(),
-                ..it.clone()
-            };
-            match same_time.into_iter().find(|it| key(it) == usage) {
-                Some(same) => same.total += group.total,
-                None => totals.push(UsageGroup {
-                    total: group.total,
-                    ..usage
-                }),
+            let project = cwd.map(|cwd| project(places.lookup(cwd.as_ref()).0));
+            let key = (
+                group.start_ms,
+                group.provider.clone(),
+                group.model.clone(),
+                project.as_ref().map(|project| project.root.clone()),
+                group.session.clone(),
+            );
+            let index = *indexes.entry(key).or_insert(totals.len());
+            if index == totals.len() {
+                totals.push(UsageGroup {
+                    start_ms: group.start_ms,
+                    provider: group.provider,
+                    model: group.model,
+                    project,
+                    session: group.session,
+                    total: UsageTotal::default(),
+                });
             }
+            totals[index].total += group.total;
         }
         Ok(totals)
     }

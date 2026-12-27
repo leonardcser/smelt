@@ -179,6 +179,33 @@ impl Earlier {
     }
 }
 
+/// A search for the next entry that shows some text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Find {
+    /// As it shows in one line.
+    pub text: String,
+    /// The search starts next to this entry and goes on around the end of the
+    /// transcript.
+    pub from: u64,
+    /// It starts with that entry instead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub included: bool,
+    /// The last entry that it looks at. The same as `from` makes it go through
+    /// all of them.
+    pub until: u64,
+    /// It goes toward the start of the transcript.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub backward: bool,
+}
+
+/// What a [`Find`] came to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Found {
+    /// It may not show the text after all, which depends on the client. The
+    /// search then goes on from there.
+    pub entry: Option<u64>,
+}
+
 /// Entries that follow each other, oldest first.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Page {
@@ -198,6 +225,13 @@ pub struct Page {
     /// come `after` one do not tell it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<Prompt>,
+}
+
+impl Page {
+    /// Whether the transcript no longer has what the client named.
+    pub fn is_gone(&self) -> bool {
+        self.first.is_none() && self.entries.is_empty()
+    }
 }
 
 /// A message of the user, for a client that does not have its entry.
@@ -297,14 +331,18 @@ impl std::fmt::Display for Desync {
 
 impl std::error::Error for Desync {}
 
-/// What a client knows of a session. Of the transcript, that is some of its
-/// latest entries.
+/// What a client knows of a session. Of the transcript, that is entries that
+/// follow each other, at first the latest ones.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mirror {
     cursor: Option<Cursor>,
     parts: BTreeMap<String, Value>,
     records: u64,
+    /// Saved entries before the known ones.
+    first: u64,
     entries: Vec<Entry>,
+    /// The transcript ends with the known entries.
+    end: bool,
     prompt: Option<Prompt>,
 }
 
@@ -318,7 +356,7 @@ impl Mirror {
         self.parts.get(name)
     }
 
-    /// The known end of the transcript, oldest first.
+    /// The known entries, oldest first.
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }
@@ -331,15 +369,21 @@ impl Mirror {
 
     /// Saved entries before the first known one.
     pub fn earlier(&self) -> u64 {
-        let known = self.entries.iter().filter(|entry| entry.saved).count();
-        self.records.saturating_sub(known as u64)
+        self.first
     }
 
     /// The entry to ask about for what comes before the known ones. `None` when
     /// all are known.
     pub fn earliest(&self) -> Option<u64> {
         let first = self.entries.first()?;
-        (self.earlier() > 0).then_some(first.id)
+        (self.first > 0).then_some(first.id)
+    }
+
+    /// The entry to ask about for what comes after the known ones. `None` when the
+    /// transcript ends with them.
+    pub fn latest(&self) -> Option<u64> {
+        let last = self.entries.last()?;
+        (!self.end).then_some(last.id)
     }
 
     /// After an error the mirror knows nothing, so the next follow starts over.
@@ -353,34 +397,91 @@ impl Mirror {
 
     fn try_apply(&mut self, update: Update) -> Result<(), Desync> {
         if update.reset {
-            *self = Self::default();
+            *self = Self {
+                end: true,
+                ..Self::default()
+            };
         } else if self.cursor.is_none() {
             return Err(Desync::new("nothing is known yet"));
         }
         self.parts.extend(update.parts);
         if let Some(transcript) = update.transcript {
-            let complete = update.reset || self.earlier() == 0;
+            let complete = self.first == 0 && self.end;
             for change in transcript.changes {
-                self.change(change, complete)?;
+                self.change(change)?;
             }
             self.records = transcript.records;
+            self.count();
             if self.entries.is_empty() && !complete {
                 return Err(Desync::new("no known entry is left"));
             }
         }
         if let Some(page) = update.page {
-            let first = self.entries.first().map(|first| Wanted::before(first.id));
-            if first.is_some_and(|first| page.wanted.answers(&first)) {
-                self.entries.splice(..0, page.entries);
-                self.prompt = page.prompt;
-            }
+            self.show_page(*page)?;
+            self.count();
         }
         self.cursor = Some(update.cursor);
         Ok(())
     }
 
-    /// `complete` means that no entry comes before the first known one.
-    fn change(&mut self, change: EntryChange, complete: bool) -> Result<(), Desync> {
+    fn known_records(&self) -> u64 {
+        self.entries.iter().filter(|entry| entry.saved).count() as u64
+    }
+
+    /// Brings `first` up to date.
+    fn count(&mut self) {
+        let others = self.records.saturating_sub(self.known_records());
+        // Without the end, only a page tells on which side the others are.
+        self.first = match self.end {
+            true => others,
+            false => self.first.min(others),
+        };
+    }
+
+    /// Adds the page, unless the entry that it is next to is no longer the outer
+    /// one.
+    fn show_page(&mut self, page: Page) -> Result<(), Desync> {
+        let gone = page.is_gone();
+        let known_before = match page.wanted {
+            Wanted::Before(Earlier { before, .. }) => {
+                if self.entries.first().is_none_or(|entry| entry.id != before) {
+                    return Ok(());
+                }
+                0
+            }
+            Wanted::After { after } => {
+                if self.latest() != Some(after) {
+                    return Ok(());
+                }
+                self.known_records()
+            }
+            // Nothing takes the place of what is known.
+            Wanted::At { .. } if gone => return Ok(()),
+            Wanted::At { .. } => {
+                self.entries.clear();
+                0
+            }
+        };
+        if gone {
+            return Err(Desync::new("the session lacks a known entry"));
+        }
+        if let Some(first) = page.first {
+            self.first = first.saturating_sub(known_before);
+        }
+        match page.wanted {
+            Wanted::After { .. } => self.entries.extend(page.entries),
+            _ => {
+                self.entries.splice(..0, page.entries);
+                self.prompt = page.prompt;
+            }
+        }
+        if !matches!(page.wanted, Wanted::Before(_)) {
+            self.end = page.end;
+        }
+        Ok(())
+    }
+
+    fn change(&mut self, change: EntryChange) -> Result<(), Desync> {
         match change {
             EntryChange::Remove { id } => {
                 self.prompt.take_if(|prompt| prompt.id == id);
@@ -391,15 +492,15 @@ impl Mirror {
             EntryChange::Insert { after, entry } => {
                 let index = match after {
                     Some(id) => self.position(id).map(|index| index + 1),
-                    None => complete.then_some(0),
+                    None => (self.first == 0).then_some(0),
                 };
                 if self.position(entry.id).is_some() {
                     return Err(Desync::new(format!("entry {} is already there", entry.id)));
                 }
                 match index {
                     Some(index) => self.entries.insert(index, entry),
-                    // What the mirror knows starts after it.
-                    None if !complete && !self.entries.is_empty() => {}
+                    // It is not next to what the mirror knows.
+                    None if !self.entries.is_empty() && (self.first > 0 || !self.end) => {}
                     None => {
                         let id = entry.id;
                         return Err(Desync::new(format!("entry {id} follows an unknown one")));

@@ -13,7 +13,7 @@ pub(super) struct LuaInputs {
 }
 
 pub(super) type LuaPreparation = std::sync::mpsc::Receiver<Result<LuaInputs, String>>;
-pub(crate) type ProjectPreparation = std::sync::mpsc::Receiver<Result<PreparedProject, String>>;
+pub type ProjectPreparation = std::sync::mpsc::Receiver<Result<PreparedProject, String>>;
 
 /// The project of a directory, read off the caller's thread.
 #[derive(Clone)]
@@ -41,7 +41,7 @@ impl PreparedProject {
     }
 
     /// Whether loading `target` again would produce these inputs.
-    pub(crate) fn is_reusable_for(&self, target: &Path, root: &Path) -> bool {
+    pub fn is_reusable_for(&self, target: &Path, root: &Path) -> bool {
         self.target == target
             && self.root == root
             && std::fs::canonicalize(target).is_ok_and(|cwd| cwd == self.cwd)

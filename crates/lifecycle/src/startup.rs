@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::managed_models::ManagedModels;
 use protocol::AgentMode;
 use smelt_core::config::Config;
+use smelt_core::managed_models::ManagedModels;
 use smelt_core::{RuntimeSelections, RuntimeState, StartupOverrides};
 use smelt_mcp::{McpManager, McpServerConfig};
 

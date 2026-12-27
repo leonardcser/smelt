@@ -1,13 +1,14 @@
 //! Serves the sessions of a host over JSON-RPC, to a client on any machine.
 use crate::outbox::{Outbox, Queue};
-use crate::remote::{CONFIRM, JOINS, PART, PROTOCOL_VERSION};
-use crate::wire::{wanted, Following, Operation, Say, Started, Watched};
+use crate::remote::{BUSY, CONFIRM, JOINS, PART, PROTOCOL_VERSION};
+use crate::wire::{Operation, Say, Started, Subscriber};
 use crate::{
     follow::Doing, Answered, Client, ControlError, EventStream, Follow, FollowHandle, Followed,
-    Host, SessionError, Start, UsageQuery, Viewer, Watch,
+    Host, SessionError, Start, UsageQuery, Watch,
 };
-use protocol::feed::{Cursor, Earlier, Place, Update, Wanted};
+use protocol::feed::Update;
 use rpc::ndjson::{Frame, FrameReader, FrameWriter};
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use smelt_jsonrpc as rpc;
@@ -23,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 const MAX_WAITING: usize = 60;
 
 fn busy() -> rpc::RpcError {
-    rpc::RpcError::new(-32001, "too many outstanding requests")
+    rpc::RpcError::new(BUSY, "too many outstanding requests")
 }
 
 fn failure(err: SessionError) -> rpc::RpcError {
@@ -33,30 +34,26 @@ fn failure(err: SessionError) -> rpc::RpcError {
 }
 
 /// Reads parameters that may all be left out.
-fn optional<T: Default + serde::de::DeserializeOwned>(params: Value) -> Result<T, rpc::RpcError> {
+fn optional<T: Default + DeserializeOwned>(params: Value) -> Result<T, rpc::RpcError> {
     if params.is_null() {
         return Ok(T::default());
     }
     serde_json::from_value(params).map_err(|e| rpc::RpcError::invalid_params(e.to_string()))
 }
 
-/// Takes a text parameter that any method may have.
-fn text(params: &mut Value, name: &str) -> Result<Option<String>, rpc::RpcError> {
-    match params
-        .as_object_mut()
-        .and_then(|fields| fields.remove(name))
-    {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) => Ok(Some(text)),
-        Some(_) => Err(rpc::RpcError::invalid_params(format!(
-            "{name} is not a string"
-        ))),
-    }
+/// Takes the parameter `name`, which may be left out, from the others.
+fn take<T: DeserializeOwned>(params: &mut Value, name: &str) -> Result<Option<T>, rpc::RpcError> {
+    let fields = params.as_object_mut();
+    let Some(value) = fields.and_then(|fields| fields.remove(name)) else {
+        return Ok(None);
+    };
+    serde_json::from_value(value)
+        .map_err(|error| rpc::RpcError::invalid_params(format!("{name}: {error}")))
 }
 
 /// The machine that the parameters are about.
 fn target(host: &Host, params: &mut Value) -> Result<Host, rpc::RpcError> {
-    let name = text(params, "host")?;
+    let name: Option<String> = take(params, "host")?;
     Ok(name.map_or_else(|| host.clone(), |name| host.host(&name)))
 }
 
@@ -117,12 +114,13 @@ async fn call(
         }
         "sessions/list" => return Ok(json!(host.list().await.map_err(failure)?)),
         "sessions/saved" => {
-            let starter = text(&mut params, "started_by")?;
+            let starter: Option<String> = take(&mut params, "started_by")?;
             let saved = host.saved(starter.as_deref()).await.map_err(failure)?;
             return Ok(json!({ "sessions": saved }));
         }
         "sessions/search" => {
-            let wanted = text(&mut params, "text")?.ok_or_else(|| missing("text"))?;
+            let wanted: Option<String> = take(&mut params, "text")?;
+            let wanted = wanted.ok_or_else(|| missing("text"))?;
             let matches = host.search(&wanted).await.map_err(failure)?;
             return Ok(json!({ "matches": matches }));
         }
@@ -142,13 +140,13 @@ async fn call(
         }
         _ => {}
     }
-    let session = text(&mut params, "session")?;
+    let session: Option<String> = take(&mut params, "session")?;
     if method == "sessions/find" {
         let session = session.ok_or_else(|| missing("a session"))?;
         let found = host.find(&session).await.map_err(failure)?;
         return Ok(json!({ "session": found.session() }));
     }
-    let caller = text(&mut params, "caller")?;
+    let caller: Option<String> = take(&mut params, "caller")?;
     let op = method
         .strip_prefix("sessions/")
         .and_then(|name| Operation::parse(name, params))
@@ -164,26 +162,6 @@ async fn call(
     client.call(op).await.map_err(failure)
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct Subscribe {
-    session: Option<String>,
-    events: bool,
-    updates: bool,
-    /// Only the updates after this one.
-    since: Option<Cursor>,
-    /// Send the entries before this one first.
-    before: Option<u64>,
-    /// Send the entries after this one first.
-    after: Option<u64>,
-    /// Send the entries around this place first.
-    at: Option<Place>,
-    /// Send the transcript of this agent too.
-    agent: Option<Watched>,
-    /// The controller is a UI in front of a user.
-    viewer: Option<Viewer>,
-}
-
 enum Subscription {
     Inventory(Watch),
     Events(EventStream),
@@ -193,10 +171,13 @@ enum Subscription {
 impl Subscription {
     async fn open(host: &Host, mut params: Value) -> Result<Self, rpc::RpcError> {
         let host = target(host, &mut params)?;
-        let caller = text(&mut params, "caller")?;
-        let params: Subscribe = optional(params)?;
-        let Some(session) = params.session else {
-            if params.events || params.updates {
+        let caller: Option<String> = take(&mut params, "caller")?;
+        let session: Option<String> = take(&mut params, "session")?;
+        let events = take(&mut params, "events")?.unwrap_or(false);
+        let updates = take(&mut params, "updates")?.unwrap_or(false);
+        let follower: Subscriber = optional(params)?;
+        let Some(session) = session else {
+            if events || updates {
                 return Err(rpc::RpcError::invalid_params("expected a session ID"));
             }
             return Ok(Self::Inventory(host.watch()));
@@ -205,16 +186,11 @@ impl Subscription {
         if let Some(caller) = caller {
             client = client.from_session(caller);
         }
-        if params.updates {
-            let at = Following {
-                since: params.since,
-                wanted: wanted(params.before.map(Earlier::before), params.after, params.at),
-                agent: params.agent,
-            };
-            let follow = Follow::open(client, at, params.viewer);
+        if updates {
+            let follow = Follow::open(client, follower);
             return Ok(Self::Updates(Box::new(follow.await.map_err(failure)?)));
         }
-        if params.events {
+        if events {
             return Ok(Self::Events(client.events().await.map_err(failure)?));
         }
         known(&client).await.map_err(failure)?;
@@ -334,11 +310,7 @@ fn say(
         Say::Act { action, key, .. } => return Some(Ok(Some(handle.ask(action, key)))),
         // It cancels the request instead.
         Say::Forget { .. } => return None,
-        Say::Earlier(earlier) => handle.fetch(Wanted::Before(earlier)),
-        Say::Later { after } => handle.fetch(Wanted::After { after }),
-        Say::At { at } => handle.fetch(Wanted::At { at }),
-        Say::Watch { agent } => handle.watch_agent(agent),
-        Say::StartOver => handle.start_over(),
+        say => handle.say(say),
     }
     Some(Ok(None))
 }

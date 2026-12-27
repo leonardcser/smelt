@@ -45,7 +45,8 @@ pub use hooks::HookRegistry;
 pub(crate) use runtime::tool_summary;
 pub use runtime::{
     args_summary, ensure_builtins_extracted, ApiCaller, Audience, GenerationLoad, Invocation,
-    LoadSource, LuaLoadFailureLocation, LuaRuntime, PermissionTarget, OPTIONAL_PLUGINS,
+    LoadSource, LuaApi, LuaLoadFailureLocation, LuaRuntime, Parts, PermissionTarget,
+    OPTIONAL_PLUGINS,
 };
 pub use shared::{
     AskCallbacks, CommandBusyBehavior, Hooks, LaunchInputs, LuaResumeSink, LuaShared, LuaWorkGuard,

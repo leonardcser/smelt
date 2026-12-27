@@ -24,6 +24,7 @@ smelt-core.workspace = true
 smelt-engine.workspace = true
 smelt-jsonrpc.workspace = true
 smelt-kernel.workspace = true
+smelt-lifecycle.workspace = true
 smelt-llm.workspace = true
 smelt-lua-doc-derive.workspace = true
 smelt-mcp.workspace = true
@@ -42,12 +43,13 @@ tokio-util.workspace = true
 
 [features]
 # Link a UI to a session without a connection, for tests.
-harness = ["smelt-session/harness"]
+harness = ["smelt-session/harness", "smelt-lifecycle/harness"]
 
 [target."cfg(unix)".dependencies]
 libc.workspace = true
 
 [dev-dependencies]
+smelt-lifecycle = { workspace = true, features = ["harness"] }
 smelt-session = { workspace = true, features = ["harness"] }
 smelt-test-support.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }

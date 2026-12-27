@@ -2,7 +2,7 @@
 //! generations of its own, and each reports to its user.
 
 use crate::lua::runtime::LuaExecution;
-use crate::lua::{LuaController, LuaRuntime, LuaWorkGuard, PartRuntime, Wakeup};
+use crate::lua::{LuaController, LuaWorkGuard, PartRuntime, Wakeup};
 use crate::messages::{MessageKind, Notice};
 use crate::signals::{
     GenerationEvent, NoticeEvent, NoticeInvalidation, NotificationOperation, NotificationScope,
@@ -38,7 +38,7 @@ pub trait Part {
 
     /// Runs `body` with the VM, lending it this part.
     fn with_lua<R>(&mut self, body: impl FnOnce(&LuaExecution) -> R) -> R {
-        let lua = LuaRuntime::execution(self.parts().1);
+        let lua = self.parts().1.base().execution();
         self.enter(|| body(&lua))
     }
 
@@ -50,7 +50,7 @@ pub trait Part {
 
     /// Logs the notice before it is shown.
     fn record_scoped_notice(&mut self, notice: Notice, sticky: bool, scope: NotificationScope) {
-        self.parts().1.shared().log_notice(&notice);
+        self.parts().1.base().shared().log_notice(&notice);
         self.emit_notice(NoticeEvent {
             notice,
             sticky,
@@ -121,12 +121,12 @@ pub trait Part {
     /// Fires due timer callbacks. Recurring entries arm again, one-shots go.
     fn tick_timers(&mut self) {
         let (core, lua) = self.parts_mut();
-        let due = core.timers.drain_due(&lua.lua);
+        let due = core.timers.drain_due(&lua.base().lua);
         if due.is_empty() {
             return;
         }
         self.before_lua();
-        self.parts().1.shared().request_frame();
+        self.parts().1.base().shared().request_frame();
         self.with_lua(|lua| {
             for func in due {
                 let _perf = smelt_perf::perf::begin("lua:timer");
@@ -139,7 +139,7 @@ pub trait Part {
 
     /// Drains pending signal notifications and invokes subscribers.
     fn drain_signals_pending(&mut self) {
-        let work = self.parts().1.shared().begin_work();
+        let work = self.parts().1.base().shared().begin_work();
         if self.parts().0.signals.has_pending() {
             self.with_lua(|lua| lua.drain_signals());
         }
@@ -150,7 +150,7 @@ pub trait Part {
     fn has_queued_lua_work(&self) -> bool {
         let (core, lua) = self.parts();
         core.signals.has_pending()
-            || lua.shared().has_pending_task_events()
+            || lua.base().shared().has_pending_task_events()
             || self.queues_lua_work()
     }
 
@@ -161,8 +161,8 @@ pub trait Part {
         if crate::host::host_access_active() {
             return;
         }
-        let work = self.parts().1.shared().begin_work();
-        while self.parts().1.shared().has_work_budget() {
+        let work = self.parts().1.base().shared().begin_work();
+        while self.parts().1.base().shared().has_work_budget() {
             self.drain_signals_pending();
             self.flush_lua_callbacks();
             if !self.has_queued_lua_work() {
@@ -179,7 +179,7 @@ pub trait Part {
         // A dropped callback handle keeps its Lua value, and everything the
         // value captures, until the registry slot is expired.
         let lua = self.parts().1;
-        lua.lua.expire_registry_values();
+        lua.base().lua.expire_registry_values();
         if self.has_queued_lua_work() {
             let _ = lua.wakeup_sender().send(Wakeup::Work);
         }
@@ -204,7 +204,7 @@ pub trait Part {
             reason: Some(reason),
         };
         let errors = self.emit_generation_event("unload", event);
-        self.parts().1.shared().kill_children();
+        self.parts().1.base().shared().kill_children();
         errors
     }
 }

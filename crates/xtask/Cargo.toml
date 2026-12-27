@@ -27,3 +27,4 @@ smelt-cli.workspace = true
 vt100 = "0.18.1"
 smelt-test-support = { workspace = true }
 smelt-lua-cats.workspace = true
+smelt-harness.workspace = true

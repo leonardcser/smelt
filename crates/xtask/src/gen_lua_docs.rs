@@ -18,6 +18,7 @@ use smelt_core::lua::doc::{
     ApiVisibility, LuaFnMeta, Tier,
 };
 use smelt_core::lua::lua_type::{LuaAliasDecl, LuaClassDecl, LuaClassField};
+use smelt_harness::session::api::register;
 use smelt_lua_cats::Directive;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -117,9 +118,10 @@ fn run_inner() -> std::io::Result<()> {
     // spinning up the full runtime state. Registration populates the static
     // doc registry as a side effect.
     #[allow(clippy::io_other_error)]
-    LuaRuntime::register_for_docs()
+    LuaRuntime::register_for_docs(register)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
-    let ui_only = LuaRuntime::ui_only_api().map_err(|e| std::io::Error::other(e.to_string()))?;
+    let ui_only =
+        LuaRuntime::ui_only_api(register).map_err(|e| std::io::Error::other(e.to_string()))?;
     let mut metas = snapshot();
     if metas.is_empty() {
         eprintln!("no Lua functions registered - has any module been migrated to LuaMod::fn_ yet?");

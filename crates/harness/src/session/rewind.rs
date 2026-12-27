@@ -2,7 +2,7 @@
 //! choose from, the reads it prepares in the background, and the cut.
 
 use super::history::{HistoryDeltaKind, HistoryStamp};
-use super::typed::{self, Sender};
+use super::sender::Sender;
 use super::Session;
 use crate::transcript::RESIDENT_BYTES;
 use protocol::history::ImagePlacement;
@@ -285,7 +285,7 @@ pub(super) fn typed_input(
     placement: Option<&ImagePlacement>,
 ) -> AttachedText {
     let text = display.map_or_else(|| content.text_content(), Into::into);
-    typed::typed(&text, content, placement)
+    smelt_core::typed::typed(&text, content, placement)
 }
 
 impl Session {

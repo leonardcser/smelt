@@ -7,17 +7,13 @@
 use crate::bridge::{self, Grant};
 use crate::host::Place;
 use crate::reception::Reception;
-use crate::remote::Remote;
+use crate::remote::{last_errors, Remote, LAST_WORDS};
 use crate::{serve, Host, Program, SessionError};
 use std::io;
 use std::process::Stdio;
 use std::str::FromStr;
-use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::timeout;
-
-/// How long to wait for why a connection ended.
-const LAST_WORDS: Duration = Duration::from_secs(1);
 
 /// What a machine calls another one. It can be part of an address and of a file
 /// name.
@@ -66,10 +62,10 @@ pub async fn share(host: Host, with: &Host, name: &GuestName) -> Result<(), Sess
         .map_err(|error| error.to_string())?;
     let asked = child.stdout.take().expect("piped");
     let answers = child.stdin.take().expect("piped");
-    let mut errors = child.stderr.take().expect("piped").take(64 * 1024);
+    let errors = tokio::spawn(last_errors(child.stderr.take().expect("piped")));
     let served = bridge::serve_only(asked, answers, host, Grant::Messages).await;
-    let mut printed = String::new();
-    let _ = timeout(LAST_WORDS, errors.read_to_string(&mut printed)).await;
+    let printed = timeout(LAST_WORDS, errors).await;
+    let printed = printed.ok().and_then(Result::ok).unwrap_or_default();
     // The other side knows better why it ended. A smelt says more below its error.
     let mut lines = printed.trim().lines();
     let error = lines.clone().find_map(|line| line.strip_prefix("error: "));

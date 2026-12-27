@@ -1,13 +1,13 @@
 //! The session behind the UI under test.
 use super::part::TestPart;
 use super::{Parts, TestApp};
-use crate::app::viewer::{News, Opening, Show, Wanted};
 use engine::EngineHandle;
-use smelt_control::Afterwards;
+use smelt_control::{Afterwards, Followed};
 use smelt_core::host::LuaPart;
 use smelt_harness::control::link::Link;
 use smelt_harness::session::turn::TurnEnd;
 use smelt_harness::session::Session;
+use smelt_viewer::{Opening, Show, Wanted};
 use std::sync::OnceLock;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -102,7 +102,7 @@ impl TestApp {
             }
             let mut told = false;
             if let Some(followed) = link.next(&mut self.session) {
-                self.tui.handle_news(News::Followed(followed));
+                self.hear(followed);
                 told = true;
             }
             while let Some(news) = self.tui.viewer_mut().and_then(|viewer| viewer.take_news()) {
@@ -124,14 +124,21 @@ impl TestApp {
         panic!("the session and the UI do not settle");
     }
 
+    /// Gives the UI what it follows.
+    fn hear(&mut self, followed: Followed) {
+        let viewer = self.tui.viewer_mut();
+        if let Some(news) = viewer.and_then(|viewer| viewer.hear_followed(followed)) {
+            self.tui.handle_news(news);
+        }
+    }
+
     /// Ends the session like its main loop does once it quits. After a restart
     /// the UI goes on with it.
     fn end_session(&mut self) {
         let mut linked = self.linked.take().expect("the UI shows a session");
         let restarts = self.session.end_feed().restarts;
         let last = linked.link.next(&mut self.session);
-        self.tui
-            .handle_news(News::Followed(last.expect("the last update")));
+        self.hear(last.expect("the last update"));
         if restarts {
             let id = self.session.conversation.id().to_owned();
             let new = self.session.core.sessions.reader(&id).is_err();

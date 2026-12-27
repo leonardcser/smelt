@@ -512,13 +512,17 @@ impl LuaRuntime {
         Self::with_shared(core, shared)
     }
 
-    /// Build an isolated fixture runtime and register the `smelt` global.
-    /// Does not load `init.lua` - load the autoload plugins after
-    /// startup snapshots are available so plugins see real data at registration time.
-    /// Production startup uses [`LuaRuntime::from_core`] and loads the UI
-    /// bootstrap from an actual application scope.
-    pub fn new() -> Self {
-        let mut runtime = Self::from_core(smelt_core::lua::LuaRuntime::new());
+    /// A runtime that no app drives, with the bundled declarations and
+    /// without the user's config.
+    #[cfg(test)]
+    pub(crate) fn new() -> Self {
+        Self::isolated(smelt_harness::session::api::register)
+    }
+
+    /// Adds the API of the session, `session_api`, as the binary does.
+    fn isolated(session_api: smelt_core::lua::LuaApi) -> Self {
+        let core = smelt_core::lua::LuaRuntime::new().with_api(session_api);
+        let mut runtime = Self::from_core(core);
         if runtime.load_error.is_none() {
             let lua = runtime.core.lua.clone();
             smelt_core::lua::doc::with_ui_host_declarations(&lua, || {
@@ -552,8 +556,8 @@ impl LuaRuntime {
     /// Register the full API surface (host + UiHost) and bundled bootstrap
     /// chunks without spinning up the full runtime state.
     /// Used by `gen-lua-docs` to harvest the doc registry.
-    pub fn register_for_docs() -> mlua::Result<()> {
-        match Self::new().load_error() {
+    pub fn register_for_docs(session_api: smelt_core::lua::LuaApi) -> mlua::Result<()> {
+        match Self::isolated(session_api).load_error() {
             Some(error) => Err(mlua::Error::external(error.to_string())),
             None => Ok(()),
         }
@@ -561,11 +565,11 @@ impl LuaRuntime {
 
     /// Public names a runtime without a terminal UI lacks, a function's ending
     /// in `()`. `gen-lua-docs` writes them for the headless stand-ins.
-    pub fn ui_only_api() -> mlua::Result<Vec<String>> {
-        let full = Self::new();
+    pub fn ui_only_api(session_api: smelt_core::lua::LuaApi) -> mlua::Result<Vec<String>> {
+        let full = Self::isolated(session_api);
         let mut session = smelt_core::lua::LuaRuntime::new();
         session.load_host_bootstrap();
-        let session = smelt_harness::session::lua::SessionLua::new(session);
+        let session = session.with_api(session_api);
         if let Some(error) = full.load_error().or(session.load_error()) {
             return Err(mlua::Error::external(error.to_string()));
         }
@@ -607,6 +611,14 @@ impl LuaRuntime {
 }
 
 impl smelt_core::lua::PartRuntime for LuaRuntime {
+    fn base(&self) -> &smelt_core::lua::LuaRuntime {
+        &self.core
+    }
+
+    fn base_mut(&mut self) -> &mut smelt_core::lua::LuaRuntime {
+        &mut self.core
+    }
+
     fn next_generation(&self, target_cwd: Option<&std::path::Path>) -> Self {
         let core = self.core.next_generation(target_cwd);
         let shared = LuaShared {
@@ -639,12 +651,6 @@ impl smelt_core::lua::PartRuntime for LuaRuntime {
         self.shared.keymaps().clear();
         self.shared.win_renderers().clear();
         self.core.retire();
-    }
-}
-
-impl Default for LuaRuntime {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

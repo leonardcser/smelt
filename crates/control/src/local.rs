@@ -123,7 +123,7 @@ pub(crate) async fn call(here: &Here, envelope: Envelope) -> Reply {
 /// request follows on the connection.
 pub(crate) async fn exchange(envelope: Envelope) -> Result<(Value, Connection), SessionError> {
     let accepts = |report: &StatusReport| match envelope.operation {
-        Operation::Follow { .. } | Operation::Act { .. } => report.can_be_shown(),
+        Operation::Follow(_) | Operation::Act { .. } => report.can_be_shown(),
         // One that only takes messages answers for nothing it saved.
         ref operation if operation.reads_saved() => Ok(report.control.is_some()),
         _ => Ok(report.messages),

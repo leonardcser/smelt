@@ -187,7 +187,7 @@ impl Saved {
                 command,
                 images,
             } => QueuedInput::Request(Box::new(QueuedRequest {
-                submission: super::typed::Submission {
+                submission: smelt_core::typed::Submission {
                     display,
                     content,
                     placement: images,

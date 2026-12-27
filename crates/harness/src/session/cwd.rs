@@ -2,9 +2,9 @@
 
 use super::config::CwdOwner;
 use super::Session;
-use crate::lifecycle::{Configured, CwdCause, CwdChange, LuaTransition, PreparedProject};
 use smelt_core::part::Part;
 use smelt_core::signals::NotificationOperation;
+use smelt_lifecycle::{Configured, CwdCause, CwdChange, LuaTransition, PreparedProject};
 use std::path::PathBuf;
 
 impl Session {

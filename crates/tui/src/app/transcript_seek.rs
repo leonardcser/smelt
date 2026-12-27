@@ -1,7 +1,7 @@
 //! Going to a part of a transcript that this UI does not have yet. It has some
 //! entries that follow each other, at first the latest ones, and asks for the
 //! ones next to them or for those at another place, which replace them. A preview
-//! of a saved session only reads what comes next to what it shows. A command that
+//! of a saved session reads them from the store. A command that
 //! needs those waits here and goes on with each page. Keys typed meanwhile wait
 //! too, since they build on where it ends up.
 
@@ -19,12 +19,13 @@ use super::transcript::{
 use super::transcript_scroll::{
     TranscriptRevealCursor, TranscriptScrollIntent, WindowScrollCommand,
 };
-use super::viewer::Viewer;
+use super::Viewer;
 use super::{AppFocus, TuiApp, TRANSCRIPT_WIN};
 use smelt_edit::{
     tail_scroll_top, DocPosition, DocumentCommand, JumpMove, Motion, RowIndex, WinId,
 };
 use smelt_transcript::transcript_model::BlockId;
+use tokio_util::sync::DropGuard;
 
 /// A side of the entries that are known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +44,8 @@ pub(crate) enum Needs {
     After,
     /// Those at a place, instead of the known ones.
     At(Place),
+    /// The one that the session finds.
+    Found,
 }
 
 impl Needs {
@@ -60,7 +63,7 @@ impl Needs {
         match self {
             Self::Before { .. } => Some(Side::Before),
             Self::After => Some(Side::After),
-            Self::At(_) => None,
+            Self::At(_) | Self::Found => None,
         }
     }
 }
@@ -84,17 +87,23 @@ pub(crate) enum Goal {
         top_padding: RowIndex,
         move_cursor: bool,
     },
-    /// A position of the jump list.
-    Position(TranscriptPosition),
+    /// A position to put the cursor at.
+    Position {
+        to: TranscriptPosition,
+        /// The row of the screen for it, or else one that moves the view little.
+        screen_row: Option<RowIndex>,
+    },
     /// Following the end of the transcript.
     Tail,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub(crate) struct TranscriptSeek {
-    pub(super) window: WinId,
-    pub(super) needs: Needs,
-    pub(super) goal: Goal,
+    window: WinId,
+    needs: Needs,
+    goal: Goal,
+    /// Has the session look for as long as this waits.
+    _search: Option<DropGuard>,
 }
 
 impl TranscriptSeek {
@@ -104,6 +113,16 @@ impl TranscriptSeek {
             window: TRANSCRIPT_WIN,
             needs,
             goal,
+            _search: None,
+        }
+    }
+
+    /// Goes on with `goal` once the session finds the entry that `search` is
+    /// about.
+    pub(super) fn found(search: DropGuard, goal: Goal) -> Self {
+        Self {
+            _search: Some(search),
+            ..Self::new(Needs::Found, goal)
         }
     }
 }
@@ -118,6 +137,15 @@ impl SeekState {
     pub(super) fn drop_search(&mut self) {
         self.seek
             .take_if(|seek| matches!(seek.goal, Goal::Search(_)));
+    }
+
+    /// The search that waits for what the session finds, which no longer does.
+    pub(super) fn take_found(&mut self) -> Option<TranscriptSearch> {
+        let waits = self.seek.take_if(|seek| seek.needs == Needs::Found);
+        match waits?.goal {
+            Goal::Search(search) => Some(search),
+            _ => None,
+        }
     }
 
     /// Stops seeking in `window`. The keys that waited are still to be
@@ -162,13 +190,22 @@ impl TuiApp {
         self.transcript_win().selection_active()
     }
 
+    /// Whether entries of any place can take the place of those that the main
+    /// window has.
+    pub(super) fn goes_to_places(&self) -> bool {
+        self.viewer().is_some_and(Viewer::goes_to_places) && !self.transcript_is_selected()
+    }
+
     /// How `window` gets to `place`: at once, or with every entry up to there,
     /// which `walk` needs. `None` when it can't now.
     fn way_to(&self, window: WinId, place: Place, walk: Option<Needs>) -> Option<Needs> {
-        let viewer = self.viewer().filter(|viewer| {
-            window == TRANSCRIPT_WIN && viewer.goes_to_places() && !self.transcript_is_selected()
-        });
-        let Some(viewer) = viewer else {
+        if window != TRANSCRIPT_WIN {
+            let end = matches!(place, Place::Start | Place::End);
+            let goes = end && self.session_preview_goes_to_ends(window);
+            return if goes { Some(Needs::At(place)) } else { walk };
+        }
+        let goes = self.goes_to_places();
+        let Some(viewer) = self.viewer().filter(|_| goes) else {
             return walk;
         };
         viewer.reads(place).then_some(Needs::At(place))
@@ -187,8 +224,9 @@ impl TuiApp {
     }
 
     pub(super) fn seek_in_transcript(&mut self, seek: TranscriptSeek) {
+        let window = seek.window;
         self.transcript.seek.seek = Some(seek);
-        if seek.window == TRANSCRIPT_WIN {
+        if window == TRANSCRIPT_WIN {
             self.fetch_entries();
         } else {
             self.extend_session_preview();
@@ -208,8 +246,7 @@ impl TuiApp {
         };
         self.seek_in_transcript(TranscriptSeek {
             window,
-            needs,
-            goal: Goal::Command { command, register },
+            ..TranscriptSeek::new(needs, Goal::Command { command, register })
         });
         true
     }
@@ -389,7 +426,27 @@ impl TuiApp {
     pub(super) fn jump_in_transcript(&mut self, jump: JumpMove) -> bool {
         let from = self.transcript_cursor_position();
         let to = from.and_then(|from| self.transcript.jumps.resolve(from, jump));
-        to.is_some_and(|to| self.go_to_transcript_position(to))
+        to.is_some_and(|to| self.go_to_transcript_position(to, None))
+    }
+
+    /// What the user reads and its row of the screen, unless the view follows the
+    /// end of the transcript.
+    pub(super) fn reading_position(&mut self) -> Option<(TranscriptPosition, RowIndex)> {
+        let win = self.transcript_win();
+        if win.is_following_tail() {
+            return None;
+        }
+        let top = win.scroll_top();
+        let cursor = win.viewer_doc_cursor(self.ui.buf(win.buf)?)?;
+        let shows = top..top + RowIndex::from(self.layout.viewport_rows());
+        let at = match shows.contains(&cursor.row) {
+            true => cursor,
+            false => DocPosition {
+                row: top,
+                byte_col: 0,
+            },
+        };
+        Some((self.transcript_position_at(at)?, at.row - top))
     }
 
     fn transcript_cursor_position(&mut self) -> Option<TranscriptPosition> {
@@ -398,14 +455,20 @@ impl TuiApp {
         self.transcript_position_at(cursor)
     }
 
-    /// Puts the cursor at `to`, now or once this UI has the entry there. Returns
-    /// false when it can't.
-    fn go_to_transcript_position(&mut self, to: TranscriptPosition) -> bool {
+    /// Puts the cursor at `to`, now or once this UI has the entry there. That
+    /// shows at `screen_row`, or where it moves the view little. Returns false when
+    /// it can't.
+    pub(super) fn go_to_transcript_position(
+        &mut self,
+        to: TranscriptPosition,
+        screen_row: Option<RowIndex>,
+    ) -> bool {
         let block_id = to.at.block_id();
         if !self.transcript.history().contains(block_id) {
             let way = self.way_to_entry(block_id);
             if let Some(needs) = way {
-                self.seek_in_transcript(TranscriptSeek::new(needs, Goal::Position(to)));
+                let goal = Goal::Position { to, screen_row };
+                self.seek_in_transcript(TranscriptSeek::new(needs, goal));
             }
             return way.is_some();
         }
@@ -415,12 +478,14 @@ impl TuiApp {
             return false;
         };
         let scroll_top = self.transcript_scroll_top();
-        let target_screen_row = target_screen_row_for_reveal(
-            self.transcript.local_command_scroll_top(scroll_top),
-            self.layout.viewport_rows().max(1),
-            row,
-            RevealOptions::default(),
-        );
+        let target_screen_row = screen_row.unwrap_or_else(|| {
+            target_screen_row_for_reveal(
+                self.transcript.local_command_scroll_top(scroll_top),
+                self.layout.viewport_rows().max(1),
+                row,
+                RevealOptions::default(),
+            )
+        });
         self.record_transcript_scroll_intent(
             "jump",
             TranscriptScrollIntent::SearchJump {
@@ -464,20 +529,24 @@ impl TuiApp {
     /// Goes on with what waited for entries, now that there are some, or that
     /// they can't be read.
     pub(super) fn resume_transcript_seek(&mut self) {
-        let awaited = |seek: &mut TranscriptSeek| match seek.needs {
+        let seek = &self.transcript.seek.seek;
+        let awaited = seek.as_ref().is_none_or(|seek| match seek.needs {
             Needs::At(place) => self.viewer().is_some_and(|viewer| viewer.awaits(place)),
-            _ => false,
+            Needs::Found => true,
+            Needs::Before { .. } | Needs::After => false,
+        });
+        if awaited {
+            return;
+        }
+        let Some(seek) = self.transcript.seek.seek.take() else {
+            return;
         };
-        let mut waiting = self.transcript.seek.seek;
-        let Some(TranscriptSeek {
+        let TranscriptSeek {
             window,
             needs,
             goal,
-        }) = waiting.take_if(|seek| !awaited(seek))
-        else {
-            return;
-        };
-        self.transcript.seek.seek = None;
+            ..
+        } = seek;
         let record = match needs {
             Needs::At(Place::Record(record)) => Some(record),
             _ => None,
@@ -492,9 +561,7 @@ impl TuiApp {
                 }
                 self.run_viewer_command(window, command, register);
             }
-            (Goal::Search(search), _) => {
-                self.search_transcript(search);
-            }
+            (Goal::Search(search), _) => self.search_found_entry(search),
             (Goal::Scrollbar { .. }, Some(record)) => self.show_record(record, None),
             (
                 Goal::Scrollbar {
@@ -515,8 +582,8 @@ impl TuiApp {
                 let keep_cursor = !move_cursor && !matches!(needs, Needs::At(_));
                 self.show_transcript_block(block_id, top_padding, move_cursor, keep_cursor);
             }
-            (Goal::Position(to), _) => {
-                self.go_to_transcript_position(to);
+            (Goal::Position { to, screen_row }, _) => {
+                self.go_to_transcript_position(to, screen_row);
             }
             (Goal::Tail, _) => self.scroll_window(TRANSCRIPT_WIN, WindowScrollCommand::Tail),
         }

@@ -1,7 +1,7 @@
-use crate::latest_work::LatestWork;
 use crate::transcript::RESIDENT_BYTES;
 use smelt_core::part::Part;
 use smelt_core::signals::NotificationOperation;
+use smelt_session::latest_work::LatestWork;
 use smelt_transcript::transcript_model::BlockHistory;
 use std::thread;
 

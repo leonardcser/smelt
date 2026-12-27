@@ -1,7 +1,9 @@
+//! The models of the accounts that the user signed in to, and of Claude Code.
+
+use crate::config::{Config, ResolvedModel};
+use crate::credentials::lookup_api_key;
+use crate::{ActiveModel, ModelAvailability, ModelUnavailableReason, RuntimeState};
 use protocol::ModelMetadata;
-use smelt_core::config::{Config, ResolvedModel};
-use smelt_core::credentials::lookup_api_key;
-use smelt_core::{ActiveModel, ModelAvailability, ModelUnavailableReason, RuntimeState};
 use smelt_llm::auth::{AuthProvider, ManagedModelsRefreshFailure, ManagedModelsRefreshOutcome};
 use std::collections::{BTreeMap, HashSet};
 
@@ -468,7 +470,7 @@ impl ManagedModels {
     /// providers and an installed Claude Code.
     pub fn inject_providers(&self, config: &mut Config) {
         if self.claude_code_installed && !config.has_claude_code_provider() {
-            config.providers.push(smelt_core::config::ProviderConfig {
+            config.providers.push(crate::config::ProviderConfig {
                 name: Some("claude-code".into()),
                 provider_type: Some("claude-code".into()),
                 api_base: None,
@@ -494,7 +496,7 @@ impl ManagedModels {
             }
             let provider_type = provider.provider_type().to_string();
             let managed = match provider {
-                AuthProvider::Codex => smelt_core::config::ProviderConfig {
+                AuthProvider::Codex => crate::config::ProviderConfig {
                     name: Some(provider_type.clone()),
                     provider_type: Some(provider_type.clone()),
                     api_base: Some(smelt_llm::codex::CODEX_API_BASE.into()),
@@ -502,7 +504,7 @@ impl ManagedModels {
                     models: Vec::new(),
                     agent: None,
                 },
-                AuthProvider::Copilot => smelt_core::config::ProviderConfig {
+                AuthProvider::Copilot => crate::config::ProviderConfig {
                     name: Some(provider_type.clone()),
                     provider_type: Some(provider_type.clone()),
                     api_base: Some(smelt_llm::copilot::DEFAULT_COPILOT_API_BASE.into()),
@@ -510,7 +512,7 @@ impl ManagedModels {
                     models: Vec::new(),
                     agent: None,
                 },
-                AuthProvider::KimiCode => smelt_core::config::ProviderConfig {
+                AuthProvider::KimiCode => crate::config::ProviderConfig {
                     name: Some(provider_type.clone()),
                     provider_type: Some(provider_type),
                     api_base: Some(smelt_llm::kimi_code::API_BASE.into()),
@@ -584,7 +586,7 @@ mod tests {
     use super::*;
 
     fn model(provider_type: &str, api_key_env: &str) -> ActiveModel {
-        ActiveModel::from_resolved(&smelt_core::config::ResolvedModel {
+        ActiveModel::from_resolved(&crate::config::ResolvedModel {
             key: "p/m".into(),
             provider_name: "p".into(),
             model_name: "m".into(),
@@ -714,7 +716,7 @@ mod tests {
         );
 
         let config = Config {
-            providers: vec![smelt_core::config::ProviderConfig {
+            providers: vec![crate::config::ProviderConfig {
                 name: Some("codex".into()),
                 provider_type: Some("codex".into()),
                 api_base: Some("https://example.invalid".into()),
@@ -787,7 +789,7 @@ mod tests {
         let (mut managed, older) = refreshing_models();
         let removed = Config::default();
         let restored = Config {
-            providers: vec![smelt_core::config::ProviderConfig {
+            providers: vec![crate::config::ProviderConfig {
                 name: Some("codex".into()),
                 provider_type: Some("codex".into()),
                 ..Default::default()
@@ -1015,7 +1017,7 @@ mod tests {
 
         let disabled = Config::default();
         let enabled = Config {
-            providers: vec![smelt_core::config::ProviderConfig {
+            providers: vec![crate::config::ProviderConfig {
                 name: Some("codex".into()),
                 provider_type: Some("codex".into()),
                 ..Default::default()
@@ -1040,7 +1042,7 @@ mod tests {
     fn equal_desired_state_does_not_cancel_an_in_flight_refresh() {
         let (mut managed, token) = refreshing_models();
         let config = Config {
-            providers: vec![smelt_core::config::ProviderConfig {
+            providers: vec![crate::config::ProviderConfig {
                 name: Some("codex".into()),
                 provider_type: Some("codex".into()),
                 ..Default::default()

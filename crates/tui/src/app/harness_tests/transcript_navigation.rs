@@ -1328,6 +1328,56 @@ fn selections_and_yanks_keep_every_entry_that_they_span() {
 }
 
 #[test]
+fn the_view_stays_where_the_user_reads_when_the_session_starts_over() {
+    const TURNS: usize = 300;
+    let mut app = saved_tall_chat_app(TURNS);
+    let start_over = |app: &mut TestApp| {
+        app.tui.viewer().expect("a session").start_over();
+        app.sync();
+        app.render_silent();
+        app.sync();
+        app.render_silent();
+    };
+    block_nav(&mut app, "50%");
+    block_nav(&mut app, "7jzz3k");
+    let shown = transcript_viewport_lines(&app);
+    let cursor = text_at_cursor(&mut app);
+    assert_ne!(turns_on_screen(&app), [TURNS - 1]);
+    start_over(&mut app);
+    assert_eq!(transcript_viewport_lines(&app), shown);
+    assert_eq!(text_at_cursor(&mut app), cursor);
+
+    block_nav(&mut app, "G");
+    start_over(&mut app);
+    assert_eq!(turns_on_screen(&app), [TURNS - 1]);
+    assert!(app.transcript_window().is_following_tail());
+}
+
+#[test]
+fn entries_of_a_selection_leave_once_it_ends() {
+    let mut app = saved_tall_chat_app(300);
+    let held = |app: &TestApp| app.tui.transcript.history().resident_retained_bytes();
+    let answer = |app: &mut TestApp| {
+        app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+            content: "short".into(),
+        });
+        app.sync();
+        app.render_silent();
+    };
+    block_nav(&mut app, "GVgg");
+    answer(&mut app);
+    answer(&mut app);
+    let selected = held(&app);
+    assert!(selected > 2 * 1024 * 1024, "held {selected} bytes");
+
+    app.press(KeyCode::Esc);
+    app.render_silent();
+    answer(&mut app);
+    let left = held(&app);
+    assert!(left < 2 * 1024 * 1024, "held {left} bytes");
+}
+
+#[test]
 fn scrollbar_goes_to_any_part_of_a_long_transcript() {
     const TURNS: usize = 300;
     let mut app = saved_tall_chat_app(TURNS);

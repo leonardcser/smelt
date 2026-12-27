@@ -7,11 +7,11 @@
 use super::queue::{InputSource, QueuedInput, Recovery};
 use super::status::Intake;
 use super::turn::TurnEnd;
-use super::typed::{self, Submission};
 use super::Session;
 use smelt_control::Prompt;
 use smelt_core::confirms::Origin;
 use smelt_core::part::Part;
+use smelt_core::typed::{self, Submission};
 use smelt_kernel::queue::QueueStage;
 
 impl Session {

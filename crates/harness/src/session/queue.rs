@@ -7,8 +7,8 @@
 
 use super::agent::{TurnRejection, TurnStart};
 use super::custom_commands::CustomCommand;
+use super::sender::Sender;
 use super::turn::is_resumable_turn_error;
-use super::typed::{Sender, Submission};
 use super::working::{TurnOutcome, TurnPhase};
 use super::{CommandScope, Session};
 use protocol::history::ImagePlacement;
@@ -16,6 +16,7 @@ use protocol::session::TurnPause;
 use protocol::Content;
 use smelt_buffer::attached::AttachedText;
 use smelt_core::host::{TurnReceipt, TurnReply};
+use smelt_core::typed::Submission;
 use smelt_kernel::queue::{InputQueue, QueueInput, QueueStage};
 use tokio_util::sync::CancellationToken;
 

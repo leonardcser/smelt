@@ -47,9 +47,9 @@ flowchart TB
         S["Session"] --> SC["SessionCore: engine, jobs, agents,<br>permissions, questions, MCP"]
     end
     subgraph tui[smelt_tui]
-        T["TuiApp"] --> V["Viewer: the feed and<br>what waits for an answer"]
-        T --> UI["Windows, prompt, transcript view"]
+        T["TuiApp"] --> UI["Windows, prompt, transcript view"]
     end
+    T --> V["smelt_viewer: the feed and<br>what waits for an answer"]
     SC --> C["Core: config, projects, signals,<br>timers, workspace, clock"]
     T --> C
     S -.-> P["Part: a Core with its Lua"]

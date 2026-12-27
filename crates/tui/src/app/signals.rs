@@ -1,6 +1,6 @@
 //! The state that the UI tells Lua about, on top of what the session sends.
 
-use super::viewer::Viewer;
+use super::Viewer;
 use super::{TuiApp, PROMPT_WIN};
 
 impl TuiApp {

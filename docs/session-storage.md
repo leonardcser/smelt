@@ -82,7 +82,7 @@ writes a session of any size in bounded chunks.
 Resume reads the session header, side rows, the model context from the active
 checkpoint on, and the latest 1 MiB of transcript records. A session keeps about
 that much of its transcript in memory: finished blocks before it leave once a save
-made them durable. A UI that scrolls or searches further back asks for older
+made them durable. A UI that scrolls or searches further back asks for other
 entries, and the session reads them from the store in pages (see
 [Session/UI split](session-ui-split.md)). Finding sessions by their conversation
 text (`smelt.sessions.search`, used by `/resume`) queries the `search` index
@@ -99,33 +99,18 @@ checked between indexed profile reads in one snapshot. Running readers keep thei
 capacity until the physical worker exits, and cancelled results are not published.
 Independent page requests do not supersede one another.
 
-Selection uses one preparation plan for input, mode and the viewport transcript
-boundary. It applies directly only when all dependencies are live. Otherwise a
-worker prepares them in one consistent read snapshot, including live targets
-that depend on stored mode or transcript data. The UI applies the result only if
-its request, session, history epoch, history length, cancellation generation and
-draft identity are still current.
+A rewind uses one preparation plan for input, mode and the transcript boundary. It
+applies directly only when all dependencies are live. Otherwise a worker prepares
+them in one consistent read snapshot, including live targets that depend on stored
+mode or transcript data. The session applies the result only if its request, session,
+history epoch, history length and cancellation generation are still current, and
+reads again if records moved in the store meanwhile. A new request takes the place of
+the one before, which stops between its reads.
 
-Resume and rewind share a bounded operation scheduler, with independent
-cancellation lanes. Each lane has two workers and one replaceable waiting slot.
-A new request can pass one stalled read. Workers check supersession between
-reads and suppress cancelled results; cancellation does not preempt an individual
-read. Dropping a scheduler signals shutdown without joining workers on the UI.
-
-Asynchronous resume keeps the source document and writer owned while exact
-cancellation commands settle, then starts a pollable close. It sends finalization
-permission only after the captured generation is durable, then waits for physical
-release without blocking the UI. The loading
-indicator animates while typing and debug/performance panels remain available.
-Cancellation before permission resumes the actor; cancellation after permission
-waits for release and reopens the source. Superseded loads cannot adopt an old
-destination. The initial immutable preparation is retained until release. A
-bounded worker then checks the destination's authoritative head and current layout
-inputs. Matching head, width and target-row count reuse that preparation; any
-change triggers a full reload, including same-session loads whose first snapshot
-preceded the final save. `session:resume:prepare` measures full preparations, while
-`session:resume:reused` records successful reuse. Source mutations after the close
-captures its generation cancel adoption instead of discarding new work.
+A process runs one session. To resume another, the UI connects to the process that
+runs it or starts one, which reads the history lengths, side rows and transcript tail
+in one snapshot (`session:resume:prepare`) and leaves the rest in the store. While
+another process still writes the session, it stays read-only until that one lets go.
 
 Lua signal callbacks, deferred commands, window invocations, task-resume payload
 delivery and task execution share a nested count/time budget. Callback and payload

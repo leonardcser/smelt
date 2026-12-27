@@ -108,6 +108,18 @@ pub enum Action {
     },
 }
 
+impl Action {
+    /// Whether it is only for whoever waits for the answer, and ends without
+    /// them.
+    pub fn is_for_its_answer(&self) -> bool {
+        match self {
+            Self::Call { .. } => true,
+            Self::Operation { operation } => matches!(**operation, Operation::FindEntry(_)),
+            _ => false,
+        }
+    }
+}
+
 /// What becomes of a session whose UI closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

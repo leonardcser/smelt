@@ -597,7 +597,8 @@ impl TranscriptDocument {
     }
 
     /// The next match for `query` from `start` on, around the ends of the
-    /// transcript. `more` tells whether entries on a side are not known.
+    /// transcript, until the block `until` or where it starts. `more` tells
+    /// whether entries on a side are not known.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn search_step(
         &mut self,
@@ -606,7 +607,8 @@ impl TranscriptDocument {
         theme: &Theme,
         query: &str,
         texts: &mut TranscriptSearchTexts,
-        start: TranscriptPosition,
+        start: TranscriptSearchStart,
+        until: Option<BlockId>,
         forward: bool,
         more: impl Fn(Side) -> bool,
     ) -> TranscriptSearchStep {
@@ -614,15 +616,32 @@ impl TranscriptDocument {
 
         let _perf = smelt_perf::perf::begin("search:transcript:step");
         let needle = smelt_edit::SearchPattern::parse(query).needle;
-        let row = self.row_for_node_row(lua, width, start.at);
+        let row = match start {
+            TranscriptSearchStart::Position(start) => self.row_for_node_row(lua, width, start.at),
+            TranscriptSearchStart::Block(id) => self.row_in_block_node(lua, width, id, 0),
+        };
         let Some(first) = row.and_then(|row| self.node_at_row(lua, width, row)) else {
             return Missing;
         };
+        // A part of the first node, which comes again in the end, or all of it.
+        let part = match start {
+            TranscriptSearchStart::Position(start) => Some((first.row_offset, start.byte_col)),
+            TranscriptSearchStart::Block(_) => None,
+        };
         let nodes = self.projection.nodes().len();
-        let (first, offset) = (first.index, first.row_offset);
-        // The node of `start` comes twice: from there on, and whole in the end.
-        let mut index = first;
+        let until = until.or_else(|| {
+            let mut blocks = self.projection.nodes()[first.index].block_ids();
+            match forward {
+                true => blocks.last(),
+                false => blocks.next(),
+            }
+        });
+        let Some(until) = until else {
+            return Missing;
+        };
+        let mut index = first.index;
         for step in 0..=nodes {
+            let part = part.filter(|_| step == 0);
             let may_show = {
                 let mut blocks = self.projection.nodes()[index].block_ids();
                 blocks.any(|id| texts.may_hold(&self.history, id, needle))
@@ -634,8 +653,7 @@ impl TranscriptDocument {
                         matched.anchor.row_anchor.row_offset,
                         matched.range.start.byte_col,
                     );
-                    let from = (offset, start.byte_col);
-                    step > 0 || if forward { at >= from } else { at < from }
+                    part.is_none_or(|from| if forward { at >= from } else { at < from })
                 };
                 let mut matches = matches.into_iter().filter(ahead);
                 let found = if forward {
@@ -646,6 +664,10 @@ impl TranscriptDocument {
                 if let Some(found) = found {
                     return Found(found);
                 }
+            }
+            let mut blocks = self.projection.nodes()[index].block_ids();
+            if part.is_none() && blocks.any(|id| id == until) {
+                return Missing;
             }
             let known_end = if forward {
                 index + 1 == nodes
@@ -660,11 +682,11 @@ impl TranscriptDocument {
             let unknown = sides.into_iter().find(|side| known_end && more(*side));
             if let Some(side) = unknown {
                 // More entries can join the last node, so it is searched again.
-                let from = match step {
-                    0 => Some(start),
+                let from = match (step, start) {
+                    (0, TranscriptSearchStart::Position(start)) => Some(start),
                     _ => self.search_edge(index, !forward),
                 };
-                return from.map_or(Missing, |from| Unknown(side, from));
+                return from.map_or(Missing, |start| Unknown { side, start, until });
             }
             index = match (forward, known_end) {
                 (true, true) => 0,

@@ -493,9 +493,14 @@ pub struct GenerationLoad<'a> {
     pub source: LoadSource,
 }
 
+/// Adds functions to the `smelt` table.
+pub type LuaApi = fn(&Lua, &mlua::Table, &Arc<LuaShared>) -> LuaResult<()>;
+
 /// A Lua VM with the shared API, and what it loaded.
 pub struct LuaRuntime {
     pub lua: Lua,
+    /// More API than every part has, which later generations get as well.
+    more_api: Option<LuaApi>,
     pub load_error: Option<String>,
     load_failure_location: Option<LuaLoadFailureLocation>,
     shared: Arc<LuaShared>,
@@ -558,11 +563,15 @@ pub struct LuaExecution {
     runtime: LuaRuntime,
 }
 
-/// The UI elsewhere that calls a function and waits for its results.
+/// Takes what the callbacks of a call get, as `{callback, args}`.
+pub type Parts = Box<dyn Fn(serde_json::Value) + Send>;
+
+/// Whoever calls a function from elsewhere and waits for its results.
+#[derive(Default)]
 pub struct ApiCaller {
-    /// Takes what its callbacks get, as `{callback, args}`.
-    pub parts: Box<dyn Fn(serde_json::Value) + Send>,
-    /// Cancelled once it does not wait any more.
+    /// Without it, the call can't have callbacks.
+    pub parts: Option<Parts>,
+    /// Cancelled once it does not wait any more, which ends the call.
     pub cancel: tokio_util::sync::CancellationToken,
 }
 
@@ -624,6 +633,7 @@ impl LuaRuntime {
         });
         let mut runtime = Self {
             lua,
+            more_api: None,
             load_error,
             load_failure_location,
             shared,
@@ -659,7 +669,23 @@ impl LuaRuntime {
             self.load_paths.for_target_cwd(target_cwd),
         );
         next.bootstrap_mode = self.bootstrap_mode;
-        next
+        match self.more_api {
+            Some(api) => next.with_api(api),
+            None => next,
+        }
+    }
+
+    /// Registers `api` too, in this and every later generation.
+    pub fn with_api(mut self, api: LuaApi) -> Self {
+        self.more_api = Some(api);
+        if self.load_error.is_none() {
+            let smelt = self.lua.globals().get("smelt");
+            let registered = smelt.and_then(|smelt| api(&self.lua, &smelt, &self.shared));
+            if let Err(error) = registered {
+                self.set_load_error("api_registration", None, error.to_string());
+            }
+        }
+        self
     }
 
     /// Another owner of this VM and its registries, with a copy of the load
@@ -667,6 +693,7 @@ impl LuaRuntime {
     fn share(&self) -> Self {
         Self {
             lua: self.lua.clone(),
+            more_api: self.more_api,
             load_error: self.load_error.clone(),
             load_failure_location: self.load_failure_location.clone(),
             shared: Arc::clone(&self.shared),
@@ -1426,16 +1453,16 @@ impl LuaRuntime {
     }
 
     /// Runs the public function `smelt.<path>` as a task. `reply` gets the
-    /// array of its results. Only a `caller` can have callbacks.
+    /// array of its results.
     pub fn call_api(
         &self,
         path: &str,
         args: Vec<serde_json::Value>,
-        caller: Option<ApiCaller>,
+        ApiCaller { parts, cancel }: ApiCaller,
         reply: impl FnOnce(Result<serde_json::Value, String>) + 'static,
     ) -> Result<(), String> {
         let reply = std::cell::Cell::new(Some(reply));
-        let ended = caller.as_ref().map(|caller| caller.cancel.clone());
+        let ended = cancel.clone();
         let start = || -> LuaResult<()> {
             let packed = self.lua.create_table()?;
             packed.set("n", args.len())?;
@@ -1448,9 +1475,7 @@ impl LuaRuntime {
                         return Ok(());
                     };
                     // Nothing is left to cancel, so nobody watches for it.
-                    if let Some(ended) = &ended {
-                        ended.cancel();
-                    }
+                    ended.cancel();
                     let results = results.into_iter();
                     let results: LuaResult<Vec<_>> = results
                         .map(|result| super::value::to_json(lua, &result))
@@ -1468,10 +1493,8 @@ impl LuaRuntime {
                     Ok(())
                 },
             )?;
-            let mut callback = None;
-            let mut cancelled = None;
-            if let Some(ApiCaller { parts, cancel }) = caller {
-                callback = Some(self.lua.create_function(
+            let callback = parts.map(|parts| {
+                self.lua.create_function(
                     move |lua, (callback, args): (u64, mlua::Variadic<mlua::Value>)| {
                         let args = args.into_iter();
                         let args = args.map(|arg| super::value::to_json(lua, &arg));
@@ -1479,17 +1502,18 @@ impl LuaRuntime {
                         parts(serde_json::json!({ "callback": callback, "args": args }));
                         Ok(())
                     },
-                )?);
-                let sink = self.shared.resume_sink();
-                cancelled = Some(self.lua.create_function(move |_, id: u64| {
-                    let (sink, cancel) = (sink.clone(), cancel.clone());
-                    tokio::spawn(async move {
-                        cancel.cancelled().await;
-                        sink.resolve_json(id, serde_json::Value::Null);
-                    });
-                    Ok(())
-                })?);
-            }
+                )
+            });
+            let callback = callback.transpose()?;
+            let sink = self.shared.resume_sink();
+            let cancelled = self.lua.create_function(move |_, id: u64| {
+                let (sink, cancel) = (sink.clone(), cancel.clone());
+                tokio::spawn(async move {
+                    cancel.cancelled().await;
+                    sink.resolve_json(id, serde_json::Value::Null);
+                });
+                Ok(())
+            })?;
             super::module::internal_api_function(&self.lua, "smelt.remote", "serve")?
                 .call((path, packed, reply, callback, cancelled))
         };

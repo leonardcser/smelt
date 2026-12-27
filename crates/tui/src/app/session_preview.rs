@@ -7,8 +7,9 @@ use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use protocol::feed::Place;
 use smelt_core::history_blocks::build_transcript_from_session;
-use smelt_core::part::Part;
+use smelt_core::part::Part as _;
 use smelt_core::{Block, BlockId, BlockOrigin};
 use smelt_session::{SessionStorage, SessionStoreAddress};
 use smelt_store::SessionReader;
@@ -20,11 +21,11 @@ use super::render_loop::project_transcript_window;
 use super::search::{RowSearch, SearchRenderSession};
 use super::transcript::TranscriptDocument;
 use super::transcript_scroll::TranscriptScrollIntent;
-use super::transcript_seek::Side;
+use super::transcript_seek::{Needs, Side};
 use super::viewer::FETCH_AHEAD;
 use super::{AppEvent, TuiApp};
 use smelt_edit::{MaterializeRequest, MaterializedRows, Rect, RowIndex, WinId};
-use smelt_harness::latest_work::LatestWork;
+use smelt_session::latest_work::LatestWork;
 
 /// How much of a saved session one read takes.
 const PAGE_BYTES: usize = 256 * 1024;
@@ -32,6 +33,8 @@ const PAGE_BYTES: usize = 256 * 1024;
 const LEAD_BYTES: usize = 32 * 1024;
 /// How many previews stay laid out.
 const PREVIEWS: usize = 6;
+/// How large one may be to stay once another shows.
+const KEPT_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SessionPreviewRender {
@@ -141,13 +144,27 @@ impl SessionPreviews {
         while self.0.len() > PREVIEWS {
             self.0.pop_front();
         }
+        self.drop_large(1);
     }
 
     fn touch(&mut self, key: &str) {
-        if let Some(at) = self.0.iter().position(|(it, _)| it == key) {
+        let at = self.0.iter().position(|(it, _)| it == key);
+        if let Some(at) = at.filter(|at| at + 1 < self.0.len()) {
             let used = self.0.remove(at);
             self.0.extend(used);
+            self.drop_large(1);
         }
+    }
+
+    /// Drops the previews that grew large as the user went through them, except
+    /// the `latest` ones.
+    fn drop_large(&mut self, latest: usize) {
+        let kept = self.0.split_off(self.0.len().saturating_sub(latest));
+        self.0.retain(|(_, preview)| {
+            let history = preview.document.history();
+            history.resident_retained_bytes() <= KEPT_BYTES
+        });
+        self.0.extend(kept);
     }
 
     fn remove(&mut self, key: &str) {
@@ -175,12 +192,21 @@ impl SessionPreviews {
     }
 }
 
+/// A part of a saved session.
+#[derive(Clone, Copy)]
+enum Part {
+    Start,
+    End,
+    /// Around the message of this history item.
+    Message(usize),
+}
+
 enum Read {
-    /// The part of session `id` around history item `at`, or its latest part.
+    /// A part of session `id`, in place of what the preview holds.
     Open {
         sessions: SessionStorage,
         id: String,
-        at: Option<usize>,
+        part: Part,
     },
     /// The records next to `known`.
     More {
@@ -241,8 +267,8 @@ fn said(error: impl std::fmt::Display) -> String {
 impl Read {
     fn run(self, retained: &mut RetainedReader) -> Result<Found, String> {
         match self {
-            Read::Open { sessions, id, at } => {
-                open(&sessions, &id, at, retained).map(Found::Opened)
+            Read::Open { sessions, id, part } => {
+                open(&sessions, &id, part, retained).map(Found::Opened)
             }
             Read::More {
                 address,
@@ -259,7 +285,7 @@ impl Read {
 fn open(
     sessions: &SessionStorage,
     id: &str,
-    at: Option<usize>,
+    part: Part,
     retained: &mut RetainedReader,
 ) -> Result<Option<Opened>, String> {
     let Ok(address) = sessions.resolve(id) else {
@@ -273,19 +299,17 @@ fn open(
         let empty = session.history.is_empty();
         return Ok((!empty).then(|| Opened::History(Box::new(session))));
     }
-    let at = match at {
-        Some(at) => reader
-            .transcript_record_index_for_history_idx(at as u64)
-            .map_err(said)?,
-        None => None,
+    let message = |at: usize| reader.transcript_record_index_for_history_idx(at as u64);
+    let at = match part {
+        Part::Start => Some(0),
+        Part::End => None,
+        Part::Message(at) => message(at).map_err(said)?,
     };
     let edge = at.unwrap_or(count);
-    let lead = at.map_or(PAGE_BYTES, |_| LEAD_BYTES);
-    let mut records = read_side(reader, &(edge..edge), Side::Before, lead)?;
+    let (before, after) = at.map_or((PAGE_BYTES, 0), |_| (LEAD_BYTES, PAGE_BYTES));
+    let mut records = read_side(reader, &(edge..edge), Side::Before, before)?;
     let start = edge - records.len();
-    if at.is_some() {
-        records.extend(read_side(reader, &(edge..edge), Side::After, PAGE_BYTES)?);
-    }
+    records.extend(read_side(reader, &(edge..edge), Side::After, after)?);
     let known = start..start + records.len();
     Ok(Some(Opened::Records {
         saved: SavedRecords {
@@ -468,6 +492,7 @@ impl TuiApp {
         self.session_preview.shown = None;
         self.transcript.seek.give_up_in(window);
         self.watch_agent(None);
+        self.transcript.previews.drop_large(0);
         if let Some(window) = self.ui.win_mut(window) {
             window.clear_materialized_rows();
         }
@@ -520,7 +545,24 @@ impl TuiApp {
         SessionPreviewRenderOutcome::Pending
     }
 
+    /// Whether the preview in `window` can have its start or end in place of what
+    /// it holds.
+    pub(super) fn session_preview_goes_to_ends(&self, window: WinId) -> bool {
+        let selects = self.ui.win(window);
+        !selects.is_some_and(|window| window.selection_active())
+            && self.session_preview.shown_in(window).is_some_and(|shown| {
+                let preview = self.transcript.previews.get(&shown.render.cache_key);
+                preview.is_some_and(|preview| preview.saved.is_some())
+            })
+    }
+
     fn open_session_preview(&mut self) {
+        let search = self.session_preview.shown.as_ref();
+        let search = search.and_then(|shown| shown.render.search.as_ref());
+        self.open_session_preview_at(search.map_or(Part::End, |(at, _)| Part::Message(*at)));
+    }
+
+    fn open_session_preview_at(&mut self, part: Part) {
         let shown = self.session_preview.shown.as_ref();
         // The session sends the transcript of an agent as soon as it can.
         let Some(render) = shown.map(|it| &it.render).filter(|render| !render.agent) else {
@@ -529,7 +571,7 @@ impl TuiApp {
         let read = Read::Open {
             sessions: self.core.sessions.clone(),
             id: render.id.clone(),
-            at: render.search.as_ref().map(|(at, _)| *at),
+            part,
         };
         self.read_session_preview(read);
     }
@@ -570,6 +612,13 @@ impl TuiApp {
         let Some(window) = window.filter(|_| shown.ready && !shown.reading) else {
             return;
         };
+        if let Some(Needs::At(place)) = self.transcript.seek.needs_in(shown.render.window) {
+            self.open_session_preview_at(match place {
+                Place::Start => Part::Start,
+                _ => Part::End,
+            });
+            return;
+        }
         let ahead = RowIndex::from(shown.render.height) * FETCH_AHEAD;
         let top = window.scroll_top();
         let end = window.materialized_rows().map_or(0, |rows| rows.total_rows);
@@ -781,6 +830,7 @@ impl TuiApp {
         };
         self.transcript.previews.store(key, preview);
         self.show_session_preview();
+        self.resume_transcript_seek();
         self.request_session_preview_redraw();
     }
 
@@ -801,6 +851,14 @@ impl TuiApp {
     fn request_session_preview_redraw(&mut self) {
         self.ui.force_redraw();
         self.request_urgent_render();
+    }
+
+    /// How many records the preview on display holds.
+    #[cfg(test)]
+    pub(super) fn session_preview_records(&self) -> usize {
+        let shown = self.session_preview.shown.as_ref();
+        let preview = shown.and_then(|it| self.transcript.previews.get(&it.render.cache_key));
+        preview.map_or(0, |preview| preview.document.history().record_count())
     }
 
     #[cfg(test)]

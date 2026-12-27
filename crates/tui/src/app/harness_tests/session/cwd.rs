@@ -1,6 +1,6 @@
 use super::*;
-use smelt_harness::lifecycle::{CwdCause, CwdChange, LuaTransition};
 use smelt_harness::session::config::CwdOwner;
+use smelt_lifecycle::{CwdCause, CwdChange, LuaTransition};
 
 fn tool_cwd_change(
     target: std::path::PathBuf,

@@ -59,12 +59,10 @@ function internal.remote.serve(path, args, reply, callback, cancelled)
     if not ok then return reply(false, tostring(results)) end
     reply(true, table.unpack(results, 1, results.n))
   end)
-  if cancelled then
-    smelt.spawn(function()
-      smelt.task.external(cancelled)
-      call:remove()
-    end)
-  end
+  smelt.spawn(function()
+    smelt.task.external(cancelled)
+    call:remove()
+  end)
 end
 
 -- The registrations of commands that only the session has.

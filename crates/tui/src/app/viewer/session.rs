@@ -1,6 +1,5 @@
 //! What Lua of this UI may do in the session it shows.
 
-use super::Viewer;
 use crate::app::{QueueStage, TuiApp};
 use smelt_control::wire::Operation;
 use smelt_control::{Action, SessionChange};
@@ -10,6 +9,7 @@ use smelt_core::host::{
 };
 use smelt_core::lua::Invocation;
 use smelt_core::modes::Modes;
+use smelt_viewer::Viewer;
 
 /// Lends the session that an app shows to Lua.
 pub(crate) struct ViewerAccess<'a>(&'a mut TuiApp);
@@ -34,11 +34,11 @@ impl LuaSession for ViewerAccess<'_> {
     }
 
     fn info(&mut self) -> Option<SessionInfo> {
-        self.viewer().known.info.clone()
+        self.viewer().info().cloned()
     }
 
     fn call(&mut self, operation: Operation) -> PendingReply {
-        PendingReply::waiting(self.viewer().line.session.call(operation))
+        PendingReply::waiting(self.viewer().session().call(operation))
     }
 
     fn change(&mut self, change: SessionChange) -> Result<(), String> {
@@ -87,7 +87,7 @@ impl LuaSession for ViewerAccess<'_> {
         let viewer = self.viewer();
         let host = viewer.client().host();
         SessionHome::Elsewhere(SessionElsewhere {
-            line: &viewer.line.session,
+            line: viewer.session(),
             host: (!host.is_here()).then(|| host.clone()),
             cwd: viewer.cwd().map(str::to_owned),
             is_busy: self.0.session_is_busy(),

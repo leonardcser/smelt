@@ -20,7 +20,7 @@ fn set_settings(part: &mut impl Configured, settings: smelt_core::config::Resolv
             protocol::RequestAuditMode::parse(&core.config.settings.request_audit)
                 .unwrap_or_default();
     }
-    smelt_harness::lifecycle::apply_settings(part, &old);
+    smelt_lifecycle::apply_settings(part, &old);
 }
 
 impl TestApp {
@@ -1109,7 +1109,7 @@ impl TestApp {
         self.rewind_to_history_index(history_idx);
         self.wait_for_rewind();
         let mut prompt = crate::input::prompt_ctx_mut(&mut self.tui.ui);
-        let back = smelt_harness::session::typed::prompt(&prompt.buf.attached_text(), true);
+        let back = smelt_core::typed::prompt(&prompt.buf.attached_text(), true);
         self.tui.prompt.input.clear(&mut prompt);
         let images = back.images.into_iter();
         (!back.text.is_empty()).then(|| {
@@ -1279,7 +1279,7 @@ impl TestApp {
     pub(crate) fn managed_model_status(
         &self,
         provider: smelt_llm::auth::AuthProvider,
-    ) -> smelt_harness::managed_models::ManagedModelsStatus {
+    ) -> smelt_core::managed_models::ManagedModelsStatus {
         self.session
             .managed_model_catalog()
             .provider(provider)
@@ -1288,7 +1288,7 @@ impl TestApp {
 
     pub(crate) fn begin_managed_model_refreshes(
         &mut self,
-    ) -> Vec<smelt_harness::managed_models::RefreshToken> {
+    ) -> Vec<smelt_core::managed_models::RefreshToken> {
         let done = self.session.begin_managed_model_refreshes();
         self.sync();
         done
@@ -1297,7 +1297,7 @@ impl TestApp {
     #[cfg(test)]
     pub(crate) fn handle_managed_model_refresh(
         &mut self,
-        token: smelt_harness::managed_models::RefreshToken,
+        token: smelt_core::managed_models::RefreshToken,
         outcome: smelt_llm::auth::ManagedModelsRefreshOutcome,
     ) {
         self.session.handle_managed_models_refresh(token, outcome);
@@ -1307,7 +1307,7 @@ impl TestApp {
     #[cfg(test)]
     pub(crate) fn activate_managed_model_retry(
         &mut self,
-        token: smelt_harness::managed_models::RefreshToken,
+        token: smelt_core::managed_models::RefreshToken,
     ) -> bool {
         let done = self.session.activate_managed_model_retry(token);
         self.sync();
@@ -1444,7 +1444,7 @@ impl TestApp {
         &self.tui.overlays
     }
 
-    pub(crate) fn workspace_probe(&self) -> &smelt_harness::lifecycle::Workspace {
+    pub(crate) fn workspace_probe(&self) -> &smelt_lifecycle::Workspace {
         &self.session.lifecycle.workspace
     }
 
@@ -1460,7 +1460,7 @@ impl TestApp {
         &self.tui.timers
     }
 
-    pub(crate) fn auto_reload_probe(&self) -> &smelt_harness::lifecycle::AutoReload {
+    pub(crate) fn auto_reload_probe(&self) -> &smelt_lifecycle::AutoReload {
         &self.tui.lifecycle.auto_reload
     }
 

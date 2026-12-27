@@ -10,19 +10,20 @@
 pub mod auto_reload;
 pub mod exit;
 pub mod signals;
+pub mod startup;
 mod transition;
 mod workspace;
 
 pub use auto_reload::{AutoReload, WatchPaths};
 pub use transition::{CwdCause, CwdChange, LuaTransition, ReloadScope};
-pub(crate) use workspace::ProjectPreparation;
+pub use workspace::ProjectPreparation;
 pub use workspace::{PreparedProject, Workspace};
 
-use crate::managed_models::ManagedModels;
 use smelt_core::lua::{
     BringUpKind, CandidateInputs, LoadSource, LuaBringUpError, LuaCandidate, LuaDesiredState,
-    LuaGeneration,
+    LuaGeneration, PartRuntime as _,
 };
+use smelt_core::managed_models::ManagedModels;
 use smelt_core::part::Part;
 use smelt_core::prompt_inputs::PromptInputs;
 use smelt_core::signals::{GenerationEvent, NoticeInvalidation, NotificationOperation};
@@ -101,12 +102,12 @@ impl<O> Lifecycle<O> {
         self.transition()?.cwd.as_ref()
     }
 
-    pub(crate) fn cwd_change_mut(&mut self) -> Option<&mut CwdChange<O>> {
+    pub fn cwd_change_mut(&mut self) -> Option<&mut CwdChange<O>> {
         self.pending.as_mut()?.transition.cwd.as_mut()
     }
 
     /// Takes the pending cwd change, keeping a reload merged into it.
-    pub(crate) fn take_cwd_change(&mut self) -> Option<CwdChange<O>> {
+    pub fn take_cwd_change(&mut self) -> Option<CwdChange<O>> {
         let pending = self.pending.as_mut()?;
         let change = pending.transition.cwd.take();
         if pending.transition.is_empty() {
@@ -464,7 +465,7 @@ pub fn apply_settings<P: Configured + ?Sized>(
 
 /// Tells the user how a cwd change that nobody else waits for ended, and
 /// returns what a tool may say about it.
-pub(crate) fn report_cwd_change<P: Configured + ?Sized>(
+pub fn report_cwd_change<P: Configured + ?Sized>(
     part: &mut P,
     change: &CwdChange<P::CwdOwner>,
     result: Result<(), String>,
@@ -676,7 +677,7 @@ fn bring_up<P: Configured + ?Sized>(
         settle(part, plan.kind);
     }
     let state = plan.replaces_running().then(|| {
-        let carried = part.parts().1.carried_state();
+        let carried = part.parts().1.base().carried_state();
         carried.map_err(|error| error.to_string())
     });
     let (generation, staged) = load_candidate(part, &prepared, source, state)?;
@@ -706,7 +707,7 @@ fn bring_up<P: Configured + ?Sized>(
         })?),
         None => None,
     };
-    generation.start_watchers().map_err(|error| {
+    generation.base().start_watchers().map_err(|error| {
         discard_candidate(part, candidate_id);
         let error = format!("activate Lua candidate: {error}");
         LuaBringUpError::new("activation", None, error)
@@ -723,7 +724,7 @@ fn bring_up<P: Configured + ?Sized>(
     for error in errors {
         part.notify_workspace_error_sticky(error);
     }
-    let shared = std::sync::Arc::clone(part.parts().1.shared());
+    let shared = std::sync::Arc::clone(part.parts().1.base().shared());
     for notice in shared.take_staged_notices() {
         part.record_notice(notice.kind, notice.source, notice.body);
     }

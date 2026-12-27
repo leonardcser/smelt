@@ -13,21 +13,22 @@ use crate::session::{
     viewers::Presence,
     Session,
 };
-use smelt_control::wire::{wanted, Envelope, Following, Operation, Reply};
+use smelt_control::wire::{Envelope, Operation, Reply, Subscriber};
 use smelt_control::{approval, Action, Decision, Request, SubmissionId, Usage};
 #[cfg(feature = "harness")]
 pub mod link;
 mod socket;
 
+use crate::transcript::SessionTranscript;
 use protocol::ask::{Approval, Ask, ConfirmChoice};
-use protocol::feed::Earlier;
+use protocol::feed::Find;
 use protocol::{DeliveryEvent, HistoryNote};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{json, Value};
 use smelt_control::public_status::LiveControl;
 use smelt_core::confirms::ConfirmEntry;
 use smelt_core::host::{ControlError, PendingReply, SessionError, TurnReceipt, TurnReply};
-use smelt_core::lua::ApiCaller;
+use smelt_core::lua::{ApiCaller, Parts};
 use smelt_core::part::Part as _;
 use smelt_core::{RequestId, SessionCore};
 use smelt_session::conversation::{self, Query};
@@ -36,14 +37,16 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit};
+use tokio_util::sync::CancellationToken;
 
 const MAX_MESSAGE_BYTES: usize = 4096;
 const MESSAGES_PER_MINUTE: usize = 8;
 
 /// Counts one long request until its connection and the work it started end.
-type WaitSlot = std::sync::Arc<OwnedSemaphorePermit>;
+type WaitSlot = Arc<OwnedSemaphorePermit>;
 
 /// An operation that somebody asks of the session through its endpoint.
 pub struct Call {
@@ -66,7 +69,10 @@ struct Caller {
     /// If it asks what changes next, it hears of it even if nothing did.
     at_once: bool,
     /// Takes what a function it calls gives before the answer.
-    parts: Option<ApiCaller>,
+    parts: Option<Parts>,
+    /// Cancelled once nobody waits for the answer, which stops what is only for
+    /// that.
+    cancel: CancellationToken,
     /// It is a program at the endpoint, so the user may have to approve what it
     /// changes. Otherwise it is the user or Lua of the session itself, which runs
     /// with the authority of its task.
@@ -83,6 +89,7 @@ impl Caller {
             last_action: LastAction::default(),
             at_once: false,
             parts: None,
+            cancel: CancellationToken::new(),
             controls: false,
         }
     }
@@ -286,7 +293,7 @@ impl Call {
     /// Whether the call only asks for what changes next. It changes nothing
     /// that the session shows.
     pub fn follows(&self) -> bool {
-        matches!(self.operation, Operation::Follow { .. })
+        matches!(self.operation, Operation::Follow(_))
     }
 
     pub async fn serve(self, session: &mut Session) {
@@ -321,7 +328,7 @@ impl Call {
 fn needs_control(operation: &Operation) -> bool {
     !matches!(
         operation,
-        Operation::Follow { .. } | Operation::Act { .. } | Operation::Message { .. }
+        Operation::Follow(_) | Operation::Act { .. } | Operation::Message { .. }
     )
 }
 
@@ -401,6 +408,7 @@ fn dispatch(
         last_action,
         at_once,
         parts,
+        cancel,
         controls,
     } = caller;
     let generation = session.core.lua_generation;
@@ -428,24 +436,11 @@ fn dispatch(
             Ok(Response::Usage(Providers::read(session), usage, refresh))
         }
         Operation::Events => Ok(Response::Events(session.clients.observations.subscribe())),
-        Operation::Follow {
-            since,
-            before,
-            through,
-            after,
-            at,
-            agent,
-            viewer,
-        } => {
-            let before = before.map(|before| Earlier { before, through });
+        Operation::Follow(Subscriber { at, viewer }) => {
             let clients = &mut session.clients;
             let presence = viewer.map(|viewer| clients.viewers.join(viewer));
             let follower = Follower {
-                at: Following {
-                    since,
-                    wanted: wanted(before, after, at),
-                    agent,
-                },
+                at,
                 shows: shows || presence.is_some(),
                 last_action,
                 at_once,
@@ -502,6 +497,10 @@ fn dispatch(
             let read = Query::page(view, limit, before)?.live(conversation.document())?;
             Ok(Response::Page(read))
         }
+        Operation::FindEntry(find) => {
+            let found = search(conversation.records(), find, cancel);
+            Ok(Response::Later(Box::pin(found)))
+        }
         Operation::Last => Ok(Response::Last(Query::last().live(conversation.document())?)),
         Operation::Commands => ready(json!(session.control_commands())),
         Operation::Requests => {
@@ -535,14 +534,15 @@ fn dispatch(
                 Action::Operation { operation } => {
                     let caller = Caller {
                         slot,
+                        cancel,
                         ..Caller::trusted(from)
                     };
                     dispatch(*operation, session, caller)
                 }
-                action => Ok(match session.act(action, parts)? {
+                action => Ok(match session.act(action, ApiCaller { parts, cancel })? {
                     Done::Now(acted) => Response::Ready(json!(acted)),
                     Done::Later(acted) => {
-                        Response::Acting(Box::pin(async move { Ok(json!(acted.await?)) }))
+                        Response::Later(Box::pin(async move { Ok(json!(acted.await?)) }))
                     }
                 }),
             };
@@ -552,12 +552,12 @@ fn dispatch(
             let response = if !once {
                 act(session)?
             } else if let Some(answer) = session.clients.answers.get(&key) {
-                Response::Acting(Box::pin(answer))
+                Response::Later(Box::pin(answer))
             } else {
                 let response = act(session);
                 let answer = async { response?.reply().wait().await };
                 let answer = session.clients.answers.keep(key.clone(), answer);
-                Response::Acting(Box::pin(answer))
+                Response::Later(Box::pin(answer))
             };
             session.clients.feed.acted(&last_action, key);
             Ok(response)
@@ -728,8 +728,8 @@ enum Response {
     Page(conversation::Read),
     Last(conversation::Read),
     Callback(oneshot::Receiver<Result<Value, String>>),
-    /// What a user did from a UI elsewhere.
-    Acting(Pin<Box<dyn Future<Output = Reply> + Send>>),
+    /// It comes once some work is done.
+    Later(Pin<Box<dyn Future<Output = Reply> + Send>>),
     Turn(TurnReceipt),
 }
 
@@ -751,11 +751,27 @@ impl Response {
                     async move { Ok(rx.await.map_err(|_| "operation cancelled")??) },
                 )
             }
-            Self::Acting(acted) => PendingReply::Waiting(acted),
+            Self::Later(reply) => PendingReply::Waiting(reply),
             Self::Turn(receipt) => {
                 PendingReply::waiting(async move { Ok(json!(receipt.wait().await?)) })
             }
         }
+    }
+}
+
+/// Finds the entry that `find` is about off the async threads, unless `cancel`
+/// stops it.
+fn search(
+    records: &SessionTranscript,
+    find: Find,
+    cancel: CancellationToken,
+) -> impl Future<Output = Reply> + Send + 'static {
+    let find = records.find(find);
+    async move {
+        let search = move || find(&|| cancel.is_cancelled());
+        let found = tokio::task::spawn_blocking(search).await;
+        let found = found.map_err(|error| error.to_string())?;
+        Ok(json!(found.ok_or("the transcript can't be read now")?))
     }
 }
 

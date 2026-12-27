@@ -78,6 +78,44 @@ fn assert_searched(app: &mut TestApp, query: &str) {
 }
 
 #[test]
+fn a_search_gets_no_more_than_the_entries_around_its_match() {
+    const COUNT: u64 = 1000;
+    let mut app = saved_search_app(COUNT, |idx| match idx {
+        20 => "early needle".to_string(),
+        // Only the source has the marks.
+        300 | 600 => format!("**bold**face block {idx}"),
+        _ => format!("block {idx}"),
+    });
+    app.type_char('G');
+    app.render_silent();
+    let find = |app: &mut TestApp, query: &str| {
+        for key in ['?', '/'] {
+            app.type_char(key);
+            app.type_text(query);
+            app.press(KeyCode::Enter);
+            app.render_silent();
+        }
+        let screen = app.render_to_frame().text();
+        let records = app.tui.transcript.history().record_count();
+        assert!(
+            records < COUNT as usize / 2,
+            "{query} got {records} records"
+        );
+        assert!(!app.tui.transcript.seek.is_waiting());
+        screen
+    };
+    let tail = format!("block {}", COUNT - 1);
+    for absent in ["absent", "bold**face"] {
+        let screen = find(&mut app, absent);
+        assert!(screen.contains(&tail), "{absent}:\n{screen}");
+    }
+    let screen = find(&mut app, "early needle");
+    assert!(screen.contains("early needle"), "{screen}");
+    let screen = find(&mut app, &tail);
+    assert!(screen.contains(&tail), "{screen}");
+}
+
+#[test]
 fn a_new_session_drops_a_search_that_waits_for_earlier_entries() {
     let mut app = two_needles_app();
     app.tui.search_from_cursor(

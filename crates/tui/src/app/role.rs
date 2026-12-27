@@ -1,7 +1,7 @@
 //! What the UI does with its screen.
 
-use super::viewer::Viewer;
 use super::TuiApp;
+use super::Viewer;
 
 pub(crate) enum Role {
     /// Shows a session, which runs in another process, maybe on another

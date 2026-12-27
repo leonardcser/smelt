@@ -186,9 +186,11 @@ F3 and F12 inspector tabs), `inspector_session_tick` and
 `inspector_timing_tick` (one timer repaint with the tab open), `stream_delta`,
 and `spinner_frame`.
 
-Expected: every operation under 1 ms at 32,000 blocks with an exponent of 0.25 or
-less. `search_key` is the one linear term: a key scans the blocks up to the next
-match, about 3 ms at 32,000 blocks without one.
+Expected: under 2 ms at 32,000 blocks with an exponent of 0.25 or less. Two
+operations take longer, as the UI holds only the blocks near the view and asks the
+session for the rest. `gg_then_G` loads both ends, about 20 ms. `search_key`
+without a match nearby has the session scan every block, about 140 ms at 32,000
+blocks. The scan runs in the background, so frames keep coming.
 
 ## Tall expanded `write_file` and diffs
 
@@ -233,14 +235,17 @@ redraws after every event as an upper bound; `--stream-scheduled` uses the
 production frame scheduler and `--stream-scroll` adds urgent navigation.
 
 Reports dispatch and frame tails, request-to-flush p99, allocations, and perf
-rows. Scale response bytes to find work proportional to accumulated output,
-chunk count to find per-event amplification, and history to find global scans.
+rows. The harness publishes the session feed after every event. A real UI asks
+at most every 16 ms, so weigh `session:publish_feed` per call, not in total.
+Scale response bytes to find work proportional to accumulated output, chunk
+count to find per-event amplification, and history to find global scans.
 
 Gates:
 
 - input-to-frame below 16.7 ms p95 and 33 ms p99 while streaming;
 - streaming work independent of prior transcript block count;
-- a 64 KiB response in 2,048 chunks allocates under 16 MiB in the warmed hot path;
+- `session:dispatch_engine_event` allocates under 16 MiB for a 64 KiB response in
+  2,048 chunks;
 - ordinary streaming frames capped at 60 per second, with first output, final
   output, and interaction frames urgent.
 
@@ -324,10 +329,9 @@ TMPDIR=~/tmp cargo xtask bench transcript --runs 1 --skip-nav \
 ```
 
 Builds an active session in 256-block saves, shows it in a UI that knows nothing
-of it, then measures the first render, `gg`, which gets every entry, Ctrl-D,
+of it, then measures the first render, `gg`, which gets the first entries, Ctrl-D,
 search and `n`. The session keeps the latest 1 MiB of its transcript in memory
-and the UI every entry it got, so memory grows by about the size of the text
-after `gg` and not before.
+and the UI about 1 MiB around the view, so memory hardly grows after `gg`.
 
 ## Startup and shutdown
 

@@ -64,8 +64,8 @@ impl Default for Opening {
 struct Part {
     /// The revision that changed it last.
     revision: u64,
-    /// What counts as a change to it.
-    identity: Value,
+    /// What counts as a change to it, unless all of `value` does.
+    identity: Option<Value>,
     value: Value,
 }
 
@@ -240,23 +240,29 @@ impl Feed {
     }
 
     fn refresh(&mut self, name: &str, value: Value) {
-        self.refresh_as(name, value.clone(), value);
+        self.refresh_as(name, None, value);
     }
 
-    /// A part whose `value` also tells the time, which alone is no change.
-    fn refresh_as(&mut self, name: &str, identity: Value, value: Value) {
-        let known = self.parts.get(name);
-        let known = known.filter(|part| part.identity == identity);
-        let revision = known.map_or(self.revision + 1, |part| part.revision);
-        self.revision = self.revision.max(revision);
-        self.parts.insert(
-            name.to_owned(),
-            Part {
-                revision,
-                identity,
-                value,
-            },
-        );
+    /// A part whose `value` also tells the time, which alone is no change. Its
+    /// `identity` leaves that out.
+    fn refresh_as(&mut self, name: &str, identity: Option<Value>, value: Value) {
+        if let Some(known) = self.parts.get_mut(name) {
+            let same = match &identity {
+                Some(_) => known.identity == identity,
+                None => known.value == value,
+            };
+            if same {
+                known.value = value;
+                return;
+            }
+        }
+        self.revision += 1;
+        let part = Part {
+            revision: self.revision,
+            identity,
+            value,
+        };
+        self.parts.insert(name.to_owned(), part);
     }
 
     fn occurred(&mut self, events: Vec<Event>) {
@@ -421,6 +427,7 @@ impl Session {
         if !clients.feed.is_awaited() {
             return;
         }
+        let _perf = smelt_perf::perf::begin("session:publish_feed");
         for session in clients.feed.watched_agents() {
             self.refresh_agent_transcript(session);
         }
@@ -445,7 +452,7 @@ impl Session {
         for (path, value) in state {
             feed.refresh(&path, value);
         }
-        feed.refresh_as("work", json!(work.timeless()), json!(work));
+        feed.refresh_as("work", Some(json!(work.timeless())), json!(work));
         feed.occurred(events);
         feed.answer(self.conversation.records());
     }

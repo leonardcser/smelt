@@ -48,6 +48,7 @@ mod run;
 pub mod runtime_sync;
 mod saved_queue;
 mod selection;
+pub mod sender;
 mod session_info;
 pub mod session_load;
 mod sleep_inhibit;
@@ -60,7 +61,6 @@ mod tests;
 mod tools;
 mod transcript;
 pub mod turn;
-pub mod typed;
 pub(crate) mod viewers;
 pub mod working;
 
@@ -70,26 +70,25 @@ pub use once::Report;
 pub use queue::QueuedInput;
 pub use run::RunOptions;
 
-use crate::lifecycle::{AutoReload, Lifecycle, PreparedProject, WatchPaths, Workspace};
-use lua::SessionLua;
+use sender::Sender;
 use smelt_core::busy::BusyToken;
-use smelt_core::lua::{Invocation, LuaController, LuaGeneration};
+use smelt_core::lua::{Invocation, LuaController, LuaGeneration, LuaRuntime};
 use smelt_core::part::Part;
 use smelt_core::prompt_inputs::PromptInputs;
 use smelt_core::signals::NoticeEvent;
 use smelt_core::{
     Core, CoreOptions, RuntimeSelections, RuntimeState, SessionCore, StartupOverrides,
 };
+use smelt_lifecycle::{AutoReload, Lifecycle, PreparedProject, WatchPaths, Workspace};
 use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
-use typed::Sender;
 
 pub struct SessionOptions {
     pub events: Option<(UnboundedSender<Event>, UnboundedReceiver<Event>)>,
-    pub managed_models: Option<crate::managed_models::ManagedModels>,
+    pub managed_models: Option<smelt_core::managed_models::ManagedModels>,
     pub mcp: Option<Arc<smelt_mcp::McpManager>>,
     pub prompt_inputs: Option<PromptInputs>,
     /// Remembered startup selections applied after generation-zero Lua has
@@ -117,7 +116,7 @@ pub struct Session {
     pub core: SessionCore,
     pub conversation: conversation::Conversation,
     pub clients: clients::Clients,
-    pub lua: LuaController<SessionLua>,
+    pub lua: LuaController<LuaRuntime>,
     pub lifecycle: Lifecycle<config::CwdOwner>,
     /// The project the last request ran in, for as long as nothing of it
     /// changes.
@@ -127,7 +126,7 @@ pub struct Session {
     /// Commands that Lua queued.
     commands: VecDeque<Invocation>,
     /// How the session starts smelt again.
-    program: crate::lifecycle::exit::Program,
+    program: smelt_lifecycle::exit::Program,
     /// The requested exit, once there is one.
     exit: Option<exit::Exit>,
     /// Whether `/control` turned local control on or off, until smelt exits.
@@ -142,7 +141,7 @@ pub struct Session {
     context_window: context_window::ContextWindowController,
     lifetime: lifetime::Lifetime,
     pending_rewind: Option<rewind::PendingRewind>,
-    rewind_work: crate::latest_work::LatestWork,
+    rewind_work: smelt_session::latest_work::LatestWork,
     managed_models: managed_models::ManagedModelState,
     /// Whether a turn already waited for the MCP servers to connect.
     mcp_awaited: bool,
@@ -169,7 +168,7 @@ pub struct Session {
 #[derive(Debug)]
 pub enum Event {
     ManagedModelsRefreshCompleted {
-        token: crate::managed_models::RefreshToken,
+        token: smelt_core::managed_models::RefreshToken,
         outcome: smelt_llm::auth::ManagedModelsRefreshOutcome,
     },
     ManagedModelsRetry {
@@ -203,7 +202,7 @@ impl Session {
         config: RuntimeState,
         startup_overrides: StartupOverrides,
         engine: engine::EngineHandle,
-        lua: smelt_core::lua::LuaRuntime,
+        lua: LuaRuntime,
         clock: Arc<dyn protocol::clock::Clock>,
         env: Arc<smelt_core::env::RuntimeEnv>,
         options: SessionOptions,
@@ -230,7 +229,7 @@ impl Session {
         );
         let started_at = clock.instant_now();
         let managed_models =
-            managed_models.unwrap_or_else(crate::managed_models::ManagedModels::empty);
+            managed_models.unwrap_or_else(smelt_core::managed_models::ManagedModels::empty);
         let mode = config.mode.clone();
         let reasoning_effort = config.reasoning_effort.clone();
         let auto_reload = config.settings.auto_reload;
@@ -255,7 +254,7 @@ impl Session {
             completed_jobs,
             events,
         );
-        let lua = LuaController::new(LuaGeneration::early(SessionLua::new(lua), Some(&cwd)));
+        let lua = LuaController::new(LuaGeneration::early(lua, Some(&cwd)));
         let watched = WatchPaths::from_manifest(
             lua.manifest.roots.clone(),
             lua.manifest.target_cwd.as_deref(),
@@ -274,7 +273,7 @@ impl Session {
             prepared_project: None,
             unavailable_cwd: None,
             commands: VecDeque::new(),
-            program: crate::lifecycle::exit::Program::resolve(),
+            program: smelt_lifecycle::exit::Program::resolve(),
             exit: None,
             control_override: None,
             accepts_messages: false,
@@ -303,13 +302,13 @@ impl Session {
 }
 
 impl Part for Session {
-    type Runtime = SessionLua;
+    type Runtime = LuaRuntime;
 
-    fn parts(&self) -> (&Core, &LuaController<SessionLua>) {
+    fn parts(&self) -> (&Core, &LuaController<LuaRuntime>) {
         (&self.core, &self.lua)
     }
 
-    fn parts_mut(&mut self) -> (&mut Core, &mut LuaController<SessionLua>) {
+    fn parts_mut(&mut self) -> (&mut Core, &mut LuaController<LuaRuntime>) {
         (&mut self.core, &mut self.lua)
     }
 

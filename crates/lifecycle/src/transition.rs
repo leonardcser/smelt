@@ -35,7 +35,7 @@ impl CwdCause {
     }
 
     /// Whether the session records the new cwd. A restored one is its own.
-    pub(crate) fn updates_session(self) -> bool {
+    pub fn updates_session(self) -> bool {
         self != Self::Restore
     }
 }

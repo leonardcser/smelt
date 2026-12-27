@@ -8,7 +8,7 @@ use crate::follow::Follow;
 use crate::host::Place;
 use crate::local::{self, exchange, HANDOVER};
 use crate::stream::{Next, Stream};
-use crate::wire::Following;
+use crate::wire::{Following, Subscriber};
 use crate::{ControlError, Host, SessionChange, SessionError, Viewer, Watch};
 use protocol::feed::Cursor;
 use serde::{Deserialize, Serialize};
@@ -218,7 +218,7 @@ impl Client {
             since,
             ..Following::default()
         };
-        Follow::open(self.clone(), at, None).await
+        Follow::open(self.clone(), at.into()).await
     }
 
     /// The same for the UI `viewer`, which the session counts on until this
@@ -227,12 +227,8 @@ impl Client {
         Follow::new(self.clone(), Some(viewer))
     }
 
-    pub(crate) async fn updates(
-        &self,
-        at: Following,
-        viewer: Option<Viewer>,
-    ) -> Result<Stream, SessionError> {
-        self.stream(at.next(viewer)).await
+    pub(crate) async fn updates(&self, follower: Subscriber) -> Result<Stream, SessionError> {
+        self.stream(Operation::Follow(follower)).await
     }
 
     pub async fn events(&self) -> Result<EventStream, SessionError> {

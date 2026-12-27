@@ -41,15 +41,20 @@ sha2.workspace = true
 smelt-kernel.workspace = true
 smelt-tools.workspace = true
 smelt-session.workspace = true
-smelt-harness.workspace = true
+smelt-harness = { workspace = true, optional = true }
 smelt-mcp.workspace = true
 smelt-control.workspace = true
 futures-util = { workspace = true, features = ["std"] }
+smelt-lifecycle.workspace = true
+smelt-viewer.workspace = true
 
 [dev-dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 insta = { workspace = true }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+smelt-harness = { workspace = true, features = ["harness"] }
+smelt-lifecycle = { workspace = true, features = ["harness"] }
+smelt-viewer = { workspace = true, features = ["harness"] }
 smelt-test-support = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "net"] }
 
@@ -59,7 +64,7 @@ tokio = { workspace = true, features = ["rt-multi-thread", "net"] }
 # workspace builds keep this off; tests, storybook, and examples that need it
 # opt in explicitly.
 default = []
-harness = ["dep:smelt-test-support", "smelt-view/harness", "smelt-transcript/harness", "smelt-session/harness", "smelt-harness/harness"]
+harness = ["dep:smelt-test-support", "dep:smelt-harness", "smelt-lifecycle/harness", "smelt-viewer/harness", "smelt-view/harness", "smelt-transcript/harness", "smelt-session/harness", "smelt-harness/harness"]
 transcript-fixture = []
 transcript-bench = ["harness"]
 

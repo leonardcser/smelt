@@ -44,13 +44,13 @@ pub use screen::ScreenOptions;
 use smelt_core::lua::{LuaController, LuaGeneration};
 use smelt_core::part::Part;
 pub(crate) use smelt_core::signals::{NoticeInvalidation, NotificationOperation};
-use smelt_harness::lifecycle::exit::Program;
-use smelt_harness::lifecycle::{AutoReload, Lifecycle, WatchPaths, Workspace};
 pub(crate) use smelt_kernel::queue::QueueStage;
+use smelt_lifecycle::exit::Program;
+use smelt_lifecycle::{AutoReload, Lifecycle, WatchPaths, Workspace};
+pub use smelt_viewer::{Opening, SessionFlags, Viewer};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
-pub use viewer::{Opening, SessionFlags, Viewer};
 
 pub(crate) const READY_QUEUE_DRAIN_MAX_ITEMS: usize = 64;
 const READY_QUEUE_DRAIN_MAX_DURATION: Duration = Duration::from_millis(8);

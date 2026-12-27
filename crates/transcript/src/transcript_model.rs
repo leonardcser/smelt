@@ -2220,22 +2220,6 @@ impl BlockHistory {
         }
     }
 
-    fn rebuild_content_store(&mut self) {
-        let mut contents = self
-            .entries
-            .values()
-            .flat_map(|entry| entry.block.registered_contents())
-            .cloned()
-            .collect::<Vec<_>>();
-        for entry in self.tool_states.values() {
-            contents.extend(entry.state.registered_contents().cloned());
-        }
-        self.content_store.clear();
-        for content in contents {
-            self.content_store.register(&content);
-        }
-    }
-
     fn index_background(&mut self, id: BlockId, state: &ToolState) {
         if state.background_state() == Some(BackgroundState::Running) {
             self.running_background.insert(id);
@@ -3403,8 +3387,7 @@ impl BlockHistory {
                 self.pinned.remove(record);
             }
         }
-        self.remove_entry(id);
-        self.remove_tool_state_entry(id);
+        self.drop_resident(id);
         self.changes.push(Change::Removed(id));
         if let Some(record) = record {
             self.note_record_remove(record, Some(id));
@@ -3420,7 +3403,6 @@ impl BlockHistory {
         } else {
             self.bump_generation();
         }
-        self.gc_tool_states();
     }
 
     pub fn clear(&mut self) {
@@ -3508,7 +3490,7 @@ impl BlockHistory {
         }
         for id in dropped {
             self.journal.forget(id);
-            self.remove_entry(id);
+            self.drop_resident(id);
         }
         self.journal.records_truncated(len, self.record_count);
         self.record_count = len;
@@ -3516,19 +3498,6 @@ impl BlockHistory {
         if !operations.is_empty() {
             self.record_patch(operations, true, true, true);
         }
-        self.gc_tool_states();
-    }
-
-    pub(crate) fn gc_tool_states(&mut self) {
-        let entries = &self.entries;
-        self.tool_states.retain(|id, _| {
-            entries
-                .get(id)
-                .is_some_and(|entry| entry.block.tool_call_id().is_some())
-        });
-        self.running_background
-            .retain(|id| self.tool_states.contains_key(id));
-        self.rebuild_content_store();
     }
 }
 
@@ -5377,7 +5346,7 @@ mod tests {
     }
 
     #[test]
-    fn truncate_drops_tail_and_gcs_tool_states() {
+    fn truncating_drops_the_tail_with_its_tool_states() {
         let mut history = BlockHistory::default();
         history.push(Block::Text {
             content: "a".into(),
@@ -5513,7 +5482,7 @@ mod tests {
     }
 
     #[test]
-    fn remove_block_gcs_tool_state() {
+    fn removing_a_block_drops_its_tool_state() {
         let mut history = BlockHistory::default();
         let tool_id = history.push_with_state(
             Block::ToolCall {

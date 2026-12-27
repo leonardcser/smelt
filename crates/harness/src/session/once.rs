@@ -3,10 +3,10 @@
 
 use super::turn::TurnEnd;
 use super::{Event, Session};
-use crate::lifecycle::exit::ExitStatus;
 use protocol::EngineEvent;
 use smelt_core::part::Part;
 use smelt_core::signals::NoticeEvent;
+use smelt_lifecycle::exit::ExitStatus;
 use smelt_tools::workspace::{ProcessKind, ProcessOutput, ProcessSpec};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc::UnboundedSender;

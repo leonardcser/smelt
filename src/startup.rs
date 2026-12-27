@@ -3,7 +3,7 @@ use protocol::{AgentMode, ReasoningEffort};
 use smelt_control::Host;
 use smelt_core::prompt_inputs::SystemPrompt;
 use smelt_core::sessions;
-use smelt_harness::startup::StartupInputs;
+use smelt_lifecycle::startup::StartupInputs;
 use std::path::Path;
 
 /// What startup learns from argv before Lua runs or argv is parsed.
@@ -536,7 +536,7 @@ pub fn system_prompt(args: &Args, cwd: &Path) -> SystemPrompt {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use smelt_harness::startup::resolve;
+    use smelt_lifecycle::startup::resolve;
 
     fn bootstrap(args: &[&str]) -> BootstrapArgs {
         scan_bootstrap_args(args.iter().copied())

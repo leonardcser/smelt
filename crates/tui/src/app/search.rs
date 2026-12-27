@@ -1,10 +1,13 @@
 use crate::app::transcript::{
-    TranscriptPosition, TranscriptSearchCurrent, TranscriptSearchMatch, TranscriptSearchStep,
-    TranscriptSearchTexts,
+    TranscriptPosition, TranscriptSearchCurrent, TranscriptSearchMatch, TranscriptSearchStart,
+    TranscriptSearchStep, TranscriptSearchTexts,
 };
 use crate::app::transcript_seek::{Goal, Needs, Side, TranscriptSeek};
 use crate::app::TuiApp;
+use protocol::feed::{Find, Found};
+use smelt_control::SessionError;
 use smelt_edit::{BufId, Buffer, DisplayRow, DocPosition, DocRange, RowIndex, WinId, Window};
+use smelt_transcript::transcript_model::BlockId;
 
 // Search scans bounded display-row windows so large row-backed documents do not
 // need to concatenate or materialize the whole transcript at once.
@@ -25,12 +28,26 @@ impl SearchDirection {
     }
 }
 
-/// A search in the transcript that goes on once this UI knows more entries. It
-/// looks from `start` on when it goes forward, before it when it goes backward.
+/// A search in the transcript that goes on once this UI knows more entries.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TranscriptSearch {
-    pub(crate) start: TranscriptPosition,
-    pub(crate) direction: SearchDirection,
+    start: TranscriptSearchStart,
+    direction: SearchDirection,
+    /// The block that it ends with, once it left the entries where it began.
+    until: Option<BlockId>,
+    /// Where it began.
+    origin: TranscriptPosition,
+}
+
+impl TranscriptSearch {
+    fn new(origin: TranscriptPosition, direction: SearchDirection) -> Self {
+        Self {
+            start: TranscriptSearchStart::Position(origin),
+            direction,
+            until: None,
+            origin,
+        }
+    }
 }
 
 enum DocumentSearchRefresh {
@@ -209,10 +226,14 @@ impl TuiApp {
     /// The top row of the view a live search started from, in the current
     /// rows, so each preview scrolls from that view rather than from where the
     /// previous keystroke's preview left it.
-    fn view_top_of(&mut self, origin: SearchOrigin) -> RowIndex {
+    /// `None` while that is not there.
+    fn view_top_of(&mut self, origin: SearchOrigin) -> Option<RowIndex> {
+        if !self.knows(origin) {
+            return None;
+        }
         // Rows that got measured since the search began shift both alike.
         let row = self.cursor_of(origin).row;
-        (origin.scroll_top.saturating_add(row)).saturating_sub(origin.cursor.row)
+        Some((origin.scroll_top.saturating_add(row)).saturating_sub(origin.cursor.row))
     }
 
     fn return_to(&mut self, origin: SearchOrigin) {
@@ -221,17 +242,8 @@ impl TuiApp {
             return;
         }
         if let Some(start) = origin.transcript {
-            let window_scroll_before = self.transcript_scroll_top();
-            self.record_transcript_scroll_intent(
-                "search_restore",
-                crate::app::transcript_scroll::TranscriptScrollIntent::SearchJump {
-                    anchor: start.at,
-                    target_screen_row: origin.cursor.row.saturating_sub(origin.scroll_top),
-                    match_start_byte_col: start.byte_col,
-                    match_end_byte_col: start.byte_col,
-                },
-                window_scroll_before,
-            );
+            let screen_row = origin.cursor.row.saturating_sub(origin.scroll_top);
+            self.go_to_transcript_position(start, Some(screen_row));
             return;
         }
         self.reveal_position(
@@ -307,13 +319,14 @@ impl TuiApp {
         direction: SearchDirection,
         query: String,
     ) {
-        let cursor = self.cursor_of(origin);
-        self.submit_search(
-            origin.target,
-            direction,
-            query,
-            search_origin_at(cursor, direction),
-        );
+        if let Some(start) = origin.transcript {
+            let DocPosition { byte_col, .. } = search_origin_at(origin.cursor, direction);
+            let start = TranscriptPosition { byte_col, ..start };
+            self.start_transcript_search(direction, query, Some(start));
+            return;
+        }
+        let from = search_origin_at(origin.cursor, direction);
+        self.submit_search(origin.target, direction, query, from);
     }
 
     /// Ends live search `id`, at the match for `query` or, without one, where
@@ -430,14 +443,8 @@ impl TuiApp {
             return;
         };
         if self.transcript_document_is_attached_to(target) {
-            self.overlays.install_search_session(SearchSession {
-                target,
-                target_buf,
-                query,
-                direction,
-                backend: SearchBackend::Transcript { current: None },
-            });
-            self.search_transcript_from(origin, direction);
+            let start = self.transcript_position_at(origin);
+            self.start_transcript_search(direction, query, start);
             return;
         }
 
@@ -459,6 +466,26 @@ impl TuiApp {
         });
         if let Some(range) = current {
             self.jump_to_search_range(range);
+        }
+    }
+
+    /// Searches the transcript for `query`, which is one line, from `start` on.
+    fn start_transcript_search(
+        &mut self,
+        direction: SearchDirection,
+        query: String,
+        start: Option<TranscriptPosition>,
+    ) {
+        self.transcript.seek.drop_search();
+        self.overlays.install_search_session(SearchSession {
+            target: crate::app::TRANSCRIPT_WIN,
+            target_buf: self.transcript_win().buf,
+            query,
+            direction,
+            backend: SearchBackend::Transcript { current: None },
+        });
+        if let Some(start) = start {
+            self.search_transcript(TranscriptSearch::new(start, direction));
         }
     }
 
@@ -638,22 +665,26 @@ impl TuiApp {
                 return self.search_transcript_from(origin, direction);
             }
         };
-        self.search_transcript(TranscriptSearch { start, direction })
+        self.search_transcript(TranscriptSearch::new(start, direction))
     }
 
     fn search_transcript_from(&mut self, at: DocPosition, direction: SearchDirection) -> bool {
         match self.transcript_position_at(at) {
-            Some(start) => self.search_transcript(TranscriptSearch { start, direction }),
+            Some(start) => self.search_transcript(TranscriptSearch::new(start, direction)),
             None => false,
         }
     }
 
     /// Goes to the next match from where `search` is, now or once this UI knows
-    /// the entries that come next. Returns false without one.
+    /// the entry that holds it. Returns false without one.
     pub(super) fn search_transcript(&mut self, search: TranscriptSearch) -> bool {
         let Some(query) = self.overlays.search_session().map(|it| it.query.clone()) else {
             return false;
         };
+        let from = search.start.block_id();
+        if !self.transcript.history().contains(from) {
+            return self.search_in_session(search, from, true);
+        }
         let [before, after] = [Side::Before, Side::After]
             .map(|side| self.more_entries_come(crate::app::TRANSCRIPT_WIN, side));
         let theme = self.ui.theme().clone();
@@ -666,40 +697,153 @@ impl TuiApp {
             &query,
             &mut self.overlays.search_state_mut().texts,
             search.start,
+            search.until,
             search.direction == SearchDirection::Forward,
             |side| match side {
                 Side::Before => before,
                 Side::After => after,
             },
         );
-        let origin = self
-            .overlays
-            .search_state()
-            .live
-            .as_ref()
-            .map(|live| live.origin);
         match step {
             TranscriptSearchStep::Found(matched) => {
                 self.overlays.set_transcript_search_match(matched);
-                let view_top = origin.map(|origin| self.view_top_of(origin));
+                let live = self.live_search_origin();
+                let view_top = live.and_then(|origin| self.view_top_of(origin));
                 self.jump_to_transcript_search_match(matched, view_top);
                 true
             }
-            TranscriptSearchStep::Unknown(side, start) => {
-                if let Some(origin) = origin {
-                    self.return_to(origin);
+            TranscriptSearchStep::Unknown { side, start, until } => {
+                if let Some(origin) = self.live_search_origin() {
+                    if self.knows(origin) {
+                        self.return_to(origin);
+                    }
                 }
-                let goal = Goal::Search(TranscriptSearch { start, ..search });
-                self.seek_in_transcript(TranscriptSeek::new(Needs::next_to(side), goal));
-                true
+                let search = TranscriptSearch {
+                    start: TranscriptSearchStart::Position(start),
+                    until: Some(until),
+                    ..search
+                };
+                if !self.goes_to_places() {
+                    let goal = Goal::Search(search);
+                    self.seek_in_transcript(TranscriptSeek::new(Needs::next_to(side), goal));
+                    return true;
+                }
+                let blocks = self.transcript.history().blocks();
+                let last = match search.direction {
+                    SearchDirection::Forward => blocks.last(),
+                    SearchDirection::Backward => blocks.first(),
+                };
+                let last = last.copied().unwrap_or(until);
+                self.search_in_session(search, last, false)
             }
             TranscriptSearchStep::Missing => {
-                if let Some(origin) = origin {
-                    self.return_to(origin);
-                }
+                self.end_transcript_search(search);
                 false
             }
         }
+    }
+
+    /// Has the session find the entry where `search` goes on: the next one after
+    /// `from` that may show a match, or that one if it is `included`.
+    fn search_in_session(
+        &mut self,
+        search: TranscriptSearch,
+        from: BlockId,
+        included: bool,
+    ) -> bool {
+        let query = self.overlays.search_session().map(|it| it.query.as_str());
+        let text = query.map(|query| smelt_edit::SearchPattern::parse(query).needle.to_owned());
+        let Some(text) = text else {
+            return false;
+        };
+        let until = search.until.unwrap_or(from);
+        let find = Find {
+            text,
+            from: from.get(),
+            included,
+            until: until.get(),
+            backward: search.direction == SearchDirection::Backward,
+        };
+        let goal = Goal::Search(TranscriptSearch {
+            until: Some(until),
+            ..search
+        });
+        let Some(viewer) = self.viewer_mut() else {
+            return false;
+        };
+        let search = viewer.find(find);
+        self.seek_in_transcript(TranscriptSeek::found(search, goal));
+        true
+    }
+
+    /// Goes on with the search that waits for the session, which `found` where.
+    pub(super) fn show_found(&mut self, found: Result<Found, SessionError>) {
+        let Some(search) = self.transcript.seek.take_found() else {
+            return;
+        };
+        self.request_urgent_render();
+        let from = search.start.block_id();
+        let known = self.transcript.history().contains(from);
+        let found = match found {
+            Ok(Found { entry: Some(entry) }) => BlockId::new(entry),
+            Ok(Found { entry: None }) => return self.end_transcript_search(search),
+            // The entries themselves may tell.
+            Err(_) => {
+                let sides = [Side::After, Side::Before];
+                let side = sides
+                    .into_iter()
+                    .find(|side| self.more_entries_come(crate::app::TRANSCRIPT_WIN, *side));
+                let Some(side) = side.filter(|_| known) else {
+                    return self.end_transcript_search(search);
+                };
+                let goal = Goal::Search(search);
+                return self.seek_in_transcript(TranscriptSeek::new(Needs::next_to(side), goal));
+            }
+        };
+        let start = match !known && found == from {
+            true => search.start,
+            false => TranscriptSearchStart::Block(found),
+        };
+        let search = TranscriptSearch { start, ..search };
+        if self.transcript.history().contains(found) {
+            self.search_transcript(search);
+        } else if let Some(needs) = self.way_to_entry(found) {
+            self.seek_in_transcript(TranscriptSeek::new(needs, Goal::Search(search)));
+        } else {
+            self.end_transcript_search(search);
+        }
+    }
+
+    /// Goes on with `search` now that the entry is there that the session found.
+    pub(super) fn search_found_entry(&mut self, search: TranscriptSearch) {
+        match self.transcript.history().contains(search.start.block_id()) {
+            true => drop(self.search_transcript(search)),
+            false => self.end_transcript_search(search),
+        }
+    }
+
+    /// Goes back to where `search` began, which found nothing.
+    fn end_transcript_search(&mut self, search: TranscriptSearch) {
+        if let Some(origin) = self.live_search_origin() {
+            self.return_to(origin);
+        } else if !self
+            .transcript
+            .history()
+            .contains(search.origin.at.block_id())
+        {
+            self.go_to_transcript_position(search.origin, None);
+        }
+    }
+
+    fn live_search_origin(&self) -> Option<SearchOrigin> {
+        let live = self.overlays.search_state().live.as_ref();
+        live.map(|live| live.origin)
+    }
+
+    /// Whether the entry that a live search started from is still there.
+    fn knows(&self, origin: SearchOrigin) -> bool {
+        let start = origin.transcript;
+        start.is_none_or(|start| self.transcript.history().contains(start.at.block_id()))
     }
 
     /// Reveal `matched`, scrolling as little as needed from the view whose

@@ -4,8 +4,11 @@
 //! their own. An update may be older than the answer before it, so only the key
 //! in the update tells whether it has the action.
 
+use super::Viewer;
 use smelt_control::wire::Operation;
-use smelt_control::{Action, Queued, SessionChange, Snapshot};
+use smelt_control::{Action, ModelInfo, Queued, SessionChange, Snapshot};
+use smelt_core::host::SessionStatus;
+use smelt_core::{ActiveModel, ModelAvailability};
 use smelt_kernel::queue::QueueStage;
 
 struct Sent {
@@ -142,6 +145,93 @@ impl Status {
             What::Change(change) => Some(change),
             What::Message(_) | What::Other => None,
         })
+    }
+}
+
+impl Viewer {
+    /// Whether anything tells what the session is like: itself, or the one that
+    /// it starts like.
+    pub(super) fn is_known(&self) -> bool {
+        self.status().is_some() || self.known.carried.is_some()
+    }
+
+    /// What the session is like, with what the user changed since it said so.
+    /// While nothing tells, it is as `configured`. `model` finds one of this
+    /// machine.
+    pub fn shown_status(
+        &self,
+        configured: impl FnOnce() -> SessionStatus,
+        model: impl Fn(&str) -> Option<ActiveModel>,
+    ) -> SessionStatus {
+        let carried = || Some(self.known.carried.as_ref()?.status.clone());
+        let said = self.status().map(status_of);
+        // What a running session did not confirm is pending.
+        let runs = said.is_some();
+        let mut status = said.or_else(carried).unwrap_or_else(configured);
+        for change in self.known.status.changes() {
+            match change {
+                SessionChange::SetMode { mode } => {
+                    mode.as_str().clone_into(&mut status.mode);
+                    status.mode_pending = runs;
+                }
+                SessionChange::SetReasoning { effort } => {
+                    effort.label().clone_into(&mut status.reasoning);
+                    status.reasoning_pending = runs;
+                }
+                SessionChange::SetFastMode { enabled } => status.fast_mode = *enabled,
+                // Another machine has models of its own.
+                SessionChange::SetModel { model: key } if self.is_here() => {
+                    if let Some(model) = model(key) {
+                        status.active_model = Some(model);
+                    }
+                }
+                _ => {}
+            }
+        }
+        status
+    }
+}
+
+/// The model of a session elsewhere, as far as showing it needs.
+fn shown_model(model: &ModelInfo) -> ActiveModel {
+    ActiveModel {
+        key: model.key.clone(),
+        provider_name: model.provider.clone(),
+        model_name: model.name.clone(),
+        display_name: model.display_name.clone(),
+        api_base: String::new(),
+        api_key_env: String::new(),
+        provider_type: model.provider_type.clone(),
+        config: protocol::ModelConfig {
+            supports_fast_mode: Some(model.capabilities.fast_mode),
+            supported_reasoning_efforts: Some(model.capabilities.reasoning_efforts.clone()),
+            default_reasoning_effort: model.capabilities.default_reasoning_effort.clone(),
+            ..Default::default()
+        },
+        catalog: protocol::ModelCatalogMetadata {
+            resolved: model.resolved.clone(),
+            show_in_picker: model.visible,
+            ..Default::default()
+        },
+        availability: ModelAvailability::Available,
+        agent: None,
+    }
+}
+
+fn status_of(snapshot: &Snapshot) -> SessionStatus {
+    SessionStatus {
+        active_model: snapshot.model.as_ref().map(shown_model),
+        cost: snapshot.cost_usd,
+        mode: snapshot.report.session.mode.clone().unwrap_or_default(),
+        mode_pending: snapshot.mode_pending,
+        reasoning: snapshot.reasoning.clone(),
+        reasoning_pending: snapshot.reasoning_pending,
+        reasoning_cycle: snapshot.reasoning_cycle.clone(),
+        fast_mode: snapshot.fast_mode,
+        context_recalculating: snapshot.context.recalculating,
+        context_tokens: snapshot.context.tokens,
+        context_window: snapshot.context.window,
+        context_stale: snapshot.context.stale,
     }
 }
 

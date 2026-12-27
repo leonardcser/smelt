@@ -1,11 +1,11 @@
 //! What the harness does with the session and the UI alike.
 
 use crate::app::TuiApp;
-use smelt_core::lua::LuaRuntime;
+use smelt_core::lua::{LuaRuntime, PartRuntime as _};
 use smelt_core::part::Part;
 use smelt_core::Core;
-use smelt_harness::lifecycle::Configured;
 use smelt_harness::session::Session;
+use smelt_lifecycle::Configured;
 
 /// A part whose Lua a test runs.
 pub(crate) trait PartLua: Configured {
@@ -18,7 +18,7 @@ pub(crate) trait PartLua: Configured {
 
     /// The same with the private API.
     fn run_bundled_lua(&mut self, snippet: &str) -> Result<(), String> {
-        let lua = self.parts().1.lua.clone();
+        let lua = self.parts().1.base().lua.clone();
         let result = self.enter(|| {
             let environment = smelt_core::lua::module::bundled_chunk_environment(&lua)?;
             lua.load(snippet).set_environment(environment).exec()
@@ -33,12 +33,12 @@ pub(crate) trait PartLua: Configured {
     }
 
     fn eval_lua<T: mlua::FromLuaMulti>(&mut self, snippet: &str) -> Result<T, String> {
-        let lua = self.parts().1.lua.clone();
+        let lua = self.parts().1.base().lua.clone();
         self.enter(|| lua.load(snippet).eval().map_err(|error| error.to_string()))
     }
 
     fn lua_int_global(&self, name: &str) -> Option<i64> {
-        self.parts().1.lua.globals().get(name).ok()
+        self.parts().1.base().lua.globals().get(name).ok()
     }
 }
 

@@ -1,19 +1,20 @@
 //! How the session runs the user's config.
 
 use super::context_window::ContextWindowRequest;
-use super::lua::SessionLua;
 use super::queue::QueuedInput;
 use super::Session;
-use crate::lifecycle::{
-    commit_generation, install_config, report_cwd_change, Configured, CwdCause, CwdChange,
-    Lifecycle, LuaTransition, ReloadScope,
-};
-use crate::managed_models::ManagedModels;
 use smelt_core::config::ResolvedSettings;
-use smelt_core::lua::{LuaBringUpError, LuaCandidate, LuaGeneration, ToolInvocationContext};
+use smelt_core::lua::{
+    LuaBringUpError, LuaCandidate, LuaGeneration, LuaRuntime, ToolInvocationContext,
+};
+use smelt_core::managed_models::ManagedModels;
 use smelt_core::part::Part;
 use smelt_core::prompt_inputs::PromptInputs;
 use smelt_core::RuntimeState;
+use smelt_lifecycle::{
+    commit_generation, install_config, report_cwd_change, Configured, CwdCause, CwdChange,
+    Lifecycle, LuaTransition, ReloadScope,
+};
 use smelt_worktree::ProjectContext;
 use std::rc::Rc;
 
@@ -66,15 +67,15 @@ impl Configured for Session {
 
     fn load(
         &mut self,
-        candidate: LuaCandidate<SessionLua>,
+        candidate: LuaCandidate<LuaRuntime>,
     ) -> (
-        Result<LuaGeneration<SessionLua>, LuaBringUpError>,
+        Result<LuaGeneration<LuaRuntime>, LuaBringUpError>,
         Self::Staged,
     ) {
         (self.enter(|| candidate.load()), ())
     }
 
-    fn commit(&mut self, generation: LuaGeneration<SessionLua>, (): Self::Staged) {
+    fn commit(&mut self, generation: LuaGeneration<LuaRuntime>, (): Self::Staged) {
         commit_generation(self, generation);
         self.core.questions.clear();
         // Lua of the generation before prepared them.

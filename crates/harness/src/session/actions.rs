@@ -2,7 +2,7 @@
 //!
 //! Every such request has the authority of the user in front of the UI.
 
-use super::typed::Sender;
+use super::sender::Sender;
 use super::Session;
 use futures_util::future::{FutureExt, Shared};
 use protocol::ask::{Approval, Ask};
@@ -18,8 +18,9 @@ use std::future::Future;
 use std::pin::Pin;
 use tokio::sync::oneshot::{self, error::TryRecvError};
 
-/// How many requests keep their answers.
-const KEPT_ANSWERS: usize = 64;
+/// How many requests keep their answers. A UI that was away repeats what it did
+/// not hear back from, after others may have done a lot.
+const KEPT_ANSWERS: usize = 1024;
 
 /// The answer to a request, or to each time that it came.
 pub(crate) type Answer = Shared<Pin<Box<dyn Future<Output = Reply> + Send>>>;
@@ -97,11 +98,7 @@ fn returned(prompt: Option<Prompt>) -> Acted {
 pub(crate) const SETTLED: &str = "the request is no longer pending";
 
 impl Session {
-    pub(crate) fn act(
-        &mut self,
-        action: Action,
-        caller: Option<ApiCaller>,
-    ) -> Result<Done, String> {
+    pub(crate) fn act(&mut self, action: Action, caller: ApiCaller) -> Result<Done, String> {
         match action {
             Action::Submit { prompt, steer } => {
                 let stage = if steer {

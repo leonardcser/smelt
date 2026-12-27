@@ -6,13 +6,13 @@ use super::config::CwdOwner;
 use super::request_hooks::PendingRequest;
 use super::working::TurnPhase;
 use super::Session;
-use crate::lifecycle::{
-    Configured, CwdCause, CwdChange, LuaTransition, PreparedProject, ProjectPreparation,
-};
 use engine::HostCall;
 use smelt_core::busy::BusyToken;
 use smelt_core::part::Part;
 use smelt_kernel::RequestDecision;
+use smelt_lifecycle::{
+    Configured, CwdCause, CwdChange, LuaTransition, PreparedProject, ProjectPreparation,
+};
 
 #[derive(Default)]
 pub(super) struct HostWorkState {

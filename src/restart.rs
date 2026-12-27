@@ -5,7 +5,7 @@
 //! process in place, so it keeps the process id and the terminal. Elsewhere
 //! this process waits for it and exits with its status.
 
-use smelt_harness::lifecycle::exit::HANDOFF_ENV;
+use smelt_lifecycle::exit::HANDOFF_ENV;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;

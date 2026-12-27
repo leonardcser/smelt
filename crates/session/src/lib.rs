@@ -227,6 +227,7 @@ mod ephemeral_dir;
 mod error;
 pub mod history;
 pub mod id;
+pub mod latest_work;
 mod open;
 mod saved;
 mod snapshots;

@@ -20,8 +20,8 @@ use smelt_core::lua::{BringUpKind, CommandArgs, LuaBringUpError, LuaShared};
 use smelt_core::part::Part as _;
 use smelt_core::FrontendKind;
 use smelt_edit::{ModalId, OverlayId, VimMode, WinId};
-use smelt_harness::lifecycle::Configured;
 use smelt_harness::session::{Session, SessionOptions};
+use smelt_lifecycle::Configured;
 use smelt_session::SessionPersistence;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -732,7 +732,8 @@ impl Parts {
             frontend,
             self.lua_runtime_override.clone(),
             Some(self.cwd.clone()),
-        );
+        )
+        .with_api(smelt_harness::session::api::register);
         // Bound each Lua pump by work count alone, so how far one pump gets
         // does not depend on machine load.
         lua.shared().set_pump_time(None);

@@ -71,7 +71,6 @@ impl LuaRuntime {
             ApiVisibility::Public,
         );
 
-        smelt_harness::session::api::register(lua, &smelt, &shared.core)?;
         keymap::register(lua, &smelt, shared)?;
         theme::register(lua, &smelt)?;
         buf::register(lua, &smelt, shared)?;

@@ -2,8 +2,8 @@
 
 use std::time::{Duration, Instant};
 
-use crate::lifecycle::exit::{ExitKind, ExitStatus};
 use smelt_control::Afterwards;
+use smelt_lifecycle::exit::{ExitKind, ExitStatus};
 
 use super::control::ExitIntent;
 use super::handoff::HeldTurn;

@@ -5,22 +5,23 @@ use super::{Call, Caller, Envelope, Operation, Reply, Response};
 use crate::session::feed::{LastAction, Next};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use protocol::feed::Update;
-use smelt_control::wire::{Answer, Following, Part, Say, Watched};
+use smelt_control::wire::{Answer, Following, Part, Say};
 use smelt_control::{transport, Action, ControlError, SessionError};
-use smelt_core::lua::ApiCaller;
 use smelt_jsonrpc::ndjson::{Frame, FrameReader, FrameWriter};
 use std::collections::{HashMap, VecDeque};
-use std::future::Future;
+use std::future::{pending, ready, Future};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot, watch, Semaphore};
 use tokio::task::JoinSet;
-use tokio::time::{sleep_until, timeout, Instant};
-use tokio_util::sync::CancellationToken;
+use tokio::time::{sleep, sleep_until, timeout, Instant};
+use tokio_util::sync::DropGuard;
 
 const MAX_CONNECTIONS: usize = 16;
+/// How long to wait after a connection that could not be accepted.
+const ACCEPT_AGAIN: Duration = Duration::from_millis(100);
 /// Leaves connections available for cancellation and approval.
 const MAX_WAITS: usize = 12;
 
@@ -39,8 +40,14 @@ impl Listener {
                 tokio::select! {
                     Some(_) = jobs.join_next(), if !jobs.is_empty() => {},
                     accepted = acceptor.accept(), if jobs.len() < MAX_CONNECTIONS => {
-                        let Ok(stream) = accepted else { break };
-                        jobs.spawn(serve(stream, tx.clone(), waits.clone(), control.clone()));
+                        match accepted {
+                            Ok(stream) => {
+                                let serve = serve(stream, tx.clone(), waits.clone(), control.clone());
+                                jobs.spawn(serve);
+                            }
+                            // Such as too many open files, which passes.
+                            Err(_) => sleep(ACCEPT_AGAIN).await,
+                        }
                     }
                 }
             }
@@ -96,7 +103,7 @@ async fn serve(
         None
     };
     let (follows, shows) = match &operation {
-        Operation::Follow { agent, viewer, .. } => (Some(agent.clone()), viewer.is_some()),
+        Operation::Follow(follower) => (Some(follower.at.clone()), follower.viewer.is_some()),
         _ => (None, false),
     };
     let speaker = Speaker {
@@ -108,16 +115,18 @@ async fn serve(
     let needs_control = super::needs_control(&operation);
     let revoked = async move {
         if !needs_control || control.wait_for(|given| *given).await.is_err() {
-            std::future::pending::<()>().await;
+            pending::<()>().await;
         }
         let _ = control.wait_for(|given| !given).await;
     };
     let (ack, flushed) = matches!(operation, Operation::Stop { .. } | Operation::Restart)
         .then(oneshot::channel)
         .unzip();
-    let (mut call, rx) = speaker.call(operation, None);
+    let (mut call, rx) = speaker.call(operation);
     // Both keep the slot: the work can outlive the connection.
     call.caller.slot = slot.clone();
+    // What is only for the answer does not.
+    let _waits = call.caller.cancel.clone().drop_guard();
     call.flushed = flushed;
     tx.send(call).await.map_err(|_| "session closed")?;
     let respond = async {
@@ -158,13 +167,10 @@ async fn serve(
         _ = reader.read() => None,
         () = revoked => None,
     };
-    if let (Some((update, _connection)), Some(agent)) = (followed, follows) {
-        let follower = Follower {
-            speaker,
-            owner: tx,
-            agent,
-        };
-        follower.stream(update, &mut reader, &mut writer).await?;
+    if let (Some((update, _connection)), Some(at)) = (followed, follows) {
+        let follower = Follower { speaker, owner: tx };
+        let streamed = follower.stream((at, update), &mut reader, &mut writer);
+        streamed.await?;
     }
     Ok(())
 }
@@ -186,8 +192,6 @@ const MAX_ASKED: usize = 64;
 struct Follower {
     speaker: Speaker,
     owner: mpsc::Sender<Call>,
-    /// The agent that it watches from the start.
-    agent: Option<Watched>,
 }
 
 /// When to ask again for entries that could not be read.
@@ -226,30 +230,28 @@ impl ReadAgain {
     }
 }
 
-pub(super) type Asked = Pin<Box<dyn Future<Output = Answer> + Send>>;
+/// The answer to a request, once there is one.
+pub(super) type Answering = Pin<Box<dyn Future<Output = Answer> + Send>>;
 
 impl Follower {
+    /// Keeps the follower up to date, which asked for the `first` update as it
+    /// was `at`.
     async fn stream(
         self,
-        first: oneshot::Receiver<Next>,
+        (mut at, first): (Following, oneshot::Receiver<Next>),
         reader: &mut FrameReader<impl AsyncBufRead + Unpin>,
         writer: &mut FrameWriter<impl AsyncWrite + Unpin>,
     ) -> Result<(), String> {
-        let mut at = Following {
-            agent: self.agent.clone(),
-            ..Following::default()
-        };
         let mut again = ReadAgain::default();
-        let mut asked = FuturesUnordered::<Asked>::new();
-        // Stop the calls that run. They go on when the connection ends.
-        let mut stops = HashMap::<u64, CancellationToken>::new();
+        let mut asked = FuturesUnordered::<Answering>::new();
+        let mut awaited = HashMap::<u64, DropGuard>::new();
         let (part, mut parts) = mpsc::unbounded_channel::<Part>();
         // An answer waits for an update from after it was given, so that the
         // follower sees what a request did before it hears that it is done.
         // The next update is recent enough for the first `shown` of them.
         let mut answers = VecDeque::<Answer>::new();
         let mut shown = 0;
-        let mut update: UpdateSoon = Box::pin(async { Ok(ready(first).await?) });
+        let mut update: UpdateSoon = Box::pin(async { Ok(finished(first).await?) });
         loop {
             let read_again = again.at;
             tokio::select! {
@@ -257,7 +259,7 @@ impl Follower {
                 // What a call gave comes before its answer.
                 Some(part) = parts.recv() => writer.write(&serde_json::json!(part)).await?,
                 Some(answer) = asked.next(), if !asked.is_empty() => {
-                    stops.remove(&answer.answer);
+                    awaited.remove(&answer.answer);
                     answers.push_back(answer);
                     if shown == 0 {
                         shown = answers.len();
@@ -270,25 +272,17 @@ impl Follower {
                     };
                     match serde_json::from_value(frame) {
                         Ok(Say::Act { id, action, key, .. }) => {
-                            let full = asked.len() >= MAX_ASKED;
-                            let reply = match full {
-                                true => Err("too many waiting requests".into()),
-                                false => {
-                                    let (caller, stop) = caller(id, &action, &part).unzip();
-                                    stops.extend(stop.map(|stop| (id, stop)));
-                                    let act = Operation::Act { action, key };
-                                    let (call, response) = self.speaker.call(act, caller);
-                                    self.owner.send(call).await.map_err(|_| "session closed")?;
-                                    Ok(response)
-                                }
-                            };
-                            asked.push(Box::pin(answer(id, reply)));
-                        }
-                        Ok(Say::Forget { id }) => {
-                            if let Some(stop) = stops.remove(&id) {
-                                stop.cancel();
+                            if asked.len() >= MAX_ASKED {
+                                let reply = Err("too many waiting requests".into());
+                                asked.push(Box::pin(ready(Answer { answer: id, reply })));
+                                continue;
                             }
+                            let (call, answer, waits) = self.speaker.ask(id, action, key, &part);
+                            self.owner.send(call).await.map_err(|_| "session closed")?;
+                            asked.push(answer);
+                            awaited.insert(id, waits);
                         }
+                        Ok(Say::Forget { id }) => drop(awaited.remove(&id)),
                         Ok(say) => {
                             at.say(&say);
                             if say.wanted().is_some() {
@@ -347,14 +341,14 @@ impl Follower {
     }
 
     fn update(&self, at: Following, pause: Duration, at_once: bool) -> UpdateSoon {
-        let (mut call, response) = self.speaker.call(at.next(None), None);
+        let (mut call, response) = self.speaker.call(Operation::Follow(at.into()));
         call.caller.at_once = at_once;
         let owner = self.owner.clone();
         Box::pin(async move {
             tokio::time::sleep(pause).await;
             owner.send(call).await.map_err(|_| "session closed")?;
             match response.await.map_err(|_| "session closed")? {
-                Ok(Response::Follow(update, _)) => Ok(ready(update).await?),
+                Ok(Response::Follow(update, _)) => Ok(finished(update).await?),
                 _ => Err("the session can no longer be followed".into()),
             }
         })
@@ -378,25 +372,6 @@ async fn write_answers(
     Ok(())
 }
 
-/// Who hears what the function that request `id` calls gives, and what stops it.
-pub(super) fn caller(
-    id: u64,
-    action: &Action,
-    parts: &mpsc::UnboundedSender<Part>,
-) -> Option<(ApiCaller, CancellationToken)> {
-    if !matches!(action, Action::Call { .. }) {
-        return None;
-    }
-    let (parts, cancel) = (parts.clone(), CancellationToken::new());
-    let caller = ApiCaller {
-        parts: Box::new(move |part| {
-            let _ = parts.send(Part { part_of: id, part });
-        }),
-        cancel: cancel.clone(),
-    };
-    Some((caller, cancel))
-}
-
 /// Who says something on a connection.
 #[derive(Clone, Default)]
 pub(super) struct Speaker {
@@ -409,7 +384,26 @@ pub(super) struct Speaker {
 }
 
 impl Speaker {
-    pub fn call(&self, operation: Operation, parts: Option<ApiCaller>) -> (Call, Asking) {
+    /// The request `id` to do `action`, and its answer. What is only for the
+    /// answer stops when the guard is dropped. A function that it calls gives
+    /// `parts` before.
+    pub fn ask(
+        &self,
+        id: u64,
+        action: Action,
+        key: Option<String>,
+        parts: &mpsc::UnboundedSender<Part>,
+    ) -> (Call, Answering, DropGuard) {
+        let parts = parts.clone();
+        let (mut call, response) = self.call(Operation::Act { action, key });
+        call.caller.parts = Some(Box::new(move |part| {
+            let _ = parts.send(Part { part_of: id, part });
+        }));
+        let waits = call.caller.cancel.clone().drop_guard();
+        (call, Box::pin(answer(id, response)), waits)
+    }
+
+    pub fn call(&self, operation: Operation) -> (Call, Asking) {
         let (reply, response) = oneshot::channel();
         let call = Call {
             session: self.session.clone(),
@@ -417,7 +411,6 @@ impl Speaker {
             caller: Caller {
                 shows: self.shows,
                 last_action: self.last_action.clone(),
-                parts,
                 controls: true,
                 ..Caller::trusted(self.from.clone())
             },
@@ -431,24 +424,22 @@ impl Speaker {
 pub(super) type Asking = oneshot::Receiver<Result<Response, SessionError>>;
 type UpdateSoon = Pin<Box<dyn Future<Output = Result<Update, String>> + Send>>;
 
-async fn ready(update: oneshot::Receiver<Next>) -> Result<Update, &'static str> {
+async fn finished(update: oneshot::Receiver<Next>) -> Result<Update, &'static str> {
     let next = update.await.map_err(|_| "conversation closed")?;
     Ok(next.finish().await)
 }
 
 /// What the session answers to the request `id`. A session that ends leaves some
 /// without an answer, and their connection with it.
-pub(super) async fn answer(id: u64, response: Result<Asking, SessionError>) -> Answer {
-    let reply = async {
-        let Ok(response) = response?.await else {
-            return std::future::pending().await;
-        };
-        response?.reply().wait().await
+async fn answer(id: u64, response: Asking) -> Answer {
+    let Ok(response) = response.await else {
+        return pending().await;
     };
-    Answer {
-        answer: id,
-        reply: reply.await,
-    }
+    let reply = match response {
+        Ok(response) => response.reply().wait().await,
+        Err(error) => Err(error),
+    };
+    Answer { answer: id, reply }
 }
 
 #[tokio::test]
@@ -486,6 +477,15 @@ async fn oversized_wait_returns_a_control_error_instead_of_disconnecting() {
 
 #[tokio::test(start_paused = true)]
 async fn entries_that_cannot_be_read_yet_follow_while_updates_go_on() {
+    for from_the_start in [true, false] {
+        read_entries_again(from_the_start).await;
+    }
+}
+
+/// A follower asks for entries that can only be read later, in its request to
+/// follow or after it.
+#[cfg(test)]
+async fn read_entries_again(from_the_start: bool) {
     use protocol::feed::{Cursor, Page, Wanted};
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (tx, mut calls) = mpsc::channel::<Call>(1);
@@ -496,20 +496,20 @@ async fn entries_that_cannot_be_read_yet_follow_while_updates_go_on() {
         let feed = crate::session::feed::Feed::default();
         let (mut sent, mut reads) = (0, Vec::new());
         while let Some(call) = calls.recv().await {
-            let Operation::Follow { before, .. } = call.operation else {
+            let Operation::Follow(follower) = call.operation else {
                 panic!("only follows")
             };
             sent += 1;
             let mut update = Update {
                 cursor: Cursor(sent.to_string()),
-                reset: sent == 1,
+                reset: follower.at.since.is_none(),
                 ..Update::default()
             };
-            if let Some(before) = before {
+            if let Some(wanted) = follower.at.wanted {
                 reads.push(Instant::now());
                 if reads.len() > unreadable {
                     update.page = Some(Box::new(Page {
-                        wanted: Wanted::before(before),
+                        wanted,
                         entries: Vec::new(),
                         first: None,
                         end: false,
@@ -534,14 +534,22 @@ async fn entries_that_cannot_be_read_yet_follow_while_updates_go_on() {
     let (read, write) = tokio::io::split(client);
     let mut reader = FrameReader::new("test", BufReader::new(read));
     let mut writer = FrameWriter::new("test", write);
-    let follow = serde_json::json!({"session": "owner", "operation": {"method": "follow"}});
+    let mut operation = serde_json::json!({"method": "follow"});
+    if from_the_start {
+        // As one that lost its connection.
+        operation["since"] = "0".into();
+        operation["before"] = asked.into();
+    }
+    let follow = serde_json::json!({"session": "owner", "operation": operation});
     writer.write(&follow).await.unwrap();
     // The acknowledgement and the first update.
     for _ in 0..2 {
         reader.read().await.unwrap();
     }
-    let earlier = Say::from(Wanted::before(asked));
-    writer.write(&serde_json::json!(earlier)).await.unwrap();
+    if !from_the_start {
+        let earlier = Say::from(Wanted::before(asked));
+        writer.write(&serde_json::json!(earlier)).await.unwrap();
+    }
     let page = loop {
         let Some(Frame::Json(update)) = reader.read().await.unwrap() else {
             panic!("missing update")

@@ -1,6 +1,6 @@
 //! The transcript as the records saved with the session.
 
-use protocol::feed::{TranscriptUpdate, Wanted};
+use protocol::feed::{Find, Found, TranscriptUpdate, Wanted};
 use protocol::HistoryItem;
 use smelt_session::document::PageRead;
 use smelt_session::history::SessionHistory;
@@ -105,6 +105,19 @@ impl RecordLog for SessionTranscript {
         let page = self.history().page(wanted, bytes);
         let store = self.store.clone();
         Box::new(move || page.read(|| store?.reader().ok()))
+    }
+}
+
+impl SessionTranscript {
+    /// Finishes a search on a thread that may wait for storage. `None` when that
+    /// can't be read now.
+    pub(crate) fn find(
+        &self,
+        find: Find,
+    ) -> impl FnOnce(&dyn Fn() -> bool) -> Option<Found> + Send + 'static {
+        let read = self.history().find(find);
+        let store = self.store.clone();
+        move |is_over| read.read(|| store?.reader().ok(), is_over)
     }
 }
 

@@ -4,8 +4,8 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyEventState, Ke
 use protocol::{AgentMode, EngineEvent};
 use smelt_core::part::Part as _;
 use smelt_edit::{VimMode, WinId};
-use smelt_harness::lifecycle::Configured as _;
 use smelt_harness::session::history::HistoryDeltaKind;
+use smelt_lifecycle::Configured as _;
 use std::time::Duration;
 
 fn wait_for_frame(app: &mut TestApp, text: &str) -> String {

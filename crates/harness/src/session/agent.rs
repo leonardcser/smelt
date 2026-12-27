@@ -153,7 +153,7 @@ impl std::fmt::Debug for TurnInputPrepared {
 #[derive(Default)]
 pub(super) struct TurnSubmissions {
     next_operation_id: u64,
-    input_work: crate::latest_work::LatestWork,
+    input_work: smelt_session::latest_work::LatestWork,
     pending: Option<PendingTurn>,
 }
 

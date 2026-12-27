@@ -2,7 +2,7 @@
 use super::{
     default_message_limit, Action, Image, SessionChange, SessionError, SubmissionId, View, Viewer,
 };
-use protocol::feed::{Cursor, Earlier, Place, Update, Wanted};
+use protocol::feed::{Cursor, Earlier, Find, Place, Update, Wanted};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use strum::VariantNames;
@@ -32,30 +32,8 @@ pub enum Operation {
         refresh: Option<String>,
     },
     Events,
-    /// Send what comes after `since`, and keep sending until the caller leaves.
-    Follow {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        since: Option<Cursor>,
-        /// Send the entries before this one first.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        before: Option<u64>,
-        /// See [`Earlier::through`].
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        through: Option<u64>,
-        /// Send the entries after this one first.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        after: Option<u64>,
-        /// Send the entries around this place first.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        at: Option<Place>,
-        /// Send the transcript of this agent too.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        agent: Option<Watched>,
-        /// The caller is a UI in front of a user. The session counts on it for
-        /// as long as it follows.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        viewer: Option<Viewer>,
-    },
+    /// Send what comes next, and keep sending until the caller leaves.
+    Follow(Subscriber),
     Restart,
     Stop {
         /// End what runs and drop what the user left unsent, instead of
@@ -70,6 +48,8 @@ pub enum Operation {
         #[serde(default, skip_serializing_if = "View::is_default")]
         view: View,
     },
+    /// The next entry of the transcript that may show some text.
+    FindEntry(Find),
     Submission {
         submission: String,
     },
@@ -162,6 +142,11 @@ impl Operation {
         )
     }
 
+    /// Whether it changes nothing, so it can run again when the answer is lost.
+    pub fn only_reads(&self) -> bool {
+        self.reads_saved() || matches!(self, Self::FindEntry(_))
+    }
+
     /// Whether the session gets something to work on.
     pub fn gives_work(&self) -> bool {
         matches!(self, Self::Send { .. })
@@ -169,7 +154,7 @@ impl Operation {
 
     /// Whether the answer goes on for as long as the caller listens.
     pub fn streams(&self) -> bool {
-        matches!(self, Self::Events | Self::Follow { .. })
+        matches!(self, Self::Events | Self::Follow(_))
     }
 
     /// Whether the answer waits for work that has no time limit.
@@ -211,10 +196,110 @@ pub struct Watched {
 pub struct Following {
     /// What it has seen.
     pub since: Option<Cursor>,
-    /// The entries that it asks for.
+    /// The entries that it asks for, which come first.
     pub wanted: Option<Wanted>,
     /// The agent that it watches.
     pub agent: Option<Watched>,
+}
+
+/// A request to follow a session.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(try_from = "SubscriberFields", into = "SubscriberFields")]
+pub struct Subscriber {
+    pub at: Following,
+    /// The caller is a UI in front of a user. The session counts on it for as
+    /// long as it follows.
+    pub viewer: Option<Viewer>,
+}
+
+/// A [`Subscriber`] as it is sent. A follower waits for what it asked for, so
+/// whatever this version does not understand is an error.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct SubscriberFields {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    since: Option<Cursor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    before: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    through: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    after: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<Place>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent: Option<Watched>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    viewer: Option<Viewer>,
+}
+
+impl TryFrom<SubscriberFields> for Subscriber {
+    type Error = &'static str;
+
+    fn try_from(fields: SubscriberFields) -> Result<Self, Self::Error> {
+        let SubscriberFields {
+            since,
+            before,
+            through,
+            after,
+            at,
+            agent,
+            viewer,
+        } = fields;
+        let wanted = match (before, through, after, at) {
+            (None, None, None, None) => None,
+            (Some(before), through, None, None) => {
+                Some(Wanted::Before(Earlier { before, through }))
+            }
+            (None, None, Some(after), None) => Some(Wanted::After { after }),
+            (None, None, None, Some(at)) => Some(Wanted::At { at }),
+            _ => return Err("expected one of before, after and at"),
+        };
+        let at = Following {
+            since,
+            wanted,
+            agent,
+        };
+        Ok(Self { at, viewer })
+    }
+}
+
+impl From<Subscriber> for SubscriberFields {
+    fn from(Subscriber { at, viewer }: Subscriber) -> Self {
+        let Following {
+            since,
+            wanted,
+            agent,
+        } = at;
+        let fields = Self {
+            since,
+            agent,
+            viewer,
+            ..Self::default()
+        };
+        match wanted {
+            None => fields,
+            Some(Wanted::Before(Earlier { before, through })) => Self {
+                before: Some(before),
+                through,
+                ..fields
+            },
+            Some(Wanted::After { after }) => Self {
+                after: Some(after),
+                ..fields
+            },
+            Some(Wanted::At { at }) => Self {
+                at: Some(at),
+                ..fields
+            },
+        }
+    }
+}
+
+impl From<Following> for Subscriber {
+    fn from(at: Following) -> Self {
+        Self { at, viewer: None }
+    }
 }
 
 impl Following {
@@ -251,28 +336,6 @@ impl Following {
             }
         }
     }
-
-    /// Asks for what comes next.
-    pub fn next(self, viewer: Option<Viewer>) -> Operation {
-        let (mut before, mut through, mut after, mut at) = (None, None, None, None);
-        match self.wanted {
-            Some(Wanted::Before(earlier)) => {
-                (before, through) = (Some(earlier.before), earlier.through);
-            }
-            Some(Wanted::After { after: known }) => after = Some(known),
-            Some(Wanted::At { at: place }) => at = Some(place),
-            None => {}
-        }
-        Operation::Follow {
-            since: self.since,
-            before,
-            through,
-            after,
-            at,
-            agent: self.agent,
-            viewer,
-        }
-    }
 }
 
 /// What a follower says on the connection that shows it the session.
@@ -291,8 +354,8 @@ pub enum Say {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
     },
-    /// Nobody waits for the answer to the request `id` any more. A call to a
-    /// function stops.
+    /// Nobody waits for the answer to the request `id` any more. A search and a
+    /// call to a function stop.
     Forget { id: u64 },
     /// Send entries that come before the ones it has.
     Earlier(Earlier),
@@ -330,13 +393,6 @@ impl From<Wanted> for Say {
             Wanted::At { at } => Self::At { at },
         }
     }
-}
-
-/// What a request to follow names, of which only one can be.
-pub fn wanted(before: Option<Earlier>, after: Option<u64>, at: Option<Place>) -> Option<Wanted> {
-    let before = before.map(Wanted::Before);
-    let after = after.map(|after| Wanted::After { after });
-    at.map(|at| Wanted::At { at }).or(after).or(before)
 }
 
 /// What the function that the request `part_of` calls gives to one of its
@@ -389,4 +445,54 @@ fn every_change_is_a_method_and_parses_like_one() {
         Some(Err(_))
     ));
     assert!(Operation::parse("events", serde_json::json!({})).is_none());
+}
+
+#[test]
+fn a_request_to_follow_keeps_everything_that_a_follower_asks_for() {
+    let earlier = Earlier {
+        before: 9,
+        through: Some(2),
+    };
+    let everything = [
+        Wanted::before(9),
+        Wanted::Before(earlier),
+        Wanted::After { after: 7 },
+        Wanted::At { at: Place::Start },
+        Wanted::At {
+            at: Place::Entry(4),
+        },
+    ];
+    for wanted in everything.map(Some).into_iter().chain([None]) {
+        let at = Following {
+            since: Some(Cursor("1.2".into())),
+            wanted,
+            agent: Some(Watched {
+                session: "agent".into(),
+                since: None,
+            }),
+        };
+        let follow = Operation::Follow(Subscriber { at, viewer: None });
+        let sent = serde_json::json!(follow);
+        let heard: Operation = serde_json::from_value(sent.clone()).unwrap();
+        let Operation::Follow(Subscriber { at, .. }) = &heard else {
+            panic!("{heard:?}")
+        };
+        assert_eq!(at.wanted, wanted);
+        assert_eq!(serde_json::json!(heard), sent);
+    }
+}
+
+#[test]
+fn a_request_for_entries_that_this_version_does_not_understand_is_refused() {
+    let follow = |fields: Value| serde_json::from_value::<Subscriber>(fields);
+    for unknown in [
+        serde_json::json!({"at": {"message": 3}}),
+        serde_json::json!({"before": "first"}),
+        serde_json::json!({"before": 3, "after": 1}),
+        serde_json::json!({"through": 3}),
+        serde_json::json!({"between": [1, 3]}),
+    ] {
+        assert!(follow(unknown.clone()).is_err(), "{unknown}");
+    }
+    assert!(follow(serde_json::json!({})).is_ok());
 }

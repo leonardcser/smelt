@@ -4,9 +4,9 @@ use super::handoff::Handoff;
 use super::request_hooks::PendingRequest;
 use super::turn::TurnEnd;
 use super::Session;
-use crate::lifecycle::exit::{ExitKind, ExitStatus, NextProcess};
 use smelt_control::Afterwards;
 use smelt_core::part::Part;
+use smelt_lifecycle::exit::{ExitKind, ExitStatus, NextProcess};
 use std::time::Duration;
 
 /// How long the UIs may take to hear that the session ends.

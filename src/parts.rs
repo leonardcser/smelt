@@ -6,10 +6,10 @@ use smelt_core::env::RuntimeEnv;
 use smelt_core::lua::LuaRuntime;
 use smelt_core::prompt_inputs::PromptInputs;
 use smelt_core::{RuntimeSelections, RuntimeState, StartupOverrides};
-use smelt_harness::lifecycle::exit::{save_handoff, take_handoff, ExitStatus, NextProcess};
-use smelt_harness::lifecycle::signals;
 use smelt_harness::session::{self, Session, SessionOptions};
-use smelt_harness::startup::Services;
+use smelt_lifecycle::exit::{save_handoff, take_handoff, ExitStatus, NextProcess};
+use smelt_lifecycle::signals;
+use smelt_lifecycle::startup::Services;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -30,7 +30,7 @@ pub struct Setup {
 pub struct Agent {
     pub services: Services,
     pub prompt_inputs: PromptInputs,
-    pub managed_models: smelt_harness::managed_models::ManagedModels,
+    pub managed_models: smelt_core::managed_models::ManagedModels,
     pub persistence: smelt_session::SessionPersistence,
     pub origin: smelt_session::SessionOrigin,
 }

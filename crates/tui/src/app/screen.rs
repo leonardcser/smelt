@@ -4,10 +4,10 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::PathBuf;
 
-use smelt_harness::lifecycle::exit::ExitKind;
+use smelt_lifecycle::exit::ExitKind;
 
-use super::viewer::Viewer;
 use super::TuiApp;
+use super::Viewer;
 use crate::terminal_command::{Finished, TerminalCommand};
 use crate::window::{Attachment, AttachmentEvent};
 
@@ -219,7 +219,7 @@ impl TuiApp {
     #[cfg(unix)]
     fn handle_terminal_reply(&mut self, reply: crate::term_input::TerminalReply) {
         use crate::term_input::TerminalReply;
-        use smelt_harness::lifecycle::Configured;
+        use smelt_lifecycle::Configured;
         let Some(attachment) = self.screen.current() else {
             return;
         };

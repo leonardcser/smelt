@@ -1,59 +1,39 @@
 //! What the session waits for its user to decide, shown here.
 //!
-//! The session settles every request. This side only opens a dialog for each
-//! one, sends what the user chose, and closes the dialog once the request is
-//! gone, whoever answered it.
+//! This side only opens a dialog for each request, sends what the user chose, and
+//! closes the dialog once the request is gone, whoever answered it.
 
-use super::{News, Viewer};
 use crate::app::TuiApp;
-use protocol::ask::{Approval, Ask, ToolRequest};
+use protocol::ask::{Approval, ToolRequest};
 use serde_json::{json, Value};
-use smelt_control::Action;
 use smelt_core::part::Part;
 use smelt_core::signals::ConfirmRequested;
 use smelt_edit::ModalOwner;
 use smelt_transcript::transcript_model::ConfirmChoice;
+use smelt_viewer::{Asks, NewAsk, Shown};
 use std::rc::Rc;
 use std::sync::Arc;
 
-pub(super) enum Shown {
-    /// An approval, open or waiting for its turn.
-    Tool(Arc<ToolRequest>),
-    Question,
-    /// The session heard the user's answer, or is about to.
-    Answered,
-}
-
-impl Viewer {
-    /// Sends `answer`. If it does not arrive, the session's state says that the
-    /// request is still open.
-    fn answer(&mut self, request: String, answer: Value) {
-        self.known.asked.insert(request.clone(), Shown::Answered);
-        let action = Action::Answer {
-            request: request.clone(),
-            answer,
-        };
-        self.ask(action, move |key, acted| match acted {
-            Ok(acted) => News::Acted { key, acted },
-            Err(error) => News::Unanswered {
-                key,
-                request,
-                error,
-            },
-        });
-    }
-}
-
 impl TuiApp {
-    pub(super) fn show_asks(&mut self, asks: Vec<Ask>) {
-        let Some(viewer) = self.viewer_mut() else {
-            return;
-        };
-        let known = std::mem::take(&mut viewer.known.asked);
-        let (kept, settled): (Vec<_>, Vec<_>) = known
-            .into_iter()
-            .partition(|(request, _)| asks.iter().any(|ask| ask.request() == request));
-        viewer.known.asked.extend(kept);
+    pub(super) fn show_asks(&mut self, asks: Asks) {
+        self.hide_asks(asks.settled);
+        for (request, ask) in asks.new {
+            match ask {
+                NewAsk::Tool(call) => self
+                    .overlays
+                    .deferred_dialogs_mut()
+                    .push_confirm(Rc::new(ConfirmRequested { request, call })),
+                NewAsk::Question { name, data } => {
+                    self.with_lua(move |lua| lua.show_question(&request, &name, &data));
+                }
+            }
+        }
+        self.pump_lua();
+        self.open_deferred_dialogs();
+    }
+
+    /// Closes what shows the requests that are `settled`.
+    pub(super) fn hide_asks(&mut self, settled: Vec<(String, Shown)>) {
         for (request, shown) in settled {
             match shown {
                 Shown::Tool(_) => {
@@ -64,48 +44,11 @@ impl TuiApp {
                 Shown::Answered => {}
             }
         }
-        for ask in asks {
-            if self
-                .viewer()
-                .is_none_or(|viewer| viewer.known.asked.contains_key(ask.request()))
-            {
-                continue;
-            }
-            self.show_ask(ask);
-        }
-        self.pump_lua();
-        self.open_deferred_dialogs();
-    }
-
-    fn show_ask(&mut self, ask: Ask) {
-        let request = ask.request().to_owned();
-        let shown = match ask {
-            Ask::Tool { call, .. } => {
-                let call = Arc::<ToolRequest>::from(call);
-                self.overlays
-                    .deferred_dialogs_mut()
-                    .push_confirm(Rc::new(ConfirmRequested {
-                        request: request.clone(),
-                        call: call.clone(),
-                    }));
-                Shown::Tool(call)
-            }
-            Ask::Question { name, data, .. } => {
-                let question = request.clone();
-                self.with_lua(move |lua| lua.show_question(&question, &name, &data));
-                Shown::Question
-            }
-            // Its approver decides, with a key.
-            Ask::Change { .. } => return,
-        };
-        if let Some(viewer) = self.viewer_mut() {
-            viewer.known.asked.insert(request, shown);
-        }
     }
 
     /// The call that approval `request` is about, while it is pending.
     pub(crate) fn asked(&self, request: &str) -> Option<Arc<ToolRequest>> {
-        match self.viewer()?.known.asked.get(request)? {
+        match self.viewer()?.shown_request(request)? {
             Shown::Tool(call) => Some(call.clone()),
             Shown::Question | Shown::Answered => None,
         }
@@ -167,7 +110,7 @@ impl TuiApp {
         let Some(viewer) = self.viewer_mut() else {
             return;
         };
-        if matches!(viewer.known.asked.get(&request), Some(Shown::Question)) {
+        if matches!(viewer.shown_request(&request), Some(Shown::Question)) {
             viewer.answer(request, answer);
         }
     }

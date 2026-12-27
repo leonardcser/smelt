@@ -4,9 +4,11 @@
 
 use futures_util::future::BoxFuture;
 use futures_util::stream::{FuturesUnordered, StreamExt};
+use protocol::feed::Found;
 use smelt_control::{
-    Action, Afterwards, Client, Follow, FollowHandle, Followed, SessionError, Start,
+    Acted, Action, Afterwards, Client, Follow, FollowHandle, Followed, Prompt, SessionError, Start,
 };
+use smelt_core::projects::SavedProjects;
 use std::ffi::OsString;
 use std::future::Future;
 use std::path::PathBuf;
@@ -14,16 +16,46 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
-use super::News;
-
 /// How long the session may take to end or to go on alone.
 const LEAVE: Duration = Duration::from_secs(5);
 
 /// How long another session may take to hear that this UI left it.
 const LEAVE_BEHIND: Duration = Duration::from_secs(1);
 
+/// What reaches the UI, from the session or from what it waits for.
+pub(super) enum Heard {
+    Followed(Followed),
+    /// Nobody runs the session any more, or it cannot be shown. If it never
+    /// was, the user came from the one of `before`.
+    Gone {
+        error: Option<SessionError>,
+        before: Option<Client>,
+    },
+    Answered(Answered),
+    /// What a search in the transcript came to.
+    Found(Result<Found, SessionError>),
+    /// The projects whose roots are `roots`.
+    Projects {
+        roots: Vec<String>,
+        projects: SavedProjects,
+    },
+}
+
+/// The answer to something that the user did.
+pub(super) struct Answered {
+    /// How updates name what they did.
+    pub key: String,
+    /// How it reads in an error.
+    pub name: &'static str,
+    pub acted: Result<Acted, SessionError>,
+    /// What goes back to the user if the session did not do it.
+    pub prompt: Option<Prompt>,
+    /// The request of the session that it answers.
+    pub request: Option<String>,
+}
+
 /// What the UI wants of the task.
-pub(crate) enum Wanted {
+pub enum Wanted {
     Show(Box<Show>),
     /// Nothing more. The user leaves the session shown now, unless the UI comes
     /// back to it.
@@ -31,21 +63,21 @@ pub(crate) enum Wanted {
 }
 
 /// A session to show from now on, in place of the one before.
-pub(crate) struct Show {
+pub struct Show {
     pub follow: Follow,
     pub opening: Opening,
     /// What becomes of the one before, if the user left it.
     pub leaves: Option<Afterwards>,
-    news: mpsc::Sender<News>,
+    news: mpsc::Sender<Heard>,
 }
 
-#[cfg(any(test, feature = "harness"))]
+#[cfg(feature = "harness")]
 impl Show {
     /// Tells the UI that the session cannot be opened, in place of the one of
     /// `before`.
-    pub(crate) fn fail(&self, error: SessionError, before: Option<Client>) {
+    pub fn fail(&self, error: SessionError, before: Option<Client>) {
         let error = Some(error);
-        let _ = self.news.try_send(News::Gone { error, before });
+        let _ = self.news.try_send(Heard::Gone { error, before });
     }
 }
 
@@ -76,9 +108,9 @@ pub(super) struct Line {
     /// Takes what the user does.
     pub session: FollowHandle,
     wanted: mpsc::UnboundedSender<Wanted>,
-    news: mpsc::Receiver<News>,
+    news: mpsc::Receiver<Heard>,
     /// What else the UI waits for, if that has something to tell.
-    pending: FuturesUnordered<BoxFuture<'static, Option<News>>>,
+    pending: FuturesUnordered<BoxFuture<'static, Option<Heard>>>,
 }
 
 impl Line {
@@ -116,12 +148,12 @@ impl Line {
         let _ = self.wanted.send(show);
     }
 
-    pub fn expect(&self, news: impl Future<Output = Option<News>> + Send + 'static) {
+    pub fn expect(&self, news: impl Future<Output = Option<Heard>> + Send + 'static) {
         self.pending.push(Box::pin(news));
     }
 
     /// Cancel safe.
-    pub async fn news(&mut self) -> News {
+    pub async fn heard(&mut self) -> Heard {
         loop {
             tokio::select! {
                 biased;
@@ -146,7 +178,7 @@ impl Line {
                 tokio::select! {
                     () = wanted.closed() => break,
                     // The task may still wait to tell something.
-                    _ = self.news() => {}
+                    _ = self.heard() => {}
                 }
             }
         };
@@ -159,7 +191,7 @@ fn show(
     ui: &smelt_control::Viewer,
     opening: Opening,
     leaves: Option<Afterwards>,
-) -> (Wanted, FollowHandle, mpsc::Receiver<News>) {
+) -> (Wanted, FollowHandle, mpsc::Receiver<Heard>) {
     let mut follow = client.show(ui.clone());
     if matches!(opening, Opening::Await) {
         follow.await_start();
@@ -209,7 +241,7 @@ pub(super) async fn follow(ui: String, mut wants: mpsc::UnboundedReceiver<Wanted
                     }
                     Err(error) => {
                         let error = Some(error);
-                        let _ = show.news.send(News::Gone { error, before: back }).await;
+                        let _ = show.news.send(Heard::Gone { error, before: back }).await;
                         wants.recv().await
                     }
                 }
@@ -273,10 +305,10 @@ async fn follow_one(
                     before = None;
                 }
                 let stays = !ends_with(&next);
-                (News::Followed(next), stays)
+                (Heard::Followed(next), stays)
             }
             Ok(None) => (
-                News::Gone {
+                Heard::Gone {
                     error: None,
                     before: before.take(),
                 },
@@ -284,10 +316,10 @@ async fn follow_one(
             ),
             Err(error) => {
                 let (error, before) = (Some(error), before.take());
-                (News::Gone { error, before }, false)
+                (Heard::Gone { error, before }, false)
             }
         };
-        let moved = matches!(next, News::Followed(Followed::Moved(_)));
+        let moved = matches!(next, Heard::Followed(Followed::Moved(_)));
         if news.send(next).await.is_err() || !stays {
             return (wants.recv().await, moved.then_some(follow));
         }

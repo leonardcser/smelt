@@ -2357,7 +2357,7 @@ async fn installing_the_runtime_http_client_starts_managed_refreshes() {
 
     assert_eq!(
         app.managed_model_status(smelt_llm::auth::AuthProvider::Codex),
-        smelt_harness::managed_models::ManagedModelsStatus::Refreshing
+        smelt_core::managed_models::ManagedModelsStatus::Refreshing
     );
 }
 
@@ -2678,7 +2678,7 @@ fn expired_kimi_auth_preserves_selected_codex_model() {
 
     assert_eq!(
         app.managed_model_status(smelt_llm::auth::AuthProvider::KimiCode),
-        smelt_harness::managed_models::ManagedModelsStatus::Unauthenticated
+        smelt_core::managed_models::ManagedModelsStatus::Unauthenticated
     );
     assert!(app
         .session

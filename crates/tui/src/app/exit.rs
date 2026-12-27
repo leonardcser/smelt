@@ -3,7 +3,7 @@
 use super::handoff::Handoff;
 use super::TuiApp;
 use smelt_control::{Action, Afterwards};
-use smelt_harness::lifecycle::exit::{ExitKind, ExitStatus, NextProcess};
+use smelt_lifecycle::exit::{ExitKind, ExitStatus, NextProcess};
 
 /// A requested exit. The main loop ends at its next pass.
 #[derive(Default)]

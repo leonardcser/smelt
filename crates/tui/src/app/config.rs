@@ -5,13 +5,13 @@ use crate::lua::LuaRuntime;
 use smelt_control::Action;
 use smelt_core::config::ResolvedSettings;
 use smelt_core::lua::{BringUpKind, LuaBringUpError, LuaCandidate, LuaGeneration};
+use smelt_core::managed_models::ManagedModels;
 use smelt_core::part::Part;
 use smelt_core::{Core, RuntimeState};
-use smelt_harness::lifecycle::{
+use smelt_lifecycle::{
     commit_generation, install_config, Configured, CwdCause, CwdChange, Lifecycle, LuaTransition,
     ReloadScope,
 };
-use smelt_harness::managed_models::ManagedModels;
 use smelt_term::kitty;
 use smelt_worktree::ProjectContext;
 use std::path::PathBuf;
@@ -233,7 +233,7 @@ impl TuiApp {
         lua: smelt_core::lua::LuaRuntime,
         env: std::sync::Arc<smelt_core::env::RuntimeEnv>,
     ) -> Result<ResolvedSettings, String> {
-        let startup = smelt_harness::startup::resolve(
+        let startup = smelt_lifecycle::startup::resolve(
             &Default::default(),
             lua.to_config(),
             &lua.mode_names(),

@@ -3,7 +3,7 @@ use crate::client::request_key;
 use crate::local::HANDOVER;
 use crate::remote::RETRY_HOST;
 use crate::stream::{Next, Stream};
-use crate::wire::{Following, Operation, Reply, Say};
+use crate::wire::{Following, Operation, Reply, Say, Subscriber};
 use crate::{Acted, Action, Client, ControlError, SessionError, Viewer};
 use protocol::feed::{Ended, Moved, Update, Wanted};
 use serde_json::Value;
@@ -198,7 +198,7 @@ pub enum Answered {
     Done(Reply),
 }
 
-/// A function that the session was asked to call. Dropping this stops it.
+/// Something that the session does for the answer alone. Dropping this stops it.
 pub struct Calling {
     id: u64,
     orders: mpsc::UnboundedSender<Order>,
@@ -212,7 +212,7 @@ impl Drop for Calling {
 }
 
 /// An action that the session was asked to do. It happens without anybody
-/// waiting for it too, except for a function that is called.
+/// waiting for it too, unless it [is for its answer](Action::is_for_its_answer).
 pub(crate) struct Doing {
     answers: mpsc::UnboundedReceiver<Answered>,
     _calling: Option<Calling>,
@@ -243,12 +243,13 @@ impl Order {
     /// Whether the session can hear it twice and still does it once.
     fn repeats(&self) -> bool {
         match &self.say {
-            Say::Act { action, .. } => match action {
+            Say::Act { action, key, .. } => match action {
                 Action::Call { .. } => false,
+                Action::Operation { operation } if operation.only_reads() => true,
                 Action::Operation { operation } => {
-                    operation.reads_saved() || matches!(**operation, Operation::Change(_))
+                    key.is_some() && matches!(**operation, Operation::Change(_))
                 }
-                _ => true,
+                _ => key.is_some(),
             },
             _ => false,
         }
@@ -323,7 +324,7 @@ impl FollowHandle {
 
     pub(crate) fn ask(&self, action: Action, key: Option<String>) -> Doing {
         let (heard, answers) = mpsc::unbounded_channel();
-        let calls = matches!(action, Action::Call { .. });
+        let stops = action.is_for_its_answer();
         let hear = move |answered| {
             let _ = heard.send(answered);
         };
@@ -331,7 +332,7 @@ impl FollowHandle {
         let orders = self.orders.clone();
         Doing {
             answers,
-            _calling: calls.then(|| Calling { id, orders }),
+            _calling: stops.then(|| Calling { id, orders }),
         }
     }
 
@@ -351,7 +352,7 @@ impl FollowHandle {
         id
     }
 
-    fn say(&self, say: Say) {
+    pub(crate) fn say(&self, say: Say) {
         let _ = self.orders.send(Order { say, answers: None });
     }
 
@@ -404,12 +405,9 @@ impl Follow {
         }
     }
 
-    pub(crate) async fn open(
-        client: Client,
-        at: Following,
-        viewer: Option<Viewer>,
-    ) -> Result<Self, SessionError> {
-        let source = client.updates(at.clone(), viewer.clone()).await?;
+    pub(crate) async fn open(client: Client, follower: Subscriber) -> Result<Self, SessionError> {
+        let source = client.updates(follower.clone()).await?;
+        let Subscriber { at, viewer } = follower;
         Ok(Self {
             at,
             source: Some(source),
@@ -535,8 +533,11 @@ impl Follow {
                     }
                 }
             }
-            let updates = self.client.updates(self.at.clone(), self.viewer.clone());
-            match updates.await {
+            let follower = Subscriber {
+                at: self.at.clone(),
+                viewer: self.viewer.clone(),
+            };
+            match self.client.updates(follower).await {
                 Ok(mut source) => {
                     self.ask_again(&mut source);
                     self.source = Some(source);
@@ -544,9 +545,13 @@ impl Follow {
                     self.missing = None;
                 }
                 Err(error) => match (error, self.client.host().is_here()) {
-                    (error @ SessionError::Control(ControlError::Outdated), _) => {
-                        return Err(error)
-                    }
+                    // It would refuse the same request again.
+                    (
+                        error @ SessionError::Control(
+                            ControlError::Outdated | ControlError::Unsupported,
+                        ),
+                        _,
+                    ) => return Err(error),
                     _ if self.awaits_start => self.rest_until_start().await,
                     (SessionError::Control(ControlError::UnknownSession), _)
                     | (SessionError::Control(ControlError::Disconnected), true) => {

@@ -115,6 +115,12 @@ fn assert_resume_preview_is_visible(
 }
 
 fn open_long_resume_preview(guard: &TestEnvironmentGuard) -> TestApp {
+    open_resume_preview_of(guard, 180)
+}
+
+/// The preview of a session whose tool calls each put out `words` times a few
+/// words.
+fn open_resume_preview_of(guard: &TestEnvironmentGuard, words: usize) -> TestApp {
     {
         let mut app = TestApp::builder().build_with_test_home_guard(guard);
         app.push_transcript_block(smelt_transcript::transcript_model::Block::User {
@@ -135,7 +141,7 @@ fn open_long_resume_preview(guard: &TestEnvironmentGuard) -> TestApp {
                 invocation_id,
                 smelt_transcript::transcript_model::ToolStatus::Ok,
                 Some(Box::new(smelt_transcript::transcript_model::ToolOutput {
-                    content: format!("tool-{index} output ").repeat(180).into(),
+                    content: format!("tool-{index} output ").repeat(words).into(),
                     is_error: false,
                     metadata: None,
                     content_fields: Vec::new(),
@@ -611,6 +617,29 @@ fn resume_overlay_scrolls_the_preview_across_a_long_session() {
         sought_to_top.scroll_top,
     );
     assert_resume_preview_is_visible(&sought_to_top, "scrollbar seek");
+}
+
+#[test]
+fn resume_preview_shows_either_end_without_the_part_between() {
+    use smelt_edit::{DocumentCommand, Motion};
+    let guard = test_home_guard();
+    let mut app = open_resume_preview_of(&guard, 1_800);
+    let preview = app
+        .materialized_window_containing("tool-79")
+        .expect("the end of the saved session");
+    for (motion, shows) in [
+        (Motion::BufferStart, "resume preview regression"),
+        (Motion::BufferEnd, "tool-79"),
+        (Motion::BufferStart, "resume preview regression"),
+    ] {
+        let command = DocumentCommand::moving(motion);
+        assert!(app.tui.command_waits(preview.win, command, None));
+        app.wait_until("the other end", |app| !app.tui.transcript.seek.is_waiting());
+        app.render_silent();
+        assert!(app.materialized_window_containing(shows).is_some());
+        let held = app.tui.session_preview_records();
+        assert!(held < 80, "the preview holds {held} records");
+    }
 }
 
 #[test]

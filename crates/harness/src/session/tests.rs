@@ -37,7 +37,8 @@ fn headless(lua: &str) -> Fixture {
         )
         .with_user_config(smelt_paths::UserConfig::Clean),
     );
-    let mut runtime = LuaRuntime::new_for_runtime(&env, FrontendKind::Headless, None, None);
+    let mut runtime = LuaRuntime::new_for_runtime(&env, FrontendKind::Headless, None, None)
+        .with_api(super::api::register);
     let model = r#"
         smelt.provider.register("test", {
             type = "openai-compatible",
@@ -46,7 +47,7 @@ fn headless(lua: &str) -> Fixture {
         })
     "#;
     runtime.set_cli_lua(vec![model.into(), lua.into()]);
-    let resolved = crate::startup::resolve(
+    let resolved = smelt_lifecycle::startup::resolve(
         &Default::default(),
         runtime.to_config(),
         &runtime.mode_names(),

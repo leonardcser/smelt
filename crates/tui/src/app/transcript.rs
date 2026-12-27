@@ -133,13 +133,36 @@ impl JumpPosition for TranscriptPosition {
     }
 }
 
+/// Where a search in the transcript goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TranscriptSearchStart {
+    /// From a position on, or before it when it goes backward.
+    Position(TranscriptPosition),
+    /// With all of a block.
+    Block(BlockId),
+}
+
+impl TranscriptSearchStart {
+    pub(crate) fn block_id(&self) -> BlockId {
+        match self {
+            Self::Position(position) => position.at.block_id,
+            Self::Block(block_id) => *block_id,
+        }
+    }
+}
+
 /// What a search came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TranscriptSearchStep {
     Found(TranscriptSearchMatch),
-    /// The entries before the first known one, or after the last one, come next.
-    /// The search goes on from here once they are known.
-    Unknown(Side, TranscriptPosition),
+    /// The entries on a side of the known ones come next.
+    Unknown {
+        side: Side,
+        /// Where the search goes on once they are known.
+        start: TranscriptPosition,
+        /// The block that it ends with.
+        until: BlockId,
+    },
     Missing,
 }
 

@@ -284,10 +284,11 @@ main loop.
 
 ### In a UI
 
-A UI starts with the latest entries. It asks for the page before them as the view gets
-near its start, or when a command needs more, such as a jump to the start or a search. The
-pages it got stay in memory. Keys that were typed while a jump waits for its pages apply once it
-arrived, since they build on where it ends up.
+A UI starts with the latest entries. It asks for the page before or after them as the view
+gets near either end. A jump to the start or to a search match gets the entries around that
+place, and they replace the ones it had. Of what it got, it keeps about 1 MiB around the view.
+Keys that were typed while a jump waits for its page apply once it arrived, since they build on
+where it ends up.
 
 The rows of an entry are estimated from its content until it is laid out. The estimate
 decides how long the scrollbar is and where a coarse seek goes. What is on screen, the
@@ -295,12 +296,13 @@ cursor and a selection are kept by their content, so they stay in place while ro
 them get measured or a page arrives.
 
 A preview of a saved session holds one run of its records, read from the store, and reads
-the ones on either side as the view gets near them.
+the ones on either side as the view gets near them. A jump to either end reads the run there.
 
 ### Search
 
-Transcript search runs over the entries that the UI has, with the pages before them read as
-it goes back. Search across sessions scans the text of their records in the store.
+Transcript search first looks at the entries that the UI has. When the next match is not among
+them, the session looks for it in memory and in the store, off the main loop, and the UI goes to
+the entry it names. Search across sessions scans the text of their records in the store.
 
 ## Ownership
 

@@ -85,7 +85,7 @@ which blocks changed at which revision. An update is built from that log and
 the **current** contents when the client is ready for one. So:
 
 - A slow client gets fewer, larger updates. It never holds up the session, and
-  it never misses anything.
+  always ends up with the current state. Of the events it gets the latest 64.
 - A dropped connection costs nothing. The same cursor works on a new one.
 - Memory is bounded by the log, whatever the number of clients.
 
@@ -100,8 +100,12 @@ A `reset` carries the latest entries. A client asks for others by page: those be
 after the ones it has, or those around a place, which it then has instead. So what it has
 always follows each other, and it can hold any part of a long transcript. The
 terminal UI gets the page before the ones it has as the view gets near it. A jump to the
-start or to a search match far back waits for its pages, and so do the keys typed meanwhile.
-It keeps about 1 MiB of entries, and forgets those furthest from the view.
+start or to a search match far back gets the page around it, and the keys typed meanwhile
+wait for that. It keeps about 1 MiB of entries, and forgets those furthest from the view.
+
+The session searches its whole transcript for a client, in the background, and answers with
+an entry that may show the text. Only the client knows what it shows of an entry, so it
+looks at that one itself and searches on if the text is not there.
 
 Time that passes is no change. A tool call or an agent tells when it started, and each
 UI runs its own clock from there.
@@ -203,7 +207,9 @@ that is too old to follow at all has to run smelt on that machine, over `ssh -t`
 | `smelt-protocol`   | The data: updates, entries, and the mirror that applies them.             |
 | `smelt-control`    | Hosts and clients: find, start, follow and drive sessions on any machine. |
 | `smelt-transcript` | Producing the feed from a transcript, and typed blocks for a UI.          |
-| `smelt-harness`    | The session itself.                                                       |
+| `smelt-viewer`     | What a UI of any kind knows of the session it shows. Draws nothing.       |
+| `smelt-lifecycle`  | How a session and a UI alike start, load the user's config and end.       |
+| `smelt-harness`    | The session itself. No UI links it.                                       |
 | `smelt-tui`        | The terminal UI.                                                          |
 
 [ACP](https://agentclientprotocol.com) is an adapter over the same client

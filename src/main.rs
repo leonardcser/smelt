@@ -17,10 +17,10 @@ use cli::{
 };
 use headless::Printer;
 use smelt_core::prompt_inputs::{PromptInputs, SystemPrompt};
-use smelt_harness::lifecycle::exit::HANDOFF_ENV;
-use smelt_harness::lifecycle::signals;
 use smelt_harness::session::{RunOptions, Stay};
-use smelt_harness::startup::Services;
+use smelt_lifecycle::exit::HANDOFF_ENV;
+use smelt_lifecycle::signals;
+use smelt_lifecycle::startup::Services;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tui::app::Opening;
@@ -392,7 +392,8 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
         kind.frontend(),
         std::env::var_os("SMELT_RUNTIME_DIR").map(std::path::PathBuf::from),
         Some(cwd.clone()),
-    );
+    )
+    .with_api(smelt_harness::session::api::register);
     lua_runtime.set_cli_lua(cli_lua);
     lua_runtime.load_bundled_early();
     lua_runtime.load_early_init();
@@ -646,12 +647,12 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
 
     let resolution_startup = smelt_perf::perf::begin("startup:resolution");
     let clock: Arc<dyn protocol::clock::Clock> = Arc::new(protocol::clock::RealClock);
-    let resolved = smelt_harness::startup::resolve(
+    let resolved = smelt_lifecycle::startup::resolve(
         &startup::parse(&args, &env),
         lua_runtime.to_config(),
         &lua_runtime.mode_names(),
     );
-    let smelt_harness::startup::ResolvedStartup {
+    let smelt_lifecycle::startup::ResolvedStartup {
         runtime,
         overrides: startup_overrides,
         selections: startup_selections,

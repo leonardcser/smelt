@@ -11,48 +11,10 @@ use smelt_core::host::{
     SessionHome, SessionInfo, SessionStatus,
 };
 use smelt_core::lua::ask::AskRequest;
-use smelt_core::lua::{
-    Invocation, LuaRuntime, PartRuntime, LUA_WORK_BATCH, MAX_PENDING_LUA_COMMANDS,
-};
+use smelt_core::lua::{Invocation, LUA_WORK_BATCH, MAX_PENDING_LUA_COMMANDS};
 use smelt_core::part::Part;
 use smelt_core::SessionCore;
-use std::path::Path;
 use std::sync::Arc;
-
-/// [`LuaRuntime`] with the API of a session.
-pub struct SessionLua(LuaRuntime);
-
-impl SessionLua {
-    pub fn new(mut runtime: LuaRuntime) -> Self {
-        if runtime.load_error.is_none() {
-            let smelt = runtime.lua.globals().get("smelt");
-            let registered = smelt
-                .and_then(|smelt| super::api::register(&runtime.lua, &smelt, runtime.shared()));
-            runtime.load_error = registered.err().map(|error| error.to_string());
-        }
-        Self(runtime)
-    }
-}
-
-impl std::ops::Deref for SessionLua {
-    type Target = LuaRuntime;
-
-    fn deref(&self) -> &LuaRuntime {
-        &self.0
-    }
-}
-
-impl std::ops::DerefMut for SessionLua {
-    fn deref_mut(&mut self) -> &mut LuaRuntime {
-        &mut self.0
-    }
-}
-
-impl PartRuntime for SessionLua {
-    fn next_generation(&self, target_cwd: Option<&Path>) -> Self {
-        Self::new(self.0.next_generation(target_cwd))
-    }
-}
 
 scoped_thread_local!(static mut SESSION: for<'a> &'a mut Session);
 

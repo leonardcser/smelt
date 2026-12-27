@@ -1,7 +1,7 @@
 //! The signals that end the UI or resize its terminal.
 
 use crate::app::AppEvent;
-use smelt_harness::lifecycle::signals::{self, EndSignal};
+use smelt_lifecycle::signals::{self, EndSignal};
 use tokio::sync::mpsc::UnboundedSender;
 
 /// Reports signals to the app until the process ends.

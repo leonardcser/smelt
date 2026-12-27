@@ -1,7 +1,7 @@
 use super::{Event, Session};
-use crate::lifecycle::Configured;
-use crate::managed_models::{ManagedModels, ManagedProviderModels, RefreshToken};
+use smelt_core::managed_models::{ManagedModels, ManagedProviderModels, RefreshToken};
 use smelt_core::part::Part;
+use smelt_lifecycle::Configured;
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

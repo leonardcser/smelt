@@ -1,4 +1,5 @@
 use super::*;
+use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use smelt_test_support::bench;
 use std::sync::Arc;
 
@@ -373,7 +374,6 @@ fn click_title(app: &mut TestApp, label: &str) {
 }
 
 fn click_at(app: &mut TestApp, at: (u16, u16)) {
-    use crossterm::event::{MouseButton, MouseEventKind};
     app.mouse(MouseEventKind::Down(MouseButton::Left), at);
     app.mouse(MouseEventKind::Up(MouseButton::Left), at);
 }
@@ -709,7 +709,6 @@ fn diff_plugin_continuous_navigation_horizontal_scroll_sidebar_and_close() {
 }
 
 fn click_diff_row(app: &mut TestApp, win: WinId, row: u16) {
-    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     let rect = app.ui_probe().win(win).unwrap().viewport.unwrap().rect;
     for kind in [
         MouseEventKind::Down(MouseButton::Left),
@@ -728,28 +727,30 @@ fn click_diff_row(app: &mut TestApp, win: WinId, row: u16) {
     app.render_silent();
 }
 
+/// Column and a row of the divider between the file tree and the preview.
+fn diff_divider(app: &TestApp) -> (u16, u16) {
+    let probe = app.ui_probe();
+    let rect = probe.win(preview(app)).unwrap().viewport.unwrap().rect;
+    (rect.x - 1, rect.y + 4)
+}
+
+/// Moves or presses the mouse at a place, and paints what that shows.
+fn point_at_diff(app: &mut TestApp, kind: MouseEventKind, (column, row): (u16, u16)) {
+    app.feed_one(SourceEvent::Term(Event::Mouse(MouseEvent {
+        kind,
+        row,
+        column,
+        modifiers: KeyModifiers::NONE,
+    })));
+    paint_diff(app);
+}
+
 fn drag_diff_divider(app: &mut TestApp, delta: i16) {
-    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
-    let rect = app
-        .ui_probe()
-        .win(preview(app))
-        .unwrap()
-        .viewport
-        .unwrap()
-        .rect;
-    for (kind, delta) in [
-        (MouseEventKind::Down(MouseButton::Left), 0),
-        (MouseEventKind::Drag(MouseButton::Left), delta),
-        (MouseEventKind::Up(MouseButton::Left), delta),
-    ] {
-        app.feed_one(SourceEvent::Term(Event::Mouse(MouseEvent {
-            kind,
-            row: rect.y + 4,
-            column: (rect.x - 1).saturating_add_signed(delta),
-            modifiers: KeyModifiers::NONE,
-        })));
-        paint_diff(app);
-    }
+    let (column, row) = diff_divider(app);
+    let moved = (column.saturating_add_signed(delta), row);
+    point_at_diff(app, MouseEventKind::Down(MouseButton::Left), (column, row));
+    point_at_diff(app, MouseEventKind::Drag(MouseButton::Left), moved);
+    point_at_diff(app, MouseEventKind::Up(MouseButton::Left), moved);
 }
 
 #[test]
@@ -2230,8 +2231,6 @@ fn diff_tree_passive_preview_sync_keeps_folders_collapsed() {
 
 #[test]
 fn diff_tree_folder_click_selects_on_press_and_toggles_on_release() {
-    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
-
     let mut app = TestApp::builder().build();
     let sidebar = open_folder_click_fixture(&mut app);
     let win = preview(&app);
@@ -2310,8 +2309,6 @@ fn diff_tree_folder_click_selects_on_press_and_toggles_on_release() {
 
 #[test]
 fn diff_tree_consecutive_folder_clicks_work_after_projection_changes() {
-    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
-
     let mut app = TestApp::builder().build();
     app.set_terminal_size(110, 28);
     app.run_lua_result(r#"
@@ -2397,8 +2394,6 @@ fn diff_tree_consecutive_folder_clicks_work_after_projection_changes() {
 
 #[test]
 fn diff_tree_folder_click_cancels_when_its_target_changes() {
-    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
-
     for interruption in [
         "other row",
         "outside",
@@ -2916,7 +2911,6 @@ fn diff_preview_index_keys_act_on_hunks_but_not_through_pending_vim_input() {
 
 #[test]
 fn diff_wheel_scroll_updates_sidebar_in_both_directions() {
-    use crossterm::event::{MouseEvent, MouseEventKind};
     let mut app = TestApp::builder().build();
     app.set_terminal_size(100, 24);
     open_fixture(&mut app, 100);
@@ -3847,7 +3841,6 @@ fn paint_diff(app: &mut TestApp) {
 }
 
 fn wheel_diff(app: &mut TestApp, win: WinId, down: bool) {
-    use crossterm::event::{MouseEvent, MouseEventKind};
     let rect = app.ui_probe().win(win).unwrap().viewport.unwrap().rect;
     app.feed_one(SourceEvent::Term(Event::Mouse(MouseEvent {
         kind: if down {
@@ -4134,6 +4127,12 @@ fn diff_viewer_benchmark() {
                     );
                 }
             }
+            let left = MouseButton::Left;
+            let (divider, divider_row) = diff_divider(&app);
+            if operation == "split_resize" {
+                let press = MouseEventKind::Down(left);
+                point_at_diff(&mut app, press, (divider, divider_row));
+            }
             let mut samples = Vec::new();
             let mut max_allocated = 0;
             let mut collapsed = std::collections::BTreeSet::new();
@@ -4162,7 +4161,12 @@ fn diff_viewer_benchmark() {
                         assert_eq!(app.ui_probe().win(win).unwrap().cursor_abs_row(), row);
                     }
                     "wheel" | "highlighted_wheel" => wheel_diff(&mut app, win, i % 20 < 10),
-                    "split_resize" => drag_diff_divider(&mut app, if i % 2 == 0 { 4 } else { -4 }),
+                    "split_resize" => {
+                        let column = divider + if i % 2 == 0 { 4 } else { 0 };
+                        let drag = MouseEventKind::Drag(left);
+                        point_at_diff(&mut app, drag, (column, divider_row));
+                        assert_eq!(diff_divider(&app).0, column);
+                    }
                     "file_shortcut" => {
                         let focus = app.ui_probe().focus();
                         app.press_mod(
@@ -4209,6 +4213,9 @@ fn diff_viewer_benchmark() {
                     assert!(!window.row_source().unwrap().is_pending());
                 }
                 assert!(app.ui_probe().buf(window.buf).unwrap().line_count() <= 40);
+            }
+            if operation == "split_resize" {
+                point_at_diff(&mut app, MouseEventKind::Up(left), (divider, divider_row));
             }
             bench::record_durations("diff", &case, operation, &samples);
             samples.sort();
@@ -4364,7 +4371,6 @@ fn summarize(metric: &str, samples: Vec<Duration>) {
 #[test]
 #[ignore = "timed benchmark: cargo xtask bench diff"]
 fn diff_interaction_benchmark() {
-    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     let patch = interaction_fixture();
     let dir = tempfile::tempdir().unwrap();
     let patch_path = dir.path().join("fixture.patch");
@@ -4593,7 +4599,6 @@ fn diff_search_keeps_preview_focus_across_repeated_searches() {
 
 #[test]
 fn diff_preview_mouse_drag_paints_selection_and_copies() {
-    use crossterm::event::{MouseButton, MouseEventKind};
     let mut app = TestApp::builder().build();
     app.set_terminal_size(160, 32);
     open_fixture(&mut app, 3);

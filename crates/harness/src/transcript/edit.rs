@@ -40,12 +40,13 @@ pub(crate) fn commit_request_item(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use protocol::feed::{Entry, EntryChange, Page, Place, Wanted};
+    use protocol::feed::{Entry, EntryChange, Find, Page, Place, Wanted};
     use protocol::{Content, ReasoningEffort, StyledLines};
+    use serde::Deserialize;
     use smelt_session::document::{MetadataMutation, RuntimeSessionMetadata};
     use smelt_session::{ContextTokenIdentity, RecordLog, Session, SessionDocument};
     use smelt_transcript::content::stream_parser::{StreamParser, ToolStart};
-    use smelt_transcript::transcript_model::ToolStatus;
+    use smelt_transcript::transcript_model::{transcript_search_text, ToolState, ToolStatus};
     use std::collections::{HashMap, VecDeque};
     use std::time::{Duration, Instant};
 
@@ -435,8 +436,30 @@ mod tests {
         Some(read)
     }
 
+    /// The entry that `find` is about, among all the `entries` of a transcript.
+    fn next_that_shows(entries: &[Entry], find: &Find) -> Option<u64> {
+        let at = |id| entries.iter().position(|entry| entry.id == id);
+        let (from, until, all) = (at(find.from)?, at(find.until)?, entries.len());
+        let mut order = (1..=all).map(|step| match find.backward {
+            true => (from + all - step) % all,
+            false => (from + step) % all,
+        });
+        let last = order.clone().position(|at| at == until)?;
+        let shows = |at: &usize| {
+            let entry = &entries[*at];
+            let block = Block::deserialize(&entry.block).unwrap();
+            let tool = entry.tool.as_ref();
+            let tool = tool.map(|tool| ToolState::deserialize(tool).unwrap());
+            let text = transcript_search_text(&block, tool.as_ref()).unwrap();
+            text.contains(&find.text)
+        };
+        let first = Some(from).filter(|at| find.included && shows(at));
+        let found = first.or_else(|| order.by_ref().take(last + 1).find(shows));
+        found.map(|at| entries[at].id)
+    }
+
     #[test]
-    fn paging_reads_every_entry_however_many_left_memory() {
+    fn paging_and_searches_reach_every_entry_however_many_left_memory() {
         let store = TestStore::new();
         let mut whole = document(Session::new(1, std::path::PathBuf::from("/tmp")));
         let mut document = document(whole.session().clone());
@@ -455,13 +478,13 @@ mod tests {
         };
         let mut state = 7_u64;
         let (mut paged, mut from_store, mut above_known) = (0, 0, 0);
-        let mut moved = 0;
+        let (mut moved, mut found, mut missed) = (0, 0, 0);
         for step in 0..600 {
             state = state
                 .wrapping_mul(6_364_136_223_846_793_005)
                 .wrapping_add(1_442_695_040_888_963_407);
             let choice = state >> 33;
-            let label = format!("{step} {}", "text ".repeat(choice as usize % 9));
+            let label = format!("{step:03} {}", "text ".repeat(choice as usize % 9));
             for document in [&mut whole, &mut document] {
                 let count = document.records().history().record_count();
                 match choice % 8 {
@@ -531,7 +554,26 @@ mod tests {
                 }
                 moved += 1;
             }
+            let some = |part: usize| Some(expected.get(part % expected.len().max(1))?.id);
+            let [from, until] = [some(choice as usize / 64), some(choice as usize / 512)];
+            if let Some((from, until)) = from.zip(until) {
+                let find = Find {
+                    text: format!("{:03}", (step + 1) * choice as usize / 3 % (step + 9)),
+                    from,
+                    included: choice.is_multiple_of(7),
+                    until,
+                    backward: choice.is_multiple_of(3),
+                };
+                let context = format!("step {step}, {find:?}");
+                let shows = next_that_shows(&expected, &find);
+                if let Some(result) = document.records().find(find)(&|| false) {
+                    assert_eq!(result.entry, shows, "{context}");
+                    found += usize::from(shows.is_some());
+                    missed += usize::from(shows.is_none());
+                }
+            }
         }
+        assert!(found > 100 && missed > 100, "{found} {missed}");
         assert!(paged > 300 && from_store > 150, "{paged} {from_store}");
         assert!(above_known > 150, "{above_known}");
         assert!(moved > 1_200, "{moved}");

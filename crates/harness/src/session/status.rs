@@ -509,7 +509,7 @@ impl Session {
         let selection = &self.core.config.model_selection;
         let (availability, reason) = selection.status();
         let reason = reason.map(str::to_owned);
-        let providers = crate::managed_models::ManagedModels::provider_kinds()
+        let providers = smelt_core::managed_models::ManagedModels::provider_kinds()
             .into_iter()
             .map(|provider| {
                 let state = self.managed_models.provider(provider);

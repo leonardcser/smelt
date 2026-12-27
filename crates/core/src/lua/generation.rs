@@ -10,9 +10,10 @@ use tokio::sync::mpsc;
 
 /// The runtime a part of smelt, its session or its UI, runs its config on:
 /// [`LuaRuntime`] with the API of that part.
-pub trait PartRuntime:
-    std::ops::Deref<Target = LuaRuntime> + std::ops::DerefMut<Target = LuaRuntime> + Sized
-{
+pub trait PartRuntime: Sized {
+    fn base(&self) -> &LuaRuntime;
+    fn base_mut(&mut self) -> &mut LuaRuntime;
+
     /// A fresh VM for the next generation: empty registries over the services
     /// of the same session.
     fn next_generation(&self, target_cwd: Option<&Path>) -> Self;
@@ -24,7 +25,22 @@ pub trait PartRuntime:
 
     /// Empties the registries of a generation that has been replaced.
     fn retire(&self) {
-        (**self).retire();
+        self.base().retire();
+    }
+}
+
+/// The runtime of a part that adds nothing to it but functions.
+impl PartRuntime for LuaRuntime {
+    fn base(&self) -> &LuaRuntime {
+        self
+    }
+
+    fn base_mut(&mut self) -> &mut LuaRuntime {
+        self
+    }
+
+    fn next_generation(&self, target_cwd: Option<&Path>) -> Self {
+        LuaRuntime::next_generation(self, target_cwd)
     }
 }
 
@@ -139,7 +155,7 @@ pub struct LuaCandidate<R> {
 
 impl<R: PartRuntime> LuaCandidate<R> {
     pub fn id(&self) -> u64 {
-        self.runtime.shared().generation_id()
+        self.runtime.base().shared().generation_id()
     }
 
     pub fn runtime(&self) -> &R {
@@ -155,8 +171,8 @@ impl<R: PartRuntime> LuaCandidate<R> {
                 .map(|state| state.as_ref().map_err(String::as_str)),
             source: self.source,
         };
-        if let Some(message) = self.runtime.load_generation(load) {
-            let location = self.runtime.load_failure_location().cloned();
+        if let Some(message) = self.runtime.base_mut().load_generation(load) {
+            let location = self.runtime.base().load_failure_location().cloned();
             return Err(LuaBringUpError {
                 message,
                 location: location.unwrap_or(LuaLoadFailureLocation {
@@ -167,15 +183,16 @@ impl<R: PartRuntime> LuaCandidate<R> {
         }
         let desired = self
             .runtime
+            .base()
             .execution()
             .snapshot_desired_state()
             .map_err(|message| LuaBringUpError::new("runtime_resolution", None, message))?;
-        let mut warnings = self.runtime.take_load_warnings();
+        let mut warnings = self.runtime.base_mut().take_load_warnings();
         warnings.extend(self.runtime.config_warnings());
         Ok(LuaGeneration {
             desired,
-            manifest: LuaLoadManifest::discover(&self.runtime, Some(&self.target_cwd)),
-            project_trust: self.runtime.project_trust_state(&self.target_cwd),
+            manifest: LuaLoadManifest::discover(self.runtime.base(), Some(&self.target_cwd)),
+            project_trust: self.runtime.base().project_trust_state(&self.target_cwd),
             warnings,
             runtime: self.runtime,
         })
@@ -196,8 +213,8 @@ impl<R: PartRuntime> LuaGeneration<R> {
     /// It retires like any other.
     pub fn early(runtime: R, target_cwd: Option<&Path>) -> Self {
         Self {
-            desired: LuaDesiredState::collect(&runtime),
-            manifest: LuaLoadManifest::discover(&runtime, target_cwd),
+            desired: LuaDesiredState::collect(runtime.base()),
+            manifest: LuaLoadManifest::discover(runtime.base(), target_cwd),
             project_trust: TrustState::NoContent,
             warnings: Vec::new(),
             runtime,
@@ -205,7 +222,7 @@ impl<R: PartRuntime> LuaGeneration<R> {
     }
 
     pub fn id(&self) -> u64 {
-        self.runtime.shared().generation_id()
+        self.runtime.base().shared().generation_id()
     }
 
     pub fn desired(&self) -> &LuaDesiredState {
@@ -249,7 +266,11 @@ pub struct LuaController<R> {
 impl<R: PartRuntime> LuaController<R> {
     pub fn new(generation: LuaGeneration<R>) -> Self {
         let (wakeup_tx, wakeup_rx) = mpsc::unbounded_channel();
-        generation.shared().waker().install(wakeup_tx.clone());
+        generation
+            .base()
+            .shared()
+            .waker()
+            .install(wakeup_tx.clone());
         Self {
             generation,
             wakeup_tx,
@@ -270,7 +291,7 @@ impl<R: PartRuntime> LuaController<R> {
 
     fn note_wakeup(&self, wakeup: Wakeup) {
         if wakeup == Wakeup::Paint {
-            self.generation.shared().request_frame();
+            self.generation.base().shared().request_frame();
         }
     }
 
@@ -294,10 +315,10 @@ impl<R: PartRuntime> LuaController<R> {
     ) -> LuaCandidate<R> {
         let id = self.generation.id().wrapping_add(1);
         let runtime = self.generation.next_generation(Some(inputs.target_cwd));
-        let shared: &Arc<LuaShared> = runtime.shared();
+        let shared: &Arc<LuaShared> = runtime.base().shared();
         shared.set_candidate_skills(inputs.skills);
         shared.set_generation_id(id);
-        runtime.set_wakeup_sender(self.wakeup_sender());
+        runtime.base().set_wakeup_sender(self.wakeup_sender());
         LuaCandidate {
             runtime,
             state,
@@ -310,7 +331,7 @@ impl<R: PartRuntime> LuaController<R> {
     /// replaces.
     pub fn commit(&mut self, generation: LuaGeneration<R>) {
         std::mem::replace(&mut self.generation, generation).retire();
-        self.generation.activate();
+        self.generation.base().activate();
     }
 
     /// The failure of the last bring-up, until a generation commits.
@@ -341,30 +362,9 @@ impl<R> std::ops::DerefMut for LuaController<R> {
 mod tests {
     use super::*;
 
-    struct Plain(LuaRuntime);
-
-    impl std::ops::Deref for Plain {
-        type Target = LuaRuntime;
-        fn deref(&self) -> &LuaRuntime {
-            &self.0
-        }
-    }
-
-    impl std::ops::DerefMut for Plain {
-        fn deref_mut(&mut self) -> &mut LuaRuntime {
-            &mut self.0
-        }
-    }
-
-    impl PartRuntime for Plain {
-        fn next_generation(&self, target_cwd: Option<&Path>) -> Self {
-            Self(self.0.next_generation(target_cwd))
-        }
-    }
-
     #[test]
     fn a_paint_wakeup_asks_for_a_frame_and_work_does_not() {
-        let generation = LuaGeneration::early(Plain(LuaRuntime::new()), None);
+        let generation = LuaGeneration::early(LuaRuntime::new(), None);
         let mut controller = LuaController::new(generation);
 
         controller.shared().take_frame_request();

@@ -355,7 +355,7 @@ let user = follow.handle(); // Clone it into whatever handles the input.
 let mut mirror = Mirror::default();
 while let Some(next) = follow.next().await? {
     let Followed::Update(update) = next else { continue };
-    if mirror.apply(update).is_err() {
+    if mirror.apply(*update).is_err() {
         follow.handle().start_over();
     }
     draw(mirror.entries(), mirror.part("status"));

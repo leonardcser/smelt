@@ -2514,6 +2514,7 @@ dependencies = [
  "smelt-harness",
  "smelt-jsonrpc",
  "smelt-kernel",
+ "smelt-lifecycle",
  "smelt-llm",
  "smelt-paths",
  "smelt-perf",
@@ -2718,6 +2719,7 @@ dependencies = [
  "smelt-engine",
  "smelt-jsonrpc",
  "smelt-kernel",
+ "smelt-lifecycle",
  "smelt-llm",
  "smelt-lua-doc-derive",
  "smelt-mcp",
@@ -2755,6 +2757,26 @@ dependencies = [
  "smelt-perf",
  "smelt-protocol",
  "smelt-text",
+ "tokio",
+]
+
+[[package]]
+name = "smelt-lifecycle"
+version = "0.0.0-dev"
+dependencies = [
+ "libc",
+ "notify",
+ "serde",
+ "serde_json",
+ "smelt-core",
+ "smelt-engine",
+ "smelt-mcp",
+ "smelt-paths",
+ "smelt-perf",
+ "smelt-protocol",
+ "smelt-test-support",
+ "smelt-worktree",
+ "tempfile",
  "tokio",
 ]
 
@@ -3052,6 +3074,7 @@ dependencies = [
  "smelt-engine",
  "smelt-harness",
  "smelt-kernel",
+ "smelt-lifecycle",
  "smelt-llm",
  "smelt-lua-doc-derive",
  "smelt-mcp",
@@ -3066,6 +3089,7 @@ dependencies = [
  "smelt-tools",
  "smelt-transcript",
  "smelt-view",
+ "smelt-viewer",
  "smelt-worktree",
  "tempfile",
  "tokio",
@@ -3097,6 +3121,22 @@ dependencies = [
  "smelt-transcript",
  "tempfile",
  "tiny-skia",
+]
+
+[[package]]
+name = "smelt-viewer"
+version = "0.0.0-dev"
+dependencies = [
+ "futures-util",
+ "serde",
+ "serde_json",
+ "smelt-control",
+ "smelt-core",
+ "smelt-kernel",
+ "smelt-protocol",
+ "smelt-transcript",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -4106,6 +4146,7 @@ dependencies = [
  "serde_json",
  "smelt-cli",
  "smelt-core",
+ "smelt-harness",
  "smelt-llm",
  "smelt-lua-cats",
  "smelt-perf",

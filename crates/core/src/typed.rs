@@ -9,21 +9,6 @@ use smelt_buffer::attached::AttachedText;
 use smelt_buffer::attachment::{display_label, Attachment, ATTACHMENT_MARKER};
 use smelt_control::{Image, Prompt};
 use std::collections::HashMap;
-use tokio::sync::oneshot;
-
-/// Takes the input of one request that comes back to its user.
-pub struct Sender(oneshot::Sender<Prompt>);
-
-impl Sender {
-    pub fn new() -> (Self, oneshot::Receiver<Prompt>) {
-        let (returned, receiver) = oneshot::channel();
-        (Self(returned), receiver)
-    }
-
-    pub(crate) fn give_back(self, text: &AttachedText) {
-        let _ = self.0.send(prompt(text, true));
-    }
-}
 
 /// `text` as another process reads it.
 pub fn prompt(text: &AttachedText, pasted: bool) -> Prompt {
@@ -52,6 +37,7 @@ pub fn prompt(text: &AttachedText, pasted: bool) -> Prompt {
     }
 }
 
+/// What `prompt` was before it was sent.
 pub fn attached(prompt: Prompt) -> AttachedText {
     placed(&prompt).unwrap_or_else(|| {
         let images = prompt.images.into_iter();

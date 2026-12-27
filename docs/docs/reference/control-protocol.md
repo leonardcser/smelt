@@ -161,31 +161,32 @@ Session records include `pid`, `state`, `workspace`, `session` and:
 
 Every method here requires `session`.
 
-| Method                              | Other parameters                                  | Result                                                                                       |
-| ----------------------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `sessions/get`                      | None                                              | Live snapshot                                                                                |
-| `sessions/messages`                 | Optional `limit` (default 20), `before`, `view`   | `{rows, before, skipped}` with `{role, text}` rows, oldest first                             |
-| `sessions/last`                     | None                                              | String or `null`                                                                             |
-| `sessions/ask`                      | `text`                                            | String                                                                                       |
-| `sessions/send`                     | `text`, optional `images`, `key`                  | `{accepted: true, submission, key?}`. Pass `submission` to `sessions/wait` for the answer    |
-| `sessions/message`                  | `from`, `text` (up to 4 KiB)                      | Accepted                                                                                     |
-| `sessions/steer`                    | `turn`, `text`                                    | Accepted                                                                                     |
-| `sessions/cancel`                   | `turn`                                            | Accepted                                                                                     |
-| `sessions/submission`               | `submission`                                      | `state`: `queued`, `preparing`, `running`, `complete`, `failed` or `withdrawn`               |
-| `sessions/submissions`              | None                                              | `{submission, key?, from?, state, turn}` rows, newest first                                  |
-| `sessions/wait`                     | `submission`                                      | `{turn, text}` or an error                                                                   |
-| `sessions/withdraw`                 | `submission`                                      | Accepted if withdrawn or cancellation requested                                              |
-| `sessions/turns`                    | Optional `after` (0), `limit` (1-128, default 32) | `{turns, more, expired_through}`, oldest first                                               |
-| `sessions/turn`                     | `turn`                                            | `turn`, `outcome`, `started_at_ms`, `finished_at_ms`, `text`, `text_omitted` and any `pause` |
-| `sessions/models`                   | None                                              | Configured models, visibility, capabilities and pricing                                      |
-| `sessions/providers`                | None                                              | Provider names, types, credential availability, usage support and known plans                |
-| `sessions/modes`                    | None                                              | Registered modes with access and above-limit policy                                          |
-| `sessions/permissions`              | None                                              | Projects, roots, directory grants, tool and path approvals                                   |
-| `sessions/usage`                    | Optional `refresh` provider name                  | `tokens`, `cost_usd` and `accounts` with `fetched_at_ms` and `report`                        |
-| `sessions/commands`                 | None                                              | Array of `{name, desc, args, spec?, busy, headless}`                                         |
-| `sessions/requests`                 | None                                              | Requests that wait for a decision                                                            |
-| `sessions/restart`                  | None                                              | Accepted if idle                                                                             |
-| `sessions/stop`                     | Optional `now` to end running work too            | Accepted if idle or `now`                                                                    |
+| Method                 | Other parameters                                         | Result                                                                                       |
+| ---------------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `sessions/get`         | None                                                     | Live snapshot                                                                                |
+| `sessions/messages`    | Optional `limit` (default 20), `before`, `view`          | `{rows, before, skipped}` with `{role, text}` rows, oldest first                             |
+| `sessions/last`        | None                                                     | String or `null`                                                                             |
+| `sessions/ask`         | `text`                                                   | String                                                                                       |
+| `sessions/send`        | `text`, optional `images`, `key`                         | `{accepted: true, submission, key?}`. Pass `submission` to `sessions/wait` for the answer    |
+| `sessions/message`     | `from`, `text` (up to 4 KiB)                             | Accepted                                                                                     |
+| `sessions/steer`       | `turn`, `text`                                           | Accepted                                                                                     |
+| `sessions/cancel`      | `turn`                                                   | Accepted                                                                                     |
+| `sessions/submission`  | `submission`                                             | `state`: `queued`, `preparing`, `running`, `complete`, `failed` or `withdrawn`               |
+| `sessions/submissions` | None                                                     | `{submission, key?, from?, state, turn}` rows, newest first                                  |
+| `sessions/wait`        | `submission`                                             | `{turn, text}` or an error                                                                   |
+| `sessions/withdraw`    | `submission`                                             | Accepted if withdrawn or cancellation requested                                              |
+| `sessions/turns`       | Optional `after` (0), `limit` (1-128, default 32)        | `{turns, more, expired_through}`, oldest first                                               |
+| `sessions/turn`        | `turn`                                                   | `turn`, `outcome`, `started_at_ms`, `finished_at_ms`, `text`, `text_omitted` and any `pause` |
+| `sessions/find_entry`  | `text`, `from`, `until`, optional `included`, `backward` | `{entry}` or `{entry: null}`. See [Search the transcript](#search-the-transcript)            |
+| `sessions/models`      | None                                                     | Configured models, visibility, capabilities and pricing                                      |
+| `sessions/providers`   | None                                                     | Provider names, types, credential availability, usage support and known plans                |
+| `sessions/modes`       | None                                                     | Registered modes with access and above-limit policy                                          |
+| `sessions/permissions` | None                                                     | Projects, roots, directory grants, tool and path approvals                                   |
+| `sessions/usage`       | Optional `refresh` provider name                         | `tokens`, `cost_usd` and `accounts` with `fetched_at_ms` and `report`                        |
+| `sessions/commands`    | None                                                     | Array of `{name, desc, args, spec?, busy, headless}`                                         |
+| `sessions/requests`    | None                                                     | Requests that wait for a decision                                                            |
+| `sessions/restart`     | None                                                     | Accepted if idle                                                                             |
+| `sessions/stop`        | Optional `now` to end running work too                   | Accepted if idle or `now`                                                                    |
 
 Accepted means `{"accepted":true}`.
 
@@ -257,8 +258,8 @@ saw. Never send a private key over RPC.
 
 A UI subscribes with `updates: true`. This works for every running session of
 your account, also with control off. The first update has all the session shows,
-and each later one what changed. A slow reader gets fewer, larger updates and
-misses nothing.
+and each later one what changed. A slow reader gets fewer, larger updates, which
+always bring it to the current state. Of the `events` it gets the latest 64.
 
 ```json
 {"jsonrpc":"2.0","id":7,"method":"sessions/subscribe","params":{"session":"<id>","updates":true}}
@@ -340,6 +341,21 @@ A place is `"start"`, `"end"`, `{"entry": <id>}`, or `{"record": <n>}`, behind `
 Its page has some entries on both sides. They don't have to touch the ones you have, so forget
 those. From then on, also ignore new entries behind one you don't have, until a page had `end`.
 
+### Search the transcript
+
+`sessions/find_entry` looks for `text` in all entries, also those you don't have, and returns the ID
+of the next one that may show it. Then ask for that entry with `sessions/at`.
+
+| Parameter  | Meaning                                                                                                                                              |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `from`     | The search starts next to this entry and goes on around the end of the transcript                                                                    |
+| `included` | Optional: `true` starts with that entry instead                                                                                                      |
+| `until`    | The last entry it looks at. The same as `from` searches all of them.                                                                                 |
+| `backward` | Optional: `true` searches toward the start                                                                                                           |
+
+The session doesn't know what your UI hides or how it words a tool call. If the entry doesn't
+show the text after all, search on from there.
+
 ### While you show it
 
 These take the `subscription`. They reach the session in the order you send them, on the
@@ -393,7 +409,7 @@ The first answer counts. The request then leaves the list for everyone.
 
 `sessions/act` takes `session` or a `subscription`, an `action` and an optional `key`. The same key again
 does nothing, so you can repeat a request that lost its connection. With a `subscription`, smelt
-repeats it for you. An action
+repeats an action with a `key` for you. An action
 has the authority of the person in front of a terminal, and no approver is asked.
 
 | `do`        | Fields                                       | Effect                                                                                                                    |

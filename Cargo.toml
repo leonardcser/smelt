@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/protocol", "crates/llm", "crates/engine", "crates/style", "crates/ansi", "crates/perf", "crates/text", "crates/paths", "crates/worktree", "crates/transcript", "crates/view", "crates/buffer", "crates/term", "crates/edit", "crates/core", "crates/tools", "crates/tui", "crates/lua-doc-derive", "crates/xtask", "crates/store", "crates/test-support", "crates/mermaid", "crates/sandbox", "crates/kernel", "crates/session", "crates/harness", "crates/sdk", "crates/mcp", "crates/jsonrpc", "crates/cli", "crates/pty", "crates/control", "crates/lua-cats", "fuzz"]
+members = ["crates/protocol", "crates/llm", "crates/engine", "crates/style", "crates/ansi", "crates/perf", "crates/text", "crates/paths", "crates/worktree", "crates/transcript", "crates/view", "crates/buffer", "crates/term", "crates/edit", "crates/core", "crates/tools", "crates/tui", "crates/lua-doc-derive", "crates/xtask", "crates/store", "crates/test-support", "crates/mermaid", "crates/sandbox", "crates/kernel", "crates/session", "crates/harness", "crates/lifecycle", "crates/viewer", "crates/sdk", "crates/mcp", "crates/jsonrpc", "crates/cli", "crates/pty", "crates/control", "crates/lua-cats", "fuzz"]
 
 [workspace.package]
 rust-version = "1.95"
@@ -31,6 +31,8 @@ smelt-core = { path = "crates/core" }
 smelt-store = { path = "crates/store" }
 smelt-session = { path = "crates/session" }
 smelt-harness = { path = "crates/harness" }
+smelt-lifecycle = { path = "crates/lifecycle" }
+smelt-viewer = { path = "crates/viewer" }
 smelt-tui = { path = "crates/tui", default-features = false }
 smelt-lua-cats = { path = "crates/lua-cats" }
 smelt-lua-doc-derive = { path = "crates/lua-doc-derive" }
@@ -120,6 +122,7 @@ futures-util = { workspace = true, features = ["std"] }
 chrono = "0.4.46"
 smelt-jsonrpc.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
+smelt-lifecycle.workspace = true
 
 [profile.release]
 strip = true
