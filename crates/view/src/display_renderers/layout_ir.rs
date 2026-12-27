@@ -2829,6 +2829,9 @@ fn cap_rows_for_child(
     rows
 }
 
+/// Rows looked at first for some text among the omitted ones.
+const PROBED_ROWS: usize = 16;
+
 fn omitted_rows_have_visible_text(
     child: &LayoutIr,
     width: u16,
@@ -2844,20 +2847,32 @@ fn omitted_rows_have_visible_text(
     }
     let theme = Theme::default();
     let measured = measure_layout_ir(child, width, inline_options);
-    let mut buf = Buffer::new(BufId(0), Default::default());
-    let mut out = LineBuilder::new(&mut buf, &theme, width);
-    let rows = render_layout_ir_range(
-        &mut out,
-        child,
-        &measured,
-        width,
-        start,
-        end.saturating_sub(start),
-        None,
-        inline_options,
-    );
-    out.finish();
-    rows > 0 && (0..rows as usize).any(|row| !buf.get_line(row).unwrap_or("").trim().is_empty())
+    // One of the first rows almost always has text, however many there are.
+    let mut start = start;
+    let mut most = PROBED_ROWS;
+    while start < end {
+        let count = most.min(end - start);
+        let mut buf = Buffer::new(BufId(0), Default::default());
+        let mut out = LineBuilder::new(&mut buf, &theme, width);
+        let rows = render_layout_ir_range(
+            &mut out,
+            child,
+            &measured,
+            width,
+            start,
+            count,
+            None,
+            inline_options,
+        );
+        out.finish();
+        let mut rows = 0..rows as usize;
+        if rows.any(|row| !buf.get_line(row).unwrap_or("").trim().is_empty()) {
+            return true;
+        }
+        start += count;
+        most *= 2;
+    }
+    false
 }
 
 fn layout_range_has_visible_text(
@@ -5911,27 +5926,28 @@ mod tests {
 
     #[test]
     fn cap_head_tail_keeps_marker_for_visible_omitted_rows() {
-        let layout = BlockLayout::Cap {
-            child: Box::new(BlockLayout::Leaf(LayoutLeaf::Text(TextSpec {
-                content: "head\n\nmiddle\n\ntail".into(),
-                style: protocol::SpanStyle::default(),
-                ansi: false,
-            }))),
-            spec: CapSpec {
-                rows: 2,
-                keep: CapKeep::HeadTail {
-                    head: 1,
-                    marker: true,
+        for blank_rows in [1, 100] {
+            let blank = "\n".repeat(blank_rows);
+            let layout = BlockLayout::Cap {
+                child: Box::new(BlockLayout::Leaf(LayoutLeaf::Text(TextSpec {
+                    content: format!("head\n{blank}middle\n{blank}tail"),
+                    style: protocol::SpanStyle::default(),
+                    ansi: false,
+                }))),
+                spec: CapSpec {
+                    rows: 2,
+                    keep: CapKeep::HeadTail {
+                        head: 1,
+                        marker: true,
+                    },
+                    total_rows: None,
                 },
-                total_rows: None,
-            },
-        };
+            };
 
-        assert_eq!(
-            render_lines(&layout, 80),
-            vec!["head", "… 3 lines omitted …", "tail"]
-        );
-        assert_eq!(measured_rows(&layout, 80), 3);
+            let marker = format!("… {} lines omitted …", 2 * blank_rows + 1);
+            assert_eq!(render_lines(&layout, 80), vec!["head", &marker, "tail"]);
+            assert_eq!(measured_rows(&layout, 80), 3);
+        }
     }
 
     #[test]
