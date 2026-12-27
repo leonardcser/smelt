@@ -5,7 +5,7 @@ mod calls;
 mod history;
 
 use crate::control::{Control, Controls};
-use crate::errors::{classify_provider_error, is_context_window_error, provider_retry_at_ms};
+use crate::errors::{classify_provider_error, provider_retry_at_ms};
 use crate::estimate::estimate_prompt_tokens;
 use crate::services::{
     Events, Hooks, Policy, PreparedRequestMessages, RequestAttempt, RequestDecision,
@@ -14,7 +14,6 @@ use crate::services::{
 use crate::settings::TurnSettings;
 use crate::steer::SteerLedger;
 use crate::stream::{normalize_reasoning_part, ProviderStreamState};
-use crate::usage::usage_event;
 use crate::{Budget, BudgetKind, Completion, Outcome, TurnError, TurnStats};
 use calls::{ToolReplayGuard, ToolRound};
 use protocol::clock::Clock;
@@ -358,7 +357,7 @@ impl Runner<'_> {
                 }
                 Err(error) => {
                     let message = error.to_string().replace('\n', " ");
-                    let context_limit = is_context_window_error(&error);
+                    let context_limit = error.is_context_window();
                     log::entry(
                         log::Level::Warn,
                         if context_limit {
@@ -392,14 +391,6 @@ impl Runner<'_> {
             context_recovery_attempted = false;
             if let Some(tps) = response.tokens_per_sec {
                 self.tps_samples.push(tps);
-            }
-            if response.usage.has_any() {
-                self.emit(usage_event(
-                    &self.settings.model,
-                    response.usage,
-                    response.tokens_per_sec,
-                    false,
-                ));
             }
 
             if let Err(error) = crate::errors::require_complete(response.metadata.ending) {
@@ -846,6 +837,7 @@ impl Runner<'_> {
                         session_id,
                         model,
                         purpose,
+                        cost_usd: None,
                         info: &info,
                     },
                     hooks,

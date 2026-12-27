@@ -14,20 +14,23 @@ pub struct ModelPricing {
 }
 
 impl ModelPricing {
-    pub fn cost(&self, usage: &TokenUsage) -> f64 {
+    fn cost(&self, usage: &TokenUsage, write_override: Option<f64>) -> f64 {
+        let long_rate = write_override.unwrap_or(2.0 * self.input);
         let input = usage.prompt_tokens.unwrap_or(0) as f64;
         let output = usage.completion_tokens.unwrap_or(0) as f64;
         let cache_read = usage.cache_read_tokens.unwrap_or(0) as f64;
-        let cache_write = usage.cache_write_tokens.unwrap_or(0) as f64;
+        let writes = usage.cache_write_tokens.unwrap_or(0);
+        let long = usage.cache_write_1h_tokens.unwrap_or(0).min(writes);
         (self.input * input
             + self.output * output
             + self.cache_read * cache_read
-            + self.cache_write * cache_write)
+            + self.cache_write * f64::from(writes - long)
+            + long_rate * f64::from(long))
             / 1_000_000.0
     }
 
     pub fn is_zero(&self) -> bool {
-        self.input == 0.0 && self.output == 0.0
+        self.input == 0.0 && self.output == 0.0 && self.cache_read == 0.0 && self.cache_write == 0.0
     }
 }
 
@@ -41,10 +44,39 @@ const ZERO: ModelPricing = ModelPricing {
 
 pub use protocol::managed_usage::{PricingSource, Rates};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ResolvedPricing {
     pub pricing: ModelPricing,
     pub source: PricingSource,
+    tiers: Vec<(u32, ModelPricing)>,
+    use_reported_cost: bool,
+    write_override: Option<f64>,
+}
+
+impl ResolvedPricing {
+    pub fn cost(&self, usage: &TokenUsage) -> Option<f64> {
+        if self.use_reported_cost {
+            if let Some(cost) = usage.reported_cost_usd {
+                return Some(cost);
+            }
+        }
+        if self.source == PricingSource::None || !usage.has_any() {
+            return None;
+        }
+        let input = crate::sum_tokens([
+            usage.prompt_tokens,
+            usage.cache_read_tokens,
+            usage.cache_write_tokens,
+        ])
+        .unwrap_or(0);
+        let rates = self
+            .tiers
+            .iter()
+            .filter(|(threshold, _)| input > *threshold)
+            .max_by_key(|(threshold, _)| threshold)
+            .map_or(self.pricing, |(_, rates)| *rates);
+        Some(rates.cost(usage, self.write_override))
+    }
 }
 
 pub fn resolve(
@@ -53,16 +85,28 @@ pub fn resolve(
     api_base: &str,
     config: &ModelConfig,
 ) -> ResolvedPricing {
-    let catalog = crate::catalog::lookup(provider_type, api_base, model).and_then(|e| e.pricing);
-    let rates = resolve_rates(config, catalog);
+    let entry = crate::catalog::lookup(provider_type, api_base, model).unwrap_or_default();
+    let rates = resolve_rates(config, entry.pricing);
+    let prices = |r: Rates| ModelPricing {
+        input: r.input.unwrap_or_default(),
+        output: r.output.unwrap_or_default(),
+        cache_read: r.cache_read.unwrap_or_default(),
+        cache_write: r.cache_write.unwrap_or_default(),
+    };
     ResolvedPricing {
+        pricing: prices(rates),
         source: rates.source,
-        pricing: ModelPricing {
-            input: rates.input.unwrap_or_default(),
-            output: rates.output.unwrap_or_default(),
-            cache_read: rates.cache_read.unwrap_or_default(),
-            cache_write: rates.cache_write.unwrap_or_default(),
-        },
+        tiers: entry
+            .tiers
+            .into_iter()
+            .map(|(size, p)| (size, prices(resolve_rates(config, Some(p)))))
+            .collect(),
+        use_reported_cost: rates.source != PricingSource::Config
+            && url::Url::parse(api_base).is_ok_and(|url| {
+                url.host_str()
+                    .is_some_and(|host| host == "openrouter.ai" || host.ends_with(".openrouter.ai"))
+            }),
+        write_override: config.cache_write_cost,
     }
 }
 
@@ -82,8 +126,14 @@ pub fn resolve_rates(config: &ModelConfig, catalog: Option<ModelPricing>) -> Rat
         source,
         input: config.input_cost.or(catalog.map(|p| p.input)),
         output: config.output_cost.or(catalog.map(|p| p.output)),
-        cache_read: config.cache_read_cost.or(catalog.map(|p| p.cache_read)),
-        cache_write: config.cache_write_cost.or(catalog.map(|p| p.cache_write)),
+        cache_read: config
+            .cache_read_cost
+            .or(catalog.map(|p| p.cache_read))
+            .or(config.input_cost),
+        cache_write: config
+            .cache_write_cost
+            .or(catalog.map(|p| p.cache_write))
+            .or(config.input_cost),
     }
 }
 
@@ -118,6 +168,7 @@ mod tests {
             cache_read_tokens: Some(cache_read),
             cache_write_tokens: Some(cache_write),
             reasoning_tokens: Some(reasoning),
+            ..Default::default()
         }
     }
 
@@ -138,8 +189,9 @@ mod tests {
             cache_read_tokens: None,
             cache_write_tokens: None,
             reasoning_tokens: Some(250_000),
+            ..Default::default()
         };
-        assert!((p.cost(&u) - 2.0).abs() < 1e-9);
+        assert!((p.cost(&u, None) - 2.0).abs() < 1e-9);
     }
 
     #[test]
@@ -152,20 +204,69 @@ mod tests {
         };
         let u = usage(1_000_000, 500_000, 200_000, 100_000, 50_000);
         let expected = 3.0 + 6.0 * 0.5 + 0.3 * 0.2 + 3.75 * 0.1;
-        assert!((p.cost(&u) - expected).abs() < 1e-9);
+        assert!((p.cost(&u, None) - expected).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pricing_applies_tiers_to_total_input_and_prices_mixed_cache_durations() {
+        let config = ModelConfig {
+            input_cost: Some(1.0),
+            ..Default::default()
+        };
+        let mut resolved = resolve("test", "openai-compatible", "", &config);
+        resolved.tiers = vec![(
+            200_000,
+            ModelPricing {
+                input: 3.0,
+                output: 15.0,
+                cache_read: 0.3,
+                cache_write: 3.75,
+            },
+        )];
+        let mut u = usage(0, 0, 100_000, 100_000, 0);
+        assert_eq!(resolved.cost(&u), Some(0.2));
+        u.prompt_tokens = Some(100_000);
+        u.cache_write_1h_tokens = Some(40_000);
+        assert_eq!(resolved.cost(&u), Some(0.795));
+    }
+
+    #[test]
+    fn openrouter_reported_zero_beats_estimate_unless_prices_are_configured() {
+        let mut config = ModelConfig::default();
+        let price = |cfg: &ModelConfig| {
+            resolve(
+                "test",
+                "openai-compatible",
+                "https://openrouter.ai/api/v1",
+                cfg,
+            )
+        };
+        let mut u = usage(10, 0, 0, 0, 0);
+        u.reported_cost_usd = Some(0.0);
+        assert_eq!(price(&config).cost(&u), Some(0.0));
+        let regional = resolve(
+            "test",
+            "openai-compatible",
+            "https://eu.openrouter.ai",
+            &config,
+        );
+        assert_eq!(regional.cost(&u), Some(0.0));
+        config.input_cost = Some(1.0);
+        assert_eq!(price(&config).cost(&u), Some(0.00001));
     }
 
     // ---- ModelPricing::is_zero ----
 
     #[test]
-    fn is_zero_depends_only_on_input_and_output() {
+    fn is_zero_checks_cache_rates_too() {
         let p = ModelPricing {
             input: 0.0,
             output: 0.0,
             cache_read: 99.0,
             cache_write: 99.0,
         };
-        assert!(p.is_zero());
+        assert!(!p.is_zero());
+        assert!(ZERO.is_zero());
         let p = ModelPricing {
             input: 1.0,
             output: 0.0,

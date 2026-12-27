@@ -275,9 +275,7 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
                         context_tokens: None,
                         prompt_tokens: Some(prompt),
                         completion_tokens: Some(u32::from(completion)),
-                        cache_read_tokens: None,
-                        cache_write_tokens: None,
-                        reasoning_tokens: None,
+                        ..Default::default()
                     },
                     model: String::new(),
                     tokens_per_sec: None,

@@ -36,6 +36,9 @@ use archive::Archive;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ModelEntry {
     pub pricing: Option<ModelPricing>,
+    /// Alternate prices above a prompt token threshold.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tiers: Vec<(u32, ModelPricing)>,
     pub context_window: Option<u32>,
     pub output_tokens: Option<u32>,
     pub supports_reasoning: Option<bool>,
@@ -66,7 +69,7 @@ impl Catalog {
 }
 
 pub const MODELS_API_URL: &str = "https://models.dev/api.json";
-const CACHE_FILE: &str = "models-dev-v1.catalog";
+const CACHE_FILE: &str = "models-dev-v2.catalog";
 const CACHE_TTL: Duration = Duration::from_secs(60 * 60);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
@@ -864,6 +867,22 @@ mod tests {
         assert_eq!(pricing.input, 30.0);
         assert_eq!(entry.context_window, Some(128_000));
         assert_eq!(entry.output_tokens, Some(4096));
+    }
+
+    #[test]
+    fn pricing_keeps_free_cache_reads_and_falls_back_to_input_for_unpriced_writes() {
+        let catalog = parse(
+            r#"{"test":{"models":{"model":{"cost":{
+            "input":2,"output":5,"cache_read":0,
+            "tiers":[{"input":4,"output":10,"tier":{"type":"context","size":256000}}]
+        }}}}}"#,
+        )
+        .unwrap();
+        let model = catalog.get("test", "model").unwrap();
+        assert_eq!(model.pricing.unwrap().cache_read, 0.0);
+        assert_eq!(model.pricing.unwrap().cache_write, 2.0);
+        assert_eq!(model.tiers[0].0, 256000);
+        assert_eq!(model.tiers[0].1.output, 10.0);
     }
 
     #[test]

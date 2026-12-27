@@ -166,22 +166,65 @@ pub fn sum_tokens(parts: impl IntoIterator<Item = Option<u32>>) -> Option<u32> {
     parts.into_iter().flatten().reduce(u32::saturating_add)
 }
 
+/// Stream frames report cumulative fields, sometimes split across events.
+/// Merge before deriving uncached input, reasoning and context totals.
+pub(crate) fn merge_usage(current: &mut serde_json::Value, update: &serde_json::Value) {
+    if let Some(fields) = update.as_object() {
+        for (key, value) in fields {
+            if value.is_object() && current[key].is_object() {
+                merge_usage(&mut current[key], value);
+            } else if !value.is_null() {
+                current[key] = value.clone();
+            }
+        }
+    }
+}
+
 /// Usage in the shape both OpenAI APIs share, which differ only in the names
 /// of the input and output counts. The reported input includes cached tokens.
 /// Keep non-cached input for pricing, but preserve total/context tokens for
 /// context-window accounting.
 pub fn parse_openai_usage(u: &serde_json::Value, input_key: &str, output_key: &str) -> TokenUsage {
-    let count = |value: &serde_json::Value| value.as_u64().map(|n| n as u32);
+    let count = |value: &serde_json::Value| value.as_u64().and_then(|n| u32::try_from(n).ok());
     let input = count(&u[input_key]);
-    let output = count(&u[output_key]);
-    let cached = count(&u[format!("{input_key}_details")]["cached_tokens"]);
+    let mut output = count(&u[output_key]);
+    let total = count(&u["total_tokens"]);
+    let details = &u[format!("{input_key}_details")];
+    let read = count(&details["cached_tokens"])
+        .or_else(|| count(&u["prompt_cache_hit_tokens"]))
+        .or_else(|| count(&u["cached_tokens"]))
+        .or_else(|| count(&u["cache_read_input_tokens"]));
+    let write =
+        count(&details["cache_write_tokens"]).or_else(|| count(&u["cache_created_input_tokens"]));
+    let reasoning = count(&u[format!("{output_key}_details")]["reasoning_tokens"])
+        .or_else(|| count(&u["reasoning_tokens"]));
+    // Some compatible endpoints report reasoning outside the completion count.
+    if let (Some(input), Some(visible), Some(thinking), Some(total)) =
+        (input, output, reasoning, total)
+    {
+        if total
+            .checked_sub(input)
+            .and_then(|n| n.checked_sub(visible))
+            == Some(thinking)
+        {
+            output = Some(visible + thinking);
+        }
+    }
     TokenUsage {
-        context_tokens: count(&u["total_tokens"]).or_else(|| sum_tokens([input, output])),
-        prompt_tokens: input.map(|input| input.saturating_sub(cached.unwrap_or(0))),
+        context_tokens: total.or_else(|| sum_tokens([input, output])),
+        prompt_tokens: input.map(|n| {
+            n.saturating_sub(read.unwrap_or(0))
+                .saturating_sub(write.unwrap_or(0))
+        }),
         completion_tokens: output,
-        cache_read_tokens: cached,
-        cache_write_tokens: None,
-        reasoning_tokens: count(&u[format!("{output_key}_details")]["reasoning_tokens"]),
+        cache_read_tokens: read,
+        cache_write_tokens: write,
+        reasoning_tokens: reasoning,
+        // OpenRouter's BYOK charge excludes the upstream provider's invoice.
+        reported_cost_usd: u["cost"]
+            .as_f64()
+            .filter(|cost| *cost >= 0.0 && u["is_byok"] == false),
+        ..Default::default()
     }
 }
 

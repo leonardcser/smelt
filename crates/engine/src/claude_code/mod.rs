@@ -2221,6 +2221,7 @@ impl UsageTracker {
             reasoning_tokens: frame
                 .get("modelUsage")
                 .and_then(|_| number("", "thinkingTokens")),
+            ..Default::default()
         };
         let cost = frame["total_cost_usd"]
             .as_f64()

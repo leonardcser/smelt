@@ -16,25 +16,27 @@ pub(crate) struct Totals {
 }
 
 impl Accounting {
-    pub fn record(&self, attempt: RequestAttempt<'_>, hooks: &dyn Hooks, events: Events<'_>) {
+    pub fn record(&self, mut attempt: RequestAttempt<'_>, hooks: &dyn Hooks, events: Events<'_>) {
+        let background = matches!(attempt.purpose, RequestPurpose::Ask { .. });
+        let report = match attempt.info.result {
+            Ok(response) if background || response.usage.has_any() => {
+                Some((&response.usage, response.tokens_per_sec))
+            }
+            Err(ProviderError::MalformedResponse { usage, .. }) if usage.has_any() => {
+                Some((usage.as_ref(), None))
+            }
+            _ => None,
+        };
         let mut totals = self.0.lock().unwrap();
         totals.attempts += 1;
-        match attempt.info.result {
-            Ok(response) => totals.usage.accumulate(&response.usage),
-            Err(ProviderError::MalformedResponse { usage, .. }) => totals.usage.accumulate(usage),
-            Err(_) => {}
+        if let Some((usage, _)) = report {
+            totals.usage.accumulate(usage);
         }
         drop(totals);
-        if let Err(ProviderError::MalformedResponse { usage, .. }) = attempt.info.result {
-            if usage.has_any() {
-                let background = matches!(attempt.purpose, RequestPurpose::Ask { .. });
-                events(usage_event(
-                    attempt.model,
-                    usage.as_ref().clone(),
-                    None,
-                    background,
-                ));
-            }
+        if let Some((usage, speed)) = report {
+            let call = price_request(attempt.model, usage.clone(), speed, background);
+            attempt.cost_usd = call.cost_usd;
+            events(TurnEvent::TokenUsage(call));
         }
         hooks.on_request_attempt(&attempt);
     }
@@ -44,29 +46,27 @@ impl Accounting {
     }
 }
 
-/// The `TokenUsage` event for `usage` on `target`, with its cost when the
-/// model's pricing is known. `background` marks requests outside the turn.
-pub(crate) fn usage_event(
+fn price_request(
     target: &ModelTarget,
     usage: TokenUsage,
     tokens_per_sec: Option<f64>,
     background: bool,
-) -> TurnEvent {
+) -> protocol::RequestUsage {
     let resolved = smelt_llm::resolve_pricing(
         &target.model,
         &target.provider_type,
         &target.api_base,
         &target.config,
     );
-    let cost = resolved.pricing.cost(&usage);
-    TurnEvent::TokenUsage(protocol::RequestUsage {
+    let cost_usd = resolved.cost(&usage);
+    protocol::RequestUsage {
         usage,
         provider: target.provider.clone(),
         model: target.model.clone(),
         tokens_per_sec,
-        cost_usd: if cost > 0.0 { Some(cost) } else { None },
+        cost_usd,
         background,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -90,18 +90,12 @@ mod tests {
             context_tokens: Some(1_500_000),
             prompt_tokens: Some(1_000_000),
             completion_tokens: Some(500_000),
-            cache_read_tokens: None,
-            cache_write_tokens: None,
-            reasoning_tokens: None,
+            ..Default::default()
         };
-        match usage_event(&target, usage, Some(50.0), false) {
-            TurnEvent::TokenUsage(call) => {
-                assert!(call.cost_usd.is_some());
-                assert_eq!(call.tokens_per_sec, Some(50.0));
-                assert!(!call.background);
-            }
-            _ => panic!("expected TokenUsage"),
-        }
+        let call = price_request(&target, usage, Some(50.0), false);
+        assert_eq!(call.cost_usd, Some(10.0));
+        assert_eq!(call.tokens_per_sec, Some(50.0));
+        assert!(!call.background);
     }
 
     #[test]
@@ -112,10 +106,8 @@ mod tests {
             config: ModelConfig::default(),
             ..model_target()
         };
-        match usage_event(&target, TokenUsage::default(), None, false) {
-            TurnEvent::TokenUsage(call) => assert!(call.cost_usd.is_none()),
-            _ => panic!("expected TokenUsage"),
-        }
+        let call = price_request(&target, TokenUsage::default(), None, false);
+        assert!(call.cost_usd.is_none());
     }
 
     #[test]
@@ -124,13 +116,9 @@ mod tests {
             provider: "custom".into(),
             ..model_target()
         };
-        match usage_event(&target, TokenUsage::default(), None, true) {
-            TurnEvent::TokenUsage(call) => {
-                assert_eq!(call.provider, "custom");
-                assert!(call.background);
-                assert!(call.tokens_per_sec.is_none());
-            }
-            _ => panic!("expected TokenUsage"),
-        }
+        let call = price_request(&target, TokenUsage::default(), None, true);
+        assert_eq!(call.provider, "custom");
+        assert!(call.background);
+        assert!(call.tokens_per_sec.is_none());
     }
 }

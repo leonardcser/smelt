@@ -3,7 +3,6 @@
 use crate::errors::classify_provider_error;
 use crate::services::{Events, Hooks, RequestAttempt, RequestPurpose};
 use crate::settings::TurnSettings;
-use crate::usage::usage_event;
 use futures_util::future::BoxFuture;
 use protocol::{AskResponseFormat, Message, ModelError, ModelErrorKind, TurnEvent};
 use smelt_llm::{
@@ -187,6 +186,7 @@ impl Ask {
                     session_id: &settings.session_id,
                     model: target,
                     purpose: RequestPurpose::Ask { id },
+                    cost_usd: None,
                     info: &info,
                 },
                 hooks,
@@ -214,7 +214,6 @@ impl Ask {
             .await
         {
             Ok(response) => {
-                events(usage_event(target, response.usage, None, true));
                 if let Err(error) = crate::errors::require_complete(response.metadata.ending) {
                     if stream {
                         events(TurnEvent::ResponseDraftRejected);

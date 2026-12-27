@@ -137,6 +137,12 @@ impl Output {
         if let Some(c) = usage.completion_tokens {
             parts.push(format!("{c} completion"));
         }
+        if let Some(n) = usage.reasoning_tokens.filter(|n| *n > 0) {
+            parts.push(format!("{n} reasoning within completion"));
+        }
+        if let Some(n) = usage.cache_write_tokens.filter(|n| *n > 0) {
+            parts.push(format!("{n} cache write"));
+        }
         if let Some(cached) = usage.cache_read_tokens {
             if cached > 0 {
                 parts.push(format!("{cached} cached"));

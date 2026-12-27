@@ -13,12 +13,6 @@ pub(crate) fn entry(
     attempt: &RequestAttempt<'_>,
     mode: protocol::RequestAuditMode,
 ) -> Option<(RequestLogEntry, RequestAuditPayloadMode)> {
-    let pricing = smelt_llm::resolve_pricing(
-        attempt.info.model,
-        &attempt.model.provider_type,
-        &attempt.model.api_base,
-        &attempt.model.config,
-    );
     let ctx = match attempt.purpose {
         RequestPurpose::Turn {
             turn_id,
@@ -40,14 +34,14 @@ pub(crate) fn entry(
             background: true,
         },
     };
-    entry_for(ctx, attempt.info, &pricing, mode)
+    entry_for(ctx, attempt.info, attempt.cost_usd, mode)
 }
 
 /// Build one request audit entry and choose its storage payload mode.
 fn entry_for(
     ctx: RequestContext,
     info: &RequestAttemptInfo<'_>,
-    pricing: &smelt_llm::ResolvedPricing,
+    cost_usd: Option<f64>,
     mode: protocol::RequestAuditMode,
 ) -> Option<(RequestLogEntry, RequestAuditPayloadMode)> {
     let _perf = smelt_perf::perf::begin("engine:request_audit:build_entry");
@@ -62,7 +56,7 @@ fn entry_for(
         protocol::RequestAuditMode::Full => (RequestAuditPayloadMode::Full, true),
     };
     Some((
-        build_entry(ctx, info, pricing, include_payloads),
+        build_entry(ctx, info, cost_usd, include_payloads),
         payload_mode,
     ))
 }
@@ -80,21 +74,16 @@ struct RequestContext {
 fn build_entry(
     ctx: RequestContext,
     info: &RequestAttemptInfo<'_>,
-    pricing: &smelt_llm::ResolvedPricing,
+    cost_usd: Option<f64>,
     include_payloads: bool,
 ) -> RequestLogEntry {
     // The entry is built once the attempt ends; it records when it was sent.
     let timestamp_ms =
         protocol::clock::unix_ms(std::time::SystemTime::now()).saturating_sub(info.elapsed_ms);
 
-    let (response, usage, cost_usd, tokens_per_sec) = match info.result {
+    let (response, usage, tokens_per_sec) = match info.result {
         Ok(resp) => {
             let usage = Some(resp.usage.clone());
-            let cost = if pricing.pricing.is_zero() {
-                None
-            } else {
-                Some(pricing.pricing.cost(&resp.usage))
-            };
             let response = Some(RequestResponse {
                 content: resp.content.as_deref().map(|content| {
                     if include_payloads {
@@ -126,13 +115,12 @@ fn build_entry(
                     .as_deref()
                     .map(|s| bounded_text(s, 128)),
             });
-            (response, usage, cost, resp.tokens_per_sec)
+            (response, usage, resp.tokens_per_sec)
         }
         Err(ProviderError::MalformedResponse { usage, .. }) => {
-            let cost = (!pricing.pricing.is_zero()).then(|| pricing.pricing.cost(usage));
-            (None, Some(usage.as_ref().clone()), cost, None)
+            (None, Some(usage.as_ref().clone()), None)
         }
-        Err(_) => (None, None, None, None),
+        Err(_) => (None, None, None),
     };
 
     let error = info.result.err().map(|err| {
@@ -204,6 +192,7 @@ fn provider_error_to_log_error(
         ProviderError::Auth(_) => ("auth", http_status),
         ProviderError::NotFound(_) => ("not_found", http_status),
         ProviderError::CyberPolicy { .. } => ("cyber_policy", http_status),
+        _ if err.is_context_window() => ("context_window", http_status),
         ProviderError::Server { status, .. } => ("server", Some(*status)),
         ProviderError::Network(_) => ("network", http_status),
         ProviderError::Stream(_) => ("stream", http_status),
@@ -254,7 +243,6 @@ mod tests {
     use super::*;
     use protocol::TokenUsage;
     use smelt_llm::{ChatResponse, ProviderError, ProviderKind, RequestAttemptInfo};
-    use smelt_llm::{ModelPricing, PricingSource, ResolvedPricing};
 
     const SESSION_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -263,10 +251,10 @@ mod tests {
         writer: &mut smelt_store::SessionWriter,
         ctx: RequestContext,
         info: &RequestAttemptInfo<'_>,
-        pricing: &smelt_llm::ResolvedPricing,
+        cost_usd: Option<f64>,
         mode: protocol::RequestAuditMode,
     ) -> Result<Option<i64>, smelt_store::StoreError> {
-        let Some((entry, payload_mode)) = entry_for(ctx, info, pricing, mode) else {
+        let Some((entry, payload_mode)) = entry_for(ctx, info, cost_usd, mode) else {
             return Ok(None);
         };
         writer.append_request(&entry, payload_mode).map(Some)
@@ -301,26 +289,11 @@ mod tests {
             .collect()
     }
 
-    fn zero_pricing() -> ResolvedPricing {
-        ResolvedPricing {
-            pricing: ModelPricing {
-                input: 0.0,
-                output: 0.0,
-                cache_read: 0.0,
-                cache_write: 0.0,
-            },
-            source: PricingSource::None,
-        }
-    }
-
     fn sample_usage() -> TokenUsage {
         TokenUsage {
             prompt_tokens: Some(10),
             completion_tokens: Some(5),
-            context_tokens: None,
-            cache_read_tokens: None,
-            cache_write_tokens: None,
-            reasoning_tokens: None,
+            ..Default::default()
         }
     }
 
@@ -378,7 +351,7 @@ mod tests {
                     history_len: Some(1),
                     background: false,
                 };
-                append(&mut writer, ctx, &info, &zero_pricing(), mode)
+                append(&mut writer, ctx, &info, None, mode)
                     .unwrap()
                     .unwrap();
             }
@@ -461,13 +434,8 @@ mod tests {
 
         let now = || protocol::clock::unix_ms(std::time::SystemTime::now());
         let before = now();
-        let (entry, mode) = entry_for(
-            ctx,
-            &info,
-            &zero_pricing(),
-            protocol::RequestAuditMode::Summary,
-        )
-        .unwrap();
+        let (entry, mode) =
+            entry_for(ctx, &info, None, protocol::RequestAuditMode::Summary).unwrap();
 
         // The entry records when the request was sent, not when it ended.
         assert!((before - 42..=now() - 42).contains(&entry.timestamp_ms));
@@ -539,7 +507,7 @@ mod tests {
             &mut writer,
             ctx,
             &info,
-            &zero_pricing(),
+            None,
             protocol::RequestAuditMode::Off,
         )
         .unwrap();
@@ -591,7 +559,7 @@ mod tests {
             &mut writer,
             ctx,
             &info,
-            &zero_pricing(),
+            None,
             protocol::RequestAuditMode::Full,
         )
         .unwrap();
@@ -622,7 +590,7 @@ mod tests {
             &mut writer,
             ctx_err,
             &info_err,
-            &zero_pricing(),
+            None,
             protocol::RequestAuditMode::Full,
         )
         .unwrap();

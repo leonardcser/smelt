@@ -35,8 +35,7 @@ struct Model {
     reasoning: Option<bool>,
 }
 
-// Nullable costs must not reject the entire provider. Missing individual
-// prices fall back to zero, as they do for the other optional cost fields.
+// Nullable costs must not reject the entire provider.
 #[derive(Serialize, Deserialize)]
 struct Cost {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -47,6 +46,32 @@ struct Cost {
     cache_read: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cache_write: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tiers: Vec<serde_json::Value>,
+}
+
+impl Cost {
+    fn prices(&self) -> ModelPricing {
+        let input = self.input.unwrap_or_default();
+        ModelPricing {
+            input,
+            output: self.output.unwrap_or_default(),
+            cache_read: self.cache_read.unwrap_or(input),
+            cache_write: self.cache_write.unwrap_or(input),
+        }
+    }
+
+    fn context_tier(value: serde_json::Value) -> Option<(u32, ModelPricing)> {
+        let tier = &value["tier"];
+        if tier["type"] != "context" {
+            return None;
+        }
+        let size = u32::try_from(tier["size"].as_u64()?).ok()?;
+        let cost: Cost = serde_json::from_value(value).ok()?;
+        cost.input?;
+        cost.output?;
+        Some((size, cost.prices()))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -99,16 +124,17 @@ pub(super) fn compile_provider(id: &str, provider: Provider) -> CompiledProvider
     });
     let mut default_entry: Option<(String, usize)> = None;
     for (model_id, model) in provider.models {
-        let pricing = model.cost.and_then(|cost| {
-            let input = cost.input.unwrap_or(0.0);
-            let output = cost.output.unwrap_or(0.0);
-            (input != 0.0 || output != 0.0).then_some(ModelPricing {
-                input,
-                output,
-                cache_read: cost.cache_read.unwrap_or(0.0),
-                cache_write: cost.cache_write.unwrap_or(0.0),
-            })
-        });
+        let pricing = model
+            .cost
+            .as_ref()
+            .map(Cost::prices)
+            .filter(|p| !p.is_zero());
+        let tiers = model
+            .cost
+            .into_iter()
+            .flat_map(|c| c.tiers)
+            .filter_map(Cost::context_tier)
+            .collect();
         let context_window = model
             .limit
             .as_ref()
@@ -142,6 +168,7 @@ pub(super) fn compile_provider(id: &str, provider: Provider) -> CompiledProvider
         let index = compiled.entries.len();
         compiled.entries.push(ModelEntry {
             pricing,
+            tiers,
             context_window,
             output_tokens,
             supports_reasoning,

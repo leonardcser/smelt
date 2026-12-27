@@ -647,9 +647,8 @@ fn expected(wire: WireApi, response: &Response) -> Result<ParsedResponse, ErrorK
             prompt_tokens: Some(input),
             completion_tokens: Some(output),
             cache_read_tokens: Some(cached),
-            cache_write_tokens: None,
-            reasoning_tokens: None,
             context_tokens: Some(input + cached + output),
+            ..Default::default()
         },
     })
 }

@@ -118,8 +118,10 @@ fn parse_usage(u: &serde_json::Value) -> TokenUsage {
         completion_tokens: u["output_tokens"].as_u64().map(|n| n as u32),
         cache_read_tokens: u["cache_read_input_tokens"].as_u64().map(|n| n as u32),
         cache_write_tokens: parse_cache_write_tokens(u),
-        reasoning_tokens: None,
-        context_tokens: None,
+        cache_write_1h_tokens: u["cache_creation"]["ephemeral_1h_input_tokens"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok()),
+        ..Default::default()
     };
     usage.context_tokens = context_tokens_from_usage(&usage);
     usage
@@ -538,6 +540,7 @@ pub(crate) struct StreamState {
     tool_calls: BTreeMap<usize, ToolCallDraft>,
     initial_tool_inputs: HashMap<usize, String>,
     usage: TokenUsage,
+    usage_fields: serde_json::Value,
     saw_message_stop: bool,
     finish_reason: Option<String>,
     invalid_tool_metadata: bool,
@@ -675,7 +678,8 @@ fn apply_sse_event(
     match event_type {
         "message_start" => {
             if let Some(u) = ev.get("message").and_then(|m| m.get("usage")) {
-                state.usage = parse_usage(u);
+                crate::response::merge_usage(&mut state.usage_fields, u);
+                state.usage = parse_usage(&state.usage_fields);
             }
         }
         "content_block_start" => {
@@ -826,11 +830,8 @@ fn apply_sse_event(
                 state.finish_reason = Some(reason.to_owned());
             }
             if let Some(u) = ev.get("usage") {
-                state.usage.completion_tokens = u["output_tokens"].as_u64().map(|n| n as u32);
-                if state.usage.prompt_tokens.is_none() {
-                    state.usage.prompt_tokens = u["input_tokens"].as_u64().map(|n| n as u32);
-                }
-                state.usage.context_tokens = context_tokens_from_usage(&state.usage);
+                crate::response::merge_usage(&mut state.usage_fields, u);
+                state.usage = parse_usage(&state.usage_fields);
             }
         }
         "message_stop" => {
@@ -1865,6 +1866,15 @@ mod tests {
         assert_eq!(state.usage.cache_read_tokens, Some(4));
         assert_eq!(state.usage.cache_write_tokens, Some(7));
         assert_eq!(state.usage.context_tokens, Some(22));
+        step(
+            &mut state,
+            json!({"type": "message_delta", "usage": {
+                "output_tokens": 5,
+                "cache_creation": {"ephemeral_5m_input_tokens": 4, "ephemeral_1h_input_tokens": 3}
+            }}),
+        );
+        assert_eq!(state.usage.cache_write_1h_tokens, Some(3));
+        assert_eq!(state.usage.context_tokens, Some(27));
     }
 
     #[test]
@@ -2018,9 +2028,12 @@ mod tests {
     }
 
     #[test]
-    fn sse_message_delta_fills_prompt_tokens_only_if_unset() {
+    fn sse_message_delta_corrects_provisional_usage() {
         let mut state = StreamState::default();
-        state.usage.prompt_tokens = Some(99);
+        step(
+            &mut state,
+            json!({"type":"message_start", "message":{"usage":{"input_tokens":99}}}),
+        );
         step(
             &mut state,
             json!({
@@ -2028,21 +2041,8 @@ mod tests {
                 "usage": {"input_tokens": 5, "output_tokens": 1}
             }),
         );
-        // prompt_tokens stays at 99 because message_start already populated it.
-        assert_eq!(state.usage.prompt_tokens, Some(99));
-        // context_tokens = 99 (prompt) + 1 (completion); no cache fields set.
-        assert_eq!(state.usage.context_tokens, Some(100));
-
-        let mut state2 = StreamState::default();
-        step(
-            &mut state2,
-            json!({
-                "type": "message_delta",
-                "usage": {"input_tokens": 5, "output_tokens": 1}
-            }),
-        );
-        assert_eq!(state2.usage.prompt_tokens, Some(5));
-        assert_eq!(state2.usage.context_tokens, Some(6));
+        assert_eq!(state.usage.prompt_tokens, Some(5));
+        assert_eq!(state.usage.context_tokens, Some(6));
     }
 
     #[test]

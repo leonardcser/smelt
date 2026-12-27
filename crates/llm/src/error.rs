@@ -313,6 +313,28 @@ pub fn unix_now() -> u64 {
 }
 
 impl ProviderError {
+    /// Some compatible servers only describe an overflow in the diagnostic.
+    pub fn is_context_window(&self) -> bool {
+        let body = match self {
+            Self::ContextWindow(_) => return true,
+            Self::InvalidResponse(body) | Self::Server { body, .. } => body,
+            _ => return false,
+        };
+        let lower = body.to_ascii_lowercase();
+        [
+            "context_length_exceeded",
+            "context length",
+            "context window",
+            "maximum context",
+            "prompt is too long",
+            "prompt too long",
+            "too many tokens",
+            "model token limit",
+        ]
+        .iter()
+        .any(|pattern| lower.contains(pattern))
+    }
+
     pub fn from_http_at(
         code: u16,
         body: String,

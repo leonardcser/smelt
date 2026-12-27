@@ -201,11 +201,15 @@ pub fn build_body(
 ) -> serde_json::Value {
     let api_messages = chat_completions_messages(messages, &target.origin, config);
 
-    let fields = if target.provider == crate::ProviderKind::OpenAiCompatible {
+    let mut fields = if target.provider == crate::ProviderKind::OpenAiCompatible {
         config.extra_body.clone()
     } else {
         serde_json::Map::new()
     };
+    if tools.is_empty() {
+        fields.remove("parallel_tool_calls");
+        fields.remove("tool_choice");
+    }
     let mut body = serde_json::Value::Object(fields);
     body["model"] = target.model.into();
     body["messages"] = serde_json::Value::Array(api_messages);
@@ -338,6 +342,7 @@ pub(crate) struct StreamState {
     /// Tool calls by index.
     tool_calls: BTreeMap<usize, ToolCallDraft>,
     usage: TokenUsage,
+    usage_fields: serde_json::Value,
     finish_reason: Option<String>,
     stop_reason: Option<protocol::request_log::StopReason>,
     system_fingerprint: Option<String>,
@@ -423,13 +428,9 @@ fn apply_sse_event(
     ev: &serde_json::Value,
     on_delta: &mut dyn FnMut(ProviderStreamEvent),
 ) {
-    if let Some(u) = ev.get("usage") {
-        let parsed = parse_usage(u);
-        state.usage.context_tokens = parsed.context_tokens.or(state.usage.context_tokens);
-        state.usage.prompt_tokens = parsed.prompt_tokens.or(state.usage.prompt_tokens);
-        state.usage.completion_tokens = parsed.completion_tokens.or(state.usage.completion_tokens);
-        state.usage.cache_read_tokens = parsed.cache_read_tokens.or(state.usage.cache_read_tokens);
-        state.usage.reasoning_tokens = parsed.reasoning_tokens.or(state.usage.reasoning_tokens);
+    if let Some(u) = ev.get("usage").filter(|u| u.is_object()) {
+        crate::response::merge_usage(&mut state.usage_fields, u);
+        state.usage = parse_usage(&state.usage_fields);
     }
 
     if let Some(fingerprint) = ev["system_fingerprint"].as_str() {
@@ -1162,6 +1163,20 @@ mod tests {
     }
 
     #[test]
+    fn tool_options_require_tools() {
+        let mut config = cfg();
+        config
+            .extra_body
+            .insert("parallel_tool_calls".into(), json!(false));
+        config
+            .extra_body
+            .insert("tool_choice".into(), json!("auto"));
+        let body = build_body(&[], &[], &target("m"), ReasoningEffort::Off, &config);
+        assert!(body.get("parallel_tool_calls").is_none());
+        assert!(body.get("tool_choice").is_none());
+    }
+
+    #[test]
     fn build_body_threads_temperature_top_p_top_k_min_p_repeat_penalty() {
         let mut c = cfg();
         c.temperature = Some(0.5);
@@ -1357,6 +1372,32 @@ mod tests {
     }
 
     #[test]
+    fn usage_separates_cache_writes_and_counts_reasoning_once() {
+        let mut state = StreamState::default();
+        step(
+            &mut state,
+            json!({"usage": {
+                "prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 125,
+                "prompt_cache_hit_tokens": 75, "reasoning_tokens": 5,
+                "prompt_tokens_details": {"cache_write_tokens": 15},
+                "cost": 0.01, "is_byok": false
+            }}),
+        );
+        assert_eq!(state.usage.prompt_tokens, Some(10));
+        assert_eq!(state.usage.cache_write_tokens, Some(15));
+        assert_eq!(state.usage.completion_tokens, Some(25));
+        assert_eq!(state.usage.reported_cost_usd, Some(0.01));
+        let flat = parse_usage(&json!({
+            "prompt_tokens": 100, "cache_created_input_tokens": 15, "cached_tokens": 75
+        }));
+        assert_eq!(flat.prompt_tokens, Some(10));
+        assert_eq!(
+            parse_usage(&json!({"cost": 0.01, "is_byok": true})).reported_cost_usd,
+            None
+        );
+    }
+
+    #[test]
     fn sse_completion_tokens_use_latest_cumulative_report() {
         let mut state = StreamState::default();
         for tokens in [1, 99, 99] {
@@ -1365,6 +1406,13 @@ mod tests {
         }
         step(&mut state, json!({"usage": {"prompt_tokens": 2}}));
         assert_eq!(state.usage.completion_tokens, Some(99));
+        assert_eq!(state.usage.context_tokens, Some(101));
+        step(
+            &mut state,
+            json!({"usage": {"prompt_tokens_details": {"cached_tokens": 1}}}),
+        );
+        assert_eq!(state.usage.prompt_tokens, Some(1));
+        assert_eq!(state.usage.cache_read_tokens, Some(1));
     }
 
     #[test]

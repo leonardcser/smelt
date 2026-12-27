@@ -67,6 +67,12 @@ pub struct TokenUsage {
     /// Input tokens written into provider cache and billed at the cache-write rate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_write_tokens: Option<u32>,
+    /// Subset of cache writes with Anthropic's one-hour TTL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_1h_tokens: Option<u32>,
+    /// Per-request charge reported by the endpoint, before pricing overrides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_cost_usd: Option<f64>,
     /// Reasoning output tokens when the provider exposes them. This is a detail
     /// of `completion_tokens`, not an additive billing bucket.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -75,7 +81,8 @@ pub struct TokenUsage {
 
 impl TokenUsage {
     pub fn has_any(&self) -> bool {
-        self.context_tokens.is_some()
+        self.reported_cost_usd.is_some()
+            || self.context_tokens.is_some()
             || self.prompt_tokens.is_some()
             || self.completion_tokens.is_some()
             || self.cache_read_tokens.is_some()
@@ -87,13 +94,14 @@ impl TokenUsage {
     pub fn accumulate(&mut self, other: &TokenUsage) {
         fn add(a: &mut Option<u32>, b: Option<u32>) {
             if let Some(v) = b {
-                *a = Some(a.unwrap_or(0) + v);
+                *a = Some(a.unwrap_or(0).saturating_add(v));
             }
         }
         add(&mut self.prompt_tokens, other.prompt_tokens);
         add(&mut self.completion_tokens, other.completion_tokens);
         add(&mut self.cache_read_tokens, other.cache_read_tokens);
         add(&mut self.cache_write_tokens, other.cache_write_tokens);
+        add(&mut self.cache_write_1h_tokens, other.cache_write_1h_tokens);
         add(&mut self.reasoning_tokens, other.reasoning_tokens);
         // `context_tokens` is a per-response active-window measurement, not a
         // cumulative usage counter. Session totals intentionally leave it unset.
@@ -181,6 +189,7 @@ mod tests {
             cache_read_tokens: Some(3),
             cache_write_tokens: Some(4),
             reasoning_tokens: Some(5),
+            ..Default::default()
         };
         acc.accumulate(&TokenUsage {
             context_tokens: Some(199),
@@ -189,6 +198,7 @@ mod tests {
             cache_read_tokens: Some(30),
             cache_write_tokens: Some(40),
             reasoning_tokens: Some(50),
+            ..Default::default()
         });
         assert_eq!(acc.prompt_tokens, Some(11));
         assert_eq!(acc.completion_tokens, Some(22));

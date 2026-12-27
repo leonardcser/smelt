@@ -331,6 +331,8 @@ pub struct RequestAttempt<'a> {
     pub purpose: RequestPurpose,
     /// What was sent and how it went.
     pub info: &'a RequestAttemptInfo<'a>,
+    /// Price of this attempt, shared with the session usage event.
+    pub cost_usd: Option<f64>,
 }
 
 /// What a provider request was for.

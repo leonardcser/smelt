@@ -202,9 +202,7 @@ pub(crate) fn plan(app: &TestApp, op: FuzzOp) -> (Option<SourceEvent>, PostCheck
                 context_tokens: None,
                 prompt_tokens: Some(prompt),
                 completion_tokens: Some(completion),
-                cache_read_tokens: None,
-                cache_write_tokens: None,
-                reasoning_tokens: None,
+                ..Default::default()
             };
             let ev = SourceEvent::engine(protocol::EngineEvent::Turn(
                 protocol::TurnEvent::TokenUsage(protocol::RequestUsage {

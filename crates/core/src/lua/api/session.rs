@@ -117,12 +117,8 @@ fn usage_to_lua(lua: &Lua, usage: &protocol::TokenUsage) -> LuaResult<mlua::Tabl
     t.set("input_total", input_total)?;
     t.set("reasoning", reasoning)?;
     t.set("standard_total", standard_total)?;
-    // The denominator is input + cache_read: input is the count of tokens the
-    // provider had to read fresh, cache_read is the count served from cache.
-    // Together they cover the prefix this turn consumed.
-    let denom = input + cache_read;
-    if denom > 0 {
-        t.set("cache_hit_ratio", cache_read as f64 / denom as f64)?;
+    if input_total > 0 {
+        t.set("cache_hit_ratio", cache_read as f64 / input_total as f64)?;
     }
     Ok(t)
 }

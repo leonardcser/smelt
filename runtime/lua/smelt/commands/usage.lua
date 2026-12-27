@@ -120,6 +120,9 @@ local function session_rows(width)
     { "input", fmt_tokens(tonumber(tokens.input) or 0), rate(pricing.input) },
     { "output", fmt_tokens(tonumber(tokens.output) or 0), rate(pricing.output) },
   }
+  if (tonumber(tokens.reasoning) or 0) > 0 then
+    rows[#rows + 1] = { "  reasoning", fmt_tokens(tokens.reasoning), "in output" }
+  end
   if (tonumber(tokens.cache_read) or 0) > 0 then
     rows[#rows + 1] = { "cache read", fmt_tokens(tokens.cache_read), rate(pricing.cache_read) }
   end

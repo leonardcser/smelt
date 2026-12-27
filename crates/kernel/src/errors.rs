@@ -23,21 +23,11 @@ pub(crate) fn classify_provider_error(e: &ProviderError) -> ModelErrorKind {
         ProviderError::CyberPolicy { .. } => ModelErrorKind::CyberPolicy,
         ProviderError::Network(_) | ProviderError::Stream(_) => ModelErrorKind::Network,
         ProviderError::RateLimited { .. } => ModelErrorKind::RateLimited,
-        ProviderError::Server { .. } => {
-            if is_context_window_error(e) {
-                ModelErrorKind::ContextWindow
-            } else {
-                ModelErrorKind::Network
-            }
-        }
+        _ if e.is_context_window() => ModelErrorKind::ContextWindow,
+        ProviderError::Server { .. } => ModelErrorKind::Network,
         ProviderError::ContextWindow(_) => ModelErrorKind::ContextWindow,
-        ProviderError::MalformedResponse { .. } => ModelErrorKind::InvalidResponse,
-        ProviderError::InvalidResponse(_) => {
-            if is_context_window_error(e) {
-                ModelErrorKind::ContextWindow
-            } else {
-                ModelErrorKind::InvalidResponse
-            }
+        ProviderError::MalformedResponse { .. } | ProviderError::InvalidResponse(_) => {
+            ModelErrorKind::InvalidResponse
         }
         ProviderError::Auth(_) | ProviderError::NotFound(_) => ModelErrorKind::Other,
     }
@@ -53,25 +43,6 @@ pub(crate) fn provider_retry_at_ms(e: &ProviderError) -> Option<u64> {
         }
         _ => None,
     }
-}
-
-/// True when the error indicates the model's context window was exceeded.
-pub(crate) fn is_context_window_error(e: &ProviderError) -> bool {
-    let body = match e {
-        ProviderError::ContextWindow(_) => return true,
-        ProviderError::InvalidResponse(b) => b.as_str(),
-        ProviderError::Server { body, .. } => body.as_str(),
-        _ => return false,
-    };
-    let lower = body.to_ascii_lowercase();
-    lower.contains("context_length_exceeded")
-        || lower.contains("context length")
-        || lower.contains("context window")
-        || lower.contains("maximum context")
-        || lower.contains("prompt is too long")
-        || lower.contains("prompt too long")
-        || lower.contains("too many tokens")
-        || lower.contains("model token limit")
 }
 
 #[cfg(test)]
@@ -96,7 +67,7 @@ mod tests {
             system_fingerprint: None,
             usage: Box::default(),
         };
-        assert!(!is_context_window_error(&error));
+        assert!(!error.is_context_window());
         assert_eq!(
             classify_provider_error(&error),
             ModelErrorKind::InvalidResponse
