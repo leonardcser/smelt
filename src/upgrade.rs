@@ -584,7 +584,6 @@ fn short_sha(sha: &str) -> &str {
 mod tests {
     use super::*;
     use smelt_core::build_info::SOURCE_VERSION;
-    use std::fs;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -856,6 +855,7 @@ mod tests {
     #[cfg(unix)]
     mod install {
         use super::*;
+        use std::fs;
         use std::os::unix::fs::PermissionsExt;
 
         const TARGET: &str = "x86_64-unknown-linux-musl";
