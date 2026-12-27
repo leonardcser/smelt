@@ -119,14 +119,7 @@ impl ProviderClient {
             return Ok(None);
         }
         let data: Value = resp.error_for_status()?.json().await?;
-        Ok(data["data"]
-            .as_array()
-            .and_then(|models| {
-                models
-                    .iter()
-                    .find(|entry| models_entry_matches(entry, model))
-            })
-            .and_then(context_window_from_models_entry))
+        Ok(context_window_from_models(&data, model))
     }
     pub async fn chat(
         &self,
@@ -165,31 +158,36 @@ impl ProviderClient {
     }
 }
 
+fn context_window_from_models(data: &Value, model: &str) -> Option<u32> {
+    let models = data["data"].as_array()?;
+    // A real model ID takes precedence over another model's alias.
+    let entry = models
+        .iter()
+        .find(|entry| entry["id"] == model)
+        .or_else(|| {
+            models
+                .iter()
+                .find(|entry| models_entry_matches(entry, model))
+        })?;
+    context_window_from_models_entry(entry)
+}
+
 pub fn context_window_from_models_entry(entry: &Value) -> Option<u32> {
-    // vLLM / SGLang advertise the raw `max_model_len`.
-    if let Some(v) = entry["max_model_len"].as_u64() {
-        return Some(v as u32);
-    }
-    // Moonshot / Kimi / OpenRouter / DeepSeek / Together AI.
-    if let Some(v) = entry["context_length"].as_u64() {
-        return Some(v as u32);
-    }
-    // Groq + a handful of others.
-    if let Some(v) = entry["context_window"].as_u64() {
-        return Some(v as u32);
-    }
-    if let Some(v) = entry["max_context_length"].as_u64() {
-        return Some(v as u32);
-    }
-    // llama.cpp server: published as a launcher arg pair on `status.args`.
-    if let Some(args) = entry["status"]["args"].as_array() {
-        for i in 0..args.len().saturating_sub(1) {
-            if args[i].as_str() == Some("--ctx-size") {
-                return args[i + 1].as_str()?.parse::<u32>().ok();
-            }
-        }
-    }
-    None
+    // llama.cpp reports the serving slot in n_ctx, not the training limit n_ctx_train.
+    [
+        &entry["meta"]["n_ctx"],
+        &entry["max_model_len"],
+        &entry["context_length"],
+        &entry["context_window"],
+        &entry["max_context_length"],
+    ]
+    .into_iter()
+    .find_map(|v| u32::try_from(v.as_u64()?).ok().filter(|n| *n > 0))
+    .or_else(|| {
+        let args = entry["status"]["args"].as_array()?;
+        let pair = args.windows(2).find(|pair| pair[0] == "--ctx-size")?;
+        pair[1].as_str()?.parse().ok().filter(|n| *n > 0)
+    })
 }
 
 /// Kimi puts the human-facing name in `display_name` and a stable backend slug
@@ -200,7 +198,11 @@ pub fn models_entry_matches(entry: &Value, model: &str) -> bool {
             .as_str()
             .is_some_and(|s| s.eq_ignore_ascii_case(model))
     };
-    eq("id") || eq("display_name")
+    eq("id")
+        || eq("display_name")
+        || entry["aliases"]
+            .as_array()
+            .is_some_and(|aliases| aliases.iter().any(|alias| alias == model))
 }
 
 /// Retries of requests that got no successful status.
@@ -1602,6 +1604,19 @@ mod tests {
         assert_eq!(body["model"], "gpt-4.1");
         assert!(body.get("reasoning_effort").is_none());
         assert!(body.get("chat_template_kwargs").is_none());
+    }
+
+    #[test]
+    fn llama_cpp_uses_serving_context_for_aliases_and_prefers_model_ids() {
+        let data = json!({"data": [
+            {"id": "coder.gguf", "aliases": ["local", "coder"],
+             "meta": {"n_ctx": 8192, "n_ctx_train": 131072}},
+            {"id": "coder", "context_length": 32768},
+            {"id": "unknown", "meta": {"n_ctx": 0, "n_ctx_train": 131072}}
+        ]});
+        assert_eq!(context_window_from_models(&data, "local"), Some(8192));
+        assert_eq!(context_window_from_models(&data, "coder"), Some(32768));
+        assert_eq!(context_window_from_models(&data, "unknown"), None);
     }
 
     #[test]

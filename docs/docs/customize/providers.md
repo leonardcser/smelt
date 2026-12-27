@@ -108,6 +108,22 @@ export OPENAI_API_KEY=...
 | `copilot`              | GitHub Copilot (OAuth)                 | GitHub Copilot subscription                                     |
 | `kimi-code`            | Kimi Code (OAuth)                      | Kimi Code subscription                                          |
 
+## Local inference
+
+Use `openai-compatible` with the server's `/v1` URL. smelt reads the context
+limit from `/v1/models`. If it's missing, set `context_window` to the number
+of tokens the server allows per request.
+
+If tool calls appear as text, check the server's chat template and parser:
+
+- **vLLM:** use `--enable-auto-tool-choice` with `--tool-call-parser`.
+- **SGLang:** set `--tool-call-parser` for your model.
+- **llama.cpp:** use a tool-capable Jinja template (`--jinja`).
+
+For separate reasoning, check `--reasoning-parser` on vLLM and SGLang or
+`--reasoning-format` on llama.cpp. For cache hit counts, enable
+`--enable-prompt-tokens-details` on vLLM or `--enable-cache-report` on SGLang.
+
 ## Claude Code
 
 Claude Code brings the login, tools and context. smelt brings the interface, the

@@ -136,8 +136,8 @@ fn classify_openai_error(
                 .resets_at
                 .or_else(|| retry_after.map(|delay| reset_time(now_secs, delay))),
         })
-    } else if error.code == "context_length_exceeded" {
-        Some(ProviderError::InvalidResponse(error.message.to_string()))
+    } else if error.code == "context_length_exceeded" || error.kind == "exceed_context_size_error" {
+        Some(ProviderError::ContextWindow(error.message.to_string()))
     } else if error.code == CYBER_POLICY_ERROR_CODE || is_cyber_policy_message(error.message) {
         Some(cyber_policy_error(error.message))
     } else {
@@ -177,6 +177,7 @@ pub(crate) fn classify_openai_stream_error(
             body: diagnostic,
             resets_at,
         },
+        Some(ProviderError::ContextWindow(_)) => ProviderError::ContextWindow(diagnostic),
         Some(ProviderError::CyberPolicy { .. }) => cyber_policy_error(""),
         _ if transient => ProviderError::Server {
             status: 0,
@@ -461,6 +462,24 @@ mod tests {
                 assert_eq!(retry_delay_for(&error, 0, None, 0), None);
                 assert!(!error.to_string().contains("sensitive-fixture"));
             }
+        }
+    }
+
+    #[test]
+    fn structured_context_errors_trigger_recovery_without_matching_message_text() {
+        for payload in [
+            serde_json::json!({"code": 400, "type": "exceed_context_size_error"}),
+            serde_json::json!({"code": "context_length_exceeded"}),
+        ] {
+            let body = serde_json::json!({"error": payload});
+            assert!(matches!(
+                ProviderError::from_http(400, body.to_string(), None),
+                ProviderError::ContextWindow(_)
+            ));
+            assert!(matches!(
+                classify_openai_stream_error(&body, 0),
+                ProviderError::ContextWindow(_)
+            ));
         }
     }
 
