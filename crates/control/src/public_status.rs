@@ -184,6 +184,12 @@ pub struct PublicSession {
     pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The model that `model` stands for at its provider, if it is an alias.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_model: Option<String>,
+    /// The reasoning effort, as the provider calls it, or `off`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
     pub created_at_ms: u64,
 }
 
@@ -532,6 +538,8 @@ pub(crate) mod tests {
                     started_by: None,
                     mode: Some("write".to_string()),
                     model: Some("anthropic/claude".to_string()),
+                    resolved_model: Some("claude-opus-5-6".to_string()),
+                    reasoning: Some("high".to_string()),
                     created_at_ms: 5,
                 },
             })
@@ -562,6 +570,8 @@ pub(crate) mod tests {
                 "slug": "fix-login",
                 "mode": "write",
                 "model": "anthropic/claude",
+                "resolved_model": "claude-opus-5-6",
+                "reasoning": "high",
                 "created_at_ms": 5,
             })
         );

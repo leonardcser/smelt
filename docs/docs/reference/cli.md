@@ -219,6 +219,8 @@ can't read.
 | `session.id`, `session.parent_id`        | Id of the session, and of the one it was forked from                                         |
 | `session.title`, `session.slug`          | Title and short name, once there is one                                                      |
 | `session.mode`, `session.model`          | Current mode and model                                                                       |
+| `session.resolved_model`                 | Model that `session.model` stands for, if it is an alias                                     |
+| `session.reasoning`                      | Current reasoning effort, or `off`                                                           |
 | `session.created_at_ms`                  | When the session was created                                                                 |
 | `control`                                | How to [control](control-protocol.md) the session, if it is on                               |
 | `schema`, `app`, `version`, `pid`        | Version of this format, and the process that runs the session                                |

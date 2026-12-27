@@ -430,6 +430,8 @@ impl Session {
         let endpoint = self.clients.control.as_ref();
         let endpoint = endpoint.filter(|_| !self.session_is_read_only());
         let (state, reason) = self.public_status_state_reason();
+        let config = &self.core.config;
+        let model = config.active_model();
         StatusReport {
             control: endpoint.and_then(|endpoint| endpoint.status(&self.core)),
             messages: endpoint.is_some_and(Endpoint::takes_messages),
@@ -456,12 +458,10 @@ impl Session {
                 worktree: project.worktree_name.clone().unwrap_or_default(),
             },
             session: PublicSession {
-                model: self
-                    .core
-                    .config
-                    .active_model()
-                    .map(|model| model.key.clone()),
-                mode: Some(self.core.config.mode.as_str().to_owned()),
+                model: model.map(|model| model.key.clone()),
+                resolved_model: model.and_then(|model| model.catalog.resolved.clone()),
+                reasoning: Some(config.reasoning_effort.label().to_owned()),
+                mode: Some(config.mode.as_str().to_owned()),
                 id: session.id.clone(),
                 title: session.title.clone(),
                 slug: session.slug.clone(),
