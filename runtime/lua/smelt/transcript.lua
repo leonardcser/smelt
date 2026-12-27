@@ -98,6 +98,7 @@ smelt.transcript = smelt.transcript or {}
 ---@field called_at_ms? integer Invocation start as Unix epoch milliseconds.
 ---@field elapsed_ms? integer Best-known execution duration in milliseconds.
 ---@field elapsed_active? boolean True only while elapsed time can continue advancing.
+---@field display_state? any What the tool set with `smelt.tools.set_display_state`, during the call or after it.
 ---@field background_state? "running"|"completed"|"failed"|"stopped" Where the work a finished call left running in the background stands. `"stopped"` when it was killed or its session ended. `elapsed_ms` then measures from the call's start to the work's end, when that is known.
 ---@field thinking_summary? string Folded thinking summary text.
 ---@field user_message? string For a denied call, the user's reason without a label. Otherwise a tool status message.

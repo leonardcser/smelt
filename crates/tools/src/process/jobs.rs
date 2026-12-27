@@ -219,7 +219,55 @@ struct Job {
     /// [`JobSupervisor::set_position`].
     position: usize,
     finished_rx: watch::Receiver<Option<JobOutput>>,
+    /// How many lines the job printed, for those that follow it.
+    printed: watch::Sender<usize>,
     terminator: Terminator,
+}
+
+/// Reads what a job prints. See [`JobSupervisor::follow`].
+pub struct OutputFollower {
+    supervisor: JobSupervisor,
+    id: String,
+    read: usize,
+    printed: watch::Receiver<usize>,
+    finished: watch::Receiver<Option<JobOutput>>,
+}
+
+impl OutputFollower {
+    /// Waits for lines the job printed since the last call. A reader that falls
+    /// behind the retained output misses the lines in between. `None` once the
+    /// job ended and all was read.
+    pub async fn next_lines(&mut self) -> Option<Vec<String>> {
+        loop {
+            // Checked first, so nothing is printed after the last read.
+            let finished = self.finished.borrow().is_some();
+            let lines = {
+                let jobs = self.supervisor.0.jobs.lock().unwrap();
+                jobs.get(&self.id).map(|job| {
+                    let lines = job.output.lines_after(self.read);
+                    self.read = job.output.total_lines();
+                    lines
+                })
+            };
+            if let Some(lines) = lines.filter(|lines| !lines.is_empty()) {
+                return Some(lines);
+            }
+            if finished {
+                return None;
+            }
+            tokio::select! {
+                Ok(()) = self.printed.changed() => {}
+                ended = self.finished.changed() => ended.ok()?,
+            }
+        }
+    }
+
+    /// How the job ended, with its exit code. `None` while it runs.
+    pub fn end(&self) -> Option<(JobTermination, Option<i32>)> {
+        let output = self.finished.borrow();
+        let output = output.as_ref()?;
+        Some((output.termination?, output.exit_code))
+    }
 }
 
 enum StopDisposition {
@@ -1115,6 +1163,7 @@ impl JobSupervisor {
             started_at_ms: protocol::clock::unix_ms(SystemTime::now()),
             position: self.0.position.load(Ordering::Relaxed),
             finished_rx,
+            printed: watch::channel(0).0,
             terminator,
         };
         self.0.jobs.lock().unwrap().insert(id.clone(), job);
@@ -1190,6 +1239,21 @@ impl JobSupervisor {
             .get(id)
             .ok_or_else(|| format!("no process with id '{id}'"))?;
         Ok(job.snapshot_output())
+    }
+
+    /// Follows the output of job `id`, from the start of what is retained.
+    pub fn follow(&self, id: &str) -> Result<OutputFollower, String> {
+        let jobs = self.0.jobs.lock().unwrap();
+        let job = jobs
+            .get(id)
+            .ok_or_else(|| format!("no process with id '{id}'"))?;
+        Ok(OutputFollower {
+            supervisor: self.clone(),
+            id: id.to_owned(),
+            read: 0,
+            printed: job.printed.subscribe(),
+            finished: job.finished_rx.clone(),
+        })
     }
 
     /// Stops job `id` and waits for it. A background job stays listed among
@@ -1418,6 +1482,7 @@ async fn supervise_job(task: JobTask) {
             JobTick::Stdout(Ok(Some(line))) | JobTick::Stderr(Ok(Some(line))) => {
                 if let Some(job) = supervisor.jobs.lock().unwrap().get_mut(&id) {
                     job.output.push_line(line.clone());
+                    job.printed.send_replace(job.output.total_lines());
                     if job.log.is_some() && !dirty {
                         dirty = true;
                         flush
@@ -1666,8 +1731,41 @@ mod tests {
             started_at_ms: 0,
             position: 0,
             finished_rx: finished_rx(),
+            printed: watch::channel(0).0,
             terminator: Terminator::new(|| {}),
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_follower_reads_each_line_once_and_then_how_the_job_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let gate = dir.path().join("gate");
+        let command = format!(
+            "echo one; echo two; until [ -e '{}' ]; do sleep 0.02; done; echo three; exit 3",
+            gate.display()
+        );
+        let supervisor = supervisor();
+        let id = supervisor
+            .spawn_background(&command, &Default::default(), &test_cwd(), Instant::now())
+            .await
+            .unwrap();
+        let mut follower = supervisor.follow(&id).unwrap();
+        let mut lines = Vec::new();
+        while lines.len() < 2 {
+            lines.extend(follower.next_lines().await.unwrap());
+        }
+        assert_eq!(follower.end(), None);
+        std::fs::write(&gate, "").unwrap();
+        while let Some(more) = follower.next_lines().await {
+            lines.extend(more);
+        }
+        assert_eq!(lines, ["one", "two", "three"]);
+        assert_eq!(follower.end(), Some((JobTermination::Exited, Some(3))));
+
+        let mut late = supervisor.follow(&id).unwrap();
+        assert_eq!(late.next_lines().await.unwrap(), lines);
+        assert_eq!(late.next_lines().await, None);
     }
 
     #[cfg(unix)]

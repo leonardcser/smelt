@@ -168,6 +168,14 @@ pub trait LuaRunningSession {
     /// compacting, until the returned work is removed.
     fn begin_context_recalculation(&mut self, label: String) -> BusyToken;
 
+    /// Sets what tool call `invocation_id` shows besides its output, during the
+    /// call or after. Returns whether the session has that call in memory.
+    fn set_display_state(
+        &mut self,
+        invocation_id: protocol::InvocationId,
+        display_state: Option<serde_json::Value>,
+    ) -> bool;
+
     /// Shows the summary a compaction is writing, or clears it.
     fn set_compaction_preview(&mut self, summary: Option<String>);
 }

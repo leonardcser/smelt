@@ -241,6 +241,15 @@ impl LuaRunningSession for Session {
         self.begin_context_recalculation(label)
     }
 
+    fn set_display_state(
+        &mut self,
+        invocation_id: protocol::InvocationId,
+        display_state: Option<serde_json::Value>,
+    ) -> bool {
+        self.conversation
+            .set_display_state(invocation_id, display_state)
+    }
+
     fn set_compaction_preview(&mut self, summary: Option<String>) {
         match summary {
             Some(summary) => self.conversation.update_compaction_preview(summary),

@@ -64,6 +64,7 @@ To turn one on, add `require("smelt.plugins.<name>")` to `init.lua`.
 | `smelt.plugins.notebook` | Optional notebook editing: edit_notebook with cell previews, staleness preflight, and per-path locking. |
 | `smelt.plugins.peers` | Discover and message independent live smelt sessions. |
 | `smelt.plugins.plot` | Optional plot tool: line, area, scatter, bar, histogram and heatmap charts drawn as text, sized to the transcript width. |
+| `smelt.plugins.progress` | Optional show_progress tool: live progress bars in the transcript for a background command, which keep moving while the agent is idle. |
 | `smelt.plugins.show_ansi` | Optional show_ansi tool: shows ANSI-colored text, from a file of program output or hand-written escapes. |
 | `smelt.plugins.which_key` | Show possible next keys in a chord, from local to global bindings. |
 | `smelt.plugins.workspace` | Let the agent list, attach and detach projects in the current session. |
@@ -182,6 +183,20 @@ and to red below zero. `"NA"` leaves a tile blank.
 To change the colors, set `SmeltPlotZero`, `SmeltPlotPos1` to `SmeltPlotPos5` and
 `SmeltPlotNeg1` to `SmeltPlotNeg5` in your
 [colorscheme](../customize/appearance.md#your-own-colors).
+
+## Progress
+
+```lua
+require("smelt.plugins.progress")
+```
+
+The agent can then show live progress bars for long work, such as downloads. They run on a
+background command that prints lines like these, with a name for each bar if there are several:
+
+```text
+42/100 page-42.png
+weights: 42% part 3
+```
 
 ## Delegate
 

@@ -4,7 +4,7 @@ use crate::host::{
     try_with_core, try_with_session, try_with_session_elsewhere, with_core, with_part,
     with_running_session, with_session, PendingReply,
 };
-use crate::lua::event_stream::EventStream;
+use crate::lua::event_stream::StreamReader;
 use crate::lua::index::LuaIndex;
 use crate::lua::{doc::Tier, module::LuaMod, value, LuaJson, LuaShared};
 use mlua::prelude::*;
@@ -16,7 +16,6 @@ use smelt_session::SessionStorage;
 use smelt_worktree::Placer;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio_util::sync::{CancellationToken, DropGuard};
 
 fn is_current(id: &str) -> bool {
     try_with_session(|session| session.session_id() == id).unwrap_or(false)
@@ -95,64 +94,40 @@ fn call(
     Ok(task)
 }
 
-/// Lua's end of a session's events. Collecting it ends the subscription.
-struct Events {
-    stream: EventStream<serde_json::Value>,
-    _subscription: DropGuard,
-}
-
-impl LuaUserData for Events {
-    fn add_methods<M: LuaUserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("arm", |_, this, task: u64| {
-            this.stream.arm(task);
-            Ok(())
-        });
-        methods.add_method("close", |_, this, ()| {
-            this.stream.close();
-            Ok(())
-        });
-    }
-}
-
 /// How many events wait for a slow handler before the session reports a gap.
 const PENDING_EVENTS: usize = 256;
 
-fn events(shared: &LuaShared, id: &str, here: bool) -> LuaResult<Events> {
-    let stream = EventStream::new(shared.resume_sink());
-    let subscription = CancellationToken::new();
+fn events(shared: &LuaShared, id: &str, here: bool) -> LuaResult<StreamReader> {
     let own = is_current(id)
         .then(|| with_running_session(|session| session.observe()).ok())
         .flatten();
     let client = client(id, here)?;
-    let (output, ended) = (stream.clone(), subscription.clone());
-    tokio::spawn(ended.run_until_cancelled_owned(async move {
-        let push = |event: Event| output.push_bounded(json!(event), PENDING_EVENTS);
-        let result = match own {
-            Some(mut events) => {
-                while let Some(event) = events.next().await {
-                    push(event).await;
-                }
-                Ok(())
-            }
-            None => match client.events().await {
-                Ok(mut events) => loop {
-                    match events.next().await {
-                        Ok(Some(event)) => push(event.event).await,
-                        Ok(None) => break Ok(()),
-                        Err(error) => break Err(error),
+    Ok(StreamReader::spawn(
+        shared.resume_sink(),
+        |output| async move {
+            let push = |event: Event| output.push_bounded(json!(event), PENDING_EVENTS);
+            let result = match own {
+                Some(mut events) => {
+                    while let Some(event) = events.next().await {
+                        push(event).await;
                     }
+                    Ok(())
+                }
+                None => match client.events().await {
+                    Ok(mut events) => loop {
+                        match events.next().await {
+                            Ok(Some(event)) => push(event.event).await,
+                            Ok(None) => break Ok(()),
+                            Err(error) => break Err(error),
+                        }
+                    },
+                    Err(error) => Err(error.to_string()),
                 },
-                Err(error) => Err(error.to_string()),
-            },
-        };
-        let closed = json!({ "event": "closed", "error": result.err() });
-        output.push_bounded(closed, PENDING_EVENTS).await;
-        output.end();
-    }));
-    Ok(Events {
-        stream,
-        _subscription: subscription.drop_guard(),
-    })
+            };
+            let closed = json!({ "event": "closed", "error": result.err() });
+            output.push_bounded(closed, PENDING_EVENTS).await;
+        },
+    ))
 }
 
 /// A running session as `smelt.sessions.live` returns it.

@@ -1078,6 +1078,74 @@ app_story!(background_calls_show_their_work_state, |ctx| {
     ctx.assert_snapshot();
 });
 
+/// A `show_progress` call that left `job` running, with `bars` as a Lua table.
+fn show_progress(ctx: &mut AppStoryCtx, job: &str, title: &str, bars: &str) {
+    let invocation = ctx.tool_call_with_metadata(
+        "show_progress",
+        &[("title", json!(title)), ("command", json!("./run.sh"))],
+        "started background process",
+        json!({"background": true, "background_id": job}),
+        Some(20),
+    );
+    ctx.run_session_lua(&format!(
+        "smelt.tools.set_display_state({}, {{ bars = {bars} }})",
+        invocation.get()
+    ));
+}
+
+app_story!(show_progress_draws_running_and_ended_jobs, |ctx| {
+    ctx.set_viewport(78, 24);
+    ctx.run_config_lua("require('smelt.plugins.progress')");
+    for (job, title, bars) in [
+        (
+            "proc_1",
+            "Download models",
+            "{{ fraction = 0.62, count = '62/100', message = 'weights-62.bin', ends_at_ms = 1742567904000 }}",
+        ),
+        (
+            "proc_2",
+            "Convert pages",
+            "{{ fraction = 0.98, count = '49/50', message = 'page 49' }}",
+        ),
+        (
+            "proc_3",
+            "Upload archive",
+            "{{ fraction = 0.305, message = 'part 3' }}",
+        ),
+        ("proc_4", "Train tokenizer", "{}"),
+    ] {
+        show_progress(ctx, job, title, bars);
+    }
+    ctx.push_background_process_completed("proc_2", Some(0), "");
+    ctx.push_background_process_completed("proc_3", Some(1), "connection reset");
+    ctx.advance_time(1_000);
+    ctx.assert_snapshot();
+    ctx.set_viewport(40, 30);
+    ctx.assert_snapshot_named("narrow");
+});
+
+app_story!(show_progress_draws_several_bars_in_columns, |ctx| {
+    ctx.set_viewport(90, 24);
+    ctx.run_config_lua("require('smelt.plugins.progress')");
+    let models = "{
+        { name = 'weights', fraction = 0.62, count = '62/100', message = 'weights-62.bin from the mirror', ends_at_ms = 1742567904000 },
+        { name = 'tokenizer', fraction = 1, count = '3/3', message = 'vocab.json' },
+        { name = 'config', fraction = 0.05 },
+    }";
+    show_progress(ctx, "proc_1", "Download models", models);
+    let shards = (1..=14)
+        .map(|i| {
+            let fraction = if i <= 3 { 1.0 } else { f64::from(i) / 20.0 };
+            format!("{{ name = 'shard {i}', fraction = {fraction} }}, ")
+        })
+        .collect::<String>();
+    show_progress(ctx, "proc_2", "Run shards", &format!("{{{shards}}}"));
+    ctx.advance_time(1_000);
+    ctx.assert_snapshot();
+    ctx.set_viewport(40, 24);
+    ctx.assert_snapshot_named("narrow");
+});
+
 app_story!(native_agent_calls_show_their_prompt_when_expanded, |ctx| {
     ctx.set_viewport(78, 30);
     ctx.tool_call_with_display_content(

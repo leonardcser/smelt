@@ -12,7 +12,7 @@ use crate::child_process::ChildEvent;
 use crate::child_process::ChildProcess;
 use crate::lua::children::ChildEntry;
 use crate::lua::doc::Tier;
-use crate::lua::event_stream::EventStream;
+use crate::lua::event_stream::{EventStream, StreamReader};
 use crate::lua::lua_type::LuaCallback;
 use crate::lua::module::LuaMod;
 use crate::lua::shared::lock;
@@ -114,6 +114,47 @@ struct SpawnOpts {
     on_stderr: Option<LuaCallback<(String,), ()>>,
     /// Called once, after the last output.
     on_exit: Option<LuaCallback<(ChildExit,), ()>>,
+}
+
+/// How a background job ended.
+#[allow(dead_code)]
+#[derive(LuaOpts)]
+#[lua(name = "smelt.process.JobEnd")]
+struct JobEnd {
+    /// `"exited"`, `"signaled"`, `"oom"` or `"stopped"`.
+    termination: String,
+    /// Exit code, when it exited.
+    exit_code: Option<i32>,
+}
+
+/// Options of `smelt.process.follow`. Handlers run in one task, in order; a handler that yields delays the next ones.
+#[allow(dead_code)] // The Lua wrapper calls the handlers.
+#[derive(LuaOpts)]
+#[lua(name = "smelt.process.FollowOpts")]
+struct FollowOpts {
+    /// New lines of stdout and stderr. Lines that arrive close together come in one list.
+    on_lines: Option<LuaCallback<(Vec<String>,), ()>>,
+    /// Called once, after the last lines.
+    on_exit: Option<LuaCallback<(JobEnd,), ()>>,
+}
+
+/// The least time between two lists of lines, so that a job that prints a lot
+/// does not keep Lua busy.
+const FOLLOW_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Pushes what a job prints and then how it ended.
+async fn forward_output(mut job: process::OutputFollower, output: EventStream<serde_json::Value>) {
+    while let Some(lines) = job.next_lines().await {
+        let lines = serde_json::json!({ "lines": lines });
+        output.push_bounded(lines, 1).await;
+        tokio::time::sleep(FOLLOW_INTERVAL).await;
+    }
+    if let Some((termination, exit_code)) = job.end() {
+        output.push(serde_json::json!({
+            "termination": termination.as_str(),
+            "exit_code": exit_code,
+        }));
+    }
 }
 
 /// `cwd` relative to the runtime cwd, which is also the default.
@@ -231,6 +272,27 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             }
         },
     )?;
+    {
+        let s = Arc::clone(shared);
+        m.private_live_only_fn(
+            "__follow",
+            &["id", "opts"],
+            move |lua,
+                  (id, _handlers): (String, FollowOpts)|
+                  -> LuaResult<(LuaValue, Option<String>)> {
+                let job = crate::host::with_session_core(|core| core.jobs.follow(&id))?;
+                Ok(match job {
+                    Ok(job) => {
+                        let reader = StreamReader::spawn(s.resume_sink(), |output| {
+                            forward_output(job, output)
+                        });
+                        (LuaValue::UserData(lua.create_userdata(reader)?), None)
+                    }
+                    Err(error) => (LuaValue::Nil, Some(error)),
+                })
+            },
+        )?;
+    }
     {
         let shared_spawn = Arc::clone(shared);
         m.private_live_only_fn(

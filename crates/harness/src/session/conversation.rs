@@ -168,6 +168,18 @@ impl Conversation {
         });
     }
 
+    pub(crate) fn set_display_state(
+        &mut self,
+        invocation_id: protocol::InvocationId,
+        display_state: Option<serde_json::Value>,
+    ) -> bool {
+        self.edit(|records| {
+            records
+                .history_mut()
+                .set_display_state(invocation_id, display_state)
+        })
+    }
+
     #[cfg(any(test, feature = "harness"))]
     pub fn active_tool_block_id(
         &self,

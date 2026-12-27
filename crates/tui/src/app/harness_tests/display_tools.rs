@@ -767,3 +767,63 @@ fn show_ansi_tool_rejects_calls_with_nothing_to_show() {
     let (_, content) = run_show_ansi(&[("text", serde_json::json!(""))]);
     assert!(content.starts_with("nothing to show"), "{content}");
 }
+
+/// Runs `show_progress` with a script that prints `first`, waits for the gate
+/// and prints `then`. Checks that the frame shows each list of texts in turn.
+#[cfg(unix)]
+fn check_progress(first: &str, shows_first: &[&str], then: &str, shows_then: &[&str]) {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = dir.path().join("gate");
+    let command = format!(
+        "printf '{first}'; until [ -e '{}' ]; do sleep 0.02; done; printf '{then}'; exit 3",
+        gate.display()
+    );
+    let mut app = TestApp::builder().build();
+    app.run_config_lua("require('smelt.plugins.progress')")
+        .unwrap();
+    let (mut app, content) = run_display_tool(
+        app,
+        "show_progress",
+        &[
+            ("title", serde_json::json!("Convert pages")),
+            ("command", serde_json::json!(command)),
+        ],
+    );
+    assert!(
+        content.starts_with("started background process"),
+        "{content}"
+    );
+    let wait_for = |app: &mut TestApp, texts: &[&str]| {
+        app.wait_until("the progress to show", |app| {
+            let frame = app.advance_animation(500).text();
+            app.tick_timers();
+            app.tick_signals();
+            texts.iter().all(|text| frame.contains(text))
+        });
+    };
+    wait_for(&mut app, shows_first);
+    std::fs::write(&gate, "").unwrap();
+    wait_for(&mut app, shows_then);
+}
+
+#[cfg(unix)]
+#[test]
+fn show_progress_follows_its_command_after_the_call_returns() {
+    check_progress(
+        r"[1/4] first\nno numbers here\n",
+        &["Convert pages", " 25%  1/4", "  first"],
+        r"10%% old\r75%% third part\n",
+        &[" 75%", "  third part"],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn show_progress_moves_each_named_bar_on_its_own() {
+    check_progress(
+        r"part 1/2: 1/4 a\nb: 10%%\n",
+        &["  part 1/2  ", " 25%  1/4", "  b  ", " 10%"],
+        r"b: 60%% late\nc: [3/4] new\n",
+        &[" 25%  1/4", " 60%", "late", "  c  ", " 75%  3/4", "new"],
+    );
+}

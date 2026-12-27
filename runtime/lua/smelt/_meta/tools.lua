@@ -37,4 +37,9 @@ tools.path_summary = nil
 ---@type fun(def: smelt.tools.ToolDef): smelt.Reg
 tools.register = nil
 
+--- Set what a tool call shows besides its result, for its renderer to read as `block.display_state`. `invocation_id` is the `ctx.invocation_id` that `execute` got; unlike a call ID, it never repeats. The state can change at any time, also while the call runs and after it returned, such as for work it left in the background. Every UI gets it at once. It is saved the next time the session saves, such as at the end of a turn, so a crash can lose the latest one. `value` is plain data within the limits of `metadata`; nil clears it. Returns false when the session no longer has the call at hand.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@type fun(invocation_id: integer, value: any): boolean
+tools.set_display_state = nil
+
 return tools

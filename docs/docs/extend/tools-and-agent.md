@@ -39,6 +39,26 @@ See [Tasks and I/O](async.md).
 
 [Transcript rendering](transcript.md#tool-display) changes how its calls look.
 
+## Show work that goes on
+
+A call can change what it shows at any time, also after it returned. This one deploys in
+the background and shows the last line of the output:
+
+```lua
+execute = function(args, ctx)
+  local job = smelt.process.spawn_bg("./deploy.sh")
+  smelt.process.follow(job, {
+    on_lines = function(lines)
+      smelt.tools.set_display_state(ctx.invocation_id, { step = lines[#lines] })
+    end,
+  })
+  return { content = "deploying", metadata = { background = true, background_id = job } }
+end,
+```
+
+Its [display](transcript.md#tool-display) reads `tool.display_state.step`. Every UI gets
+the state at once, and it is saved the next time the session saves.
+
 ## Say what a tool may touch
 
 `access` tells the [permission policy](../reference/permissions.md) what a call may

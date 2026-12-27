@@ -306,13 +306,13 @@ impl AppStoryCtx {
         content: &str,
         metadata: serde_json::Value,
         elapsed_ms: Option<u64>,
-    ) {
+    ) -> protocol::InvocationId {
         self.tool_call_full(
             tool_name,
             args,
             ToolOutcome::new(content.into(), false, Some(metadata)),
             elapsed_ms,
-        );
+        )
     }
 
     /// Tool call lifecycle with bounded metadata and retained display content.
@@ -420,7 +420,7 @@ impl AppStoryCtx {
         args: &[(&str, serde_json::Value)],
         outcome: ToolOutcome,
         elapsed_ms: Option<u64>,
-    ) {
+    ) -> protocol::InvocationId {
         let call_id = self.next_call_id(tool_name);
         self.start_turn();
         let invocation_id = self.app.tool_started(
@@ -432,6 +432,7 @@ impl AppStoryCtx {
         );
         self.app
             .tool_finished(invocation_id, call_id, outcome, elapsed_ms);
+        invocation_id
     }
 
     pub fn tool_rejected(

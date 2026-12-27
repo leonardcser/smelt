@@ -12,6 +12,13 @@ local process = {}
 ---@type fun(): boolean
 process.detach_foreground = nil
 
+--- Follow what background job `id` prints, starting with the output kept so far.
+--- The returned `Reg` stops following and leaves the job running. So does a
+--- reload: call this again to go on. Only works in the session. Returns
+--- `nil, err` for an unknown job.
+---@type fun(id: string, opts: smelt.process.FollowOpts): smelt.Reg?, string?
+process.follow = nil
+
 --- List running jobs and native agent commands without reading output. Each row is `{ id, pid?, command, description?, cwd?, started_at_ms, elapsed_ms, running, stopping, awaited, exit_code?, termination? }`. `started_at_ms` is in Unix milliseconds; `elapsed_ms` stops counting when the job ends. `cwd` is absent for native commands. `awaited` tells whether the agent still gets the result; a server it left running is not awaited. Use the stable `id` for `output` and `stop`; the OS may not expose a `pid`. Pass `{ finished = true }` to include stopping jobs and retained background results, newest results first.
 ---@type fun(opts: smelt.process.ListOpts?): table
 process.list = nil

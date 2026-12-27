@@ -1,0 +1,70 @@
+---
+source: crates/tui/tests/storybook/app_ctx.rs
+expression: frame.styles_text()
+---
+dim: 40 24
+  0  13   8 fg=AnsiValue(208)
+  0  21   4 fg=AnsiValue(244) attrs=dim
+  0  31   8 attrs=dim
+  0  39   1 bg=AnsiValue(235)
+  1  13  12 fg=AnsiValue(77)
+  1  31   8 attrs=dim
+  1  39   1 bg=AnsiValue(235)
+  2  13   1 fg=AnsiValue(208)
+  2  14  11 fg=AnsiValue(244) attrs=dim
+  2  31   8 attrs=dim
+  2  39   1 bg=AnsiValue(243)
+  3  39   1 bg=AnsiValue(243)
+  4   0   1 fg=AnsiValue(117)
+  4   1  14 attrs=dim
+  4  21  18 attrs=dim
+  4  39   1 bg=AnsiValue(243)
+  5   0  16 attrs=dim
+  5  39   1 bg=AnsiValue(243)
+  6  12  21 fg=AnsiValue(77)
+  6  39   1 bg=AnsiValue(243)
+  7  12   5 fg=AnsiValue(208)
+  7  17  16 fg=AnsiValue(244) attrs=dim
+  7  39   1 bg=AnsiValue(243)
+  8  12   6 fg=AnsiValue(208)
+  8  18  15 fg=AnsiValue(244) attrs=dim
+  8  39   1 bg=AnsiValue(243)
+  9  12   7 fg=AnsiValue(208)
+  9  19  14 fg=AnsiValue(244) attrs=dim
+  9  39   1 bg=AnsiValue(243)
+ 10  12   8 fg=AnsiValue(208)
+ 10  20  13 fg=AnsiValue(244) attrs=dim
+ 10  39   1 bg=AnsiValue(243)
+ 11  12   9 fg=AnsiValue(208)
+ 11  21  12 fg=AnsiValue(244) attrs=dim
+ 11  39   1 bg=AnsiValue(243)
+ 12  12  10 fg=AnsiValue(208)
+ 12  22  11 fg=AnsiValue(244) attrs=dim
+ 12  39   1 bg=AnsiValue(243)
+ 13  12  11 fg=AnsiValue(208)
+ 13  23  10 fg=AnsiValue(244) attrs=dim
+ 13  39   1 bg=AnsiValue(243)
+ 14  12  12 fg=AnsiValue(208)
+ 14  24   9 fg=AnsiValue(244) attrs=dim
+ 14  39   1 bg=AnsiValue(243)
+ 15  12  13 fg=AnsiValue(208)
+ 15  25   8 fg=AnsiValue(244) attrs=dim
+ 15  39   1 bg=AnsiValue(243)
+ 16  12  14 fg=AnsiValue(208)
+ 16  26   7 fg=AnsiValue(244) attrs=dim
+ 16  39   1 bg=AnsiValue(243)
+ 17  12  15 fg=AnsiValue(208)
+ 17  27   6 fg=AnsiValue(244) attrs=dim
+ 17  39   1 bg=AnsiValue(243)
+ 18   2   7 fg=AnsiValue(244)
+ 18  39   1 bg=AnsiValue(243)
+ 20   0   1 fg=AnsiValue(237)
+ 20   2   1 fg=Rgb { r: 43, g: 30, b: 27 } attrs=bold
+ 20   4   1 fg=Rgb { r: 150, g: 150, b: 150 } attrs=bold
+ 20   6   2 fg=AnsiValue(244) attrs=dim
+ 20   9  31 fg=AnsiValue(237)
+ 21   1   1 fg=Black bg=White
+ 22   0  40 fg=AnsiValue(237)
+ 23   0   8 fg=AnsiValue(244) bg=AnsiValue(234)
+ 23   8  24 bg=AnsiValue(233)
+ 23  32   8 fg=AnsiValue(244) bg=AnsiValue(233)

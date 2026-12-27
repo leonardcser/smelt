@@ -19,6 +19,22 @@ Move every command and agent the main agent waits for to the background. Those o
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
+## `smelt.process.follow`
+
+```lua
+smelt.process.follow(
+  id: string,
+  opts: smelt.process.FollowOpts
+): smelt.Reg?, string?
+```
+
+Follow what background job `id` prints, starting with the output kept so far.
+The returned `Reg` stops following and leaves the job running. So does a
+reload: call this again to go on. Only works in the session. Returns
+`nil, err` for an unknown job.
+
+Types: [`smelt.process.FollowOpts`](process.md#smeltprocessfollowopts), [`smelt.Reg`](types.md#smeltreg)
+
 ## `smelt.process.list`
 
 ```lua
@@ -109,6 +125,24 @@ How a child ended.
 | --- | --- | --- | --- |
 | `code` | `integer` |  | Exit code, when the child exited. |
 | `signal` | `integer` |  | Signal number, when a signal ended the child. |
+
+### `smelt.process.FollowOpts`
+
+Options of `smelt.process.follow`. Handlers run in one task, in order; a handler that yields delays the next ones.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `on_lines` | `fun(value: string[])` |  | New lines of stdout and stderr. Lines that arrive close together come in one list. |
+| `on_exit` | `fun(value: smelt.process.JobEnd)` |  | Called once, after the last lines. |
+
+### `smelt.process.JobEnd`
+
+How a background job ended.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `termination` | `string` | yes | `"exited"`, `"signaled"`, `"oom"` or `"stopped"`. |
+| `exit_code` | `integer` |  | Exit code, when it exited. |
 
 ### `smelt.process.ListOpts`
 

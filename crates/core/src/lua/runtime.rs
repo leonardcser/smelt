@@ -201,6 +201,7 @@ pub const OPTIONAL_PLUGINS: &[&str] = &[
     "smelt.plugins.notebook",
     "smelt.plugins.peers",
     "smelt.plugins.plot",
+    "smelt.plugins.progress",
     "smelt.plugins.show_ansi",
     "smelt.plugins.which_key",
     "smelt.plugins.workspace",
@@ -3162,8 +3163,12 @@ fn render_fields_to_lua_table(
             preview_output,
             background,
             background_state,
+            display_state,
         } => {
             table.set("call_id", call_id.as_str())?;
+            if let Some(state) = display_state {
+                table.set("display_state", value::from_json(lua, state)?)?;
+            }
             if let Some(state) = background_state {
                 table.set("background_state", *state)?;
             }
@@ -3442,6 +3447,7 @@ enum TranscriptRenderFields {
         preview_output: Option<Box<TranscriptToolOutputMetadata>>,
         background: bool,
         background_state: Option<&'static str>,
+        display_state: Option<Arc<serde_json::Value>>,
     },
     Exec {
         command: String,
@@ -3640,6 +3646,7 @@ fn transcript_block_render_fields(
                     .map(Box::new),
                 background,
                 background_state: state.and_then(ToolState::display_background_state),
+                display_state: state.and_then(|state| state.display_state.clone()),
             }
         }
         Block::Exec { command, output } => TranscriptRenderFields::Exec {

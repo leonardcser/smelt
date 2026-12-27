@@ -1204,6 +1204,16 @@
 ---@field code? integer Exit code, when the child exited.
 ---@field signal? integer Signal number, when a signal ended the child.
 
+--- Options of `smelt.process.follow`. Handlers run in one task, in order; a handler that yields delays the next ones.
+---@class smelt.process.FollowOpts
+---@field on_lines? fun(value: string[]) New lines of stdout and stderr. Lines that arrive close together come in one list.
+---@field on_exit? fun(value: smelt.process.JobEnd) Called once, after the last lines.
+
+--- How a background job ended.
+---@class smelt.process.JobEnd
+---@field termination string `"exited"`, `"signaled"`, `"oom"` or `"stopped"`.
+---@field exit_code? integer Exit code, when it exited.
+
 --- Options accepted by `smelt.process.list`.
 ---@class smelt.process.ListOpts
 ---@field finished? boolean Include stopping jobs and retained background results, newest results first.
@@ -1824,6 +1834,7 @@
 ---@field called_at_ms? integer Invocation start as Unix epoch milliseconds.
 ---@field elapsed_ms? integer Best-known execution duration in milliseconds.
 ---@field elapsed_active? boolean True only while elapsed time can continue advancing.
+---@field display_state? any What the tool set with `smelt.tools.set_display_state`, during the call or after it.
 ---@field background_state? "running"|"completed"|"failed"|"stopped" Where the work a finished call left running in the background stands. `"stopped"` when it was killed or its session ended. `elapsed_ms` then measures from the call's start to the work's end, when that is known.
 ---@field thinking_summary? string Folded thinking summary text.
 ---@field user_message? string For a denied call, the user's reason without a label. Otherwise a tool status message.

@@ -421,6 +421,21 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             Ok(args.map_or_else(String::new, |args| default_summary(&summary_context, &args)))
         },
     )?;
+    m.live_only_fn(
+        "set_display_state",
+        "Set what a tool call shows besides its result, for its renderer to read as `block.display_state`. `invocation_id` is the `ctx.invocation_id` that `execute` got; unlike a call ID, it never repeats. The state can change at any time, also while the call runs and after it returned, such as for work it left in the background. Every UI gets it at once. It is saved the next time the session saves, such as at the end of a turn, so a crash can lose the latest one. `value` is plain data within the limits of `metadata`; nil clears it. Returns false when the session no longer has the call at hand.",
+        &["invocation_id", "value"],
+        |lua, (invocation, state): (u64, mlua::Value)| -> LuaResult<bool> {
+            let state = match state {
+                mlua::Value::Nil => None,
+                state => Some(value::tool_metadata(lua, &state, &[]).map_err(LuaError::external)?),
+            };
+            let invocation = protocol::InvocationId::new(invocation);
+            crate::host::with_running_session(|session| {
+                session.set_display_state(invocation, state)
+            })
+        },
+    )?;
     register_builtins(&m, shared)?;
     let sink = shared.resume_sink();
     m.private_live_only_fn(

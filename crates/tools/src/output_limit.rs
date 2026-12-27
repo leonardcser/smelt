@@ -47,6 +47,18 @@ impl OutputLimiter {
         }
     }
 
+    /// How many lines were pushed.
+    pub fn total_lines(&self) -> usize {
+        self.total_lines
+    }
+
+    /// The retained lines after the first `count` that were pushed.
+    pub fn lines_after(&self, count: usize) -> Vec<String> {
+        let dropped = self.total_lines - self.lines.len();
+        let known = count.saturating_sub(dropped);
+        self.lines.iter().skip(known).cloned().collect()
+    }
+
     pub fn format_text(&self) -> String {
         let body = self
             .lines

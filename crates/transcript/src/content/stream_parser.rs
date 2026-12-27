@@ -329,6 +329,7 @@ impl StreamParser {
             args: arguments,
         };
         let state = ToolState {
+            invocation_id: Some(invocation_id),
             called_at_ms: Some(called_at_ms),
             elapsed_active: true,
             preview_output,
@@ -366,6 +367,7 @@ impl StreamParser {
             args: args.into(),
         };
         let state = ToolState {
+            invocation_id: Some(invocation_id),
             called_at_ms: Some(called_at_ms),
             elapsed_active: true,
             preview_output,

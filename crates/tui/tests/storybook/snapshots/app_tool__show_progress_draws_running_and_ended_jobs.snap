@@ -1,0 +1,28 @@
+---
+source: crates/tui/tests/storybook/app_ctx.rs
+expression: frame.text()
+---
+* show_progress Download models                                1.0s  14:37:03
+  ████████████████████████▊░░░░░░░░░░░░░░░   62%  62/100  1m 20s left
+  weights-62.bin
+
+* show_progress Convert pages                                        14:37:03
+  ████████████████████████████████████████  100%
+  page 49
+
+* show_progress Upload archive                                       14:37:03
+  ████████████▏░░░░░░░░░░░░░░░░░░░░░░░░░░░   30%
+  part 3
+
+* show_progress Train tokenizer                                1.0s  14:37:03
+  waiting for progress
+
+background processes finished: 2, 1 failed: proc_3 exited with code 1
+
+
+
+
+─ ● … 1s ─────────────────────────────────────────────────────────────────────
+
+──────────────────────────────────────────────────────────────────────────────
+ ○ read                                                               1:1 100%

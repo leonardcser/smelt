@@ -293,6 +293,29 @@ function smelt.process.spawn_bg(command, opts)
   return id
 end
 
+--- Follow what background job `id` prints, starting with the output kept so far.
+--- The returned `Reg` stops following and leaves the job running. So does a
+--- reload: call this again to go on. Only works in the session. Returns
+--- `nil, err` for an unknown job.
+---@type fun(id: string, opts: smelt.process.FollowOpts): smelt.Reg?, string?
+function smelt.process.follow(id, opts)
+  local events, err = internal.process.__follow(id, opts)
+  if not events then return nil, err end
+  local reader = internal.read_stream(
+    function(task_id) events:arm(task_id) end,
+    function(event)
+      if event.lines then
+        if opts.on_lines then opts.on_lines(event.lines) end
+      elseif opts.on_exit then
+        opts.on_exit(event)
+      end
+    end,
+    "process.follow_handler_failed",
+    function(event) return { job = id, event = event.lines and "lines" or "exit" } end
+  )
+  return smelt.reg.compose(smelt.reg.new(function() events:close() end), reader)
+end
+
 --- Run `cmd` with `args` off the main thread and wait until it exits. Must run
 --- in a yieldable task. Inside a tool call the child runs in the call's
 --- sandbox (see `smelt.sandbox`). Returns `nil, err` when it cannot start.

@@ -4,7 +4,10 @@
 //! armed queue until the next arm.
 
 use crate::lua::LuaResumeSink;
+use mlua::prelude::{LuaUserData, LuaUserDataMethods};
+use std::future::Future;
 use std::sync::{Arc, Mutex};
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 /// An event a stream delivers to Lua.
 pub trait StreamEvent: Send + 'static {
@@ -115,6 +118,48 @@ impl<E: StreamEvent> EventStream<E> {
                 events.raw_set(index + 1, event.into_lua(lua)?)?;
             }
             Ok(mlua::Value::Table(events))
+        });
+    }
+}
+
+/// Lua's end of a stream that a task feeds. Collecting it ends the task.
+pub struct StreamReader {
+    stream: EventStream<serde_json::Value>,
+    _producer: DropGuard,
+}
+
+impl StreamReader {
+    /// Reads what `produce` pushes. The stream ends when its task does.
+    pub fn spawn<F>(
+        sink: LuaResumeSink,
+        produce: impl FnOnce(EventStream<serde_json::Value>) -> F,
+    ) -> Self
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let stream = EventStream::new(sink);
+        let producer = CancellationToken::new();
+        let (task, output) = (produce(stream.clone()), stream.clone());
+        tokio::spawn(producer.clone().run_until_cancelled_owned(async move {
+            task.await;
+            output.end();
+        }));
+        Self {
+            stream,
+            _producer: producer.drop_guard(),
+        }
+    }
+}
+
+impl LuaUserData for StreamReader {
+    fn add_methods<M: LuaUserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("arm", |_, this, task: u64| {
+            this.stream.arm(task);
+            Ok(())
+        });
+        methods.add_method("close", |_, this, ()| {
+            this.stream.close();
+            Ok(())
         });
     }
 }

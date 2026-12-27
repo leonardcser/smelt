@@ -7,6 +7,7 @@ use crate::image_label::ImageLabel;
 use crate::paused_timer::PausedTimer;
 use crate::transcript_content::{ContentId, ContentStore, SharedContentSlice, TranscriptContent};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Handle to an in-flight tool call; full mutable state lives on its transcript block.
@@ -224,6 +225,7 @@ pub enum ToolStateMutation {
         outcome: protocol::BackgroundOutcome,
         elapsed: Option<Duration>,
     },
+    SetDisplayState(Option<Arc<serde_json::Value>>),
 }
 
 impl ToolStateMutation {
@@ -279,6 +281,7 @@ impl ToolStateMutation {
                 state.background_outcome = Some(outcome);
                 state.elapsed = elapsed;
             }
+            Self::SetDisplayState(display_state) => state.display_state = display_state,
         }
     }
 }
@@ -287,6 +290,9 @@ impl ToolStateMutation {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ToolState {
     pub status: ToolStatus,
+    /// Live only: the call as the session process that started it knows it.
+    #[serde(skip)]
+    pub invocation_id: Option<protocol::InvocationId>,
     pub elapsed: Option<Duration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub called_at_ms: Option<u64>,
@@ -304,6 +310,9 @@ pub struct ToolState {
     /// while it runs, and for calls without background work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_outcome: Option<protocol::BackgroundOutcome>,
+    /// What the tool last asked its renderer to show, during the call or after.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_state: Option<Arc<serde_json::Value>>,
 }
 
 /// A call whose background work still runs.
@@ -334,6 +343,7 @@ impl ToolState {
     pub fn new(status: ToolStatus) -> Self {
         Self {
             status,
+            invocation_id: None,
             elapsed: None,
             called_at_ms: None,
             elapsed_active: false,
@@ -342,6 +352,7 @@ impl ToolState {
             preview_output: None,
             in_background: false,
             background_outcome: None,
+            display_state: None,
         }
     }
 
@@ -1453,6 +1464,10 @@ impl ToolState {
                     .as_deref()
                     .map_or(0, ToolOutput::retained_bytes),
             )
+            .saturating_add(self.display_state.as_deref().map_or(0, |state| {
+                std::mem::size_of::<serde_json::Value>()
+                    .saturating_add(protocol::json_value_dynamic_retained_bytes(state))
+            }))
     }
 
     fn retained_bytes(&self) -> usize {
@@ -2298,6 +2313,24 @@ impl BlockHistory {
         if let Some(call) = call {
             self.end_background_job(call, outcome, ended_at_ms);
         }
+    }
+
+    /// Sets what call `invocation_id` shows besides its output. Returns whether
+    /// that call is in memory.
+    pub fn set_display_state(
+        &mut self,
+        invocation_id: protocol::InvocationId,
+        display_state: Option<serde_json::Value>,
+    ) -> bool {
+        let call = self
+            .tool_states()
+            .find(|(_, state)| state.invocation_id == Some(invocation_id))
+            .map(|(id, state)| (id, state.display_state.as_deref() == display_state.as_ref()));
+        let Some((id, unchanged)) = call else {
+            return false;
+        };
+        let mutation = ToolStateMutation::SetDisplayState(display_state.map(Arc::new));
+        unchanged || self.apply_tool_state_mutation(id, mutation)
     }
 
     fn set_tool_state_entry(&mut self, id: BlockId, entry: ToolStateEntry) {
@@ -3581,7 +3614,6 @@ fn ends_with_heading(block: &Block) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
 
     #[test]
     fn accepted_origin_cannot_enter_serialized_transcript_records() {
@@ -5060,6 +5092,53 @@ mod tests {
         );
         assert!(!history.running_background.contains(&id));
         assert!(history.running_background_jobs().is_empty());
+    }
+
+    #[test]
+    fn display_state_changes_during_and_after_a_call_whose_id_repeats() {
+        let mut history = BlockHistory::default();
+        let mut call = |invocation| {
+            let block = Block::ToolCall {
+                call_id: "call-1".into(),
+                name: "deploy".into(),
+                summary: protocol::StyledLines::default(),
+                args: HashMap::new().into(),
+            };
+            let state = ToolState {
+                invocation_id: Some(invocation),
+                ..ToolState::new(ToolStatus::Pending)
+            };
+            history.push_with_state(block, state)
+        };
+        let [first, second, unknown] = [1, 2, 3].map(protocol::InvocationId::new);
+        let (id, newer) = (call(first), call(second));
+        let shown = |history: &BlockHistory, id| {
+            let state = history.tool_state(id).unwrap().display_state.as_deref();
+            state.cloned()
+        };
+        let running = Some(serde_json::json!({"done": 1}));
+        assert!(history.set_display_state(first, running.clone()));
+        assert!(history.apply_tool_state_mutation(
+            id,
+            ToolStateMutation::Finish {
+                status: ToolStatus::Ok,
+                output: None,
+                elapsed: None,
+            },
+        ));
+        assert_eq!(shown(&history, id), running);
+        assert_eq!(shown(&history, newer), None);
+
+        let revision = history.sidecar_hash(id);
+        assert!(history.set_display_state(first, running));
+        assert_eq!(history.sidecar_hash(id), revision);
+        let ended = Some(serde_json::json!({"done": 2}));
+        assert!(history.set_display_state(first, ended.clone()));
+        assert!(history.sidecar_hash(id) > revision);
+        let saved = serde_json::to_value(history.tool_state(id).unwrap()).unwrap();
+        let loaded: ToolState = serde_json::from_value(saved).unwrap();
+        assert_eq!(loaded.display_state.as_deref(), ended.as_ref());
+        assert!(!history.set_display_state(unknown, None));
     }
 
     #[test]
