@@ -1977,7 +1977,7 @@ mod tests {
             ),
             (
                 json!({"code": "context_length_exceeded", "message": "too long"}),
-                |error, _| matches!(error, ProviderError::InvalidResponse(_)),
+                |error, _| matches!(error, ProviderError::ContextWindow(_)),
             ),
             (
                 json!({"code": "cyber_policy", "message": CYBER}),
