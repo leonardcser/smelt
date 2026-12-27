@@ -14,7 +14,11 @@ struct Check {
 }
 
 /// The commit of the newest build, and whether it is newer than `build`.
-pub(super) async fn check(source: &Source, build: &Build) -> Result<(String, bool), String> {
+pub(super) async fn check(
+    source: &Source,
+    build: &Build,
+    target: &str,
+) -> Result<(String, bool), String> {
     let base = build
         .sha
         .as_deref()
@@ -42,7 +46,7 @@ pub(super) async fn check(source: &Source, build: &Build) -> Result<(String, boo
             _ => {}
         }
     }
-    let result = compare(source, build, base).await;
+    let result = compare(source, base, target).await;
     let entry = Check {
         base: base.into(),
         result: result.as_ref().ok().cloned(),
@@ -55,8 +59,8 @@ pub(super) async fn check(source: &Source, build: &Build) -> Result<(String, boo
     result
 }
 
-async fn compare(source: &Source, build: &Build, base: &str) -> Result<(String, bool), String> {
-    let commit = main_build::newest(&source.web, "smelt", build.target()?).await?;
+async fn compare(source: &Source, base: &str, target: &str) -> Result<(String, bool), String> {
+    let commit = main_build::newest(&source.web, "smelt", target).await?;
     let update = main_build::is_newer(&source.cache, &source.repo, base, &commit).await?;
     Ok((commit, update))
 }

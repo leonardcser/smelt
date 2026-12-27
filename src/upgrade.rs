@@ -34,6 +34,7 @@ use std::time::Duration;
 
 const WEB_URL: &str = "https://github.com/leonardcser/smelt";
 const REPO_URL: &str = "https://github.com/leonardcser/smelt.git";
+const NO_TARGET: &str = "smelt build target is unknown; cannot pick a release asset";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct UpgradeArgs {
@@ -184,12 +185,6 @@ impl Build {
             target: build.target.map(archive_target),
         }
     }
-
-    fn target(&self) -> Result<&str, String> {
-        self.target
-            .as_deref()
-            .ok_or_else(|| "smelt build target is unknown; cannot pick a release asset".into())
-    }
 }
 
 /// Where releases and source live. Tests point this at a local server.
@@ -232,8 +227,9 @@ pub struct Configured {
     pub installs: bool,
 }
 
-/// Runs `smelt upgrade`. `configured` reads the user's settings; it runs only
-/// when `--channel` is absent and the command needs a channel.
+/// Runs `smelt upgrade`. `configured` reads the user's settings when `--channel`
+/// is absent and the command needs a channel. A session passes `--channel`, since
+/// its own settings count, and asks for `--policy auto` only if they allow it.
 pub async fn run_upgrade_command(
     args: UpgradeArgs,
     configured: impl FnOnce() -> Result<Configured, String>,
@@ -358,8 +354,9 @@ async fn check(
             (tag, update, archive)
         }
         Channel::Unstable => {
-            let (commit, update) = unstable::check(source, build).await?;
-            let archive = main_build::archive(&source.web, "smelt", build.target()?, &commit);
+            let target = build.target.as_deref().ok_or(NO_TARGET)?;
+            let (commit, update) = unstable::check(source, build, target).await?;
+            let archive = main_build::archive(&source.web, "smelt", target, &commit);
             (
                 format!("main@{}", short_sha(&commit)),
                 update,
@@ -415,9 +412,7 @@ async fn upgrade_inner(
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
-    let previous = status::read(exe).ok().flatten();
     let mut status = Status::new(exe, Some(channel), Stage::Checking);
-    status.failed_target = previous.and_then(|status| status.failed_target);
     status.save()?;
     if acknowledge {
         print_json(&Snapshot {
@@ -433,18 +428,15 @@ async fn upgrade_inner(
             status.stage(Stage::UpToDate);
             return Ok(report);
         }
+        let archive = report.archive.as_ref().ok_or(NO_TARGET)?;
         let wanted = match policy {
             InstallPolicy::Always => true,
-            InstallPolicy::Auto => {
-                report.auto_install && status.failed_target.as_deref() != Some(&report.latest)
-            }
+            InstallPolicy::Auto => report.auto_install && !program.has_failed(archive),
         };
         if !wanted {
             status.stage(Stage::Available);
             return Ok(report);
         }
-        build.target()?;
-        let archive = report.archive.as_ref().ok_or("no archive to install")?;
         say_err(format_args!("downloading {}...", archive.file));
         let version = program
             .install(&lock, archive, &mut |step| status.step(step))
@@ -452,16 +444,12 @@ async fn upgrade_inner(
         say_err(format_args!("installed to {}", exe.display()));
         status.target = Some(version.clone());
         report.installed = Some(version);
-        status.failed_target = None;
         status.stage(Stage::Installed);
         Ok(report)
     }
     .await;
     if let Err(err) = &result {
         status.error = Some(err.clone());
-        if status.stage.tried_build() {
-            status.failed_target = status.target.clone();
-        }
         status.stage(Stage::Failed);
     }
     result.map(Outcome::Complete)
@@ -1133,12 +1121,12 @@ mod tests {
                 .await
                 .unwrap_err()
                 .contains("checksum mismatch"));
-            let fixed = MockServer::start().await;
-            serve_release(&fixed, "v0.6.3", &archive, &sha256_hex(&archive)).await;
+            server.reset().await;
+            serve_release(&server, "v0.6.3", &archive, &sha256_hex(&archive)).await;
             for _ in 0..2 {
                 let report = upgrade_with_policy(
                     dir.path(),
-                    &fixed,
+                    &server,
                     &release_build("0.6.2"),
                     InstallPolicy::Auto,
                 )
@@ -1147,24 +1135,18 @@ mod tests {
                 assert!(report.installed.is_none());
                 let status = status::read(&dir.path().join("smelt")).unwrap().unwrap();
                 assert_eq!(status.stage, Stage::Available);
-                assert_eq!(status.failed_target.as_deref(), Some("v0.6.3"));
             }
-            assert!(fixed
+            assert!(server
                 .received_requests()
                 .await
                 .unwrap()
                 .iter()
                 .all(|r| r.method == "HEAD" || r.url.path() == "/releases.json"));
-            assert!(upgrade_in(dir.path(), &fixed)
+            assert!(upgrade_in(dir.path(), &server)
                 .await
                 .unwrap()
                 .installed
                 .is_some());
-            assert!(status::read(&dir.path().join("smelt"))
-                .unwrap()
-                .unwrap()
-                .failed_target
-                .is_none());
         }
 
         #[tokio::test]

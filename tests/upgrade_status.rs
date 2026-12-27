@@ -386,3 +386,25 @@ async fn upgrade_without_channel_flag_refuses_a_broken_config() {
     );
     assert!(install.cli(&["upgrade", "status", "--json"]).await["status"].is_null());
 }
+
+/// Another program may let smelt upgrade by itself. It reads these fields.
+#[tokio::test]
+async fn upgrade_by_itself_follows_the_autoupgrade_setting() {
+    let install = Installation::with_init_lua(r#"smelt.settings.autoupgrade = "off""#);
+    let cache = install._dir.path().join("cache/smelt/upgrade");
+    fs::create_dir_all(&cache).unwrap();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let releases = serde_json::json!({
+        "feed": { "releases": [{ "version": "99.0.0", "date": "2026-12-27", "notes": "New" }] },
+        "checked": now,
+        "failed": false,
+    });
+    fs::write(cache.join("stable.json"), releases.to_string()).unwrap();
+    // Without the setting, this starts a worker.
+    let args = ["upgrade", "--background", "--policy", "auto", "--json"];
+    let report = install.cli(&args).await;
+    assert_eq!(report["latest"], "v99.0.0");
+    assert_eq!(report["update"], true);
+    assert!(report["current"].is_string() && report["installed"].is_null());
+    assert!(install.cli(&["upgrade", "status", "--json"]).await["status"].is_null());
+}

@@ -33,15 +33,6 @@ impl Stage {
             Self::Available | Self::Installed | Self::UpToDate | Self::Failed | Self::Interrupted
         )
     }
-
-    /// Whether it has the build, so a failure is likely to happen again. A lost
-    /// connection says nothing about the build.
-    pub fn tried_build(self) -> bool {
-        matches!(
-            self,
-            Self::Verifying | Self::Extracting | Self::Validating | Self::Installing
-        )
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,8 +51,6 @@ pub(super) struct Status {
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
     pub error: Option<String>,
-    #[serde(default)]
-    pub failed_target: Option<String>,
     #[serde(skip)]
     write_warning: bool,
 }
@@ -120,7 +109,6 @@ impl Status {
             downloaded_bytes: 0,
             total_bytes: None,
             error: None,
-            failed_target: None,
             write_warning: false,
         }
     }

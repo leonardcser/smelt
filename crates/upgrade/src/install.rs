@@ -32,6 +32,12 @@ pub struct Archive {
     pub identity: Identity,
 }
 
+impl Archive {
+    fn address(&self) -> String {
+        format!("{}/{}", self.release, self.file)
+    }
+}
+
 /// What the build has to answer to `--version`, after its name.
 #[derive(Clone, Debug)]
 pub enum Identity {
@@ -92,11 +98,41 @@ impl Program {
         }
     }
 
+    /// Whether this build was the last one to fail here, so that it is likely to
+    /// do so again. A lost connection says nothing about the build.
+    pub fn has_failed(&self, archive: &Archive) -> bool {
+        let failed = self.failure_path().and_then(|path| fs::read(path).ok());
+        failed.is_some_and(|failed| failed == archive.address().as_bytes())
+    }
+
     /// Puts the program of `archive` in the place of this one, and returns what
     /// it calls its version. `_lock` proves that no other process does the same.
     pub async fn install(
         &self,
         _lock: &Lock,
+        archive: &Archive,
+        report: &mut dyn FnMut(Step),
+    ) -> Result<String, String> {
+        let mut has_build = false;
+        let installed = self
+            .try_install(archive, &mut |step| {
+                has_build |= !matches!(step, Step::Downloading { .. });
+                report(step);
+            })
+            .await;
+        if let Some(path) = self.failure_path() {
+            // At worst it tries once more.
+            let _ = match &installed {
+                Ok(_) => fs::remove_file(path),
+                Err(_) if has_build => fs::write(path, archive.address()),
+                Err(_) => Ok(()),
+            };
+        }
+        installed
+    }
+
+    async fn try_install(
+        &self,
         archive: &Archive,
         report: &mut dyn FnMut(Step),
     ) -> Result<String, String> {
@@ -112,11 +148,9 @@ impl Program {
         let sums = download(&format!("{release}/SHA256SUMS")).await?;
         let expected = checksum_for(&String::from_utf8_lossy(&sums), file)
             .ok_or_else(|| format!("SHA256SUMS has no entry for {file}"))?;
-        let data = download_reporting(
-            &format!("{release}/{file}"),
-            DOWNLOAD_TIMEOUT,
-            &mut |bytes, total| report(Step::Downloading { bytes, total }),
-        )
+        let data = download_reporting(&archive.address(), DOWNLOAD_TIMEOUT, &mut |bytes, total| {
+            report(Step::Downloading { bytes, total })
+        })
         .await?;
         report(Step::Verifying);
         verify_checksum(&data, &expected).map_err(|actual| {
@@ -193,6 +227,12 @@ impl Program {
     /// Ends in the process that made it, unlike the lock beside it.
     fn staging_prefix(&self) -> String {
         format!(".{}-upgrade-", self.name)
+    }
+
+    /// Names the build that failed last.
+    fn failure_path(&self) -> Option<PathBuf> {
+        let directory = self.directory().ok()?;
+        Some(directory.join(format!(".{}-upgrade.failed", self.name)))
     }
 
     fn directory(&self) -> Result<&Path, String> {
