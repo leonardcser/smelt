@@ -53,7 +53,7 @@ async fn mock(body: &'static str, delayed: bool) -> Mock {
 fn make_service(mock: &Mock, cache_dir: Option<PathBuf>) -> Arc<Service> {
     Arc::new(Service::new(
         cache_dir,
-        crate::http::client(),
+        crate::http_client(),
         mock.url.clone(),
     ))
 }
@@ -433,7 +433,7 @@ fn memo_is_bounded_and_evicts_least_recently_used_hits_and_misses() {
 
 #[test]
 fn refresh_invalidates_retained_values_without_expanding_the_memo() {
-    let service = Service::new(None, crate::http::client(), "unused".into());
+    let service = Service::new(None, crate::http_client(), "unused".into());
     {
         let mut state = service.state.lock().unwrap();
         for index in 0..MAX_CACHED_MODELS * 2 {
@@ -502,7 +502,7 @@ fn blocked_cold_reader_does_not_block_hits_or_publish_obsolete_values() {
         entered,
         release: released,
     };
-    let service = Arc::new(Service::new(None, crate::http::client(), "unused".into()));
+    let service = Arc::new(Service::new(None, crate::http_client(), "unused".into()));
     service.install(Archive::open(reader).unwrap());
     assert_eq!(
         service.lookup(request("hot")).unwrap().output_tokens,

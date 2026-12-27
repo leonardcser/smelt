@@ -89,7 +89,7 @@ local stages = {
   starting = "starting", checking = "checking for updates", downloading = "downloading",
   available = "update available, run /upgrade to install",
   verifying = "verifying checksum", extracting = "extracting", validating = "validating executable",
-  installing = "installing", building = "building", installed = "installed, run /restart to use it",
+  installing = "installing", installed = "installed, run /restart to use it",
   up_to_date = "up to date", failed = "failed", interrupted = "interrupted, run /upgrade to retry",
 }
 
@@ -107,7 +107,6 @@ local function status_text(status)
   local text = (status.target or "smelt") .. " (" .. (status.channel or "unknown channel") .. "): "
     .. (stages[status.stage] or status.stage or "unknown")
   if status.stage == "downloading" then text = text .. " " .. download_text(status) end
-  if status.activity then text = text .. ": " .. status.activity end
   if status.error then text = text .. ": " .. status.error end
   return text
 end

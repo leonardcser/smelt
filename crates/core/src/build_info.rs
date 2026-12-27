@@ -24,6 +24,9 @@ pub struct BuildInfo {
     /// Commits since the tag.
     pub commits: u32,
     pub dirty: bool,
+    /// Whether GitHub built it for others to install, as a release or from
+    /// `main`. It may replace itself.
+    pub published: bool,
     /// The name that users see.
     pub display: &'static str,
 }
@@ -39,6 +42,7 @@ impl BuildInfo {
         tag: None,
         commits: 0,
         dirty: false,
+        published: false,
         display: "v0.0.0-dev",
     };
 

@@ -22,7 +22,6 @@ mod error;
 mod event;
 mod extract;
 mod format;
-mod http;
 mod image_fit;
 pub mod kimi_code;
 mod kind;
@@ -53,7 +52,6 @@ pub use error::{quota_exceeded_message, ProviderError};
 pub use event::{ProviderStreamEvent, ReasoningStreamEvent, ToolCallStreamEvent};
 pub(crate) use format::apply_response_format;
 pub use format::ResponseFormat;
-pub use http::{client as http_client, client_builder as http_client_builder};
 pub(crate) use kind::api_key_auth;
 pub use kind::{
     is_kimi_code_api_base, AgentKind, ApiKeyAuth, AuthKind, BackendKind, ProviderDescriptor,
@@ -73,6 +71,7 @@ pub use response::{
     tokens_per_sec, ChatResponse, ChatResponseMetadata, CompletedReasoningPart, Ending,
     ParsedResponse,
 };
+pub use smelt_http::{client as http_client, client_builder as http_client_builder};
 pub use stream::StreamParser;
 pub use tokio_util::sync::CancellationToken;
 pub use tool::{FunctionSchema, ToolDefinition};

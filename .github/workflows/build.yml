@@ -1,0 +1,152 @@
+name: Build
+
+# Builds the archives that people install, of a release or of a commit of main.
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        description: What to build
+        type: string
+        required: true
+      tag:
+        description: The release that the commit is. Empty for a build of main
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  COMMIT: ${{ inputs.commit }}
+  RELEASE_TAG: ${{ inputs.tag }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-24.04
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+          - target: x86_64-apple-darwin
+            os: macos-latest
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+    env:
+      TARGET: ${{ matrix.target }}
+      ARCHIVE: smelt-${{ matrix.target }}${{ inputs.tag == '' && format('-{0}', inputs.commit) || '' }}.tar.gz
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit }}
+          fetch-depth: 0
+
+      - name: Verify build source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          test -z "$(git status --porcelain)"
+          if [ -n "$RELEASE_TAG" ]; then
+            git tag --points-at HEAD | grep -Fx "$RELEASE_TAG"
+          fi
+
+      - name: Install musl C toolchain
+        if: endsWith(matrix.target, '-linux-musl')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - uses: ./.github/actions/rust
+        with:
+          key: ${{ matrix.target }}
+      - run: rustup target add ${{ matrix.target }}
+
+      - name: Materialize release version
+        if: inputs.tag != ''
+        shell: bash
+        run: cargo run --locked -p xtask -- prepare-release "${RELEASE_TAG#v}"
+
+      - name: Build profile-guided Linux release
+        if: inputs.tag != '' && matrix.target == 'x86_64-unknown-linux-musl'
+        env:
+          SMELT_RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          sudo apt-get install -y python3-pexpect
+          rustup component add llvm-tools-preview
+          bash scripts/build-pgo.sh
+
+      - name: Build release binary
+        if: inputs.tag != '' && matrix.target != 'x86_64-unknown-linux-musl'
+        env:
+          SMELT_RELEASE_TAG: ${{ inputs.tag }}
+        run: cargo build --locked --profile dist --bin smelt --target ${{ matrix.target }}
+
+      - name: Build binary of main
+        if: inputs.tag == ''
+        env:
+          SMELT_PUBLISH_MAIN: "1"
+        run: cargo build --locked --profile dist --bin smelt --target ${{ matrix.target }}
+
+      - name: Verify static Linux binary
+        if: endsWith(matrix.target, '-linux-musl')
+        run: |
+          set -euo pipefail
+          BINARY="target/$TARGET/dist/smelt"
+          if readelf --program-headers "$BINARY" | grep -q INTERP; then
+            echo "binary requests a dynamic loader" >&2
+            exit 1
+          fi
+          if readelf --dynamic "$BINARY" | grep -q NEEDED; then
+            echo "binary links shared libraries:" >&2
+            readelf --dynamic "$BINARY" | grep NEEDED >&2
+            exit 1
+          fi
+
+      - name: Smoke-test native binary identity
+        if: endsWith(matrix.target, '-linux-musl')
+        run: |
+          set -euo pipefail
+          BINARY="$PWD/target/$TARGET/dist/smelt"
+          for ACTUAL in \
+            "$("$BINARY" --version)" \
+            "$(docker run --rm -v "$BINARY:/smelt:ro" alpine:3 /smelt --version)"; do
+            if [ -n "$RELEASE_TAG" ]; then
+              test "$ACTUAL" = "smelt $RELEASE_TAG" && continue
+            else
+              case "$COMMIT" in "${ACTUAL##*-}"*) continue ;; esac
+            fi
+            echo "'$ACTUAL' is not ${RELEASE_TAG:-$COMMIT}" >&2
+            exit 1
+          done
+
+      - name: Package binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE="$(mktemp -d)"
+          BINARY=smelt
+          if [ "$RUNNER_OS" = Windows ]; then
+            BINARY=smelt.exe
+          fi
+          cp "target/$TARGET/dist/$BINARY" LICENSE README.md "$STAGE/"
+          {
+            echo "version=${RELEASE_TAG#v}"
+            echo "tag=$RELEASE_TAG"
+            echo "commit=$COMMIT"
+            echo "target=$TARGET"
+          } > "$STAGE/BUILD_INFO"
+          tar -C "$STAGE" -czf "$ARCHIVE" "$BINARY" LICENSE README.md BUILD_INFO
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: ${{ env.ARCHIVE }}

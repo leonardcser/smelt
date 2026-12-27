@@ -47,21 +47,24 @@ fn print_json<T: serde::Serialize>(value: &T) -> Result<(), String> {
     writeln!(handle).map_err(|err| err.to_string())
 }
 
-/// The `autoupgrade_channel` setting from the user's config. Project config
-/// is not loaded: a repository must not choose which smelt build gets
-/// installed.
-fn configured_upgrade_channel(
+/// The upgrade settings from the user's config. Project config is not loaded: a
+/// repository must not choose which smelt build gets installed.
+fn configured_upgrades(
     lua: smelt_core::lua::LuaRuntime,
     env: Arc<smelt_core::env::RuntimeEnv>,
-) -> Result<upgrade::Channel, String> {
+) -> Result<upgrade::Configured, String> {
     let desired =
         tui::app::TuiApp::preview_config(lua, env, smelt_core::lua::LoadSource::UserConfig)
             .map_err(|err| {
                 format!("{err}\nhint: fix the config, or pass --channel stable|unstable")
             })?;
-    Ok(match desired.config.settings.autoupgrade_channel.as_str() {
-        "unstable" => upgrade::Channel::Unstable,
-        _ => upgrade::Channel::Stable,
+    let settings = &desired.config.settings;
+    Ok(upgrade::Configured {
+        channel: match settings.autoupgrade_channel.as_str() {
+            "unstable" => upgrade::Channel::Unstable,
+            _ => upgrade::Channel::Stable,
+        },
+        installs: matches!(settings.autoupgrade.as_str(), "auto" | "install"),
     })
 }
 
@@ -498,7 +501,7 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
             }
             Commands::Upgrade(upgrade_args) => {
                 upgrade::run_upgrade_command(upgrade_args, || {
-                    configured_upgrade_channel(lua_runtime, env)
+                    configured_upgrades(lua_runtime, env)
                 })
                 .await;
                 return None;

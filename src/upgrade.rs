@@ -1,14 +1,12 @@
 //! `smelt upgrade`: check for and install newer smelt builds.
 //!
 //! Stable checks share the changelog feed and fall back to GitHub's
-//! `releases/latest` redirect. An install downloads the release
-//! archive, verifies it against the release's `SHA256SUMS`, runs the extracted
-//! binary once, and atomically swaps it into place. A running smelt keeps
+//! `releases/latest` redirect. `smelt-upgrade` downloads, verifies and swaps the
+//! executable. A running smelt keeps
 //! executing its old image; the next launch uses the new one.
 //!
-//! The unstable channel compares the build commit with `main` and rebuilds
-//! with `cargo install` into isolated staging. Only the lock-owning installer
-//! validates and swaps the candidate into the live installation.
+//! The unstable channel does the same with the build of the last commit of
+//! `main` that passed its tests, which `publish-main.yml` publishes.
 //!
 //! Installs hold an exclusive lock next to the executable, so concurrent
 //! sessions never download or build the same upgrade twice. An install keeps
@@ -25,33 +23,18 @@ mod unstable;
 
 use semver::Version;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use smelt_cli::{Flag, Matches};
 use smelt_core::build_info::BuildInfo;
+use smelt_upgrade::{main_build, Archive, Identity, Program};
 use status::{Snapshot, Stage, Status};
-use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 const WEB_URL: &str = "https://github.com/leonardcser/smelt";
 const REPO_URL: &str = "https://github.com/leonardcser/smelt.git";
-const MAIN_INSTALL_ARGS: &[&str] = &[
-    "install",
-    "--git",
-    REPO_URL,
-    "--locked",
-    "smelt-agent",
-    "--force",
-];
-const STAGING_PREFIX: &str = ".smelt-upgrade-";
-const LOCK_FILE: &str = ".smelt-upgrade.lock";
-/// Staging directories older than this belong to an interrupted upgrade.
-const STALE_STAGING_AGE: Duration = Duration::from_secs(60 * 60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
-const SELF_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct UpgradeArgs {
     channel: Option<Channel>,
@@ -167,21 +150,21 @@ struct Report {
     latest: String,
     /// Whether `latest` is newer than `current`.
     update: bool,
-    /// Whether the update may install without asking: a release build
-    /// replacing itself with a prebuilt stable release.
+    /// Whether the update may install without asking: a published build
+    /// replacing itself with another.
     auto_install: bool,
     /// Build that this run installed.
     #[serde(skip_serializing_if = "Option::is_none")]
     installed: Option<String>,
     #[serde(skip)]
-    revision: Option<String>,
+    archive: Option<Archive>,
 }
 
 /// The running binary.
 struct Build {
     display: String,
     version: Version,
-    release: bool,
+    published: bool,
     sha: Option<String>,
     target: Option<String>,
 }
@@ -196,10 +179,16 @@ impl Build {
         Self {
             display: build.display.to_owned(),
             version: version.unwrap_or(Version::new(0, 0, 0)),
-            release: build.is_release(),
+            published: build.published,
             sha: build.revision.map(str::to_owned),
-            target: build.target.map(str::to_owned),
+            target: build.target.map(archive_target),
         }
+    }
+
+    fn target(&self) -> Result<&str, String> {
+        self.target
+            .as_deref()
+            .ok_or_else(|| "smelt build target is unknown; cannot pick a release asset".into())
     }
 }
 
@@ -207,6 +196,7 @@ impl Build {
 #[derive(Clone)]
 struct Source {
     web: String,
+    repo: String,
     feed: String,
     cache: PathBuf,
     force: bool,
@@ -216,6 +206,7 @@ impl Default for Source {
     fn default() -> Self {
         Self {
             web: WEB_URL.to_string(),
+            repo: REPO_URL.to_string(),
             feed: releases::FEED_URL.to_string(),
             cache: releases::cache_dir(),
             force: true,
@@ -234,14 +225,20 @@ fn say_out(line: std::fmt::Arguments) {
     let _ = writeln!(std::io::stdout(), "{line}");
 }
 
-/// Runs `smelt upgrade`. `configured_channel` reads the user's
-/// `autoupgrade_channel` setting; it runs only when `--channel` is absent and
-/// the command needs a channel.
+/// What the user's settings say about upgrades.
+pub struct Configured {
+    pub channel: Channel,
+    /// Upgrades may install by themselves.
+    pub installs: bool,
+}
+
+/// Runs `smelt upgrade`. `configured` reads the user's settings; it runs only
+/// when `--channel` is absent and the command needs a channel.
 pub async fn run_upgrade_command(
     args: UpgradeArgs,
-    configured_channel: impl FnOnce() -> Result<Channel, String>,
+    configured: impl FnOnce() -> Result<Configured, String>,
 ) {
-    match execute(&args, configured_channel).await {
+    match execute(&args, configured).await {
         Ok(_) if args.worker => {}
         Ok(Outcome::Complete(report)) if args.json => print_json(&report),
         Ok(Outcome::Complete(report)) => print_report(&report, args.command.is_some()),
@@ -267,17 +264,22 @@ fn print_json(value: &impl Serialize) {
 
 async fn execute(
     args: &UpgradeArgs,
-    configured_channel: impl FnOnce() -> Result<Channel, String>,
+    configured: impl FnOnce() -> Result<Configured, String>,
 ) -> Result<Outcome, String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate smelt: {e}"))?;
     if matches!(args.command, Some(UpgradeCommand::Status)) {
         return Snapshot::read(&exe, crate::build::INFO.display).map(Outcome::Following);
     }
-    let channel = match args.channel {
-        Some(channel) => channel,
-        None => configured_channel()?,
+    let Configured { channel, installs } = match args.channel {
+        Some(channel) => Configured {
+            channel,
+            installs: true,
+        },
+        None => configured()?,
     };
-    if args.background && args.command.is_none() {
+    let only_checks = matches!(args.command, Some(UpgradeCommand::Check))
+        || matches!(args.policy, InstallPolicy::Auto) && !installs;
+    if args.background && !only_checks {
         return start_background(channel, args.policy)
             .await
             .map(Outcome::Following);
@@ -291,7 +293,7 @@ async fn execute(
         ..Source::default()
     };
     let build = Build::current();
-    if matches!(args.command, Some(UpgradeCommand::Check)) {
+    if only_checks {
         return check(&client, &source, &build, channel)
             .await
             .map(Outcome::Complete);
@@ -340,7 +342,7 @@ async fn check(
     build: &Build,
     channel: Channel,
 ) -> Result<Report, String> {
-    let (latest, update, revision) = match channel {
+    let (latest, update, archive) = match channel {
         Channel::Stable => {
             let cache = releases::refresh(client, &source.cache, &source.feed, source.force).await;
             let tag = match cache.latest() {
@@ -348,13 +350,21 @@ async fn check(
                 None => latest_stable_tag(client, &source.web).await?,
             };
             let update = parse_version(&tag).is_some_and(|latest| latest > build.version);
-            (tag, update, None)
+            let archive = build.target.as_deref().map(|target| Archive {
+                release: format!("{}/releases/download/{tag}", source.web),
+                file: format!("smelt-{target}.tar.gz"),
+                identity: Identity::Version(tag.clone()),
+            });
+            (tag, update, archive)
         }
         Channel::Unstable => {
-            let (head, update) =
-                unstable::check(&source.cache, REPO_URL, build.sha.as_deref(), source.force)
-                    .await?;
-            (format!("main@{}", short_sha(&head)), update, Some(head))
+            let (commit, update) = unstable::check(source, build).await?;
+            let archive = main_build::archive(&source.web, "smelt", build.target()?, &commit);
+            (
+                format!("main@{}", short_sha(&commit)),
+                update,
+                Some(archive),
+            )
         }
     };
     Ok(Report {
@@ -362,9 +372,9 @@ async fn check(
         current: build.display.clone(),
         latest,
         update,
-        auto_install: update && channel == Channel::Stable && build.release,
+        auto_install: update && build.published,
         installed: None,
-        revision,
+        archive,
     })
 }
 
@@ -381,8 +391,9 @@ async fn upgrade_inner(
         acknowledge,
     } = options;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
-    let _lock = loop {
-        if let Some(lock) = InstallLock::try_acquire(exe)? {
+    let program = program(exe);
+    let lock = loop {
+        if let Some(lock) = program.try_lock()? {
             break lock;
         }
         if let Some(status) = status::read(exe)? {
@@ -406,13 +417,7 @@ async fn upgrade_inner(
     };
     let previous = status::read(exe).ok().flatten();
     let mut status = Status::new(exe, Some(channel), Stage::Checking);
-    status.failed_target = previous.and_then(|s| {
-        s.failed_target.or_else(|| {
-            (s.running || matches!(s.stage, Stage::Failed | Stage::Interrupted))
-                .then_some(s.target)
-                .flatten()
-        })
-    });
+    status.failed_target = previous.and_then(|status| status.failed_target);
     status.save()?;
     if acknowledge {
         print_json(&Snapshot {
@@ -438,27 +443,15 @@ async fn upgrade_inner(
             status.stage(Stage::Available);
             return Ok(report);
         }
-        match channel {
-            Channel::Stable => {
-                let target = build.target.as_deref().ok_or_else(|| {
-                    "smelt build target is unknown; cannot pick a release asset".to_string()
-                })?;
-                install_release(
-                    client,
-                    &source.web,
-                    &report.latest,
-                    target,
-                    exe,
-                    &mut status,
-                )
-                .await?;
-                report.installed = Some(report.latest.clone());
-            }
-            Channel::Unstable => {
-                let revision = report.revision.as_deref().ok_or("missing main revision")?;
-                report.installed = Some(install_main(revision, exe, &mut status).await?);
-            }
-        }
+        build.target()?;
+        let archive = report.archive.as_ref().ok_or("no archive to install")?;
+        say_err(format_args!("downloading {}...", archive.file));
+        let version = program
+            .install(&lock, archive, &mut |step| status.step(step))
+            .await?;
+        say_err(format_args!("installed to {}", exe.display()));
+        status.target = Some(version.clone());
+        report.installed = Some(version);
         status.failed_target = None;
         status.stage(Stage::Installed);
         Ok(report)
@@ -466,7 +459,9 @@ async fn upgrade_inner(
     .await;
     if let Err(err) = &result {
         status.error = Some(err.clone());
-        status.failed_target = status.target.clone();
+        if status.stage.tried_build() {
+            status.failed_target = status.target.clone();
+        }
         status.stage(Stage::Failed);
     }
     result.map(Outcome::Complete)
@@ -561,526 +556,31 @@ fn release_tag(path: &str) -> Option<String> {
     (version.pre.is_empty() && version.build.is_empty()).then(|| tag.to_string())
 }
 
-async fn install_release(
-    client: &reqwest::Client,
-    web: &str,
-    tag: &str,
-    target: &str,
-    exe: &Path,
-    status: &mut Status,
-) -> Result<(), String> {
-    // Staging next to the executable keeps the final rename on one
-    // filesystem, and fails before any download when the directory is not
-    // writable.
-    let staging = Staging::create(exe)?;
-    let asset = release_asset(target);
-    let base = format!("{web}/releases/download/{tag}");
-    say_err(format_args!("downloading {asset} from {tag}..."));
-    status.stage(Stage::Downloading);
-    let sums = download(client, &format!("{base}/SHA256SUMS"), REQUEST_TIMEOUT, None).await?;
-    let expected = checksum_for(&String::from_utf8_lossy(&sums), &asset)
-        .ok_or_else(|| format!("SHA256SUMS of {tag} has no entry for {asset}"))?;
-    let archive = download(
-        client,
-        &format!("{base}/{asset}"),
-        DOWNLOAD_TIMEOUT,
-        Some(status),
-    )
-    .await?;
-    status.stage(Stage::Verifying);
-    verify_checksum(&archive, &expected).map_err(|actual| {
-        format!("{asset} checksum mismatch: expected {expected}, got {actual}")
-    })?;
-    status.stage(Stage::Extracting);
-    let candidate = staging.unpack(&archive)?;
-    status.stage(Stage::Validating);
-    self_check(&candidate, tag).await?;
-    say_err(format_args!("installing to {}...", exe.display()));
-    status.stage(Stage::Installing);
-    staging.install(exe, &candidate)
-}
-
-async fn download(
-    client: &reqwest::Client,
-    url: &str,
-    timeout: Duration,
-    mut status: Option<&mut Status>,
-) -> Result<Vec<u8>, String> {
-    let mut response = client
-        .get(url)
-        .timeout(timeout)
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(|e| format!("download failed: {e}"))?;
-    if let Some(status) = &mut status {
-        status.total_bytes = response.content_length();
-        status.downloaded_bytes = 0;
-        status.publish();
-    }
-    let mut bytes = Vec::new();
-    let mut last_update = std::time::Instant::now();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|e| format!("download failed: {e}"))?
-    {
-        bytes.extend_from_slice(&chunk);
-        if let Some(status) = &mut status {
-            status.downloaded_bytes = bytes.len() as u64;
-            if last_update.elapsed() >= Duration::from_millis(250) {
-                status.publish();
-                last_update = std::time::Instant::now();
-            }
-        }
-    }
-    if let Some(status) = &mut status {
-        status.publish();
-    }
-    Ok(bytes)
-}
-
-/// Checksum listed for `file` in `sha256sum` output.
-/// Release archive for a build target. Linux releases are static musl
-/// builds, so glibc builds from source upgrade to the same archive.
-fn release_asset(target: &str) -> String {
-    let target = target
-        .strip_suffix("-linux-gnu")
-        .map_or_else(|| target.to_string(), |arch| format!("{arch}-linux-musl"));
-    format!("smelt-{target}.tar.gz")
-}
-
-fn checksum_for(sums: &str, file: &str) -> Option<String> {
-    sums.lines().find_map(|line| {
-        let (hash, name) = line.trim().split_once(char::is_whitespace)?;
-        let name = name.trim_start();
-        let name = name.strip_prefix('*').unwrap_or(name);
-        (name == file).then(|| hash.to_ascii_lowercase())
-    })
-}
-
-/// `Err` carries the actual checksum.
-fn verify_checksum(data: &[u8], expected: &str) -> Result<(), String> {
-    let actual = Sha256::digest(data)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    if actual == expected {
-        Ok(())
-    } else {
-        Err(actual)
+/// Release archive target for a build target. Linux builds are static musl
+/// ones, so glibc builds from source upgrade to the same archive.
+fn archive_target(target: &str) -> String {
+    match target.strip_suffix("-linux-gnu") {
+        Some(arch) => format!("{arch}-linux-musl"),
+        None => target.to_owned(),
     }
 }
 
-/// Run the candidate once so a binary that cannot start on this machine, or
-/// reports another version, never replaces a working one.
-async fn self_check(candidate: &Path, tag: &str) -> Result<(), String> {
-    let version = candidate_identity(candidate).await?;
-    if version == tag {
-        Ok(())
-    } else {
-        Err(format!(
-            "smelt candidate failed its self-check: expected {tag}, got `{version}`"
-        ))
-    }
-}
-
-async fn candidate_identity(candidate: &Path) -> Result<String, String> {
-    validate_candidate(candidate)?;
-    let output = tokio::time::timeout(
-        SELF_CHECK_TIMEOUT,
-        tokio::process::Command::new(candidate)
-            .arg("--version")
-            .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .map_err(|_| "smelt candidate did not answer `--version`".to_string())?
-    .map_err(|e| format!("smelt candidate does not run on this machine: {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut words = stdout.split_whitespace();
-    let name = words.next();
-    let version = words
-        .next()
-        .filter(|version| parse_version(version).is_some());
-    if output.status.success() && name == Some("smelt") {
-        if let Some(version) = version {
-            return Ok(version.to_string());
-        }
-    }
-    Err(format!(
-        "smelt candidate failed its self-check: `{}` ({})",
-        stdout.trim(),
-        output.status
-    ))
-}
-
-/// Private directory next to the executable. Removed on drop unless it must
-/// outlive the process (Windows keeps the replaced executable there).
-struct Staging {
-    root: PathBuf,
-    keep: bool,
-}
-
-impl Staging {
-    fn create(exe: &Path) -> Result<Self, String> {
-        let parent = exe.parent().ok_or_else(|| {
-            format!(
-                "current executable has no parent directory: {}",
-                exe.display()
-            )
-        })?;
-        for attempt in 0..100u32 {
-            let root = parent.join(format!("{STAGING_PREFIX}{}-{attempt}", std::process::id()));
-            match fs::create_dir(&root) {
-                Ok(()) => return Ok(Self { root, keep: false }),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-                    return Err(format!(
-                        "cannot write to {}, where smelt is installed: {error}",
-                        parent.display()
-                    ));
-                }
-                Err(error) => {
-                    return Err(format!(
-                        "create upgrade staging directory {}: {error}",
-                        root.display()
-                    ));
-                }
-            }
-        }
-        Err("could not allocate a unique upgrade staging directory".to_string())
-    }
-
-    /// Extract the executable from a release archive.
-    fn unpack(&self, archive: &[u8]) -> Result<PathBuf, String> {
-        let archive_path = self.root.join("release.tar.gz");
-        fs::write(&archive_path, archive).map_err(|e| format!("write release archive: {e}"))?;
-        let executable_name = format!("smelt{}", std::env::consts::EXE_SUFFIX);
-        run(
-            "tar",
-            &[
-                "-xzf",
-                path_str(&archive_path)?,
-                "-C",
-                path_str(&self.root)?,
-                &executable_name,
-            ],
-            "extract release archive",
-        )?;
-        let candidate = self.root.join(executable_name);
-        validate_candidate(&candidate)?;
-        Ok(candidate)
-    }
-
-    fn install(mut self, exe: &Path, candidate: &Path) -> Result<(), String> {
-        let backup = self
-            .root
-            .join(format!("previous-smelt{}", std::env::consts::EXE_SUFFIX));
-        match replace_executable(exe, candidate, &backup, |from, to| fs::rename(from, to)) {
-            Ok(keep) => {
-                self.keep = keep;
-                Ok(())
-            }
-            Err(error) => {
-                self.keep = error.rollback_failed;
-                Err(error.message)
-            }
-        }
-    }
-}
-
-impl Drop for Staging {
-    fn drop(&mut self) {
-        if !self.keep {
-            let _ = fs::remove_dir_all(&self.root);
-        }
-    }
-}
-
-/// Remove staging directories left by interrupted upgrades, and on Windows the
-/// replaced executables of finished ones.
+/// Remove what interrupted upgrades left next to the executable.
 pub fn cleanup_stale_staging() {
-    let Ok(executable) = std::env::current_exe() else {
+    let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    let Some(parent) = executable.parent() else {
-        return;
-    };
-    cleanup_stale_staging_in(parent, &executable, STALE_STAGING_AGE);
-}
-
-fn cleanup_stale_staging_in(parent: &Path, executable: &Path, max_age: Duration) {
-    if status::read(executable).is_ok_and(|status| status.is_some_and(|s| s.running)) {
+    if status::read(&exe).is_ok_and(|status| status.is_some_and(|s| s.running)) {
         return;
     }
-    let Ok(entries) = fs::read_dir(parent) else {
-        return;
-    };
-    // Install directories like `/usr/bin` are large: match names before
-    // touching metadata.
-    let staging = entries.flatten().filter(|entry| {
-        entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.starts_with(STAGING_PREFIX))
-    });
-    for entry in staging {
-        let path = entry.path();
-        let is_stale = entry.file_type().is_ok_and(|kind| kind.is_dir())
-            && entry
-                .metadata()
-                .and_then(|metadata| metadata.modified())
-                .is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age >= max_age));
-        if is_stale && !executable.starts_with(&path) {
-            let _ = fs::remove_dir_all(path);
-        }
+    program(&exe).remove_stale_staging();
+}
+
+fn program(exe: &Path) -> Program {
+    Program {
+        name: "smelt",
+        exe: exe.to_path_buf(),
     }
-}
-
-fn validate_candidate(candidate: &Path) -> Result<(), String> {
-    let metadata = fs::symlink_metadata(candidate)
-        .map_err(|error| format!("smelt candidate is missing: {error}"))?;
-    if !metadata.file_type().is_file() {
-        return Err(format!(
-            "smelt candidate is not a regular file: {}",
-            candidate.display()
-        ));
-    }
-    if metadata.len() == 0 {
-        return Err("smelt candidate is empty".to_string());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o111 == 0 {
-            return Err("smelt candidate is not executable".to_string());
-        }
-    }
-    Ok(())
-}
-
-#[derive(Debug)]
-struct ReplaceExecutableError {
-    message: String,
-    rollback_failed: bool,
-}
-
-/// Swap `candidate` in at `executable`. Returns whether `backup` must outlive
-/// this process.
-fn replace_executable(
-    executable: &Path,
-    candidate: &Path,
-    backup: &Path,
-    mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
-) -> Result<bool, ReplaceExecutableError> {
-    #[cfg(unix)]
-    {
-        fs::hard_link(executable, backup).map_err(|error| ReplaceExecutableError {
-            message: format!(
-                "back up current executable {} to {}: {error}",
-                executable.display(),
-                backup.display()
-            ),
-            rollback_failed: false,
-        })?;
-
-        if let Err(install_error) = rename(candidate, executable) {
-            return match fs::remove_file(backup) {
-                Ok(()) => Err(ReplaceExecutableError {
-                    message: format!(
-                        "install replacement executable {}: {install_error}; current executable was not changed",
-                        executable.display()
-                    ),
-                    rollback_failed: false,
-                }),
-                Err(cleanup_error) => Err(ReplaceExecutableError {
-                    message: format!(
-                        "install replacement executable {}: {install_error}; current executable was not changed; cleanup failed and its backup remains at {}: {cleanup_error}",
-                        executable.display(),
-                        backup.display()
-                    ),
-                    rollback_failed: true,
-                }),
-            };
-        }
-        fs::remove_file(backup).map_err(|error| ReplaceExecutableError {
-            message: format!(
-                "replacement installed but removing previous executable {} failed: {error}",
-                backup.display()
-            ),
-            rollback_failed: true,
-        })?;
-        Ok(false)
-    }
-
-    #[cfg(not(unix))]
-    {
-        rename(executable, backup).map_err(|error| ReplaceExecutableError {
-            message: format!(
-                "move current executable {} to staging: {error}",
-                executable.display()
-            ),
-            rollback_failed: false,
-        })?;
-
-        if let Err(install_error) = rename(candidate, executable) {
-            return match rename(backup, executable) {
-                Ok(()) => Err(ReplaceExecutableError {
-                    message: format!(
-                        "install replacement executable {}: {install_error}; restored previous executable",
-                        executable.display()
-                    ),
-                    rollback_failed: false,
-                }),
-                Err(rollback_error) => Err(ReplaceExecutableError {
-                    message: format!(
-                        "install replacement executable {}: {install_error}; rollback failed: {rollback_error}; previous executable remains at {}",
-                        executable.display(),
-                        backup.display()
-                    ),
-                    rollback_failed: true,
-                }),
-            };
-        }
-        Ok(true)
-    }
-}
-
-/// Held while an upgrade installs. Released when dropped, or by the OS when
-/// the process dies.
-struct InstallLock {
-    _file: fs::File,
-}
-
-impl Drop for InstallLock {
-    fn drop(&mut self) {
-        // A concurrent fork can briefly inherit this descriptor before exec.
-        // Releasing ownership must not wait for that unrelated child to exec.
-        let _ = self._file.unlock();
-    }
-}
-
-impl InstallLock {
-    fn try_acquire(exe: &Path) -> Result<Option<Self>, String> {
-        let dir = exe
-            .parent()
-            .ok_or_else(|| format!("{} has no parent directory", exe.display()))?;
-        let path = dir.join(LOCK_FILE);
-        let file = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)
-            .map_err(|e| {
-                format!(
-                    "cannot write to {}, where smelt is installed: {e}",
-                    dir.display()
-                )
-            })?;
-        // Follow instead of waiting: a waiter runs the old image and could
-        // install the same version again after the owner finishes.
-        match file.try_lock() {
-            Ok(()) => Ok(Some(Self { _file: file })),
-            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-            Err(std::fs::TryLockError::Error(e)) => {
-                Err(format!("lock upgrade {}: {e}", path.display()))
-            }
-        }
-    }
-}
-
-fn main_install_args<'a>(root: &'a Path, revision: &'a str) -> Result<Vec<&'a str>, String> {
-    let mut args = MAIN_INSTALL_ARGS.to_vec();
-    args.extend(["--rev", revision, "--root", path_str(root)?]);
-    Ok(args)
-}
-
-async fn install_main(latest: &str, exe: &Path, status: &mut Status) -> Result<String, String> {
-    // Cargo never receives the live install root. If this worker dies, its
-    // orphaned child can finish building but cannot replace the live executable.
-    let staging = Staging::create(exe)?;
-    let args = main_install_args(&staging.root, latest)?;
-    say_err(format_args!(
-        "building {latest} with cargo install; this may take a few minutes..."
-    ));
-    status.stage(Stage::Building);
-    run_with_status("cargo", &args, "cargo install", Some(status))?;
-    let candidate = staging
-        .root
-        .join("bin")
-        .join(format!("smelt{}", std::env::consts::EXE_SUFFIX));
-    status.stage(Stage::Validating);
-    let version = candidate_identity(&candidate).await?;
-    status.target = Some(version.clone());
-    status.stage(Stage::Installing);
-    staging.install(exe, &candidate)?;
-    Ok(version)
-}
-
-/// Run a helper program. Its output goes to stderr so stdout stays reserved
-/// for the report. A failure reports the first `error:` line the program
-/// printed, which names the root cause.
-fn run(program: &str, args: &[&str], label: &str) -> Result<(), String> {
-    run_with_status(program, args, label, None)
-}
-
-fn run_with_status(
-    program: &str,
-    args: &[&str],
-    label: &str,
-    mut status: Option<&mut Status>,
-) -> Result<(), String> {
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(std::io::stderr()))
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("{label}: failed to spawn {program}: {e}"))?;
-    let mut cause = None;
-    if let Some(stderr) = child.stderr.take() {
-        for line in BufReader::new(stderr).split(b'\n').map_while(Result::ok) {
-            let line = String::from_utf8_lossy(&line);
-            say_err(format_args!("{line}"));
-            if let Some(status) = &mut status {
-                let activity = line.trim();
-                if [
-                    "Compiling ",
-                    "Checking ",
-                    "Updating ",
-                    "Downloading ",
-                    "Installing ",
-                    "Finished ",
-                ]
-                .iter()
-                .any(|prefix| activity.starts_with(prefix))
-                {
-                    status.activity = Some(activity.chars().take(240).collect());
-                    status.publish();
-                }
-            }
-            if cause.is_none() {
-                cause = line.trim().strip_prefix("error: ").map(str::to_string);
-            }
-        }
-    }
-    let status = child
-        .wait()
-        .map_err(|e| format!("{label}: wait for {program}: {e}"))?;
-    if status.success() {
-        return Ok(());
-    }
-    Err(match cause {
-        Some(cause) => format!("{label}: {cause}"),
-        None => format!("{label}: {program} exited with {status}"),
-    })
-}
-
-fn path_str(path: &Path) -> Result<&str, String> {
-    path.to_str()
-        .ok_or_else(|| format!("path is not valid UTF-8: {}", path.display()))
 }
 
 fn parse_version(value: &str) -> Option<Version> {
@@ -1096,6 +596,7 @@ fn short_sha(sha: &str) -> &str {
 mod tests {
     use super::*;
     use smelt_core::build_info::SOURCE_VERSION;
+    use std::fs;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -1110,6 +611,7 @@ mod tests {
             tag,
             commits: 0,
             dirty: false,
+            published: false,
             display: tag.unwrap_or(version),
         })
     }
@@ -1117,6 +619,7 @@ mod tests {
     fn release_build(version: &'static str) -> Build {
         Build {
             display: format!("v{version}"),
+            published: true,
             ..build(version, None)
         }
     }
@@ -1124,6 +627,7 @@ mod tests {
     fn source(server: &MockServer) -> Source {
         Source {
             web: server.uri(),
+            repo: String::new(),
             feed: format!("{}/releases.json", server.uri()),
             cache: PathBuf::new(),
             force: true,
@@ -1144,48 +648,6 @@ mod tests {
             .respond_with(ResponseTemplate::new(200))
             .mount(server)
             .await;
-    }
-
-    #[test]
-    fn unstable_install_arguments_are_accepted_by_cargo() {
-        // Exercise Cargo's parser without fetching, building, or installing.
-        let args = main_install_args(Path::new("/tmp/root"), "abc1234").unwrap();
-        let output = Command::new("cargo")
-            .args(args)
-            .arg("--help")
-            .output()
-            .expect("run cargo install --help");
-        assert!(
-            output.status.success(),
-            "cargo rejected the unstable install arguments: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    #[test]
-    fn install_lock_admits_one_holder_at_a_time() {
-        let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join("smelt");
-        let first = InstallLock::try_acquire(&exe).unwrap().unwrap();
-        assert!(InstallLock::try_acquire(&exe).unwrap().is_none());
-        drop(first);
-        assert!(InstallLock::try_acquire(&exe).unwrap().is_some());
-    }
-
-    #[test]
-    fn failed_helper_reports_its_first_error_line() {
-        let err = run(
-            "sh",
-            &[
-                "-c",
-                "echo 'error: root cause' >&2; echo 'error: summary' >&2; exit 3",
-            ],
-            "helper",
-        )
-        .unwrap_err();
-        assert_eq!(err, "helper: root cause");
-        let err = run("sh", &["-c", "exit 3"], "helper").unwrap_err();
-        assert!(err.starts_with("helper: sh exited with"), "{err}");
     }
 
     #[test]
@@ -1221,7 +683,7 @@ mod tests {
             update: true,
             auto_install: true,
             installed: Some("v0.6.3".into()),
-            revision: None,
+            archive: None,
         };
         assert_eq!(
             serde_json::to_value(&report).unwrap(),
@@ -1248,7 +710,7 @@ mod tests {
     #[test]
     fn source_builds_compare_by_their_release_tag_and_never_auto_install() {
         let tagged = build(SOURCE_VERSION, Some("v0.6.2"));
-        assert!(!tagged.release);
+        assert!(!tagged.published);
         assert_eq!(tagged.version, Version::new(0, 6, 2));
 
         let untagged = build(SOURCE_VERSION, None);
@@ -1257,43 +719,14 @@ mod tests {
 
     #[test]
     fn linux_builds_upgrade_to_the_static_release_archive() {
-        for (target, asset) in [
-            (
-                "x86_64-unknown-linux-gnu",
-                "smelt-x86_64-unknown-linux-musl.tar.gz",
-            ),
-            (
-                "aarch64-unknown-linux-musl",
-                "smelt-aarch64-unknown-linux-musl.tar.gz",
-            ),
-            ("aarch64-apple-darwin", "smelt-aarch64-apple-darwin.tar.gz"),
-            (
-                "x86_64-pc-windows-msvc",
-                "smelt-x86_64-pc-windows-msvc.tar.gz",
-            ),
+        for (target, archive) in [
+            ("x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"),
+            ("aarch64-unknown-linux-musl", "aarch64-unknown-linux-musl"),
+            ("aarch64-apple-darwin", "aarch64-apple-darwin"),
+            ("x86_64-pc-windows-msvc", "x86_64-pc-windows-msvc"),
         ] {
-            assert_eq!(release_asset(target), asset);
+            assert_eq!(archive_target(target), archive);
         }
-    }
-
-    #[test]
-    fn checksums_match_by_exact_file_name() {
-        let sums = "AAAA  smelt-aarch64-apple-darwin.tar.gz\n\
-                    bbbb *smelt-x86_64-unknown-linux-musl.tar.gz\n";
-        assert_eq!(
-            checksum_for(sums, "smelt-aarch64-apple-darwin.tar.gz").as_deref(),
-            Some("aaaa")
-        );
-        assert_eq!(
-            checksum_for(sums, "smelt-x86_64-unknown-linux-musl.tar.gz").as_deref(),
-            Some("bbbb")
-        );
-        assert_eq!(checksum_for(sums, "smelt-x86_64-apple-darwin.tar.gz"), None);
-        assert_eq!(checksum_for(sums, "apple-darwin.tar.gz"), None);
-
-        let digest = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
-        assert_eq!(verify_checksum(b"hello", digest), Ok(()));
-        assert_eq!(verify_checksum(b"hellO", digest).unwrap_err().len(), 64);
     }
 
     #[tokio::test]
@@ -1432,71 +865,6 @@ mod tests {
         assert!(error.contains("503"), "{error}");
     }
 
-    #[tokio::test]
-    async fn unstable_check_offers_main_only_when_it_is_ahead() {
-        let dir = tempfile::tempdir().unwrap();
-        let cache = dir.path().join("cache");
-        let repo = dir.path().to_str().unwrap();
-        let git = |args: &[&str]| {
-            let out = Command::new("git")
-                .current_dir(repo)
-                .args([
-                    "-c",
-                    "user.name=test",
-                    "-c",
-                    "user.email=test@example.org",
-                    "-c",
-                    "commit.gpgsign=false",
-                ])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{out:?}");
-            String::from_utf8(out.stdout).unwrap().trim().to_string()
-        };
-        git(&["init", "-b", "main"]);
-        git(&["commit", "--allow-empty", "-m", "base"]);
-        let base = git(&["rev-parse", "HEAD"]);
-        git(&["commit", "--allow-empty", "-m", "main"]);
-        let head = git(&["rev-parse", "HEAD"]);
-        git(&["checkout", "-b", "local", "HEAD~"]);
-        git(&["commit", "--allow-empty", "-m", "unpublished"]);
-        let local = git(&["rev-parse", "HEAD"]);
-        for (sha, update) in [
-            (base.as_str(), true),
-            (head.as_str(), false),
-            (local.as_str(), false),
-        ] {
-            assert_eq!(
-                unstable::check(&cache, repo, Some(sha), false)
-                    .await
-                    .unwrap(),
-                (head.clone(), update)
-            );
-        }
-        // Another process can reuse the check offline, but a manual check
-        // must contact the source again.
-        assert_eq!(
-            unstable::check(&cache, "missing", Some(&local), false)
-                .await
-                .unwrap(),
-            (head, false)
-        );
-        assert!(unstable::check(&cache, "missing", Some(&local), true)
-            .await
-            .is_err());
-        assert!(unstable::check(&cache, repo, Some(&local), false)
-            .await
-            .is_err());
-        assert!(unstable::check(&cache, repo, Some(&local), true)
-            .await
-            .is_ok());
-        let error = unstable::check(&cache, repo, None, false)
-            .await
-            .unwrap_err();
-        assert!(error.contains("built without git"), "{error}");
-    }
-
     #[cfg(unix)]
     mod install {
         use super::*;
@@ -1532,7 +900,9 @@ mod tests {
         }
 
         fn sha256_hex(data: &[u8]) -> String {
-            verify_checksum(data, "").unwrap_err()
+            use sha2::Digest;
+            let digest = sha2::Sha256::digest(data);
+            digest.iter().map(|byte| format!("{byte:02x}")).collect()
         }
 
         async fn serve_release(server: &MockServer, tag: &str, archive: &[u8], sum: &str) {
@@ -1561,9 +931,112 @@ mod tests {
                 .filter(|path| {
                     path.file_name()
                         .and_then(|name| name.to_str())
-                        .is_some_and(|name| name.starts_with(STAGING_PREFIX))
+                        .is_some_and(|name| name.starts_with(".smelt-upgrade-"))
                 })
                 .collect()
+        }
+
+        /// A published commit of `main` updates to the newest build, whatever
+        /// came to `main` after that.
+        #[tokio::test]
+        async fn installs_the_newest_build_of_main() {
+            let dir = tempfile::tempdir().unwrap();
+            let repo = dir.path().join("repo");
+            fs::create_dir(&repo).unwrap();
+            let git = |args: &[&str]| {
+                let out = Command::new("git")
+                    .current_dir(&repo)
+                    .args(["-c", "user.name=test"])
+                    .args(["-c", "user.email=test@example.org"])
+                    .args(["-c", "commit.gpgsign=false"])
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "{out:?}");
+                String::from_utf8(out.stdout).unwrap().trim().to_string()
+            };
+            let commit = |message| {
+                git(&["commit", "--allow-empty", "-m", message]);
+                git(&["rev-parse", "HEAD"])
+            };
+            git(&["init", "-b", "main"]);
+            let [running, built, untested] = ["running", "built", "untested"].map(commit);
+
+            let server = MockServer::start().await;
+            let version = format!("v0.6.2-2-{}", &built[..9]);
+            let archive = release_archive(&version);
+            let file = format!("smelt-{TARGET}-{built}.tar.gz");
+            let files = [
+                (
+                    "SHA256SUMS",
+                    format!("{}  {file}\n", sha256_hex(&archive)).into_bytes(),
+                ),
+                (&*file, archive),
+            ];
+            for (file, data) in files {
+                Mock::given(method("GET"))
+                    .and(path(format!("/releases/download/unstable/{file}")))
+                    .respond_with(ResponseTemplate::new(200).set_body_bytes(data))
+                    .mount(&server)
+                    .await;
+            }
+            let source = Source {
+                repo: repo.to_str().unwrap().into(),
+                cache: dir.path().join("cache"),
+                force: false,
+                ..source(&server)
+            };
+            let build = |sha: &str, published| Build {
+                sha: Some(sha.into()),
+                published,
+                ..build(SOURCE_VERSION, Some("v0.6.2"))
+            };
+            let exe = dir.path().join("smelt");
+            executable(&exe, "old");
+            let upgrade = async |build: Build| {
+                let options = InstallOptions {
+                    channel: Channel::Unstable,
+                    policy: InstallPolicy::Auto,
+                    acknowledge: false,
+                };
+                let client = smelt_llm::http_client();
+                match upgrade_inner(&client, &source, &build, &exe, options).await {
+                    Ok(Outcome::Complete(report)) => report,
+                    _ => panic!("the upgrade failed"),
+                }
+            };
+
+            assert!(!upgrade(build(&untested, true)).await.update);
+            let by_hand = upgrade(build(&running, false)).await;
+            assert!(by_hand.update && by_hand.installed.is_none());
+            assert_eq!(fs::read_to_string(&exe).unwrap(), "old");
+
+            let report = upgrade(build(&running, true)).await;
+            assert_eq!(report.latest, format!("main@{}", &built[..7]));
+            assert_eq!(report.installed, Some(version));
+            assert!(fs::read_to_string(&exe).unwrap().contains(&built[..9]));
+
+            // The last check still holds without the network.
+            drop(server);
+            fs::remove_dir_all(&repo).unwrap();
+            let (client, running) = (smelt_llm::http_client(), build(&running, true));
+            let cached = check(&client, &source, &running, Channel::Unstable);
+            assert!(cached.await.unwrap().update);
+        }
+
+        #[tokio::test]
+        async fn a_lost_download_is_no_fault_of_the_build() {
+            let server = MockServer::start().await;
+            serve_latest_release(&server, "v0.6.3").await;
+            let dir = tempfile::tempdir().unwrap();
+            executable(&dir.path().join("smelt"), "old");
+            let error = upgrade_in(dir.path(), &server).await.unwrap_err();
+            assert!(error.contains("download failed"), "{error}");
+            let archive = release_archive("v0.6.3");
+            serve_release(&server, "v0.6.3", &archive, &sha256_hex(&archive)).await;
+            let build = release_build("0.6.2");
+            let report = upgrade_with_policy(dir.path(), &server, &build, InstallPolicy::Auto);
+            assert!(report.await.unwrap().installed.is_some());
         }
 
         async fn upgrade_in(dir: &Path, server: &MockServer) -> Result<Report, String> {
@@ -1593,178 +1066,6 @@ mod tests {
                 Outcome::Complete(report) => Ok(report),
                 Outcome::Following(_) => Err("unexpected installer reply".into()),
             }
-        }
-
-        #[tokio::test]
-        async fn build_worker_fixture() {
-            let Some(dir) = std::env::var_os("SMELT_BUILD_WORKER_FIXTURE") else {
-                return;
-            };
-            let dir = PathBuf::from(dir);
-            let exe = dir.join("bin/smelt");
-            let _lock = InstallLock::try_acquire(&exe).unwrap().unwrap();
-            let mut status = Status::new(&exe, Some(Channel::Unstable), Stage::Building);
-            status.save().unwrap();
-            install_main("main@abc1234", &exe, &mut status)
-                .await
-                .unwrap();
-        }
-
-        #[test]
-        fn unstable_build_validates_and_swaps_only_successful_candidates() {
-            for case in ["success", "build_failure", "invalid_candidate"] {
-                let dir = tempfile::tempdir().unwrap();
-                fs::create_dir(dir.path().join("bin")).unwrap();
-                let exe = dir.path().join("bin/smelt");
-                executable(&exe, "old");
-                executable(
-                    &dir.path().join("cargo"),
-                    r#"#!/bin/sh
-while [ "$#" -gt 0 ]; do
-  if [ "$1" = --root ]; then shift; root=$1; fi
-  shift
-done
-if [ "$SMELT_BUILD_WORKER_CASE" = build_failure ]; then echo 'error: fixture build failed' >&2; exit 1; fi
-mkdir -p "$root/bin"
-if [ "$SMELT_BUILD_WORKER_CASE" = invalid_candidate ]; then
-  printf '#!/bin/sh\necho invalid\n' > "$root/bin/smelt"
-else
-  printf '#!/bin/sh\necho smelt v0.6.3-1-abc1234\n' > "$root/bin/smelt"
-fi
-chmod +x "$root/bin/smelt"
-"#,
-                );
-                let output = Command::new(std::env::current_exe().unwrap())
-                    .args([
-                        "--exact",
-                        "upgrade::tests::install::build_worker_fixture",
-                        "--nocapture",
-                    ])
-                    .env("SMELT_BUILD_WORKER_FIXTURE", dir.path())
-                    .env("SMELT_BUILD_WORKER_CASE", case)
-                    .env(
-                        "PATH",
-                        format!(
-                            "{}:{}",
-                            dir.path().display(),
-                            std::env::var("PATH").unwrap()
-                        ),
-                    )
-                    .output()
-                    .unwrap();
-                assert_eq!(
-                    output.status.success(),
-                    case == "success",
-                    "{case}: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-                let installed = fs::read_to_string(&exe).unwrap();
-                if case == "success" {
-                    assert!(installed.contains("smelt v0.6.3-1-abc1234"));
-                } else {
-                    assert_eq!(installed, "old", "{case}");
-                }
-                assert!(staging_dirs(&dir.path().join("bin")).is_empty());
-            }
-        }
-
-        #[test]
-        fn killed_build_worker_cannot_leave_cargo_installing_into_live_root() {
-            use std::os::unix::ffi::OsStrExt;
-            use std::os::unix::fs::OpenOptionsExt;
-            let dir = tempfile::tempdir().unwrap();
-            fs::create_dir(dir.path().join("bin")).unwrap();
-            let exe = dir.path().join("bin/smelt");
-            executable(&exe, "old");
-            let control = dir.path().join("control");
-            let fifo = std::ffi::CString::new(control.as_os_str().as_bytes()).unwrap();
-            assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-            executable(
-                &dir.path().join("cargo"),
-                r#"#!/bin/sh
-while [ "$#" -gt 0 ]; do
-  if [ "$1" = --root ]; then shift; root=$1; fi
-  shift
-done
-echo "$root" > "$SMELT_BUILD_WORKER_FIXTURE/root"
-echo "Compiling fixture $$" >&2
-read release < "$SMELT_BUILD_WORKER_FIXTURE/control"
-mkdir -p "$root/bin"
-printf '#!/bin/sh\necho smelt v0.6.3-1-abc1234\n' > "$root/bin/smelt"
-chmod +x "$root/bin/smelt"
-echo done > "$SMELT_BUILD_WORKER_FIXTURE/done"
-"#,
-            );
-            let mut worker = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "upgrade::tests::install::build_worker_fixture",
-                    "--nocapture",
-                ])
-                .env("SMELT_BUILD_WORKER_FIXTURE", dir.path())
-                .env(
-                    "PATH",
-                    format!(
-                        "{}:{}",
-                        dir.path().display(),
-                        std::env::var("PATH").unwrap()
-                    ),
-                )
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            let mut reader = BufReader::new(worker.stderr.take().unwrap());
-            let cargo_pid = loop {
-                let mut line = String::new();
-                assert!(
-                    reader.read_line(&mut line).unwrap() > 0,
-                    "worker exited before Cargo started"
-                );
-                if let Some(pid) = line.trim().strip_prefix("Compiling fixture ") {
-                    break pid.parse::<i32>().unwrap();
-                }
-            };
-            worker.kill().unwrap();
-            worker.wait().unwrap();
-            let lock = InstallLock::try_acquire(&exe)
-                .unwrap()
-                .expect("dead worker released lock");
-            let deadline = smelt_test_support::wait::deadline();
-            // Cargo announces itself before it opens the FIFO for reading, and
-            // a non-blocking writer fails with ENXIO until a reader exists.
-            let mut writer = loop {
-                match fs::OpenOptions::new()
-                    .write(true)
-                    .custom_flags(libc::O_NONBLOCK)
-                    .open(&control)
-                {
-                    Ok(writer) => break writer,
-                    Err(error)
-                        if error.raw_os_error() == Some(libc::ENXIO)
-                            && std::time::Instant::now() < deadline =>
-                    {
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                    Err(error) => panic!("orphan Cargo never opened its control FIFO: {error}"),
-                }
-            };
-            writer.write_all(b"go\n").unwrap();
-            while !dir.path().join("done").exists() {
-                if std::time::Instant::now() > deadline {
-                    unsafe {
-                        libc::kill(cargo_pid, libc::SIGKILL);
-                    }
-                    panic!("orphan Cargo did not finish");
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            drop(lock);
-            assert_eq!(
-                fs::read_to_string(&exe).unwrap(),
-                "old",
-                "orphan Cargo replaced live executable"
-            );
         }
 
         #[tokio::test]
@@ -1803,7 +1104,7 @@ echo done > "$SMELT_BUILD_WORKER_FIXTURE/done"
             let dir = tempfile::tempdir().unwrap();
             executable(&dir.path().join("smelt"), "old");
             let mut build = release_build("0.6.2");
-            build.release = false;
+            build.published = false;
             let report = upgrade_with_policy(dir.path(), &server, &build, InstallPolicy::Auto)
                 .await
                 .unwrap();
@@ -1969,161 +1270,5 @@ echo done > "$SMELT_BUILD_WORKER_FIXTURE/done"
                 .count();
             assert_eq!(downloads, 0);
         }
-
-        #[test]
-        fn replacement_is_atomic_and_removes_the_previous_binary() {
-            let dir = tempfile::tempdir().unwrap();
-            let current = dir.path().join("current-smelt");
-            let candidate = dir.path().join("candidate-smelt");
-            let backup = dir.path().join("previous-smelt");
-            executable(&current, "old");
-            executable(&candidate, "new");
-
-            replace_executable(&current, &candidate, &backup, |from, to| {
-                assert_eq!(fs::read_to_string(&current).unwrap(), "old");
-                assert_eq!(fs::read_to_string(&backup).unwrap(), "old");
-                assert_eq!(from, candidate);
-                assert_eq!(to, current);
-                fs::rename(from, to)
-            })
-            .unwrap();
-
-            assert_eq!(fs::read_to_string(&current).unwrap(), "new");
-            assert!(!candidate.exists());
-            assert!(!backup.exists());
-        }
-
-        #[test]
-        fn failed_install_keeps_the_previous_binary_untouched() {
-            let dir = tempfile::tempdir().unwrap();
-            let current = dir.path().join("current-smelt");
-            let candidate = dir.path().join("candidate-smelt");
-            let backup = dir.path().join("previous-smelt");
-            executable(&current, "old");
-            executable(&candidate, "new");
-            let mut calls = 0;
-
-            let error = replace_executable(&current, &candidate, &backup, |_, _| {
-                calls += 1;
-                Err(std::io::Error::other("injected install failure"))
-            })
-            .unwrap_err();
-
-            assert_eq!(calls, 1);
-            assert!(!error.rollback_failed);
-            assert!(error.message.contains("current executable was not changed"));
-            assert_eq!(fs::read_to_string(&current).unwrap(), "old");
-            assert_eq!(fs::read_to_string(&candidate).unwrap(), "new");
-            assert!(!backup.exists());
-        }
-
-        #[test]
-        fn backup_creation_failure_does_not_touch_either_executable() {
-            let dir = tempfile::tempdir().unwrap();
-            let current = dir.path().join("current-smelt");
-            let candidate = dir.path().join("candidate-smelt");
-            let backup = dir.path().join("previous-smelt");
-            executable(&current, "old");
-            executable(&candidate, "new");
-            executable(&backup, "occupied");
-            let mut rename_called = false;
-
-            let error = replace_executable(&current, &candidate, &backup, |_, _| {
-                rename_called = true;
-                Ok(())
-            })
-            .unwrap_err();
-
-            assert!(!rename_called);
-            assert!(!error.rollback_failed);
-            assert!(error.message.contains("back up current executable"));
-            assert_eq!(fs::read_to_string(&current).unwrap(), "old");
-            assert_eq!(fs::read_to_string(&candidate).unwrap(), "new");
-            assert_eq!(fs::read_to_string(&backup).unwrap(), "occupied");
-        }
-
-        #[test]
-        fn candidate_validation_rejects_empty_non_executable_and_symlink_entries() {
-            use std::os::unix::fs::symlink;
-
-            let dir = tempfile::tempdir().unwrap();
-            let candidate = dir.path().join("smelt");
-            fs::write(&candidate, []).unwrap();
-            assert!(validate_candidate(&candidate).is_err());
-
-            fs::write(&candidate, b"binary").unwrap();
-            fs::set_permissions(&candidate, fs::Permissions::from_mode(0o644)).unwrap();
-            assert!(validate_candidate(&candidate).is_err());
-
-            fs::remove_file(&candidate).unwrap();
-            let target = dir.path().join("target");
-            executable(&target, "binary");
-            symlink(&target, &candidate).unwrap();
-            assert!(validate_candidate(&candidate).is_err());
-        }
-    }
-
-    #[cfg(not(unix))]
-    #[test]
-    fn replacement_defers_running_binary_cleanup_until_next_launch() {
-        let dir = tempfile::tempdir().unwrap();
-        let current = dir.path().join("current-smelt.exe");
-        let candidate = dir.path().join("candidate-smelt.exe");
-        let backup = dir.path().join("previous-smelt.exe");
-        fs::write(&current, b"old").unwrap();
-        fs::write(&candidate, b"new").unwrap();
-
-        let keep = replace_executable(&current, &candidate, &backup, |from, to| {
-            fs::rename(from, to)
-        })
-        .unwrap();
-
-        assert!(keep);
-        assert_eq!(fs::read(&current).unwrap(), b"new");
-        assert_eq!(fs::read(&backup).unwrap(), b"old");
-    }
-
-    #[test]
-    fn stale_cleanup_removes_only_old_inactive_staging_directories() {
-        let dir = tempfile::tempdir().unwrap();
-        let stale = dir.path().join(format!("{STAGING_PREFIX}1-0"));
-        let active = dir.path().join(format!("{STAGING_PREFIX}2-0"));
-        let unrelated = dir.path().join("keep-me");
-        for path in [&stale, &active, &unrelated] {
-            fs::create_dir(path).unwrap();
-        }
-        let executable = active.join("previous-smelt");
-        fs::write(&executable, b"running").unwrap();
-
-        cleanup_stale_staging_in(dir.path(), &executable, STALE_STAGING_AGE);
-        assert!(
-            stale.exists(),
-            "fresh staging may belong to a running upgrade"
-        );
-
-        cleanup_stale_staging_in(dir.path(), &executable, Duration::ZERO);
-        assert!(!stale.exists());
-        assert!(active.exists());
-        assert!(unrelated.exists());
-    }
-
-    #[test]
-    fn staging_is_removed_on_drop_unless_kept() {
-        let dir = tempfile::tempdir().unwrap();
-        let executable = dir.path().join("smelt");
-        fs::write(&executable, b"current").unwrap();
-        let root = {
-            let staging = Staging::create(&executable).unwrap();
-            fs::write(staging.root.join("partial"), b"partial").unwrap();
-            staging.root.clone()
-        };
-        assert!(!root.exists());
-
-        let root = {
-            let mut staging = Staging::create(&executable).unwrap();
-            staging.keep = true;
-            staging.root.clone()
-        };
-        assert!(root.exists());
     }
 }

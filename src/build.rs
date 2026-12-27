@@ -11,6 +11,7 @@ pub const INFO: BuildInfo = BuildInfo {
     tag: known(env!("SMELT_BUILD_TAG")),
     commits: number(env!("SMELT_BUILD_COMMITS")),
     dirty: matches!(env!("SMELT_BUILD_DIRTY").as_bytes(), b"1"),
+    published: matches!(env!("SMELT_BUILD_PUBLISHED").as_bytes(), b"1"),
     display: env!("SMELT_DISPLAY"),
 };
 

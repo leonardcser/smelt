@@ -287,15 +287,15 @@ settings! {
     /// `$VAR`, and `${VAR}` expansion; relative roots may not escape the repo.
     worktree_root:         String = ".worktrees";
     /// Autoupgrade behavior. `"off"` skips checks; `"notify"` announces
-    /// updates for `/upgrade`; `"install"` installs stable releases in the
-    /// background, and the next launch uses them; `"auto"` also restarts
-    /// idle sessions into any newly installed version, resuming them. Source
-    /// builds, the unstable channel, and unwritable install directories only
-    /// notify.
+    /// updates for `/upgrade`; `"install"` installs them in the background,
+    /// and the next launch uses them; `"auto"` also restarts idle sessions
+    /// into any newly installed version, resuming them. Builds from source and
+    /// unwritable install directories only notify.
     autoupgrade:           String = "auto", choices: ["off", "notify", "install", "auto"];
     /// Release channel that autoupgrade, `/upgrade`, and `smelt upgrade`
     /// without `--channel` use: `"stable"` (published GitHub releases) or
-    /// `"unstable"` (`main` HEAD). Project config cannot change it.
+    /// `"unstable"` (the last commit of `main` that passed its tests). Project
+    /// config cannot change it.
     autoupgrade_channel:   String = "stable", choices: ["stable", "unstable"];
 }
 

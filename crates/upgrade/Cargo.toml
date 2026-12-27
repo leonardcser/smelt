@@ -1,0 +1,20 @@
+[package]
+name = "smelt-upgrade"
+version = "0.0.0-dev"
+edition = "2021"
+rust-version.workspace = true
+publish = false
+description = "Replaces a running program with a build that its GitHub repository published"
+license = "MIT"
+repository = "https://github.com/leonardcser/smelt"
+
+[dependencies]
+reqwest = { workspace = true }
+sha2 = { workspace = true }
+smelt-http = { workspace = true }
+tokio = { workspace = true, features = ["process", "time"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt"] }
+wiremock = "0.6"

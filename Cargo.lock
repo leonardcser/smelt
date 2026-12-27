@@ -2525,6 +2525,7 @@ dependencies = [
  "smelt-tools",
  "smelt-transcript",
  "smelt-tui",
+ "smelt-upgrade",
  "smelt-worktree",
  "tempfile",
  "tokio",
@@ -2739,6 +2740,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "smelt-http"
+version = "0.0.0-dev"
+dependencies = [
+ "idna_adapter",
+ "reqwest",
+ "rustls",
+ "rustls-native-certs",
+ "webpki-root-certs",
+]
+
+[[package]]
 name = "smelt-jsonrpc"
 version = "0.0.0-dev"
 dependencies = [
@@ -2789,14 +2801,12 @@ dependencies = [
  "chrono",
  "futures-util",
  "getrandom 0.4.4",
- "idna_adapter",
  "image",
  "reqwest",
- "rustls",
- "rustls-native-certs",
  "serde",
  "serde_json",
  "sha2",
+ "smelt-http",
  "smelt-paths",
  "smelt-perf",
  "smelt-protocol",
@@ -2806,7 +2816,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "url",
- "webpki-root-certs",
  "zstd",
 ]
 
@@ -3095,6 +3104,18 @@ dependencies = [
  "tokio",
  "tokio-util",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "smelt-upgrade"
+version = "0.0.0-dev"
+dependencies = [
+ "reqwest",
+ "sha2",
+ "smelt-http",
+ "tempfile",
+ "tokio",
+ "wiremock",
 ]
 
 [[package]]

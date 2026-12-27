@@ -8,6 +8,7 @@
 //!   - SMELT_BUILD_TAG       most recent reachable app version tag, or "unknown"
 //!   - SMELT_BUILD_COMMITS   commits since that tag, or "0"
 //!   - SMELT_BUILD_DIRTY     "1" for dirty release-profile source builds, else "0"
+//!   - SMELT_BUILD_PUBLISHED "1" for a build that GitHub publishes, else "0"
 //!   - SMELT_DISPLAY         canonical user-facing identity string. Single
 //!     source of truth for the banner, `/version`, `/upgrade`, and `--version`.
 //!     Shape: `{tag}` for a clean tagged build, `{tag}-{commits}-{sha}[-dirty]`
@@ -20,6 +21,7 @@
 //! so they work for ordinary checkouts and worktrees alike. Release runners
 //! set `SMELT_RELEASE_TAG` after materializing the matching package version;
 //! this preserves the exact tag identity despite runner-local manifest edits.
+//! The runners that publish builds of `main` set `SMELT_PUBLISH_MAIN`.
 //! Without a version tag, the display falls back to `CARGO_PKG_VERSION` and
 //! the commit.
 
@@ -59,6 +61,11 @@ fn main() {
     println!("cargo:rustc-env=SMELT_BUILD_TAG={}", identity.tag);
     println!("cargo:rustc-env=SMELT_BUILD_COMMITS={}", identity.commits);
     println!("cargo:rustc-env=SMELT_BUILD_DIRTY={}", identity.dirty);
+    let published = release_tag.is_some() || std::env::var_os("SMELT_PUBLISH_MAIN").is_some();
+    println!(
+        "cargo:rustc-env=SMELT_BUILD_PUBLISHED={}",
+        u8::from(published)
+    );
     println!("cargo:rustc-env=SMELT_DISPLAY={}", identity.display);
 
     // Rebuild when HEAD moves. `.git/HEAD` only contains the current ref for
@@ -80,6 +87,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=build_support.rs");
     println!("cargo:rerun-if-env-changed=SMELT_RELEASE_TAG");
+    println!("cargo:rerun-if-env-changed=SMELT_PUBLISH_MAIN");
     println!("cargo:rerun-if-env-changed=TARGET");
 }
 

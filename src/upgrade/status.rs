@@ -1,7 +1,8 @@
 //! Installation-scoped snapshots. The OS lock, not a timestamp or PID, proves liveness.
 
-use super::Channel;
+use super::{program, Channel};
 use serde::{Deserialize, Serialize};
+use smelt_upgrade::Step;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -19,7 +20,6 @@ pub(super) enum Stage {
     Extracting,
     Validating,
     Installing,
-    Building,
     Installed,
     UpToDate,
     Failed,
@@ -31,6 +31,15 @@ impl Stage {
         matches!(
             self,
             Self::Available | Self::Installed | Self::UpToDate | Self::Failed | Self::Interrupted
+        )
+    }
+
+    /// Whether it has the build, so a failure is likely to happen again. A lost
+    /// connection says nothing about the build.
+    pub fn tried_build(self) -> bool {
+        matches!(
+            self,
+            Self::Verifying | Self::Extracting | Self::Validating | Self::Installing
         )
     }
 }
@@ -50,7 +59,6 @@ pub(super) struct Status {
     pub updated_at_ms: u64,
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
-    pub activity: Option<String>,
     pub error: Option<String>,
     #[serde(default)]
     pub failed_target: Option<String>,
@@ -111,7 +119,6 @@ impl Status {
             updated_at_ms: now,
             downloaded_bytes: 0,
             total_bytes: None,
-            activity: None,
             error: None,
             failed_target: None,
             write_warning: false,
@@ -140,8 +147,21 @@ impl Status {
 
     pub fn stage(&mut self, stage: Stage) {
         self.stage = stage;
-        self.activity = None;
         self.publish();
+    }
+
+    pub fn step(&mut self, step: Step) {
+        if let Step::Downloading { bytes, total } = step {
+            self.downloaded_bytes = bytes;
+            self.total_bytes = total;
+        }
+        self.stage(match step {
+            Step::Downloading { .. } => Stage::Downloading,
+            Step::Verifying => Stage::Verifying,
+            Step::Extracting => Stage::Extracting,
+            Step::Validating => Stage::Validating,
+            Step::Installing => Stage::Installing,
+        });
     }
 
     pub fn text(&self) -> String {
@@ -162,7 +182,6 @@ impl Status {
                 Stage::Extracting => "extracting",
                 Stage::Validating => "validating executable",
                 Stage::Installing => "installing",
-                Stage::Building => "building",
                 Stage::Installed => "installed, restart smelt to use it",
                 Stage::UpToDate => "up to date",
                 Stage::Failed => "failed",
@@ -179,9 +198,6 @@ impl Status {
                 )),
                 None => text.push_str(&format!(" ({} bytes)", self.downloaded_bytes)),
             }
-        }
-        if let Some(activity) = &self.activity {
-            text.push_str(&format!(": {activity}"));
         }
         if let Some(error) = &self.error {
             text.push_str(&format!(": {error}"));
@@ -203,7 +219,7 @@ fn path(exe: &Path) -> Result<PathBuf, String> {
 /// Read-only and offline, including for installations the reader cannot modify.
 pub(super) fn read(exe: &Path) -> Result<Option<Status>, String> {
     let path = path(exe)?;
-    let lock_path = path.with_file_name(super::LOCK_FILE);
+    let lock_path = program(exe).lock_path()?;
     let lock = match fs::File::open(&lock_path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -239,14 +255,13 @@ pub(super) fn read(exe: &Path) -> Result<Option<Status>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::upgrade::InstallLock;
 
     #[test]
     fn lock_proves_liveness_even_when_snapshot_is_old() {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("smelt");
         assert!(read(&exe).unwrap().is_none());
-        let lock = InstallLock::try_acquire(&exe).unwrap().unwrap();
+        let lock = program(&exe).try_lock().unwrap().unwrap();
         let mut status = Status::new(&exe, Some(Channel::Stable), Stage::Downloading);
         status.started_at_ms = 1;
         status.target = Some("v0.7.0".into());
@@ -261,14 +276,14 @@ mod tests {
         let interrupted = read(&exe).unwrap().unwrap();
         assert!(!interrupted.running);
         assert_eq!(interrupted.stage, Stage::Interrupted);
-        assert!(InstallLock::try_acquire(&exe).unwrap().is_some());
+        assert!(program(&exe).try_lock().unwrap().is_some());
     }
 
     #[test]
     fn disk_identity_recovers_completion_after_missing_final_snapshot() {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("smelt");
-        let lock = InstallLock::try_acquire(&exe).unwrap().unwrap();
+        let lock = program(&exe).try_lock().unwrap().unwrap();
         let mut status = Status::new(&exe, Some(Channel::Stable), Stage::Installing);
         status.target = Some("v0.7.0".into());
         status.save().unwrap();
@@ -290,7 +305,7 @@ mod tests {
         ] {
             let dir = tempfile::tempdir().unwrap();
             let exe = dir.path().join("smelt");
-            let lock = InstallLock::try_acquire(&exe).unwrap().unwrap();
+            let lock = program(&exe).try_lock().unwrap().unwrap();
             let mut status = Status::new(&exe, Some(Channel::Unstable), stage);
             status.save().unwrap();
             assert_eq!(read(&exe).unwrap().unwrap().stage, stage);
@@ -305,7 +320,7 @@ mod tests {
     fn unreadable_snapshot_counts_as_none() {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("smelt");
-        let lock = InstallLock::try_acquire(&exe).unwrap().unwrap();
+        let lock = program(&exe).try_lock().unwrap().unwrap();
         drop(lock);
         fs::write(path(&exe).unwrap(), br#"{"started_at": 1}"#).unwrap();
         assert!(read(&exe).unwrap().is_none());
@@ -315,7 +330,7 @@ mod tests {
     fn lock_without_snapshot_is_reported_as_starting() {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("smelt");
-        let lock = InstallLock::try_acquire(&exe).unwrap().unwrap();
+        let lock = program(&exe).try_lock().unwrap().unwrap();
         let status = read(&exe).unwrap().unwrap();
         assert!(status.running);
         assert_eq!(status.stage, Stage::Starting);

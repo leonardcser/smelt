@@ -620,7 +620,7 @@ mod tests {
         let url = format!("http://{}/api.json", listener.local_addr().unwrap());
         let started = std::time::Instant::now();
 
-        let json = download(&crate::http::client(), &url, Duration::from_millis(100)).await;
+        let json = download(&crate::http_client(), &url, Duration::from_millis(100)).await;
 
         assert!(json.is_none());
         assert!(started.elapsed() < Duration::from_secs(2));
@@ -628,7 +628,7 @@ mod tests {
 
     #[tokio::test]
     async fn inspecting_local_metadata_never_schedules_a_download() {
-        let service = Service::new(None, crate::http::client(), String::new());
+        let service = Service::new(None, crate::http_client(), String::new());
         for _ in 0..2 {
             let row = service.local(Request {
                 providers: vec!["openai".into()],

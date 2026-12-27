@@ -1,0 +1,22 @@
+[package]
+name = "smelt-http"
+version = "0.0.0-dev"
+edition = "2021"
+rust-version.workspace = true
+publish = false
+description = "HTTP clients that share one TLS setup"
+license = "MIT"
+repository = "https://github.com/leonardcser/smelt"
+
+[dependencies]
+reqwest = { workspace = true }
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+# Not used directly: selects the light Unicode back end of `url`'s
+# internationalized domain support instead of the ICU4X one, which costs
+# about 25 crates of build time.
+idna_adapter = "~1.1"
+
+# Platforms where reqwest's verifier reads the system CA bundle from disk.
+[target.'cfg(all(unix, not(target_os = "android"), not(target_vendor = "apple")))'.dependencies]
+rustls-native-certs = "0.8.5"
+webpki-root-certs = "1.0.11"

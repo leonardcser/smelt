@@ -140,6 +140,14 @@ After the workflow completes:
 
 The reported version must equal the immutable release tag.
 
+## Builds of `main`
+
+Every commit of `main` that passes CI is built like a release, without a tag. `publish-main.yml` adds the
+archives to the prerelease `unstable`, for `smelt upgrade --channel unstable`, and removes all but the last
+three builds. While one builds, only the newest commit waits. There is nothing to do by hand.
+
+The action `.github/actions/publish-main` does the same for other programs that update with `smelt-upgrade`.
+
 ## Library crates
 
 The independently versioned crates are declared in

@@ -241,7 +241,7 @@ Servers started with `background_no_followup` do not count.
 | -------------------- | --------------------------------------------------------------------------------- |
 | `--background`       | Return at once                                                                    |
 | `--channel stable`   | Use the latest release                                                            |
-| `--channel unstable` | Build from `main`                                                                 |
+| `--channel unstable` | Use the last commit of `main` that passed its tests                               |
 | `--json`             | Print JSON                                                                        |
 
 smelt also upgrades on its own: it checks at startup and every hour, and installs in the
@@ -249,7 +249,11 @@ background. Open sessions [restart](#restart) into the new version once nothing 
 have left the terminal.
 
 This needs write access to the directory of `smelt`, as in `~/.local/bin`. For
-`/usr/local/bin`, run `sudo smelt upgrade`. Source builds only tell you.
+`/usr/local/bin`, run `sudo smelt upgrade`. A smelt that you built yourself, also with
+`cargo install`, only tells you. After one `smelt upgrade` it installs new versions on its own.
+
+A build of `main` is ready about an hour after its commit. smelt never replaces a commit that is
+newer or that is not on `main`.
 
 #### Restart
 

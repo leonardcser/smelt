@@ -1,0 +1,22 @@
+name: Publish a build of main
+description: >-
+  Puts archives named `<program>-<target>-<commit>.tar.gz` into the prerelease
+  `unstable`, where `smelt-upgrade` finds them. Needs a checkout with the whole
+  history and `contents: write`.
+inputs:
+  commit:
+    description: The commit that the archives are built from
+    required: true
+  archives:
+    description: The directory they are in
+    required: true
+runs:
+  using: composite
+  steps:
+    - run: bash "$GITHUB_ACTION_PATH/publish.sh"
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        COMMIT: ${{ inputs.commit }}
+        ARCHIVES: ${{ inputs.archives }}

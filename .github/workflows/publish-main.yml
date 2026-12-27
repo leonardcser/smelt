@@ -1,0 +1,45 @@
+name: Publish main
+
+# Publishes a build of each commit of main that passed CI, for the unstable
+# channel of `smelt upgrade`. While one builds, only the newest waits.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-main
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    uses: ./.github/workflows/build.yml
+    with:
+      commit: ${{ github.event.workflow_run.head_sha }}
+
+  publish:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          path: archives
+          merge-multiple: true
+      - uses: ./.github/actions/publish-main
+        with:
+          commit: ${{ github.event.workflow_run.head_sha }}
+          archives: archives
