@@ -240,7 +240,8 @@ local STAYS = {
 local PROGRAMS = { ["program.new"] = raises, ["terminal.run"] = returns }
 
 -- The rest of the modules above. The UI answers from what the session told it,
--- sends a request of its own, or keeps a registration that has no effect there.
+-- sends a request of its own, keeps a registration that has no effect there, or
+-- raises because only the session can do it.
 local OWN = {
   "agent.add_system_prompt",
   "document.text",
@@ -252,6 +253,7 @@ local OWN = {
   "model.fast", "model.set", "model.set_fast",
   "os.cwd", "os.exe_path", "os.getenv", "os.open_url", "os.platform", "os.setenv", "os.unsetenv",
   "permissions.check", "permissions.paths", "permissions.rule",
+  "process.follow",
   "program.list", "program.open",
   "reasoning.cycle", "reasoning.cycle_list", "reasoning.options", "reasoning.set", "reasoning.source",
   "session.fork", "session.id", "session.info", "session.reset", "session.resume_argv", "session.rewind_to",
