@@ -452,3 +452,20 @@ async fn terminal_whose_connection_ends_is_lost() {
     let mut session = Session::new((20, 5), |events| Terminal::attach(here, events));
     assert_eq!(session.exit().await, Exit::Lost);
 }
+
+#[tokio::test]
+async fn a_client_that_joins_during_a_resize_awaits_the_frame_too() {
+    let script = "trap '' WINCH; printf '\\033[?1049h\\033[Hfirst\\033]7635;frame;20;5\\007'; \
+                  read a; printf '\\033[Hfits!\\033]7635;frame;40;9\\007'; read a";
+    let mut session = Session::sh(script);
+    session.shows("first").await;
+    session.size = (40, 9);
+    session.paint();
+    let session = Arc::new(session);
+    let (mut attached, _serve) = Session::attach(&session);
+    attached.shows("first").await;
+    assert!(attached.terminal.awaits_redraw() && session.terminal.awaits_redraw());
+    attached.terminal.write("\r");
+    attached.shows("fits!").await;
+    assert!(!attached.terminal.awaits_redraw() && !session.terminal.awaits_redraw());
+}

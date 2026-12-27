@@ -155,20 +155,20 @@ async fn follow(
         let mut report_at = Instant::now();
         // Reads ahead of what is shown, so waiting for it can be interrupted.
         let (arrived, mut arrivals) = mpsc::channel(16);
-        let read = async {
-            while let Some(message) = receive(&mut reader).await? {
-                if arrived.send(message).await.is_err() {
+        let read = async move {
+            while let Some(message) = receive(&mut reader).await.transpose() {
+                let last = message.is_err();
+                if arrived.send(message).await.is_err() || last {
                     break;
                 }
             }
-            Err::<Exit, _>(io::Error::from(ErrorKind::UnexpectedEof))
         };
         let show = async {
             loop {
                 let flush_at = shared.screen().flush_at().map(Instant::from);
                 tokio::select! {
-                    message = arrivals.recv() => match message {
-                        None => return pending().await,
+                    message = arrivals.recv() => match message.transpose()? {
+                        None => return Err(ErrorKind::UnexpectedEof.into()),
                         Some((SCREEN, bytes)) => {
                             let (size, restored) = bytes.split_at_checked(4).ok_or_else(garbled)?;
                             shared.replace(read_size(size)?, restored, &mut news);
@@ -199,9 +199,12 @@ async fn follow(
                 }
             }
         };
+        // What arrived before the end of the connection still counts.
+        let read = async {
+            read.await;
+            pending().await
+        };
         tokio::select! {
-            // What arrived before the end of the connection still counts.
-            biased;
             exit = show => exit,
             exit = read => exit,
         }
@@ -219,6 +222,13 @@ async fn follow(
         }
         // Nobody shows it here any more. The program goes on.
         Ok(Exit::Lost)
+    };
+    let typed = async {
+        match typed.await {
+            Ok(exit) => Ok(exit),
+            // What the other side said before it was gone may still arrive.
+            Err::<_, io::Error>(_) => pending().await,
+        }
     };
     tokio::select! {
         exit = told => exit,
@@ -335,4 +345,35 @@ fn read_exit(bytes: &[u8]) -> io::Result<Exit> {
         2 => Exit::Failed(String::from_utf8_lossy(bytes).into_owned()),
         _ => Exit::Lost,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Terminal;
+
+    #[tokio::test]
+    async fn what_a_server_said_before_it_left_still_counts() {
+        let (here, mut there) = tokio::io::duplex(4096);
+        let size = Size {
+            columns: 20,
+            rows: 5,
+        };
+        there.write_all(&[VERSION]).await.unwrap();
+        send(&mut there, SCREEN, &size_bytes(size)).await.unwrap();
+        send(&mut there, OUTPUT, b"last words").await.unwrap();
+        send(&mut there, EXITED, &exit_bytes(&Exit::Code(3)))
+            .await
+            .unwrap();
+        drop(there);
+        let (ended, mut end) = mpsc::unbounded_channel();
+        let terminal = Terminal::attach(here, move |event| {
+            if event == crate::Event::Exited {
+                let _ = ended.send(());
+            }
+        });
+        end.recv().await.unwrap();
+        assert_eq!(terminal.exit(), Some(Exit::Code(3)));
+        assert_eq!(terminal.snapshot().text().trim_end(), "last words");
+    }
 }

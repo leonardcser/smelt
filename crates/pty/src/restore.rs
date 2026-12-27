@@ -2,11 +2,14 @@
 
 use std::fmt::Write;
 
-use alacritty_terminal::grid::{Dimensions, Grid};
+use alacritty_terminal::grid::{Cursor, Dimensions, Grid};
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Term, TermMode};
-use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
+use alacritty_terminal::vte::ansi::{
+    CharsetIndex, Color, Handler, KeyboardModes, KeyboardModesApplyBehavior, NamedColor, Rgb,
+    StandardCharset,
+};
 
 /// Writes what an empty terminal of the same size shows as `term` does, with
 /// its scrollback, and then takes the same input.
@@ -15,16 +18,23 @@ pub(crate) fn restore<T: alacritty_terminal::event::EventListener>(term: &mut Te
     colors(term, &mut out);
     if term.mode().contains(TermMode::ALT_SCREEN) {
         // Only the grid in use can be read, and entering the other screen
-        // clears it.
+        // clears it, the selection and the keyboard mode.
         let full_screen = term.grid().clone();
+        let (selection, keyboard) = (term.selection.take(), keyboard(*term.mode()));
         term.swap_alt();
-        grid(term.grid(), &mut out);
+        let mut style = grid(term.grid(), &mut out);
+        cursor(term.grid(), &mut style, &mut out);
         term.swap_alt();
         *term.grid_mut() = full_screen;
+        term.selection = selection;
+        let keyboard = KeyboardModes::from_bits_truncate(keyboard);
+        term.set_keyboard_mode(keyboard, KeyboardModesApplyBehavior::Replace);
         out.push_str("\x1b[?1049h\x1b[H");
     }
-    grid(term.grid(), &mut out);
+    let mut style = grid(term.grid(), &mut out);
+    // Some of them move the cursor.
     modes(*term.mode(), &mut out);
+    cursor(term.grid(), &mut style, &mut out);
     out
 }
 
@@ -44,7 +54,8 @@ fn colors<T>(term: &Term<T>, out: &mut String) {
     }
 }
 
-fn grid(grid: &Grid<Cell>, out: &mut String) {
+/// Writes the cells. Returns the style in use after them.
+fn grid(grid: &Grid<Cell>, out: &mut String) -> Cell {
     let blank = Cell::default();
     let columns = grid.columns();
     let mut style = blank.clone();
@@ -66,9 +77,7 @@ fn grid(grid: &Grid<Cell>, out: &mut String) {
             {
                 continue;
             }
-            restyle(&mut style, cell, out);
-            out.push(if cell.c.is_control() { ' ' } else { cell.c });
-            out.extend(cell.zerowidth().into_iter().flatten());
+            glyph(&mut style, cell, out);
         }
         if !wraps && line + 1 < grid.screen_lines() as i32 {
             // A new row takes the background in use.
@@ -77,9 +86,54 @@ fn grid(grid: &Grid<Cell>, out: &mut String) {
         }
         continues = wraps;
     }
-    let Point { line, column } = grid.cursor.point;
+    style
+}
+
+fn glyph(style: &mut Cell, cell: &Cell, out: &mut String) {
+    restyle(style, cell, out);
+    out.push(if cell.c.is_control() { ' ' } else { cell.c });
+    out.extend(cell.zerowidth().into_iter().flatten());
+}
+
+/// Puts the cursor in place, and the saved one.
+fn cursor(grid: &Grid<Cell>, style: &mut Cell, out: &mut String) {
+    if grid.saved_cursor != Cursor::default() {
+        place(grid, &grid.saved_cursor, style, out);
+        out.push_str("\x1b7");
+        charsets(&Cursor::default(), out);
+    }
+    place(grid, &grid.cursor, style, out);
+}
+
+fn place(grid: &Grid<Cell>, cursor: &Cursor<Cell>, style: &mut Cell, out: &mut String) {
+    let Point { line, mut column } = cursor.point;
+    let row = &grid[line];
+    if cursor.input_needs_wrap && row[column].flags.contains(Flags::WIDE_CHAR_SPACER) {
+        column -= 1;
+    }
     let _ = write!(out, "\x1b[{};{}H", line.0 + 1, column.0 + 1);
-    restyle(&mut style, &grid.cursor.template, out);
+    if cursor.input_needs_wrap {
+        // Only a character in the last column has the next one wrap.
+        glyph(style, &row[column], out);
+    }
+    restyle(style, &cursor.template, out);
+    charsets(cursor, out);
+}
+
+fn charsets(cursor: &Cursor<Cell>, out: &mut String) {
+    let sets = [
+        (CharsetIndex::G0, '('),
+        (CharsetIndex::G1, ')'),
+        (CharsetIndex::G2, '*'),
+        (CharsetIndex::G3, '+'),
+    ];
+    for (index, select) in sets {
+        let set = match cursor.charsets[index] {
+            StandardCharset::Ascii => 'B',
+            StandardCharset::SpecialCharacterAndLineDrawing => '0',
+        };
+        let _ = write!(out, "\x1b{select}{set}");
+    }
 }
 
 /// Changes the style from that of `current` to that of `next`.
@@ -158,18 +212,23 @@ fn modes(mode: TermMode, out: &mut String) {
     if mode.contains(TermMode::APP_KEYPAD) {
         out.push_str("\x1b=");
     }
-    let keyboard = [
+    let keyboard = keyboard(mode);
+    if keyboard != 0 {
+        let _ = write!(out, "\x1b[>{keyboard}u");
+    }
+}
+
+/// The bits of the kitty keyboard protocol that are on.
+fn keyboard(mode: TermMode) -> u8 {
+    let flags = [
         (TermMode::DISAMBIGUATE_ESC_CODES, 1),
         (TermMode::REPORT_EVENT_TYPES, 2),
         (TermMode::REPORT_ALTERNATE_KEYS, 4),
         (TermMode::REPORT_ALL_KEYS_AS_ESC, 8),
         (TermMode::REPORT_ASSOCIATED_TEXT, 16),
     ];
-    let keyboard = keyboard.iter().filter(|(flag, _)| mode.contains(*flag));
-    let keyboard: u8 = keyboard.map(|(_, bit)| bit).sum();
-    if keyboard != 0 {
-        let _ = write!(out, "\x1b[>{keyboard}u");
-    }
+    let flags = flags.iter().filter(|(flag, _)| mode.contains(*flag));
+    flags.map(|(_, bit)| bit).sum()
 }
 
 /// Splits output into sequences. A screen says nothing of one whose rest did not
@@ -177,8 +236,14 @@ fn modes(mode: TermMode, out: &mut String) {
 #[derive(Default)]
 pub(crate) struct Unfinished {
     state: State,
+    /// No more than the first [`MOST_UNFINISHED`].
     bytes: Vec<u8>,
+    /// More than that came.
+    cut: bool,
 }
+
+/// How much of a sequence to keep. One that never ends must not fill the memory.
+const MOST_UNFINISHED: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum State {
@@ -211,14 +276,23 @@ impl Unfinished {
             if self.state == State::Ground {
                 let is_text = matches!(before, State::Text | State::TextEscape);
                 if is_text || before == State::Control && byte == b't' {
-                    self.bytes.extend(&bytes[start..=at]);
-                    each(&self.bytes);
+                    self.keep(&bytes[start..=at]);
+                    if !self.cut {
+                        each(&self.bytes);
+                    }
                 }
                 self.bytes.clear();
+                self.cut = false;
                 start = at + 1;
             }
         }
-        self.bytes.extend(&bytes[start..]);
+        self.keep(&bytes[start..]);
+    }
+
+    fn keep(&mut self, bytes: &[u8]) {
+        let kept = bytes.len().min(MOST_UNFINISHED - self.bytes.len());
+        self.bytes.extend(&bytes[..kept]);
+        self.cut |= kept < bytes.len();
     }
 }
 
@@ -292,6 +366,17 @@ mod tests {
         );
         check("\x1b]7635;session;dev/1f\x07x", "\x1b]7635;session;2e\x07");
         check("日本語日本語日本 e\u{301}\tx", "語");
+        // The next character wraps.
+        check("123456789012", "x");
+        check("12345678901\x1b[31m日", "x");
+        check("1234567890日", "x");
+        check("one\x1b[31m\x1b7\r\ntwo\x1b[0m", "\x1b8x");
+        check("ab\x1b[?6h", "x");
+        check("\x1b(0q", "q\x1b(Bq");
+        check(
+            "$ \x1b[?1049hfull\x1b7 screen\x1b[=5u",
+            "x\x1b8y\x1b[?1049lz",
+        );
         check(
             "\x1b]11;#102030\x07\x1b[?1;1002;1006;2004h\x1b[?25l\x1b[>1u",
             "x",
@@ -350,6 +435,36 @@ mod tests {
         let before = original.snapshot();
         original.restore();
         assert_eq!(original.snapshot(), before);
+    }
+
+    #[test]
+    fn a_restore_leaves_the_terminal_as_it_was() {
+        let mut original = screen("\x1b[?1049h\x1b[Hfull screen\x1b[=5u");
+        original.select_from(0, 0, crate::Unit::Word);
+        let (selected, mode) = (original.selected(), original.mode());
+        assert_eq!(selected.as_deref(), Some("full"));
+        original.restore();
+        assert_eq!((original.selected(), original.mode()), (selected, mode));
+    }
+
+    #[test]
+    fn a_sequence_without_an_end_keeps_little_of_what_comes() {
+        let mut screen = screen("\x1b_");
+        for _ in 0..64 {
+            screen.receive(&[b'y'; 64 * 1024]);
+        }
+        assert!(screen.restore().len() < 2 * super::MOST_UNFINISHED);
+        screen.receive(b"\x1b\\shown");
+        assert_eq!(screen.snapshot().text().trim_end(), "shown");
+    }
+
+    #[test]
+    fn a_session_is_forgotten_with_the_smelt_that_told_it() {
+        let shown = "\x1b[?1049h\x1b]7635;session;dev/1f\x07\x1b]7635;frame;12;4\x07";
+        let mut screen = screen(shown);
+        assert_eq!(screen.session(), Some("dev/1f"));
+        screen.receive(b"\x1b[?1049l$ ");
+        assert_eq!(screen.session(), None);
     }
 
     #[test]

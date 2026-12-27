@@ -194,7 +194,9 @@ impl Screen {
         });
         // The program that follows may say nothing, and has its own images.
         if self.flush_at().is_none() && !self.mode().contains(TermMode::ALT_SCREEN) {
-            self.frame = Frame::Untold;
+            if std::mem::replace(&mut self.frame, Frame::Untold) != Frame::Untold {
+                self.session = None;
+            }
             self.images.clear();
         }
     }
@@ -206,7 +208,13 @@ impl Screen {
         let mut output = format!("\x1b]2;{}\x1b\\", self.title).into_bytes();
         output.extend(restore(&mut self.term).into_bytes());
         self.images.restore(&mut output);
-        if let Frame::For(Size { columns, rows }) = self.frame {
+        let drawn_for = match self.frame {
+            Frame::Untold => None,
+            // No screen has this size, so the frame is outdated there too.
+            Frame::Outdated => Some((0, 0)),
+            Frame::For(Size { columns, rows }) => Some((columns, rows)),
+        };
+        if let Some((columns, rows)) = drawn_for {
             output.extend(format!("\x1b]7635;frame;{columns};{rows}\x07").into_bytes());
         }
         if let Some(address) = &self.session {

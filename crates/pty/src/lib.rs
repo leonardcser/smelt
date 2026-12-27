@@ -195,7 +195,10 @@ impl Shared {
         screen.resize(size);
         screen.receive(restored);
         if *lock(&self.size) == Some(size) {
-            *lock(&self.redraw) = Redraw::Done;
+            *lock(&self.redraw) = match screen.fits() {
+                true => Redraw::Done,
+                false => Redraw::Awaited,
+            };
         }
         // The program got the answers to its queries when it asked.
         self.settle(screen, news);
@@ -237,10 +240,12 @@ impl Shared {
     }
 
     fn resize(&self, size: Size, input: &mpsc::UnboundedSender<Input>) {
+        // Held to the end, so the screen and the program see the sizes that
+        // several clients ask for in the same order.
+        let mut screen = self.screen();
         if lock(&self.size).replace(size) == Some(size) || lock(&self.exit).is_some() {
             return;
         }
-        let mut screen = self.screen();
         if !self.attached {
             screen.resize(size);
             *lock(&self.redraw) = Redraw::Awaited;
@@ -248,7 +253,6 @@ impl Shared {
         } else if screen.size() != size {
             *lock(&self.redraw) = Redraw::Asked;
         }
-        drop(screen);
         let _ = input.send(Input::Resize(size));
     }
 
