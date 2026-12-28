@@ -6,20 +6,17 @@ dim: 78 24
   0   0   1 fg=AnsiValue(117)
   0   1  14 attrs=dim
   0  59  18 attrs=dim
-  1   2  25 fg=AnsiValue(208)
-  1  27  15 fg=AnsiValue(244) attrs=dim
+  1  27  15 attrs=dim
   1  48  21 attrs=dim
   2   2  14 fg=AnsiValue(244)
   4   0   1 fg=AnsiValue(77)
   4   1  14 attrs=dim
   4  59  18 attrs=dim
-  5   2  40 fg=AnsiValue(77)
   6   2   7 fg=AnsiValue(244)
   8   0   1 fg=AnsiValue(9)
   8   1  14 attrs=dim
   8  59  18 attrs=dim
-  9   2  13 fg=AnsiValue(9)
-  9  15  27 fg=AnsiValue(244) attrs=dim
+  9  15  27 attrs=dim
  10   2   6 fg=AnsiValue(244)
  12   0   1 fg=AnsiValue(117)
  12   1  14 attrs=dim

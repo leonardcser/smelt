@@ -8,8 +8,7 @@ dim: 40 30
   0  21  18 attrs=dim
   1   0  16 attrs=dim
   1  19   1 attrs=dim
-  2   2   5 fg=AnsiValue(208)
-  2   7   3 fg=AnsiValue(244) attrs=dim
+  2   7   3 attrs=dim
   2  16  21 attrs=dim
   3   2  14 fg=AnsiValue(244)
   5   0   1 fg=AnsiValue(77)
@@ -17,15 +16,13 @@ dim: 40 30
   5  21  18 attrs=dim
   6   0  16 attrs=dim
   6  20   1 attrs=dim
-  7   2   8 fg=AnsiValue(77)
   8   2   7 fg=AnsiValue(244)
  10   0   1 fg=AnsiValue(9)
  10   1  14 attrs=dim
  10  21  18 attrs=dim
  11   0  16 attrs=dim
  11  20   1 attrs=dim
- 12   2   3 fg=AnsiValue(9)
- 12   5   5 fg=AnsiValue(244) attrs=dim
+ 12   5   5 attrs=dim
  13   2   6 fg=AnsiValue(244)
  15   0   1 fg=AnsiValue(117)
  15   1  14 attrs=dim

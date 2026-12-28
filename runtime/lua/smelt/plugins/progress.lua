@@ -77,7 +77,8 @@ local function read_lines(bars, lines, now)
       if name then latest[name] = progress end
     end
   end
-  local known = {}
+  if #latest == 0 then return false end
+  local known, changed = {}, false
   for _, bar in ipairs(bars) do known[bar.name or ""] = bar end
   for _, name in ipairs(latest) do
     local bar = known[name]
@@ -85,8 +86,13 @@ local function read_lines(bars, lines, now)
       bar = { name = latest[name].name }
       bars[#bars + 1] = bar
     end
-    advance(bar, latest[name], now)
+    local next_bar = latest[name]
+    if bar.fraction ~= next_bar.fraction or bar.count ~= next_bar.count or bar.message ~= next_bar.message then
+      advance(bar, next_bar, now)
+      changed = true
+    end
   end
+  return changed
 end
 
 ---------------------------------------------------------------------------
@@ -102,8 +108,9 @@ if smelt.frontend.runs_session() then
     local call = running[id]
     local following = smelt.process.follow(call.job, {
       on_lines = function(lines)
-        read_lines(call.bars, lines, smelt.time.now_ms())
-        smelt.tools.set_display_state(id, { bars = call.bars })
+        if read_lines(call.bars, lines, smelt.time.now_ms()) then
+          smelt.tools.set_display_state(id, { bars = call.bars })
+        end
       end,
       on_exit = function() running[id] = nil end,
     })
@@ -152,15 +159,12 @@ end
 -- UI: draw the bars
 ---------------------------------------------------------------------------
 
-local STYLE = { running = "SmeltAccent", completed = "SmeltSuccess", failed = "ErrorMsg", stopped = "Comment" }
 local DIM = { dim = true }
 
 local function clamp(v, lo, hi) return math.max(lo, math.min(hi, v)) end
 
-local function bar_spans(bar, state, cols)
-  local spans = smelt.ui.progress(bar.fraction, {
-    width = cols, boxed = false, filled_style = bar.fraction == 1 and STYLE.completed or STYLE[state],
-  })
+local function bar_spans(bar, cols)
+  local spans = smelt.ui.progress(bar.fraction, { width = cols, boxed = false, empty_style = DIM })
   spans[#spans + 1] = { text = string.format("  %3d%%", math.floor(bar.fraction * 100)) }
   return spans
 end
@@ -172,7 +176,7 @@ end
 
 -- One bar without a name, with its message below.
 local function single(bar, state, now, width, details)
-  local spans = bar_spans(bar, state, clamp(width - STATS_COLS, MIN_BAR_COLS, MAX_BAR_COLS))
+  local spans = bar_spans(bar, clamp(width - STATS_COLS, MIN_BAR_COLS, MAX_BAR_COLS))
   for _, text in ipairs({ bar.count or "", time_left(bar, state, now) }) do
     if text ~= "" then spans[#spans + 1] = { text = "  " .. text, style = DIM } end
   end
@@ -220,7 +224,7 @@ local function table_rows(bars, state, now, width)
 
   local rows = {}
   for i, bar in ipairs(picked) do
-    local spans = bar_spans(bar, state, cols)
+    local spans = bar_spans(bar, cols)
     table.insert(spans, 1, { text = smelt.text.fit(bar.name or "", names) .. "  " })
     local function add(text, width_cols, style)
       if width_cols > 0 then spans[#spans + 1] = { text = "  " .. smelt.text.fit(text, width_cols), style = style } end
