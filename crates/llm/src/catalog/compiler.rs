@@ -58,6 +58,7 @@ impl Cost {
             output: self.output.unwrap_or_default(),
             cache_read: self.cache_read.unwrap_or(input),
             cache_write: self.cache_write.unwrap_or(input),
+            cache_write_1h: 2.0 * input,
         }
     }
 
@@ -231,7 +232,8 @@ mod tests {
                 input: 0.0,
                 output: 2.0,
                 cache_read: 0.0,
-                cache_write: 0.0
+                cache_write: 0.0,
+                cache_write_1h: 0.0,
             })
         );
         assert_eq!(entry.context_window, None);

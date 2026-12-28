@@ -11,11 +11,12 @@ pub struct ModelPricing {
     pub output: f64,
     pub cache_read: f64,
     pub cache_write: f64,
+    #[serde(default)]
+    pub cache_write_1h: f64,
 }
 
 impl ModelPricing {
-    fn cost(&self, usage: &TokenUsage, write_override: Option<f64>) -> f64 {
-        let long_rate = write_override.unwrap_or(2.0 * self.input);
+    fn cost(&self, usage: &TokenUsage) -> f64 {
         let input = usage.prompt_tokens.unwrap_or(0) as f64;
         let output = usage.completion_tokens.unwrap_or(0) as f64;
         let cache_read = usage.cache_read_tokens.unwrap_or(0) as f64;
@@ -25,12 +26,16 @@ impl ModelPricing {
             + self.output * output
             + self.cache_read * cache_read
             + self.cache_write * f64::from(writes - long)
-            + long_rate * f64::from(long))
+            + self.cache_write_1h * f64::from(long))
             / 1_000_000.0
     }
 
     pub fn is_zero(&self) -> bool {
-        self.input == 0.0 && self.output == 0.0 && self.cache_read == 0.0 && self.cache_write == 0.0
+        self.input == 0.0
+            && self.output == 0.0
+            && self.cache_read == 0.0
+            && self.cache_write == 0.0
+            && self.cache_write_1h == 0.0
     }
 }
 
@@ -40,6 +45,7 @@ const ZERO: ModelPricing = ModelPricing {
     output: 0.0,
     cache_read: 0.0,
     cache_write: 0.0,
+    cache_write_1h: 0.0,
 };
 
 pub use protocol::managed_usage::{PricingSource, Rates};
@@ -49,13 +55,11 @@ pub struct ResolvedPricing {
     pub pricing: ModelPricing,
     pub source: PricingSource,
     tiers: Vec<(u32, ModelPricing)>,
-    use_reported_cost: bool,
-    write_override: Option<f64>,
 }
 
 impl ResolvedPricing {
     pub fn cost(&self, usage: &TokenUsage) -> Option<f64> {
-        if self.use_reported_cost {
+        if self.source != PricingSource::Config {
             if let Some(cost) = usage.reported_cost_usd {
                 return Some(cost);
             }
@@ -75,7 +79,7 @@ impl ResolvedPricing {
             .filter(|(threshold, _)| input > *threshold)
             .max_by_key(|(threshold, _)| threshold)
             .map_or(self.pricing, |(_, rates)| *rates);
-        Some(rates.cost(usage, self.write_override))
+        Some(rates.cost(usage))
     }
 }
 
@@ -92,6 +96,9 @@ pub fn resolve(
         output: r.output.unwrap_or_default(),
         cache_read: r.cache_read.unwrap_or_default(),
         cache_write: r.cache_write.unwrap_or_default(),
+        cache_write_1h: config
+            .cache_write_cost
+            .unwrap_or(2.0 * r.input.unwrap_or_default()),
     };
     ResolvedPricing {
         pricing: prices(rates),
@@ -101,12 +108,6 @@ pub fn resolve(
             .into_iter()
             .map(|(size, p)| (size, prices(resolve_rates(config, Some(p)))))
             .collect(),
-        use_reported_cost: rates.source != PricingSource::Config
-            && url::Url::parse(api_base).is_ok_and(|url| {
-                url.host_str()
-                    .is_some_and(|host| host == "openrouter.ai" || host.ends_with(".openrouter.ai"))
-            }),
-        write_override: config.cache_write_cost,
     }
 }
 
@@ -180,7 +181,7 @@ mod tests {
             input: 0.0,
             output: 2.0,
             cache_read: 0.0,
-            cache_write: 0.0,
+            ..ZERO
         };
         let u = TokenUsage {
             context_tokens: None,
@@ -191,7 +192,7 @@ mod tests {
             reasoning_tokens: Some(250_000),
             ..Default::default()
         };
-        assert!((p.cost(&u, None) - 2.0).abs() < 1e-9);
+        assert!((p.cost(&u) - 2.0).abs() < 1e-9);
     }
 
     #[test]
@@ -201,10 +202,11 @@ mod tests {
             output: 6.0,
             cache_read: 0.3,
             cache_write: 3.75,
+            cache_write_1h: 6.0,
         };
         let u = usage(1_000_000, 500_000, 200_000, 100_000, 50_000);
         let expected = 3.0 + 6.0 * 0.5 + 0.3 * 0.2 + 3.75 * 0.1;
-        assert!((p.cost(&u, None) - expected).abs() < 1e-9);
+        assert!((p.cost(&u) - expected).abs() < 1e-9);
     }
 
     #[test]
@@ -221,6 +223,7 @@ mod tests {
                 output: 15.0,
                 cache_read: 0.3,
                 cache_write: 3.75,
+                cache_write_1h: 6.0,
             },
         )];
         let mut u = usage(0, 0, 100_000, 100_000, 0);
@@ -244,13 +247,13 @@ mod tests {
         let mut u = usage(10, 0, 0, 0, 0);
         u.reported_cost_usd = Some(0.0);
         assert_eq!(price(&config).cost(&u), Some(0.0));
-        let regional = resolve(
+        let proxy = resolve(
             "test",
             "openai-compatible",
-            "https://eu.openrouter.ai",
+            "https://proxy.example",
             &config,
         );
-        assert_eq!(regional.cost(&u), Some(0.0));
+        assert_eq!(proxy.cost(&u), Some(0.0));
         config.input_cost = Some(1.0);
         assert_eq!(price(&config).cost(&u), Some(0.00001));
     }
@@ -263,7 +266,7 @@ mod tests {
             input: 0.0,
             output: 0.0,
             cache_read: 99.0,
-            cache_write: 99.0,
+            ..ZERO
         };
         assert!(!p.is_zero());
         assert!(ZERO.is_zero());
@@ -271,14 +274,14 @@ mod tests {
             input: 1.0,
             output: 0.0,
             cache_read: 0.0,
-            cache_write: 0.0,
+            ..ZERO
         };
         assert!(!p.is_zero());
         let p = ModelPricing {
             input: 0.0,
             output: 1.0,
             cache_read: 0.0,
-            cache_write: 0.0,
+            ..ZERO
         };
         assert!(!p.is_zero());
     }
@@ -308,6 +311,7 @@ mod tests {
         assert_eq!(r.pricing.output, 10.0);
         assert_eq!(r.pricing.cache_read, 0.5);
         assert_eq!(r.pricing.cache_write, 2.0);
+        assert_eq!(r.pricing.cache_write_1h, 2.0);
     }
 
     #[test]
