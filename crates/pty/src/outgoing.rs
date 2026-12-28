@@ -12,6 +12,7 @@ pub(crate) struct Outgoing {
 }
 
 impl Outgoing {
+    #[cfg(unix)]
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -43,6 +44,7 @@ impl Outgoing {
     }
 
     /// The program takes no more input.
+    #[cfg(unix)]
     pub(crate) fn clear(&mut self) {
         self.bytes.clear();
         self.confirms.clear();

@@ -5,7 +5,6 @@ use smelt_control::SessionError;
 use smelt_control::{self as control, Client, Decision, GuestName, Host, Role, Start};
 use std::io::{IsTerminal, Write};
 use std::path::Path;
-use std::time::Duration;
 
 const LIVE: &[(&str, &str)] = &[
     (
@@ -376,7 +375,7 @@ async fn reader_gone() {
         if unsafe { libc::poll(&mut output, 1, 0) } > 0 {
             return;
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
 }
 
