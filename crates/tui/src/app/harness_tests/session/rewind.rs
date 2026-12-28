@@ -3,30 +3,6 @@ use super::*;
 use smelt_harness::session::rewind::{RewindTurn, REWIND_PAGE_SIZE};
 
 #[test]
-fn live_rewind_page_visits_only_indexed_users() {
-    let mut app = TestApp::builder().build();
-    let mut history = vec![user(&"α".repeat(4_096))];
-    history.extend((0..16_384).map(|_| assistant("tool and assistant history")));
-    history.push(user("last user"));
-    app.session.conversation.replace_history(history);
-    smelt_perf::perf::clear();
-    smelt_perf::perf::set_enabled(true);
-    let request = app.session.rewind_page_request(None);
-    assert!(!request.needs_storage());
-    let page = request.read().unwrap();
-    smelt_perf::perf::set_enabled(false);
-    assert_eq!(page.turns.len(), 2);
-    assert_eq!(page.turns[1].history_idx, 16_385);
-    assert!(page.turns[0].label.len() <= smelt_session::history::REWIND_LABEL_BYTES);
-    assert_eq!(
-        smelt_perf::perf::snapshot()
-            .value("session:navigation:user_rows")
-            .total,
-        2
-    );
-}
-
-#[test]
 fn full_live_rewind_page_does_not_read_the_stored_prefix() {
     let mut app = large_saved_session_app(128);
     let id = app.session_id();

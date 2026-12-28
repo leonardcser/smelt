@@ -1,4 +1,4 @@
-//! Sessions that run one message, against an engine that the test plays.
+//! Sessions without a UI, against an engine that the test plays.
 
 use super::{Report, RunOptions, Session, SessionOptions, Stay};
 use protocol::{AgentMode, EngineEvent, InvocationId, TurnEvent, UiCommand};
@@ -10,6 +10,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
+mod history;
+mod shell_escape;
+
 struct Fixture {
     session: Session,
     commands: UnboundedReceiver<UiCommand>,
@@ -20,6 +23,10 @@ struct Fixture {
 
 /// A headless session whose config is `lua`, besides its model.
 fn headless(lua: &str) -> Fixture {
+    session_with(lua, smelt_session::SessionPersistence::ephemeral().unwrap())
+}
+
+fn session_with(lua: &str, persistence: smelt_session::SessionPersistence) -> Fixture {
     let root = tempfile::tempdir().unwrap();
     let dir = |name: &str| root.path().join(name);
     std::fs::create_dir(dir("cwd")).unwrap();
@@ -63,7 +70,7 @@ fn headless(lua: &str) -> Fixture {
         env,
         SessionOptions {
             mcp: Some(mcp),
-            persistence: smelt_session::SessionPersistence::ephemeral().unwrap(),
+            persistence,
             ..Default::default()
         },
     );

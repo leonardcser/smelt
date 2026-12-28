@@ -24,30 +24,6 @@ fn stored_last_turn_id(app: &TestApp) -> u64 {
 }
 
 #[test]
-fn conversation_cancels_context_updates_that_restore_committed_state() {
-    let mut app = TestApp::builder().build();
-    app.session
-        .conversation
-        .append_history_item(HistoryItem::note(protocol::HistoryNote::named_context(
-            "project",
-            "committed",
-        )));
-
-    app.session
-        .set_context_note("project".into(), Some("pending".into()));
-    assert_eq!(app.session.conversation.pending.appends().len(), 1);
-    app.session
-        .set_context_note("project".into(), Some("committed".into()));
-    assert_eq!(app.session.conversation.pending.appends().len(), 0);
-
-    app.session.set_context_note("project".into(), None);
-    assert_eq!(app.session.conversation.pending.appends().len(), 1);
-    app.session
-        .set_context_note("project".into(), Some("committed".into()));
-    assert_eq!(app.session.conversation.pending.appends().len(), 0);
-}
-
-#[test]
 fn a_tool_hook_can_cancel_the_turn_that_runs_the_tool() {
     let mut app = TestApp::builder().build();
     app.run_session_lua("smelt.events.on('tool_start', function() smelt.engine.cancel() end)")

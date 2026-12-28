@@ -17,4 +17,3 @@ mod history;
 mod host_dispatch;
 mod lua_api;
 mod rewind;
-mod shell_escape;
