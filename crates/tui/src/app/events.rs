@@ -273,7 +273,11 @@ impl TuiApp {
                 return Some(EventOutcome::Noop);
             }
         }
-        let matched = matched?;
+        let Some(matched) = matched else {
+            pending.keys.pop();
+            self.release_chord(pending);
+            return None;
+        };
         if matched.exact {
             let ctx = [(
                 "vim_mode_at_chord_start",
@@ -393,7 +397,7 @@ impl TuiApp {
         self.timers.pending_chord = Some(crate::app::PendingChord {
             policy: self.chord_policy(key),
             keys: vec![key],
-            program: None,
+            win: self.key_target(),
             vim_mode_at_start: self
                 .prompt
                 .input
@@ -430,20 +434,15 @@ impl TuiApp {
                     std::rc::Rc::new(smelt_core::signals::EventStub),
                 );
             }
-            if self.editor_vim_owns_key(k) {
-                self.dispatch_editor_event(ev);
-                return Some(EventOutcome::Noop);
-            }
-            if self.vim_pending_input_owns_key(k) {
-                return Some(match self.app_focus {
-                    crate::app::AppFocus::Prompt => {
-                        self.dispatch_prompt_event_to_input(Event::Key(k))
-                    }
-                    crate::app::AppFocus::Content => self.handle_transcript_key(k),
-                });
+            if let Some(outcome) = self.dispatch_pending_vim(k) {
+                return Some(outcome);
             }
             if let Some(outcome) = self.dispatch_chord_or_leaf(k, Self::dispatch_window_lua_keymap)
             {
+                return Some(outcome);
+            }
+            // A broken chord can leave Vim waiting for this key.
+            if let Some(outcome) = self.dispatch_pending_vim(k) {
                 return Some(outcome);
             }
             if let Some(outcome) = self.dispatch_lua_keymap(k, KeymapReach::All) {
@@ -466,6 +465,59 @@ impl TuiApp {
             });
         }
         None
+    }
+
+    /// Give `key` to the focused Vim if it waits for the rest of a command.
+    fn dispatch_pending_vim(&mut self, key: KeyEvent) -> Option<EventOutcome> {
+        if self.editor_vim_owns_key(key) {
+            self.dispatch_editor_event(&Event::Key(key));
+            return Some(EventOutcome::Noop);
+        }
+        self.vim_pending_input_owns_key(key)
+            .then(|| match self.app_focus {
+                crate::app::AppFocus::Prompt => {
+                    self.dispatch_prompt_event_to_input(Event::Key(key))
+                }
+                crate::app::AppFocus::Content => self.handle_transcript_key(key),
+            })
+    }
+
+    /// The window that has the keyboard.
+    pub(super) fn key_target(&self) -> smelt_edit::WinId {
+        self.ui.focus().unwrap_or(match self.app_focus {
+            crate::app::AppFocus::Prompt => crate::app::PROMPT_WIN,
+            crate::app::AppFocus::Content => crate::app::TRANSCRIPT_WIN,
+        })
+    }
+
+    /// Give up on a chord. Its window gets the keys held back from it: a
+    /// program all of them, another one what was typed, while it has focus.
+    pub(crate) fn release_chord(&mut self, pending: crate::app::PendingChord) {
+        if self.shows_program(pending.win) {
+            return self.send_program_keys(pending.win, &pending.keys);
+        }
+        for key in pending.keys {
+            let typed = matches!(key.code, KeyCode::Char(_))
+                && matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT);
+            if !typed || self.key_target() != pending.win {
+                continue;
+            }
+            if self.focused_editor().is_some() {
+                self.dispatch_editor_event(&Event::Key(key));
+                continue;
+            }
+            match self.focused_pane() {
+                Some(crate::app::AppFocus::Prompt) => {
+                    self.dispatch_prompt_event_to_input(Event::Key(key));
+                }
+                Some(crate::app::AppFocus::Content) => {
+                    self.handle_transcript_key(key);
+                }
+                None => {
+                    self.dispatch_viewer_vim_key(pending.win, key);
+                }
+            }
+        }
     }
 
     /// Without Vim, unhandled text on the transcript goes to the prompt.

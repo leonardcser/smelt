@@ -219,8 +219,8 @@ pub(crate) struct PendingChord {
     /// Vim mode captured before the first key was dispatched; surfaced to chord handlers.
     pub(crate) vim_mode_at_start: Option<smelt_edit::VimMode>,
     pub(crate) policy: PendingChordPolicy,
-    /// The program that gets the keys if they complete no binding.
-    pub(crate) program: Option<smelt_edit::WinId>,
+    /// The window that gets the keys if they complete no binding.
+    pub(crate) win: smelt_edit::WinId,
 }
 
 impl PendingChord {

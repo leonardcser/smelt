@@ -89,7 +89,7 @@ impl TuiApp {
         self.ui.focus().filter(|&win| self.shows_program(win))
     }
 
-    fn shows_program(&self, win: WinId) -> bool {
+    pub(super) fn shows_program(&self, win: WinId) -> bool {
         self.ui.win(win).is_some_and(|window| window.shows_screen())
     }
 
@@ -232,12 +232,12 @@ impl TuiApp {
     fn dispatch_program_key(&mut self, win: WinId, key: KeyEvent) {
         let pending = self.timers.pending_chord.take();
         let mut pending = pending
-            .filter(|pending| pending.program == Some(win))
+            .filter(|pending| pending.win == win)
             .unwrap_or(PendingChord {
                 keys: Vec::new(),
                 vim_mode_at_start: None,
                 policy: PendingChordPolicy::Sticky,
-                program: Some(win),
+                win,
             });
         if crate::keymap::chord_string(key).is_none() {
             self.release_chord(pending);
@@ -274,14 +274,7 @@ impl TuiApp {
         self.timers.pending_chord = Some(pending);
     }
 
-    /// Give up on a chord. A program gets the keys held back from it.
-    pub(crate) fn release_chord(&self, pending: PendingChord) {
-        if let Some(win) = pending.program {
-            self.send_program_keys(win, &pending.keys);
-        }
-    }
-
-    fn send_program_keys(&self, win: WinId, keys: &[KeyEvent]) {
+    pub(super) fn send_program_keys(&self, win: WinId, keys: &[KeyEvent]) {
         if let Some(program) = self.program(win) {
             keys.iter().for_each(|key| program.key(*key));
         }

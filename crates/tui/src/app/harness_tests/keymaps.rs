@@ -682,3 +682,101 @@ fn enter_right_after_single_escape_submits_the_prompt() {
     app.wait_for_turn_dispatch();
     assert!(app.agent_running());
 }
+
+#[test]
+fn a_window_gets_the_typed_keys_of_a_chord_that_matches_nothing() {
+    let mut app = TestApp::builder().with_vim(true).build();
+    app.run_lua_result(
+        r#"
+        _G.hits, _G.closed = 0, 0
+        for _, chord in ipairs({ "gy", "ggx", "dq" }) do
+          smelt.keymap.set("n", chord, function() _G.hits = _G.hits + 1 end)
+        end
+        smelt.keymap.set("v", "rq", function() _G.hits = _G.hits + 1 end)
+        smelt.keymap.set("i", "jk", function() _G.hits = _G.hits + 1 end)
+        smelt.prompt.set_text("one two")
+        smelt.keymap.scope("test.viewer", {
+          actions = { close = "Close" }, keys = { { "n", "q", "close" } },
+        })
+        local buf = smelt.buf.new()
+        buf:set_lines({ "a", "b", "c", "d", "e" })
+        viewed = smelt.win.new(buf, { surface = "readonly_text", vim_enabled = true })
+        "#,
+    )
+    .unwrap();
+    app.press(KeyCode::Esc);
+    app.type_text("0dw");
+    assert_eq!(app.state().prompt_text, "two");
+    app.type_text("0vrx");
+    assert_eq!(app.state().prompt_text, "xwo");
+    app.type_text("ija");
+    assert_eq!(app.state().prompt_text, "jaxwo");
+
+    app.run_lua_result(
+        r#"
+        smelt.overlay.new({
+          layout = smelt.ui.leaf(viewed), modal = true, scope = "test.viewer",
+          actions = { close = function() _G.closed = _G.closed + 1 end },
+        })
+        viewed:focus()
+        "#,
+    )
+    .unwrap();
+    app.settle_frame();
+    let cursor = |app: &mut TestApp, row| {
+        assert_eq!(
+            app.eval_lua::<usize>("return viewed:cursor()").unwrap(),
+            row
+        )
+    };
+    app.type_text("G");
+    cursor(&mut app, 5);
+    app.type_text("ggj");
+    cursor(&mut app, 2);
+    app.type_text("3gg");
+    cursor(&mut app, 3);
+    app.type_text("ggq");
+    cursor(&mut app, 1);
+    assert_eq!(
+        count(&mut app, "closed"),
+        1,
+        "bindings still get the key after a command"
+    );
+
+    app.run_lua_result("smelt.keymap.timeout('g', 500)")
+        .unwrap();
+    app.type_text("Gg");
+    app.feed_one(SourceEvent::Tick(501));
+    app.tui.tick_runtime();
+    app.type_text("g");
+    cursor(&mut app, 1);
+    assert_eq!(count(&mut app, "hits"), 0);
+    app.type_text("gy");
+    assert_eq!(count(&mut app, "hits"), 1);
+}
+
+#[test]
+fn keys_of_an_abandoned_chord_stay_out_of_the_next_window() {
+    let mut app = TestApp::builder().with_vim(true).build();
+    app.press(KeyCode::Esc);
+    app.run_lua_result(
+        r#"
+        smelt.keymap.set("n", "dq", function() end)
+        smelt.prompt.set_text("one two")
+        local buf = smelt.buf.new()
+        buf:set_lines({ "a" })
+        viewed = smelt.win.new(buf, { surface = "readonly_text", vim_enabled = true })
+        viewer = smelt.overlay.new({ layout = smelt.ui.leaf(viewed), modal = true })
+        viewed:focus()
+        "#,
+    )
+    .unwrap();
+    app.settle_frame();
+    app.type_text("d");
+    app.run_lua_result("viewer:close()").unwrap();
+    app.settle_frame();
+    app.type_text("0w");
+    assert_eq!(app.state().prompt_text, "one two");
+    app.type_text("0dw");
+    assert_eq!(app.state().prompt_text, "two");
+}
