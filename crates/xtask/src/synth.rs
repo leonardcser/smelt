@@ -90,7 +90,9 @@ fn generate(turns: usize, words: usize, title: Option<String>) -> Result<(), Box
 
     session.updated_at_ms = smelt_session::now_ms();
 
-    let transcript_rows = save_session_with_transcript_records(&session)?;
+    let lua = smelt_core::lua::LuaRuntime::new();
+    let storage = smelt_session::SessionStorage::in_state_dir();
+    let transcript_rows = save_session_with_transcript_records(&lua, &storage, &session)?;
     println!("{}", stamp);
     eprintln!(
         "synth: wrote {turns} turns ({} history items, {transcript_rows} transcript records) to session {}",
@@ -101,16 +103,20 @@ fn generate(turns: usize, words: usize, title: Option<String>) -> Result<(), Box
     Ok(())
 }
 
-fn save_session_with_transcript_records(session: &Session) -> Result<usize, Box<dyn Error>> {
-    let lua = smelt_core::lua::LuaRuntime::new();
-    let transcript = smelt_core::history_blocks::build_transcript_from_session(&lua, session);
+/// Save `session` as smelt does, and return how many transcript records it has.
+pub fn save_session_with_transcript_records(
+    lua: &smelt_core::lua::LuaRuntime,
+    storage: &smelt_session::SessionStorage,
+    session: &Session,
+) -> Result<usize, Box<dyn Error>> {
+    let transcript = smelt_core::history_blocks::build_transcript_from_session(lua, session);
     let records = transcript.history.stored_rows()?;
     let record_count = records.len();
     let mut commit = smelt_session::full_commit(session)?;
     commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
         0, records,
     ));
-    smelt_session::SessionStorage::in_state_dir()
+    storage
         .store()
         .writer(&session.id)?
         .commit(&smelt_session::store_identity(session), &commit)?;

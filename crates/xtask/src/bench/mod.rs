@@ -81,6 +81,11 @@ pub fn run(args: Vec<String>) {
         "compare" => compare::run(rest),
         #[cfg(target_os = "linux")]
         "live" => live::run(rest),
+        #[cfg(target_os = "linux")]
+        "remote" => live::remote::run(rest),
+        // What the `ssh` of `remote` runs.
+        #[cfg(target_os = "linux")]
+        "ssh" => live::link::run(&rest),
         "file-search" => file_search::run(rest),
         "store" => store::run(rest),
         "transcript" => transcript::run(rest),
@@ -218,6 +223,10 @@ fn usage(error: &str) -> ! {
         (
             "live",
             "CPU, memory and smoothness of a smelt binary in a terminal",
+        ),
+        (
+            "remote",
+            "a session on another machine, over links of any speed",
         ),
         ("store", "session store scaling"),
         (

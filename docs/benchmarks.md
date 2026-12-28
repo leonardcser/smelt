@@ -8,9 +8,10 @@ cargo xtask bench all --out base.jsonl            # every in-process suite
 cargo xtask bench all --out new.jsonl --only diff,search
 cargo xtask bench compare base.jsonl new.jsonl
 cargo xtask bench live --binary target/dist/smelt # the whole program
+cargo xtask bench remote --binary target/dist/smelt # a session elsewhere
 ```
 
-Two kinds of workload answer different questions:
+Three kinds of workload answer different questions:
 
 - **In-process suites** time the work inside a frame, a key or a query. They
   build isolated fixtures and call the code that production calls, without the
@@ -19,6 +20,8 @@ Two kinds of workload answer different questions:
   local model. It measures what users notice: CPU while idle, waiting and
   streaming, how evenly text appears, how soon a key or a file shows, memory,
   startup and quit. It runs any binary, so it also compares releases.
+- **`remote`** does the same with a session on another machine, over a link with
+  a delay and a speed. It measures what an interaction sends and waits for.
 
 Start with `live` to find what matters, then use an in-process suite to work on
 it. A faster suite that does not move `live` is rarely worth more code.
@@ -89,8 +92,8 @@ second copy of one build shows how much of a difference is noise.
 
 | Metric                               | Meaning                                                             |
 | ------------------------------------ | ------------------------------------------------------------------- |
-| `cpu`                                | CPU milliseconds per second of wall time, over every thread         |
-| `wakeups`                            | Times any thread was scheduled, per second                          |
+| `cpu`                                | CPU milliseconds per second of wall time, of the UI and its session |
+| `wakeups`                            | Times any of their threads was scheduled, per second                |
 | `frames`, `frame_interval`           | Terminal frames and the time between them                           |
 | `frame_bytes`, `terminal_bytes`      | What the terminal has to parse                                      |
 | `text_lag`                           | From the model sending a word to the word on screen                 |
@@ -99,7 +102,7 @@ second copy of one build shows how much of a difference is noise.
 | `row_flashes`                        | Rows that changed and changed back within three frames              |
 | `key_echo`, `wheel_to_frame`         | From input to the frame that shows it                               |
 | `text`, `color`                      | From opening a file to its text, and to its syntax colors           |
-| `memory_heap`, `memory_file`         | Private and file-backed proportional memory                         |
+| `memory_heap`, `memory_file`         | Private and file-backed proportional memory of both                 |
 
 A smooth stream has `text_unevenness` well below `sent_unevenness` with a low
 `text_lag`: smelt hides the bursts of the model without holding text back.
@@ -113,6 +116,46 @@ print a file as fast as smelt reads it, which `run` and `run_per_mib` time to th
 exit status on screen, and then scroll the output that is left. `program-endless`
 and `program-browse` also time `browse`, from the key to the output as text, and
 `resume`, from the key back to the program.
+
+## Remote
+
+```bash
+cargo xtask bench remote --binary PATH [--link NAME]... [--view ui|terminal|local] [--runs N] [--dump DIR] [--trace DIR] [SCENARIO...]
+```
+
+A session on another machine can be used in two ways, and `remote` does the same
+things in both:
+
+- `ui` runs the UI here, which gets data from the session (`smelt --host`).
+- `terminal` runs all of smelt there, and only what it draws comes here (`ssh -t`).
+
+`local`, which has to be asked for, uses the session on its own machine, without a
+link.
+
+Both machines are homes on this one. A stand-in for `ssh` holds back what passes by
+the delay and speed of the link, and logs it. It has no login, loss or slow start.
+Run it without arguments for the links and the scenarios.
+
+| Metric                    | Meaning                                                               |
+| ------------------------- | --------------------------------------------------------------------- |
+| `shown`                   | From the key, or the first of several, to the result on the screen    |
+| `settled`                 | Until the link had nothing more to carry, at most about 20 s          |
+| `bytes_down`, `bytes_up`  | What came from the session and went to it                             |
+| `wire_down`, `wire_up`    | The same on the network. smelt compresses `ui`, and not `terminal`    |
+| `zipped_down`             | `wire_down` if `ssh` compresses either                                |
+| `messages`                | Protocol messages to the session, with the receipts for large answers |
+| `cpu_here`, `cpu_there`   | CPU of smelt on each side until it settled                            |
+| `heap_here`, `heap_there` | Private memory of smelt on each side afterwards                       |
+| `drawn`                   | Bytes that the terminal had to parse                                  |
+
+`shown` is the median echo for `type`, the median lag of a word for `stream-*`, and
+the median time to the next frame for `*-scroll`.
+
+`--dump` leaves the bytes that each action sent, and prints the screen after it.
+`--trace` leaves a `perf` profile of each side. Use a binary of the `bench-cpu`
+profile for that, and time without it. `perf` follows the programs that the UI
+starts, and the stand-in is one, so the profile of this side also has what `/search`
+and `/open` run over there.
 
 ## Transcript suites
 

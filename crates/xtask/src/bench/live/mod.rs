@@ -8,9 +8,12 @@
 
 mod editor;
 mod headless;
+pub mod link;
 mod model;
+mod processes;
 mod program;
 mod pty;
+pub mod remote;
 mod screen;
 
 use std::path::{Path, PathBuf};
@@ -362,7 +365,7 @@ impl Lab {
         &self,
         case: &str,
         running: &Running,
-        from: pty::Usage,
+        from: processes::Usage,
         chunk: usize,
     ) -> Vec<screen::Frame> {
         let until = running.session.usage();

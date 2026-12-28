@@ -4177,6 +4177,7 @@ name = "xtask"
 version = "0.0.0-dev"
 dependencies = [
  "anyhow",
+ "flate2",
  "libc",
  "process-wrap",
  "rusqlite",

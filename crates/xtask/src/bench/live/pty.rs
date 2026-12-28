@@ -9,6 +9,8 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use super::processes::{Processes, Usage};
+
 pub const ROWS: u16 = 40;
 pub const COLS: u16 = 120;
 
@@ -26,21 +28,13 @@ pub struct Output {
 
 pub struct Session {
     child: Child,
+    processes: Processes,
     master: File,
     output: Arc<Mutex<Vec<Output>>>,
     /// The screen after the first `replayed` chunks of output.
     screen: vt100::Parser,
     replayed: usize,
     pub started: Instant,
-}
-
-/// Resources a process used up to one moment.
-#[derive(Clone, Copy)]
-pub struct Usage {
-    pub at: Instant,
-    pub cpu: Duration,
-    /// Times a thread slept and woke again.
-    pub wakeups: u64,
 }
 
 impl Session {
@@ -52,18 +46,21 @@ impl Session {
         cpus: &[usize],
         round_trip: Duration,
     ) -> std::io::Result<Self> {
-        let (master, slave) = open_pty()?;
         let mut command = Command::new(binary);
+        command.args(args).current_dir(home.join("workspace"));
+        environment(&mut command, home);
+        Self::start(command, Processes::of(binary, home), cpus, round_trip)
+    }
+
+    /// Run `command` in a terminal, where `processes` do the work.
+    pub fn start(
+        mut command: Command,
+        processes: Processes,
+        cpus: &[usize],
+        round_trip: Duration,
+    ) -> std::io::Result<Self> {
+        let (master, slave) = open_pty()?;
         command
-            .args(args)
-            .current_dir(home.join("workspace"))
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", home)
-            .env("LANG", "C.UTF-8")
-            .env("TERM", "xterm-256color")
-            .env("COLORTERM", "truecolor")
-            .env("BENCH_KEY", "bench")
             .stdin(Stdio::from(slave.try_clone()?))
             .stdout(Stdio::from(slave.try_clone()?))
             .stderr(Stdio::from(slave));
@@ -118,16 +115,13 @@ impl Session {
         });
         Ok(Self {
             child,
+            processes,
             master,
             output,
             screen: super::screen::terminal(),
             replayed: 0,
             started,
         })
-    }
-
-    pub fn pid(&self) -> u32 {
-        self.child.id()
     }
 
     /// Send `bytes` as if typed and return when.
@@ -217,30 +211,23 @@ impl Session {
         })
     }
 
+    /// What the screen showed when somebody last waited for it.
+    pub fn contents(&self) -> String {
+        self.screen.screen().contents()
+    }
+
     pub fn chunks(&self) -> usize {
         self.output.lock().unwrap().len()
     }
 
     pub fn usage(&self) -> Usage {
-        Usage {
-            at: Instant::now(),
-            cpu: cpu_time(self.pid()),
-            wakeups: wakeups(self.pid()),
-        }
+        self.processes.usage()
     }
 
-    /// Proportional memory of the process, split into heap and file pages.
+    /// Proportional memory of the UI and its session, split into heap and file
+    /// pages.
     pub fn memory(&self) -> (u64, u64) {
-        let text = std::fs::read_to_string(format!("/proc/{}/smaps_rollup", self.pid()))
-            .unwrap_or_default();
-        let field = |name: &str| {
-            text.lines()
-                .find_map(|line| line.strip_prefix(name))
-                .and_then(|rest| rest.split_whitespace().next()?.parse::<u64>().ok())
-                .unwrap_or(0)
-                * 1024
-        };
-        (field("Pss_Anon:"), field("Pss_File:"))
+        self.processes.memory()
     }
 
     /// Quit from the prompt and return how long the process took to exit.
@@ -292,10 +279,25 @@ impl Drop for Session {
             unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL) };
         }
         let _ = self.child.wait();
+        self.processes.kill();
     }
 }
 
-fn open_pty() -> std::io::Result<(File, File)> {
+/// Gives `command` nothing but what a login to `home` has.
+pub fn environment(command: &mut Command, home: &Path) {
+    command
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", home)
+        // Where the sockets of sessions are, apart from those of the user.
+        .env("XDG_RUNTIME_DIR", home)
+        .env("LANG", "C.UTF-8")
+        .env("TERM", "xterm-256color")
+        .env("COLORTERM", "truecolor")
+        .env("BENCH_KEY", "bench");
+}
+
+pub fn open_pty() -> std::io::Result<(File, File)> {
     let (mut master, mut slave) = (-1, -1);
     let mut size = libc::winsize {
         ws_row: ROWS,
@@ -319,40 +321,4 @@ fn open_pty() -> std::io::Result<(File, File)> {
         libc::fcntl(slave, libc::F_SETFD, libc::FD_CLOEXEC);
         Ok((File::from_raw_fd(master), File::from_raw_fd(slave)))
     }
-}
-
-/// CPU time of every thread the process ever had, to the nanosecond. The
-/// counters in `/proc/PID/stat` only tick every 10 ms.
-fn cpu_time(pid: u32) -> Duration {
-    let mut clock = 0;
-    let mut time = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: both calls only write to the values passed in.
-    let read = unsafe {
-        libc::clock_getcpuclockid(pid as i32, &mut clock) == 0
-            && libc::clock_gettime(clock, &mut time) == 0
-    };
-    if read {
-        Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
-    } else {
-        Duration::ZERO
-    }
-}
-
-fn wakeups(pid: u32) -> u64 {
-    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
-        return 0;
-    };
-    tasks
-        .flatten()
-        .filter_map(|task| std::fs::read_to_string(task.path().join("status")).ok())
-        .filter_map(|status| {
-            status
-                .lines()
-                .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
-                .and_then(|value| value.trim().parse::<u64>().ok())
-        })
-        .sum()
 }
