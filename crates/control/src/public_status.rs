@@ -159,6 +159,7 @@ pub struct PublicWorkspace {
 /// Queued messages exchanged with one peer while both were live.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerActivity {
+    /// Full session ID without a machine name. Identifies the peer, not a route to it.
     pub id: String,
     pub sent: u64,
     pub received: u64,

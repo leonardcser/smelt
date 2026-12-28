@@ -207,7 +207,8 @@ can't read.
 
 Each peer has a full session `id`, counts of messages queued (`sent` and
 `received`) and `last_activity_ms` (Unix milliseconds). Counts reset on restart
-or when a peer leaves the list. The list contains no message text.
+or when a peer leaves the list. IDs do not include a machine name. The list
+contains no message text and is omitted from messages-only shares.
 
 | JSON field                               | Description                                                                                  |
 | ---------------------------------------- | -------------------------------------------------------------------------------------------- |

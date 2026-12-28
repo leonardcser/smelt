@@ -117,7 +117,15 @@ async fn call(
                     .collect::<Vec<_>>(),
             }))
         }
-        "sessions/list" => return Ok(json!(host.list().await.map_err(failure)?)),
+        "sessions/list" => {
+            let mut inventory = host.list().await.map_err(failure)?;
+            if grant == Grant::Messages {
+                for status in &mut inventory.sessions {
+                    status.report.session.peers.clear();
+                }
+            }
+            return Ok(json!(inventory));
+        }
         "sessions/saved" => {
             let starter: Option<String> = take(&mut params, "started_by")?;
             let saved = host.saved(starter.as_deref()).await.map_err(failure)?;

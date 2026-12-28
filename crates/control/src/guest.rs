@@ -147,7 +147,20 @@ async fn open_to_all(name: &GuestName, machine: &Remote) -> io::Result<()> {
 
 #[tokio::test]
 async fn a_machine_that_shares_its_sessions_refuses_everything_else() {
+    use crate::public_status::{tests::idle, PeerActivity, StatusPublisher};
     use crate::View;
+    let environment = smelt_test_support::ProcessEnvironmentGuard::capture();
+    let dir = tempfile::tempdir().unwrap();
+    environment.set_var("XDG_RUNTIME_DIR", dir.path());
+    let mut publisher = StatusPublisher::new().unwrap();
+    let mut report = idle();
+    report.session.id = "a-session".into();
+    report.session.peers.push(PeerActivity {
+        id: "private-peer".into(),
+        sent: 1,
+        ..Default::default()
+    });
+    publisher.publish(report).unwrap();
     let (there, here) = tokio::io::duplex(64 * 1024);
     let (asked, answers) = tokio::io::split(there);
     tokio::spawn(bridge::serve_only(
@@ -159,7 +172,10 @@ async fn a_machine_that_shares_its_sessions_refuses_everything_else() {
     let (input, output) = tokio::io::split(here);
     let machine = Remote::guest("@laptop".into(), input, output).await;
     let host = Host(Place::Remote(machine.unwrap()), Default::default());
-    host.list().await.unwrap();
+    let shared = host.list().await.unwrap();
+    assert!(shared.sessions[0].report.session.peers.is_empty());
+    let local = Host::here().list().await.unwrap();
+    assert_eq!(local.sessions[0].report.session.peers[0].id, "private-peer");
 
     let session = host.session("a-session");
     let refused = [
