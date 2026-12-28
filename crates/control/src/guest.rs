@@ -138,7 +138,7 @@ async fn open_to_all(name: &GuestName, machine: &Remote) -> io::Result<()> {
     let reception = Reception::open(name).await?;
     loop {
         let (input, output) = reception.next().await?;
-        let host = Host(Place::Remote(machine.clone()));
+        let host = Host(Place::Remote(machine.clone()), Default::default());
         tokio::spawn(async move {
             let _ = serve(input, output, host).await;
         });
@@ -158,7 +158,7 @@ async fn a_machine_that_shares_its_sessions_refuses_everything_else() {
     ));
     let (input, output) = tokio::io::split(here);
     let machine = Remote::guest("@laptop".into(), input, output).await;
-    let host = Host(Place::Remote(machine.unwrap()));
+    let host = Host(Place::Remote(machine.unwrap()), Default::default());
     host.list().await.unwrap();
 
     let session = host.session("a-session");

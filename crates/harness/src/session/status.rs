@@ -468,6 +468,8 @@ impl Session {
                 slug: session.slug.clone(),
                 parent_id: session.parent_id.clone(),
                 started_by: session.started_by.clone(),
+                headless: !self.core.frontend.is_interactive(),
+                peers: self.core.peers.recent(&session.id),
                 created_at_ms: session.created_at_ms,
             },
         }

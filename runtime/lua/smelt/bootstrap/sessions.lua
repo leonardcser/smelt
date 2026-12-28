@@ -262,6 +262,7 @@ internal.remote.home("sessions.start", "session")
 ---@field created_at_ms integer When the session was created.
 ---@field since_ms integer When it entered its `state`.
 ---@field control boolean It accepts work and commands.
+---@field headless boolean It runs one message without a terminal or control endpoint.
 ---@field messages boolean It accepts messages of other agents.
 ---@field same_project boolean It works in this session's repository, including linked worktrees, or in the same directory outside Git. On another machine, in a project of the same name.
 

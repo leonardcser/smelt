@@ -34,6 +34,7 @@ pub mod messages;
 pub mod modes;
 pub mod opener;
 pub mod part;
+mod peers;
 pub mod permissions;
 mod processes;
 pub mod projects;

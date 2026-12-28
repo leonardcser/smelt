@@ -105,6 +105,7 @@ pub struct Core {
     pub sessions: smelt_session::SessionStorage,
     /// This machine, to use other sessions of it and of machines it reaches.
     pub host: smelt_control::Host,
+    pub peers: Arc<crate::peers::Peers>,
     /// Process-level env snapshot: pid, home, xdg dirs, working directory,
     /// available parallelism. Callers read here instead of touching
     /// `std::env` / `std::process` directly.
@@ -164,7 +165,10 @@ impl Core {
         let workspace_files = crate::workspace_files::WorkspaceFiles::new(env.state_dir().clone());
         let recent = crate::state::RecentStore::from_env(&env);
         let sessions = smelt_session::SessionStorage::new(env.state_dir().clone());
-        let host = crate::sessions::here(env.state_dir(), env.exe(), config_args);
+        let peers = Arc::new(crate::peers::Peers::new(clock.clone()));
+        let sent = peers.clone();
+        let host = crate::sessions::here(env.state_dir(), env.exe(), config_args)
+            .on_message_sent(move |from, to| sent.sent(from, to));
         Self {
             projects: crate::projects::Projects::new(project),
             busy: Default::default(),
@@ -181,6 +185,7 @@ impl Core {
             recent,
             sessions,
             host,
+            peers,
             env,
         }
     }

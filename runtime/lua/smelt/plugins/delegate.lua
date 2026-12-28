@@ -169,7 +169,7 @@ tools[1] = {
       start.model = not args.host and options.model or nil
     end
     take(agent)
-    local ok, session, job = pcall(started_sessions.start, start)
+    local ok, session, job = pcall(smelt.sessions.start, start)
     if ok and session then take(session.id) end
     release(agent)
     if not ok then error(session, 0) end
@@ -203,7 +203,7 @@ tools[2] = {
       local page = smelt.sessions.get(agent.id):messages({ limit = 1 })
       local last = page and page.rows[1]
       rows[#rows + 1] = {
-        agent = agent.id, title = agent.title or agent.task, status = started_sessions.status(agent.id),
+        agent = agent.id, title = agent.title or agent.task, status = started_sessions.status(agent),
         last_text = last and last.role == "assistant" and last.text or nil,
       }
     end

@@ -311,6 +311,12 @@ fn json_line(value: &impl serde::Serialize) -> Result<(), SessionError> {
     line(&serde_json::to_string(value).map_err(|e| e.to_string())?)
 }
 
+pub(crate) fn calling_session() -> Option<String> {
+    std::env::var(protocol::event::CONTROL_SESSION_ENV)
+        .ok()
+        .filter(|id| smelt_session::is_session_id(id))
+}
+
 /// Applies `-C` and reads which config sessions should load.
 fn launch() -> Launch {
     prepare_launch(std::env::args_os(), smelt_paths::process_cwd())
@@ -417,7 +423,7 @@ async fn run(name: &str, args: &Matches, exe: Option<&Path>) -> Result<(), Sessi
                 task: task.transpose()?,
                 host,
                 key: args.value("key").map(str::to_owned),
-                started_by: std::env::var(protocol::event::CONTROL_SESSION_ENV).ok(),
+                started_by: calling_session(),
                 resume: resume.map(str::to_owned),
                 model: args.value("model").map(str::to_owned),
                 mode: args.value("mode").map(str::to_owned),

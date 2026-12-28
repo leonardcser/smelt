@@ -246,10 +246,7 @@ impl Session {
         let (job_completions, completed_jobs) = tokio::sync::mpsc::unbounded_channel();
         core.jobs.set_completion_sender(job_completions);
         let platform = platform_runtime::PlatformRuntime::new(
-            core.frontend
-                .is_interactive()
-                .then(|| platform_runtime::status_publisher(&core.env))
-                .flatten(),
+            platform_runtime::status_publisher(&core.env),
             completed_jobs,
             events,
         );

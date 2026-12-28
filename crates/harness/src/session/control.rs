@@ -30,7 +30,7 @@ impl Session {
     }
 
     pub(crate) fn sync_control(&mut self) {
-        if !self.platform.is_live_session() {
+        if !self.core.frontend.is_interactive() || !self.platform.is_live_session() {
             return;
         }
         let settings = &self.core.config.settings;

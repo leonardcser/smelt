@@ -28,25 +28,15 @@ local stored = smelt.state.persistent("agent_hosts")
 smelt.signal.new("agent_hosts", {}, { home = "session" })
 
 if smelt.frontend.runs_session() then
-  local function publish() smelt.signal.set("agent_hosts", stored:get(smelt.session.id()) or {}) end
+  local watch
+  local function publish()
+    if watch then watch:remove() end
+    local id = smelt.session.id()
+    watch = stored:on_change(id, function(hosts) smelt.signal.set("agent_hosts", hosts or {}) end)
+    smelt.signal.set("agent_hosts", stored:get(id) or {})
+  end
   smelt.events.on("ready", publish)
   smelt.events.on("session_started", publish)
-end
-
--- `smelt.sessions.start` for one that belongs here.
----@param opts smelt.sessions.StartOpts
----@return smelt.sessions.Session?, smelt.sessions.Receipt|string|nil
-function M.start(opts)
-  local session, job = smelt.sessions.start(opts)
-  if session and opts.host then
-    local hosts = stored:update(smelt.session.id(), function(hosts)
-      hosts = hosts or {}
-      hosts[opts.host] = true
-      return hosts
-    end)
-    smelt.signal.set("agent_hosts", hosts)
-  end
-  return session, job
 end
 
 -- Those on the machine `host`, or on this one.
@@ -82,7 +72,8 @@ function M.list()
   local by_id, err = list_on()
   if not by_id then return nil, err end
   local rows, unreachable, asks = {}, {}, {}
-  for host in pairs(smelt.signal.get("agent_hosts")) do
+  local hosts = smelt.frontend.runs_session() and (stored:get(smelt.session.id()) or {}) or smelt.signal.get("agent_hosts")
+  for host in pairs(hosts) do
     asks[#asks + 1] = function()
       local found, why = list_on(host)
       if not found then unreachable[host] = why end
@@ -106,10 +97,10 @@ function M.find(id)
   return by_id[id]
 end
 
--- What it works on, else how its last work ended.
----@param id string
-function M.status(id)
-  local session = smelt.sessions.get(id)
+local LIVE = { busy = "running", idle = "idle", waiting = "waiting", completed = "completed", needs_attention = "blocked" }
+function M.status(row)
+  if row.live and row.live.headless then return LIVE[row.live.state] end
+  local session = smelt.sessions.get(row.id)
   local jobs = session:submissions() or {}
   for _, job in ipairs(jobs) do
     if job.state == "running" or job.state == "preparing" then return "running" end

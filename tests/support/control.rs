@@ -141,6 +141,34 @@ fn spawn_owner(cmd: &mut Command) -> ChildProcessGroup {
 }
 
 #[test]
+fn ephemeral_headless_session_is_visible_only_while_running() {
+    let dir = Home::new();
+    let home = dir.path();
+    let (mut cmd, request) = model(home, "", 1);
+    let parent = "a".repeat(64);
+    let mut owner = spawn_owner(cmd.env("SMELT_SESSION_ID", &parent).args([
+        "--headless",
+        "--ephemeral",
+        "hello",
+    ]));
+    let (stream, _) = request();
+    let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
+    subscribe(&mut rpc, json!({}));
+    let update = next(&rpc);
+    let live = &update["params"]["sessions"][0];
+    assert_eq!(live["pid"], owner.child.id(), "{update}");
+    assert_eq!(live["session"]["headless"], true);
+    assert_eq!(live["session"]["started_by"], parent);
+    assert_eq!(live["attachable"], false);
+    answer(stream, "done");
+    assert!(owner.child.wait().unwrap().success());
+    while listed(&next(&rpc)).is_some() {}
+    assert!(!home
+        .join(format!("smelt/status/{}.json", owner.child.id()))
+        .exists());
+}
+
+#[test]
 fn discover_child_by_pid_and_reconcile_missed_turns() {
     let dir = Home::new();
     let home = dir.path();
@@ -1067,6 +1095,22 @@ fn peers_message_each_other_while_the_terminal_refuses_control() {
         .unwrap();
     let terminal = status["session"]["id"].as_str().unwrap();
     assert!(terminal.starts_with(sender));
+    let sent = &status["session"]["peers"][0];
+    assert_eq!(sent["id"], peer, "{status}");
+    assert_eq!(sent["sent"], 1);
+    assert_eq!(sent["received"], 0);
+    assert!(sent["last_activity_ms"].as_u64().unwrap() > 0);
+    let live = rpc.call("sessions/list", json!({})).0;
+    let other = live["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["session"]["id"] == peer)
+        .unwrap();
+    let received = &other["session"]["peers"][0];
+    assert_eq!(received["id"], terminal);
+    assert_eq!(received["received"], 1);
+    assert_eq!(received["sent"], 0);
     rpc.send(
         json!({"jsonrpc":"2.0","id":600,"method":"sessions/get","params":{"session":terminal}}),
     );

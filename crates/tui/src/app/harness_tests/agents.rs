@@ -1638,4 +1638,18 @@ fn the_viewer_shows_sessions_that_this_one_started_and_their_newest_output() {
     let frame = wait_for(&mut app, "stopped");
     assert_eq!(app.lua_int_global("stopped"), Some(1));
     assert!(!frame.contains("ctrl+x stop"), "{frame}");
+
+    app.run_lua_result(&format!(r#"
+        smelt.sessions.live = function()
+            return {{
+                {{ id = '{id}', started_by = smelt.session.id(), headless = true, state = 'busy', since_ms = 0 }},
+                {{ id = 'another', started_by = 'someone else', title = 'Unrelated worker', headless = true, state = 'busy' }},
+            }}
+        end
+        smelt.sessions.get = function() error('no control endpoint') end
+    "#)).unwrap();
+    let frame = wait_for(&mut app, "1 running");
+    for hidden in ["ctrl+x stop", "o attach", "Unrelated worker"] {
+        assert!(!frame.contains(hidden), "{frame}");
+    }
 }

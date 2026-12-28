@@ -93,6 +93,11 @@ With [Claude Code](../customize/providers.md#claude-code) as the provider, its
 subagents show up in `/subagents` with their live transcripts. smelt itself has
 no built-in subagents ([why](design.md#no-built-in-subagents)).
 
+`/subagents` also lists sessions this one started directly, here or on another
+machine. It checks only machines where it started a session. Headless runs show
+their live status, but you cannot open or stop them here. An ephemeral run
+leaves the list when it exits.
+
 | Key      | Action                                         |
 | -------- | ---------------------------------------------- |
 | `Tab`    | Switch between the run list and the transcript |

@@ -512,12 +512,50 @@ smelt.tools.register({
     wait_saved(&mut rpc, &peer);
     let (stream, body) = request();
     assert!(tool_result(&body).contains("Message queued for box/"));
+    let remote = rpc.call("sessions/list", json!({})).0;
+    let activity = &remote["sessions"][0]["session"]["peers"][0];
+    let id = activity["id"].as_str().unwrap();
+    assert!(smelt_session::is_session_id(id));
+    assert!(id.starts_with(listing["self"].as_str().unwrap()));
+    assert_eq!(activity["received"], 1);
     call_tool(stream, "search_there", json!({}));
     let (stream, body) = request();
     let matches: Value = serde_json::from_str(&tool_result(&body)).unwrap();
     assert_eq!(matches[0]["id"], format!("box/{peer}"), "{matches}");
     answer(stream, "asked");
     screen.wait_for("asked");
+}
+
+#[test]
+fn subagents_finds_a_remote_child_started_by_the_cli() {
+    let machines = Machines::new();
+    let here = machines.here.path();
+    let (cmd, _request) = model(here, "", 1);
+    let (_, elsewhere) = model(machines.there.path(), "", 1);
+    let mut screen = Screen::open(machines.local(cmd));
+    screen.wait_for("test-model");
+    let mut rpc = RpcPeer::start(here, command(here).args(["control", "--stdio"]));
+    let parent = discover(&mut rpc);
+    let output = machines
+        .local(command(here))
+        .env("SMELT_SESSION_ID", parent)
+        .args([
+            "session",
+            "start",
+            "--host",
+            "box",
+            "--model",
+            "test/test-model",
+            "inspect remote project",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let (stream, _) = elsewhere();
+    screen.type_text("/subagents\r");
+    screen.wait_for("1 running");
+    answer(stream, "remote child report");
+    screen.wait_for("remote child report");
 }
 
 #[test]

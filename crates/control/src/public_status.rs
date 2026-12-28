@@ -156,6 +156,15 @@ pub struct PublicWorkspace {
     pub worktree: String,
 }
 
+/// Queued messages exchanged with one peer while both were live.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerActivity {
+    pub id: String,
+    pub sent: u64,
+    pub received: u64,
+    pub last_activity_ms: u64,
+}
+
 /// The session a process shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicSession {
@@ -169,6 +178,11 @@ pub struct PublicSession {
     /// The session that started this one, as it named itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub headless: bool,
+    /// Most recently active first. Counts start over after eviction or restart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peers: Vec<PeerActivity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -527,6 +541,8 @@ pub(crate) mod tests {
                     slug: Some("fix-login".to_string()),
                     parent_id: None,
                     started_by: None,
+                    headless: false,
+                    peers: Vec::new(),
                     mode: Some("write".to_string()),
                     model: Some("anthropic/claude".to_string()),
                     resolved_model: Some("claude-opus-5-6".to_string()),

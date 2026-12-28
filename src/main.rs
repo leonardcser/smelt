@@ -458,6 +458,9 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
         Some(smelt_core::lua::FlagValue::String(id)) => Some(id.clone()),
         _ => None,
     };
+    if resume_flag.is_none() && args.origin.started_by.is_none() {
+        args.origin.started_by = control::calling_session();
+    }
     // In a UI the flag only opens the picker. The session it shows resumes.
     if kind.takes_terminal() && resume_flag.as_deref().is_some_and(|id| !id.is_empty()) {
         lua_flag_values.insert(cli::RESUME_FLAG.into(), smelt_core::lua::FlagValue::None);
@@ -635,6 +638,7 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
             let start = smelt_control::Start {
                 task: initial_message,
                 host: Some(host),
+                started_by: args.origin.started_by.clone(),
                 resume: resume_flag.clone(),
                 cwd: host_cwd,
                 model: args.model.take(),

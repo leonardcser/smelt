@@ -270,12 +270,19 @@ impl Client {
 
     /// Run one operation, however the session can answer it now.
     pub async fn call(&self, operation: Operation) -> Reply {
+        let message = matches!(operation, Operation::Message { .. });
         let envelope = self.envelope(operation);
-        match &self.host.0 {
+        let reply = match &self.host.0 {
             Place::Here(local) => local::call(&local.here, envelope).await,
             Place::Door(door) => door.call(envelope).await,
             Place::Remote(remote) => remote.call(envelope).await,
+        }?;
+        if message && reply["accepted"] == true {
+            if let (Some(observe), Some(from)) = (&self.host.1.sent, &self.from) {
+                observe(from, &self.session);
+            }
         }
+        Ok(reply)
     }
 
     async fn invoke<T: serde::de::DeserializeOwned>(

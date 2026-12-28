@@ -599,12 +599,18 @@ fn dispatch(
                 .request_review(generation, review)?;
             ready(json!(request))
         }
-        Operation::Message { from, text } => {
-            let note = message_note(from, text)?;
+        Operation::Message { from: label, text } => {
+            let note = message_note(label, text)?;
             if let Some(endpoint) = &mut session.clients.control {
                 endpoint.admit_message(Instant::now())?;
             }
             session.enqueue_delivery(note)?;
+            if let Some(sender) = from {
+                session
+                    .core
+                    .peers
+                    .received(session.conversation.id(), &sender);
+            }
             if controls {
                 session.start_next_queued_input_if_idle();
             }

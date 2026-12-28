@@ -205,6 +205,10 @@ The files change only when the status does, so you can watch the directory.
 `--all` warns on stderr about each smelt of another version whose status it
 can't read.
 
+Each peer has a full session `id`, counts of messages queued (`sent` and
+`received`) and `last_activity_ms` (Unix milliseconds). Counts reset on restart
+or when a peer leaves the list. The list contains no message text.
+
 | JSON field                               | Description                                                                                  |
 | ---------------------------------------- | -------------------------------------------------------------------------------------------- |
 | `state`                                  | `idle`, `busy`, `waiting`, `completed` or `needs_attention`                                  |
@@ -219,6 +223,9 @@ can't read.
 | `workspace.project`                      | Name of the project                                                                          |
 | `workspace.branch`, `workspace.worktree` | Git branch, and name of the linked worktree, if any                                          |
 | `session.id`, `session.parent_id`        | Id of the session, and of the one it was forked from                                         |
+| `session.started_by`                     | ID of the session that started this one, if known                                            |
+| `session.headless`                       | `true` for a headless run, including an ephemeral one. You cannot attach to it               |
+| `session.peers`                          | Up to 16 recent message peers, newest first. Omitted when empty                              |
 | `session.title`, `session.slug`          | Title and short name, once there is one                                                      |
 | `session.mode`, `session.model`          | Current mode and model                                                                       |
 | `session.resolved_model`                 | Model that `session.model` stands for, if it is an alias                                     |

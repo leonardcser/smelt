@@ -59,8 +59,9 @@ local function read_started()
   for _, row in ipairs(list or {}) do
     local known = before[row.id]
     -- What ended stays as it was until the session changes again.
-    local settled = known and known.status and not ACTIVE[known.status] and known.updated_at_ms == row.updated_at_ms
-    row.status = settled and known.status or started_sessions.status(row.id)
+    local settled = not row.live and known and not known.live and known.status and not ACTIVE[known.status]
+      and known.updated_at_ms == row.updated_at_ms
+    row.status = settled and known.status or started_sessions.status(row)
   end
   started.rows = list or started.rows
 end
@@ -78,15 +79,16 @@ end
 
 local function started_run(row)
   local working = row.live and row.status == "running"
+  local headless = row.live and row.live.headless
   return {
     id = row.id, session_id = row.id, title = row.title or row.task, task = row.task, status = row.status,
     changed_at_ms = row.updated_at_ms,
     elapsed_ms = working and smelt.time.now_ms() - row.live.since_ms or nil,
-    attach = function() smelt.detach(row.id) end,
-    stop = function()
+    attach = not headless and function() smelt.detach(row.id) end or nil,
+    stop = not headless and function()
       started.read_at = nil
       smelt.spawn(function() started_sessions.stop(row.id) end)
-    end,
+    end or nil,
   }
 end
 
@@ -108,7 +110,7 @@ local function can_stop(run) return run and run.stop and ACTIVE[run.status] end
 -- The status mark of each agent status, and the time column of settled ones.
 local STATES = {
   running = { "running" }, queued = { "waiting", "queued" }, waiting = { "waiting", "waiting" },
-  completed = { "ok", "done" }, cancelled = { "stopped", "stopped" },
+  idle = { "waiting", "idle" }, completed = { "ok", "done" }, cancelled = { "stopped", "stopped" },
   failed = { "failed", "failed" }, blocked = { "failed", "blocked" },
 }
 
@@ -195,14 +197,16 @@ local function render(run, width)
 end
 
 local function summary(entries)
-  local running, failed = 0, 0
+  local counts = {}
   for _, run in ipairs(entries) do
-    local kind = state(run)
-    if kind == "running" then running = running + 1 elseif kind == "failed" then failed = failed + 1 end
+    local kind, label = state(run)
+    if kind == "running" or label == "" then label = kind end
+    counts[label] = (counts[label] or 0) + 1
   end
   local parts = {}
-  if running > 0 then parts[#parts + 1] = running .. " running" end
-  if failed > 0 then parts[#parts + 1] = failed .. " failed" end
+  for _, label in ipairs({ "running", "queued", "waiting", "idle", "blocked", "failed" }) do
+    if counts[label] then parts[#parts + 1] = counts[label] .. " " .. label end
+  end
   if #parts == 0 and #entries > 0 then parts[1] = #entries .. " done" end
   if #parts == 0 then return nil end
   return table.concat(parts, " " .. glyphs.sep .. " ")

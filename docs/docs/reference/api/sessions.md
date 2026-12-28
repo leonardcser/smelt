@@ -203,6 +203,7 @@ A live session as `smelt.sessions.live` returns it.
 | `created_at_ms` | `integer` | yes | When the session was created. |
 | `since_ms` | `integer` | yes | When it entered its `state`. |
 | `control` | `boolean` | yes | It accepts work and commands. |
+| `headless` | `boolean` | yes | It runs one message without a terminal or control endpoint. |
 | `messages` | `boolean` | yes | It accepts messages of other agents. |
 | `same_project` | `boolean` | yes | It works in this session's repository, including linked worktrees, or in the same directory outside Git. On another machine, in a project of the same name. |
 

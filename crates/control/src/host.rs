@@ -20,7 +20,15 @@ use tokio::process::Command;
 
 /// Cheap to clone. Clones share the connections to other machines.
 #[derive(Clone)]
-pub struct Host(pub(crate) Place);
+pub struct Host(pub(crate) Place, pub(crate) Observers);
+
+#[derive(Clone, Default)]
+pub(crate) struct Observers {
+    pub sent: Option<Observer>,
+    started: Option<Observer>,
+}
+
+type Observer = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 #[derive(Clone)]
 pub(crate) enum Place {
@@ -44,14 +52,29 @@ impl std::fmt::Debug for Host {
 
 impl From<Here> for Host {
     fn from(here: Here) -> Self {
-        Self(Place::Here(Arc::new(Local {
-            here,
-            remotes: Mutex::default(),
-        })))
+        Self(
+            Place::Here(Arc::new(Local {
+                here,
+                remotes: Mutex::default(),
+            })),
+            Observers::default(),
+        )
     }
 }
 
 impl Host {
+    /// Observe confirmed messages from a named session, including on remote hosts.
+    pub fn on_message_sent(mut self, observe: impl Fn(&str, &str) + Send + Sync + 'static) -> Self {
+        self.1.sent = Some(Arc::new(observe));
+        self
+    }
+
+    /// Record the parent ID and machine of a new remote child before returning it.
+    pub fn on_remote_start(mut self, observe: impl Fn(&str, &str) + Send + Sync + 'static) -> Self {
+        self.1.started = Some(Arc::new(observe));
+        self
+    }
+
     /// This machine, to use the sessions that run. Make it from a [`Here`] to
     /// start sessions and read saved ones too.
     pub fn here() -> Self {
@@ -63,7 +86,10 @@ impl Host {
     /// sessions with this machine as `laptop`, which only lists them and takes
     /// messages for them.
     pub fn ssh(destination: &str) -> Self {
-        Self(Place::Remote(Remote::named(destination)))
+        Self(
+            Place::Remote(Remote::named(destination)),
+            Observers::default(),
+        )
     }
 
     /// The machine where `command` runs `smelt control --stdio`.
@@ -71,12 +97,15 @@ impl Host {
         name: impl Into<String>,
         command: impl Fn() -> Command + Send + Sync + 'static,
     ) -> Self {
-        Self(Place::Remote(Remote::through(name.into(), command)))
+        Self(
+            Place::Remote(Remote::through(name.into(), command)),
+            Observers::default(),
+        )
     }
 
     /// What the smelt that runs this command lets it reach, if it gave a key.
     pub fn door() -> Option<Self> {
-        Door::from_env().map(|door| Self(Place::Door(door)))
+        Door::from_env().map(|door| Self(Place::Door(door), Observers::default()))
     }
 
     /// The machine that this one calls `name`, as in [`Host::ssh`]. A `/` leads
@@ -86,15 +115,18 @@ impl Host {
             Some((next, beyond)) => (next, Some(beyond)),
             None => (name, None),
         };
-        let next = Self(match &self.0 {
-            Place::Here(local) => {
-                let mut remotes = local.remotes.lock().unwrap_or_else(|e| e.into_inner());
-                let remote = remotes.entry(next.to_owned());
-                Place::Remote(remote.or_insert_with(|| Remote::named(next)).clone())
-            }
-            Place::Door(door) => Place::Door(door.host(next)),
-            Place::Remote(remote) => Place::Remote(remote.host(next)),
-        });
+        let next = Self(
+            match &self.0 {
+                Place::Here(local) => {
+                    let mut remotes = local.remotes.lock().unwrap_or_else(|e| e.into_inner());
+                    let remote = remotes.entry(next.to_owned());
+                    Place::Remote(remote.or_insert_with(|| Remote::named(next)).clone())
+                }
+                Place::Door(door) => Place::Door(door.host(next)),
+                Place::Remote(remote) => Place::Remote(remote.host(next)),
+            },
+            self.1.clone(),
+        );
         match beyond {
             Some(beyond) => next.host(beyond),
             None => next,
@@ -221,10 +253,22 @@ impl Host {
         let caller = start.started_by.clone();
         let (host, started) = match &self.0 {
             Place::Here(local) => (self.clone(), local::start(&local.here, start).await?),
-            Place::Door(door) => (Self(Place::Door(door.end())), door.start(start).await?),
+            Place::Door(door) => (
+                Self(Place::Door(door.end()), self.1.clone()),
+                door.start(start).await?,
+            ),
             Place::Remote(remote) => {
-                let end = Self(Place::Remote(remote.end()));
-                (end, remote.start(start).await?)
+                let end = Self(Place::Remote(remote.end()), self.1.clone());
+                let new = start.resume.is_none();
+                let child = remote.start(start).await?;
+                if new {
+                    if let (Some(observe), Some(parent)) = (self.1.started.clone(), caller.clone())
+                    {
+                        let name = remote.name();
+                        let _ = tokio::task::spawn_blocking(move || observe(&parent, &name)).await;
+                    }
+                }
+                (end, child)
             }
         };
         let wire::Started {

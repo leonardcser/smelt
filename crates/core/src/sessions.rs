@@ -16,6 +16,7 @@ use std::sync::Arc;
 /// This machine, which keeps its sessions in `state_dir`. The smelt at `exe`
 /// starts new ones with the arguments `config`.
 pub fn here(state_dir: &Path, exe: Option<&Path>, config: Vec<String>) -> Host {
+    let hosts = crate::json_store::JsonStore::new(state_dir.join("plugins/agent_hosts.json"));
     Host::from(Here {
         store: Some(Arc::new(Saved(SessionStorage::new(
             state_dir.to_path_buf(),
@@ -26,6 +27,40 @@ pub fn here(state_dir: &Path, exe: Option<&Path>, config: Vec<String>) -> Host {
             config,
         }),
     })
+    .on_remote_start(move |parent, host| {
+        if smelt_session::is_session_id(parent) {
+            if let Err(error) = remember_host(&hosts, parent, host) {
+                protocol::log::entry(
+                    protocol::log::Level::Warn,
+                    "agent_hosts_write_failed",
+                    &json!({"error": error.to_string()}),
+                );
+            }
+        }
+    })
+}
+
+/// Shared with `smelt.state.persistent("agent_hosts")`. Concurrent starts may
+/// add different hosts to the same parent's set.
+fn remember_host(
+    store: &crate::json_store::JsonStore,
+    parent: &str,
+    host: &str,
+) -> std::io::Result<()> {
+    loop {
+        let current = store.read()?.remove(parent);
+        let expected = current.as_ref().map(serde_json::Value::to_string);
+        let mut hosts = current
+            .filter(|v| v.is_object())
+            .unwrap_or_else(|| json!({}));
+        if hosts[host] == true {
+            return Ok(());
+        }
+        hosts[host] = true.into();
+        if store.replace(parent, expected.as_deref(), Some(hosts))? {
+            return Ok(());
+        }
+    }
 }
 
 /// The arguments that select `config` with the `--lua` snippets `lua` again.
