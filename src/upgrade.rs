@@ -27,7 +27,7 @@ use smelt_upgrade::{main_build, Archive, Check, Identity, Program};
 use status::{Snapshot, Stage, Status};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 const WEB_URL: &str = "https://github.com/leonardcser/smelt";
@@ -457,7 +457,7 @@ async fn start_background(
             return Ok(snapshot);
         }
     }
-    let mut command = tokio::process::Command::new(exe);
+    let mut command = tokio::process::Command::from(smelt_process::detached(exe).await);
     command
         .args([
             "upgrade",
@@ -476,7 +476,6 @@ async fn start_background(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    detach_worker(command.as_std_mut());
     let mut child = command
         .spawn()
         .map_err(|e| format!("start upgrade worker: {e}"))?;
@@ -500,17 +499,6 @@ async fn start_background(
     {
         WorkerReply::Snapshot(snapshot) => Ok(*snapshot),
         WorkerReply::Error { error } => Err(error),
-    }
-}
-
-fn detach_worker(command: &mut Command) {
-    smelt_tools::process::without_controlling_terminal(command);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        command.creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS);
     }
 }
 
@@ -870,7 +858,7 @@ mod tests {
             executable(&dir.path().join("smelt"), script);
             fs::write(dir.path().join("LICENSE"), "MIT").unwrap();
             let archive = dir.path().join("release.tar.gz");
-            let status = Command::new("tar")
+            let status = std::process::Command::new("tar")
                 .arg("-czf")
                 .arg(&archive)
                 .arg("-C")

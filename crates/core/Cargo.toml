@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 smelt-transcript = { workspace = true }
 smelt-paths = { workspace = true }
+smelt-process.workspace = true
 smelt-text = { workspace = true }
 smelt-sandbox = { workspace = true }
 smelt-worktree = { workspace = true }

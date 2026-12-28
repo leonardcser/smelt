@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/protocol", "crates/llm", "crates/engine", "crates/style", "crates/ansi", "crates/perf", "crates/text", "crates/paths", "crates/worktree", "crates/transcript", "crates/view", "crates/buffer", "crates/term", "crates/edit", "crates/core", "crates/tools", "crates/tui", "crates/lua-doc-derive", "crates/xtask", "crates/store", "crates/test-support", "crates/mermaid", "crates/sandbox", "crates/kernel", "crates/session", "crates/harness", "crates/lifecycle", "crates/viewer", "crates/sdk", "crates/mcp", "crates/jsonrpc", "crates/cli", "crates/pty", "crates/control", "crates/lua-cats", "crates/http", "crates/upgrade", "fuzz"]
+members = ["crates/protocol", "crates/llm", "crates/engine", "crates/style", "crates/ansi", "crates/perf", "crates/text", "crates/paths", "crates/process", "crates/worktree", "crates/transcript", "crates/view", "crates/buffer", "crates/term", "crates/edit", "crates/core", "crates/tools", "crates/tui", "crates/lua-doc-derive", "crates/xtask", "crates/store", "crates/test-support", "crates/mermaid", "crates/sandbox", "crates/kernel", "crates/session", "crates/harness", "crates/lifecycle", "crates/viewer", "crates/sdk", "crates/mcp", "crates/jsonrpc", "crates/cli", "crates/pty", "crates/control", "crates/lua-cats", "crates/http", "crates/upgrade", "fuzz"]
 
 [workspace.package]
 rust-version = "1.95"
@@ -21,6 +21,7 @@ smelt-ansi = { path = "crates/ansi", version = "0.6.0" }
 smelt-perf = { path = "crates/perf", version = "0.4.0" }
 smelt-text = { path = "crates/text" }
 smelt-paths = { path = "crates/paths" }
+smelt-process = { path = "crates/process" }
 smelt-worktree = { path = "crates/worktree" }
 smelt-transcript = { path = "crates/transcript" }
 smelt-view = { path = "crates/view" }
@@ -101,6 +102,7 @@ path = "src/main.rs"
 [dependencies]
 smelt-protocol = { workspace = true }
 smelt-paths = { workspace = true }
+smelt-process.workspace = true
 smelt-worktree = { workspace = true }
 smelt-llm = { workspace = true }
 smelt-engine = { workspace = true }

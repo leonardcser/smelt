@@ -13,12 +13,12 @@ use crate::file_rules::RootedRules;
 #[cfg(not(windows))]
 use crate::process::{kill_process_group, signal_process_group};
 use futures_util::future::BoxFuture;
+use smelt_process::scope::{self, JobScope};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-#[cfg(any(target_os = "linux", all(test, unix)))]
+#[cfg(not(windows))]
 use std::time::Duration;
 use std::time::Instant;
 
@@ -31,9 +31,6 @@ const DEFAULT_NONINTERACTIVE_ENV: &[(&str, &str)] = &[
     ("VISUAL", "true"),
 ];
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-static NEXT_SCOPE_ID: AtomicU64 = AtomicU64::new(1);
-
 /// This machine. Clones share the probe of what it supports.
 #[derive(Clone, Default)]
 pub struct LocalWorkspace(Arc<Inner>);
@@ -41,12 +38,9 @@ pub struct LocalWorkspace(Arc<Inner>);
 #[derive(Default)]
 struct Inner {
     /// Jobs run as process groups even where systemd scopes are available.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     process_groups_only: bool,
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     memory_max_bytes: Option<u64>,
-    #[cfg(target_os = "linux")]
-    systemd_scope_available: tokio::sync::OnceCell<bool>,
+    scope_available: tokio::sync::OnceCell<bool>,
 }
 
 impl LocalWorkspace {
@@ -84,27 +78,13 @@ impl LocalWorkspace {
         }))
     }
 
-    async fn systemd_scope_available(&self) -> bool {
-        #[cfg(target_os = "linux")]
-        {
-            if self.0.process_groups_only {
-                return false;
-            }
-            *self
-                .0
-                .systemd_scope_available
-                .get_or_init(probe_systemd_scope)
-                .await
-        }
-        #[cfg(not(target_os = "linux"))]
-        false
-    }
-
     async fn start(&self, spec: ProcessSpec) -> io::Result<LocalProcess> {
         let scope = match spec.kind {
-            ProcessKind::Job if self.systemd_scope_available().await => {
-                let sequence = NEXT_SCOPE_ID.fetch_add(1, Ordering::Relaxed);
-                Some(format!("smelt-job-{}-{sequence}.scope", std::process::id()))
+            ProcessKind::Job
+                if !self.0.process_groups_only
+                    && *self.0.scope_available.get_or_init(scope::available).await =>
+            {
+                Some(JobScope::new())
             }
             _ => None,
         };
@@ -119,22 +99,13 @@ impl LocalWorkspace {
     fn launch(
         &self,
         spec: ProcessSpec,
-        scope: Option<String>,
+        scope: Option<JobScope>,
         stdin: Stdio,
     ) -> io::Result<LocalProcess> {
         let (program, mut args): (&str, Vec<std::ffi::OsString>) = match &scope {
-            Some(unit) => {
-                let mut args: Vec<std::ffi::OsString> = [
-                    "--user",
-                    "--scope",
-                    "--quiet",
-                    "--expand-environment=no",
-                    "--unit",
-                    unit,
-                    "--property=OOMPolicy=kill",
-                ]
-                .map(Into::into)
-                .into();
+            Some(scope) => {
+                let mut args: Vec<std::ffi::OsString> =
+                    scope.launch_args().map(Into::into).collect();
                 if let Some(max_bytes) = self.0.memory_max_bytes {
                     // Keep the memory cap independent of the host's available swap.
                     args.push(format!("--property=MemoryMax={max_bytes}").into());
@@ -142,7 +113,7 @@ impl LocalWorkspace {
                 }
                 args.push("--".into());
                 args.push(spec.program.clone().into());
-                ("systemd-run", args)
+                (scope::LAUNCHER, args)
             }
             None => (&spec.program, Vec::new()),
         };
@@ -168,7 +139,7 @@ impl LocalWorkspace {
             }
         }
         command.envs(&spec.env);
-        crate::process::without_controlling_terminal(command.as_std_mut());
+        smelt_process::without_controlling_terminal(command.as_std_mut());
 
         let mut wrapped = process_wrap::tokio::CommandWrap::from(command);
         #[cfg(windows)]
@@ -195,18 +166,16 @@ impl LocalWorkspace {
             .map(|stderr| Box::pin(stderr) as ProcessOutput);
         #[cfg(not(windows))]
         let process_group = child.id();
-        #[cfg(target_os = "linux")]
+        #[cfg(not(windows))]
         let containment = match scope {
-            Some(unit) => Containment::SystemdScope {
-                unit,
+            Some(scope) => Containment::Scope {
+                scope,
                 process_group,
             },
             None => Containment::ProcessGroup { process_group },
         };
         #[cfg(windows)]
         let containment = Containment::JobObject;
-        #[cfg(all(not(target_os = "linux"), not(windows)))]
-        let containment = Containment::ProcessGroup { process_group };
         Ok(LocalProcess {
             child,
             containment,
@@ -695,18 +664,18 @@ impl Process for LocalProcess {
 
     fn settle(&mut self) -> BoxFuture<'_, bool> {
         Box::pin(async move {
-            #[cfg(target_os = "linux")]
-            if let Containment::SystemdScope { unit, .. } = &self.containment {
-                let unit = unit.clone();
+            #[cfg(not(windows))]
+            if let Containment::Scope { scope, .. } = &self.containment {
+                let scope = scope.clone();
                 let mut status_failures = 0;
                 loop {
-                    match systemd_scope_status(&unit).await {
+                    match scope.status().await {
                         Ok(status) => {
                             status_failures = 0;
                             self.out_of_memory |= status.out_of_memory;
                             if !status.active {
                                 if self.out_of_memory {
-                                    reset_failed_scope(&unit).await;
+                                    scope.reset_failed().await;
                                 }
                                 return self.out_of_memory;
                             }
@@ -720,7 +689,7 @@ impl Process for LocalProcess {
                         }
                     }
                     if self.terminated {
-                        stop_systemd_scope(&unit).await;
+                        scope.stop().await;
                     }
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
@@ -741,9 +710,9 @@ impl Drop for LocalProcess {
 
 #[derive(Clone, Debug)]
 enum Containment {
-    #[cfg(target_os = "linux")]
-    SystemdScope {
-        unit: String,
+    #[cfg(not(windows))]
+    Scope {
+        scope: JobScope,
         process_group: Option<u32>,
     },
     #[cfg(not(windows))]
@@ -755,14 +724,14 @@ enum Containment {
 impl Containment {
     async fn terminate(&self, child: &mut dyn process_wrap::tokio::ChildWrapper) {
         match self {
-            #[cfg(target_os = "linux")]
-            Self::SystemdScope {
-                unit,
+            #[cfg(not(windows))]
+            Self::Scope {
+                scope,
                 process_group,
             } => {
                 kill_process_group(*process_group);
                 let _ = child.start_kill();
-                stop_systemd_scope(unit).await;
+                scope.stop().await;
             }
             #[cfg(not(windows))]
             Self::ProcessGroup { process_group } => {
@@ -780,12 +749,8 @@ impl Containment {
     #[cfg_attr(not(windows), allow(unused_variables))]
     fn interrupt(&self, child: &mut dyn process_wrap::tokio::ChildWrapper) {
         match self {
-            #[cfg(target_os = "linux")]
-            Self::SystemdScope { process_group, .. } => {
-                signal_process_group(*process_group, libc::SIGTERM)
-            }
             #[cfg(not(windows))]
-            Self::ProcessGroup { process_group } => {
+            Self::Scope { process_group, .. } | Self::ProcessGroup { process_group } => {
                 signal_process_group(*process_group, libc::SIGTERM)
             }
             #[cfg(windows)]
@@ -797,15 +762,15 @@ impl Containment {
 
     fn terminate_detached(&self) {
         match self {
-            #[cfg(target_os = "linux")]
-            Self::SystemdScope {
-                unit,
+            #[cfg(not(windows))]
+            Self::Scope {
+                scope,
                 process_group,
             } => {
                 kill_process_group(*process_group);
-                let unit = unit.clone();
+                let scope = scope.clone();
                 if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                    runtime.spawn(async move { stop_systemd_scope(&unit).await });
+                    runtime.spawn(async move { scope.stop().await });
                 }
             }
             #[cfg(not(windows))]
@@ -814,133 +779,6 @@ impl Containment {
             Self::JobObject => {}
         }
     }
-}
-
-#[cfg(target_os = "linux")]
-const SYSTEMD_COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
-
-#[cfg(target_os = "linux")]
-async fn run_status_with_timeout(
-    mut command: tokio::process::Command,
-    timeout: Duration,
-) -> io::Result<std::process::ExitStatus> {
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let mut child = command.spawn()?;
-    tokio::time::timeout(timeout, child.wait())
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "systemd command timed out"))?
-}
-
-#[cfg(target_os = "linux")]
-async fn run_systemd_status(
-    command: tokio::process::Command,
-) -> io::Result<std::process::ExitStatus> {
-    run_status_with_timeout(command, SYSTEMD_COMMAND_TIMEOUT).await
-}
-
-#[cfg(target_os = "linux")]
-async fn run_systemd_output(
-    mut command: tokio::process::Command,
-) -> io::Result<std::process::Output> {
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let child = command.spawn()?;
-    tokio::time::timeout(SYSTEMD_COMMAND_TIMEOUT, child.wait_with_output())
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "systemd command timed out"))?
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) async fn probe_systemd_scope() -> bool {
-    let sequence = NEXT_SCOPE_ID.fetch_add(1, Ordering::Relaxed);
-    let unit = format!("smelt-job-probe-{}-{sequence}.scope", std::process::id());
-    let mut command = tokio::process::Command::new("systemd-run");
-    command.args([
-        "--user",
-        "--scope",
-        "--quiet",
-        "--expand-environment=no",
-        "--unit",
-        &unit,
-        "--property=OOMPolicy=kill",
-        "--",
-        "true",
-    ]);
-    run_systemd_status(command)
-        .await
-        .is_ok_and(|status| status.success())
-}
-
-#[cfg(target_os = "linux")]
-async fn stop_systemd_scope(unit: &str) {
-    let mut kill = tokio::process::Command::new("systemctl");
-    kill.args([
-        "--user",
-        "kill",
-        "--kill-whom=all",
-        "--signal=SIGKILL",
-        unit,
-    ]);
-    let _ = run_systemd_status(kill).await;
-    // A scope registration can outlive a wrapper killed during startup.
-    // Killing members alone does not retire that empty scope.
-    let mut stop = tokio::process::Command::new("systemctl");
-    stop.args(["--user", "stop", "--no-block", unit]);
-    let _ = run_systemd_status(stop).await;
-}
-
-#[cfg(target_os = "linux")]
-struct SystemdScopeStatus {
-    active: bool,
-    out_of_memory: bool,
-}
-
-#[cfg(target_os = "linux")]
-async fn systemd_scope_status(unit: &str) -> io::Result<SystemdScopeStatus> {
-    let mut command = tokio::process::Command::new("systemctl");
-    command.args([
-        "--user",
-        "show",
-        unit,
-        "--property=LoadState",
-        "--property=ActiveState",
-        "--property=Result",
-    ]);
-    let output = run_systemd_output(command).await?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!(
-            "systemctl failed with status {}",
-            output.status
-        )));
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let property = |name: &str| {
-        text.lines()
-            .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
-    };
-    let load_state =
-        property("LoadState").ok_or_else(|| io::Error::other("systemctl omitted LoadState"))?;
-    let active_state =
-        property("ActiveState").ok_or_else(|| io::Error::other("systemctl omitted ActiveState"))?;
-    Ok(SystemdScopeStatus {
-        active: load_state != "not-found"
-            && matches!(active_state, "active" | "activating" | "deactivating"),
-        out_of_memory: property("Result").unwrap_or_default() == "oom-kill",
-    })
-}
-
-#[cfg(target_os = "linux")]
-async fn reset_failed_scope(unit: &str) {
-    let mut command = tokio::process::Command::new("systemctl");
-    command.args(["--user", "reset-failed", unit]);
-    let _ = run_systemd_status(command).await;
 }
 
 #[cfg(test)]
@@ -1238,41 +1076,8 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn systemd_control_timeout_kills_and_reaps_the_command() {
-        let dir = tempfile::tempdir().unwrap();
-        let pid_file = dir.path().join("systemd-command.pid");
-        let mut timeout = Duration::from_millis(100);
-        // A busy machine can take longer than the timeout to start the shell.
-        let (error, pid) = loop {
-            let mut command = tokio::process::Command::new("sh");
-            command
-                .arg("-c")
-                .arg(format!("echo $$ > '{}'; sleep 30", pid_file.display()));
-            let error = run_status_with_timeout(command, timeout).await.unwrap_err();
-            let pid = std::fs::read_to_string(&pid_file)
-                .ok()
-                .and_then(|pid| pid.trim().parse::<i32>().ok());
-            if let Some(pid) = pid {
-                break (error, pid);
-            }
-            timeout *= 2;
-        };
-
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        tokio::time::timeout(smelt_test_support::wait::WATCHDOG, async {
-            // SAFETY: signal 0 only checks that the process exists.
-            while unsafe { libc::kill(pid, 0) } == 0 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the timed command outlived its timeout");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
     async fn terminating_a_job_during_startup_retires_its_scope() {
-        if !probe_systemd_scope().await {
+        if !scope::available().await {
             return;
         }
         let workspace = LocalWorkspace::new();
@@ -1280,7 +1085,7 @@ mod tests {
             let mut spec = ProcessSpec::new("sh", std::env::temp_dir(), ProcessKind::Job);
             spec.args = vec!["-c".into(), "sleep 30".into()];
             let mut process = workspace.start(spec).await.unwrap();
-            let Containment::SystemdScope { unit, .. } = process.containment.clone() else {
+            let Containment::Scope { scope, .. } = process.containment.clone() else {
                 panic!("expected systemd containment");
             };
             process.terminator().terminate();
@@ -1291,7 +1096,7 @@ mod tests {
             })
             .await
             .unwrap();
-            assert!(!systemd_scope_status(&unit).await.unwrap().active);
+            assert!(!scope.status().await.unwrap().active);
         }
     }
 }

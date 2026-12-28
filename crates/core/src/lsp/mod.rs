@@ -1441,7 +1441,7 @@ impl LspClient {
         cmd.stdin(std::process::Stdio::piped());
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());
-        smelt_tools::process::without_controlling_terminal(cmd.as_std_mut());
+        smelt_process::without_controlling_terminal(cmd.as_std_mut());
         cmd.kill_on_drop(true);
         let mut child = cmd
             .spawn()

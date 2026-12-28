@@ -8,8 +8,6 @@ mod local;
 #[cfg(test)]
 mod memory;
 
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) use local::probe_systemd_scope;
 pub use local::LocalWorkspace;
 #[cfg(test)]
 pub(crate) use memory::MemoryWorkspace;

@@ -306,7 +306,7 @@ async fn spawn_daemon_with(
     let deadline = tokio::time::Instant::now() + STARTUP_WAIT;
     loop {
         let exe = executable()?;
-        let mut command = std::process::Command::new(&exe);
+        let mut command = smelt_process::detached(&exe).await;
         command
             .arg("lsp-daemon")
             .arg(socket)
@@ -314,7 +314,6 @@ async fn spawn_daemon_with(
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
-        smelt_tools::process::without_controlling_terminal(&mut command);
         match command.spawn() {
             Ok(_) => return Ok(()),
             Err(err)
@@ -336,7 +335,7 @@ async fn spawn_daemon_with(
 fn daemon_executable_path() -> Result<PathBuf, String> {
     #[cfg(target_os = "linux")]
     {
-        let proc_exe = PathBuf::from("/proc/self/exe");
+        let proc_exe = PathBuf::from(format!("/proc/{}/exe", std::process::id()));
         if std::fs::metadata(&proc_exe).is_ok() {
             return Ok(proc_exe);
         }

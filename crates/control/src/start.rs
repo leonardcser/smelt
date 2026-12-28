@@ -199,7 +199,7 @@ impl Launcher {
     ) -> Result<(String, Starting), SessionError> {
         let (log, output) =
             create_log(&self.logs).map_err(|e| format!("cannot create the session log: {e}"))?;
-        let mut command = Command::new(&self.exe);
+        let mut command = Command::from(smelt_process::detached(&self.exe).await);
         command
             .args(&self.config)
             .args(args)
@@ -213,7 +213,6 @@ impl Launcher {
         for name in protocol::event::CONTROL_ENV_KEYS {
             command.env_remove(name);
         }
-        detach(command.as_std_mut());
         let child = command
             .spawn()
             .map_err(|e| format!("cannot start {}: {e}", self.exe.display()))?;
@@ -311,32 +310,6 @@ impl Drop for Starting {
             unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
         }
         let _ = child.start_kill();
-    }
-}
-
-/// Gives the process that `command` starts a session of its own, so closing
-/// the starter's terminal or interrupting it there never reaches it.
-pub fn detach(command: &mut std::process::Command) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // SAFETY: the hook runs in the forked child and only calls `setsid`,
-        // which is async-signal-safe.
-        unsafe {
-            command.pre_exec(|| match libc::setsid() {
-                -1 => Err(std::io::Error::last_os_error()),
-                _ => Ok(()),
-            });
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        // The process gets a console that nobody sees, which the commands it
-        // runs share instead of opening windows of their own.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
     }
 }
 

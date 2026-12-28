@@ -14,6 +14,7 @@ serde.workspace = true
 serde_json.workspace = true
 smelt-jsonrpc.workspace = true
 smelt-paths.workspace = true
+smelt-process.workspace = true
 smelt-protocol.workspace = true
 strum = { version = "0.28.0", features = ["derive"] }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "net", "io-std", "process"] }

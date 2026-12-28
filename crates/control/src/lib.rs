@@ -90,7 +90,8 @@ pub use protocol::session::{
     TurnPage, TurnPause, TurnRecord, TurnSummary, View,
 };
 pub use protocol::{Access, AgentMode, ReasoningEffort, UsageBy, UsageQuery, UsageTotal};
-pub use start::{detach, Launcher, Start, Started};
+pub use smelt_process::detached;
+pub use start::{Launcher, Start, Started};
 pub use store::{Match, SavedProject, SavedSession, Store, UsageGroup};
 pub use viewer::ViewerPresence;
 pub use watch::Watch;

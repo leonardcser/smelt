@@ -260,35 +260,6 @@ pub enum RunOutcome {
     Cancelled,
 }
 
-/// Configure a command so its child has no controlling terminal on Unix.
-///
-/// The child starts as a new session leader. Interactive programs that try to
-/// open `/dev/tty` fail instead of taking over smelt's terminal while the tool
-/// waits on captured pipes. This is a no-op on non-Unix platforms.
-pub fn without_controlling_terminal(command: &mut std::process::Command) {
-    configure_without_controlling_terminal(command);
-}
-
-#[cfg(unix)]
-fn configure_without_controlling_terminal(command: &mut std::process::Command) {
-    use std::os::unix::process::CommandExt;
-
-    // SAFETY: `pre_exec` runs in the forked child before exec. The closure only
-    // calls async-signal-safe `setsid` and builds an `io::Error` on failure, then
-    // returns to the standard spawn path.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-}
-
-#[cfg(not(unix))]
-fn configure_without_controlling_terminal(_command: &mut std::process::Command) {}
-
 const LINE_TRUNCATION_NOTICE: &str = "[line truncated; remainder discarded]";
 
 /// Buffered lines decoded with UTF-8 replacement semantics.
@@ -418,7 +389,7 @@ pub(crate) fn kill_process_group(leader: Option<u32>) {
 
 /// Send `signal` to the process group that `leader` leads.
 ///
-/// Children spawned through [`without_controlling_terminal`] are session leaders,
+/// Children spawned through [`smelt_process::without_controlling_terminal`] are session leaders,
 /// so their pid is also their process group id.
 #[cfg(unix)]
 pub(crate) fn signal_process_group(leader: Option<u32>, signal: i32) {

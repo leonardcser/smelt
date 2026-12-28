@@ -1674,9 +1674,9 @@ pub enum BackgroundJobState {
 mod tests {
     use super::*;
     use crate::output_limit::TRUNCATION_NOTICE;
-    #[cfg(target_os = "linux")]
-    use crate::workspace::probe_systemd_scope;
     use crate::workspace::LocalWorkspace;
+    #[cfg(target_os = "linux")]
+    use smelt_process::scope;
     use std::process::Stdio;
 
     fn supervisor() -> JobSupervisor {
@@ -2669,7 +2669,7 @@ description: None,
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn systemd_scope_reports_cgroup_out_of_memory() {
-        if !probe_systemd_scope().await
+        if !scope::available().await
             || !std::process::Command::new("python3")
                 .arg("--version")
                 .stdout(Stdio::null())
@@ -2711,7 +2711,7 @@ description: None,
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn systemd_scope_preserves_shell_dollar_expansion() {
-        if !probe_systemd_scope().await {
+        if !scope::available().await {
             return;
         }
 
@@ -2735,7 +2735,7 @@ description: None,
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn systemd_scope_distinguishes_ordinary_sigkill_from_oom() {
-        if !probe_systemd_scope().await {
+        if !scope::available().await {
             return;
         }
 
@@ -2757,7 +2757,7 @@ description: None,
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn systemd_scope_stop_kills_descendant_that_created_a_new_session() {
-        if !probe_systemd_scope().await
+        if !scope::available().await
             || !std::process::Command::new("setsid")
                 .arg("--version")
                 .stdout(Stdio::null())
@@ -2800,6 +2800,45 @@ description: None,
 
         supervisor.stop(&id).await.unwrap();
         wait_for_process_exit(escaped_pid).await;
+    }
+
+    /// The job runs this test again, as the program that starts the process.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_job_finishes_while_a_detached_process_that_it_started_runs() {
+        const PID_FILE: &str = "SMELT_TEST_DETACHED_PID_FILE";
+        if let Some(pid_file) = std::env::var_os(PID_FILE) {
+            let mut command = tokio::process::Command::from(smelt_process::detached("sleep").await);
+            command
+                .arg("120")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let child = command.spawn().unwrap();
+            std::fs::write(pid_file, child.id().unwrap().to_string()).unwrap();
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("detached.pid");
+        let command = format!(
+            "{PID_FILE}={} {} --exact {}",
+            shell_quote_path(&pid_file),
+            shell_quote_path(&std::env::current_exe().unwrap()),
+            "process::jobs::tests::a_job_finishes_while_a_detached_process_that_it_started_runs",
+        );
+        let supervisor = supervisor();
+        let id = supervisor
+            .spawn_background(&command, &ShellSpec::default(), &test_cwd(), Instant::now())
+            .await
+            .unwrap();
+        let output = wait_for_snapshot(&supervisor, &id, |output| !output.running).await;
+        let pid = std::fs::read_to_string(&pid_file)
+            .unwrap_or_else(|_| panic!("nothing started: {}", output.text))
+            .parse()
+            .unwrap();
+        assert!(process_exists(pid));
+        // SAFETY: only sends a signal, to the process that this test started.
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
     }
 
     #[test]

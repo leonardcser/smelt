@@ -1,0 +1,18 @@
+[package]
+name = "smelt-process"
+version = "0.0.0-dev"
+edition = "2021"
+rust-version.workspace = true
+publish = false
+description = "Start processes away from the terminal, in a scope of their own or outside their starter's"
+license = "MIT"
+repository = "https://github.com/leonardcser/smelt"
+
+[dependencies]
+libc.workspace = true
+tokio = { workspace = true, features = ["process", "time"] }
+
+[dev-dependencies]
+smelt-test-support.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
