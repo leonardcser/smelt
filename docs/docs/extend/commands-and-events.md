@@ -118,8 +118,7 @@ end)
   `"rename"` when the directory itself was renamed.
 - `cmd_pre` and `cmd_post` get the name of a command before and after it runs. If its handler
   waits, `cmd_post` fires at the first wait, not at the end.
-- The `kind` of `prompt_submit` is `"send"` for now, `"turn"` for the next turn or
-  `"request"` to steer.
+- The `kind` of `prompt_submit` is `"turn"`, or `"request"` to steer.
 
 All names are in the reference, for [events](../reference/api/events.md#smelteventsname)
 and [signals](../reference/api/signal.md#smeltsignalname).
@@ -171,21 +170,21 @@ The [keymap reference](../reference/api/keymap.md) has the options, and
 
 ## Ask before quitting
 
-A quit check returns a reason to stay, and the user has to quit twice. smelt's own
-checks are `processes` for running commands and `stash` for a stashed prompt:
+An exit check returns a reason to stay, and the user has to quit twice. smelt's own
+checks include `processes` for running commands and `stash` for a stashed prompt:
 
 ```lua
-smelt.quit_check("tests", function()
+smelt.exit_check("tests", function()
   if tests_running then return "tests running" end
 end)
-smelt.quit_check("stash", nil) -- quit without asking about a stash
+smelt.exit_check("stash", nil) -- quit without asking about a stash
 ```
 
-For work your plugin would lose, use `smelt.unsaved_check`. It asks before quitting too, and
-stops reloads, restarts and moves to another workspace for as long as it returns a reason:
+For work that your plugin loses when the config reloads, add `reload = true`. The check then
+also stops reloads, restarts and moves to another workspace while it returns a reason:
 
 ```lua
-smelt.unsaved_check("notes", function()
+smelt.exit_check("notes", function()
   if notes_dirty then return "unsaved notes" end
-end)
+end, { reload = true })
 ```

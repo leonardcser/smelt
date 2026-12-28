@@ -193,11 +193,11 @@ stays, so the session can resume later. Sandboxed agents cannot use it.
 
 ### Who ended a session
 
-A saved session remembers who ended it: you, another session, a command outside smelt, or
+A saved session remembers who ended it: you, another session, a program outside smelt, or
 the session itself, for example after `--idle-exit`. Commands that need a running session say so:
 
 ```text
-error: the session is saved but not running: the user closed it, 4 minutes ago; resume it only if the user asks
+error: the session is saved but not running: the user closed it, 4 minutes ago
 ```
 
 Resuming the session clears this. If its process crashed or was killed, it says that.
@@ -217,20 +217,14 @@ smelt session send "$worker" --wait 'Now fix the first bug'
 smelt session start --resume "$worker" --idle-exit 600
 ```
 
-`smelt models` lists model keys from local config and cached catalogs without
-starting a session. Pass a key to `smelt session start --model`.
-For known reasoning efforts, use the same JSON fields as `session get <id> models`:
-
-```bash
-smelt models --json | jq '.[] | {key, efforts: .capabilities.reasoning_efforts}'
-```
+Pass a key from `smelt models` to `smelt session start --model`.
 
 A background session runs without a terminal. Show it in one with
 `smelt --resume <id>`, and leave it again with `/detach` or by closing the
 terminal.
 
 If your config can't satisfy an option, such as a model or a reasoning effort,
-the start fails and says why.
+the start fails and says why. This is so for every way to start smelt.
 
 - **When it needs you:** It waits until you attach and answer, or an approver [signs](#permission-decisions) (`--approver KEY`). With `--unattended`, it denies tool calls that need confirmation, and the model can't ask you questions. Use that when nobody is going to look. This stays so while a terminal shows it.
 - **When it ends:** `--idle-exit` ends it after that many seconds without a terminal and without work, such as a turn. Reading, watching or waiting for a result is not work. Without the flag, it runs until you `stop` it or quit it in a terminal. With `--wait`, the flag defaults to 60. Either way it stays saved.
@@ -270,7 +264,6 @@ ask for a password. Files, models, keys and permissions are those of that
 machine, which sees you as its own user.
 
 - **When the connection drops,** the session works on. A `wait` goes on once the machine is back. The outcome of a `send` can be unknown, so [use a key](#results) to repeat it.
-- **When a lot is open:** An SSH server usually lets 10 programs share a connection. More than that work too, but each logs in by itself, so it opens slower. `MaxSessions 100` in the `sshd_config` of that machine raises the limit.
 - **Further away:** `gateway/dev-vm/<id>` is the session that `gateway` calls `dev-vm/<id>`.
 - **Not over SSH:** Run `smelt control --stdio` there any other way, such as with `docker exec -i`, and speak the [protocol](../reference/control-protocol.md). It serves everything on its standard input and output.
 
@@ -278,7 +271,7 @@ machine, which sees you as its own user.
 
 A laptop can reach a server, but the server often can't reach the laptop. Run
 this on the laptop, and agents on `dev-vm` can message the sessions of the
-laptop as `laptop/<id>` until you stop it:
+laptop as `@laptop/<id>` until you stop it:
 
 ```bash
 smelt control --share dev-vm --as laptop
@@ -287,12 +280,12 @@ smelt control --share dev-vm --as laptop
 Everything goes back over the SSH connection that the laptop opens. The laptop
 needs no SSH server and no open port, and the other machine gets no key to it.
 The [peers plugin](../extend/bundled-plugins.md#peers) uses it with
-`hosts = { "laptop" }` on `dev-vm`.
+`hosts = { "@laptop" }` on `dev-vm`.
 
 - **What the other machine can do:** List the running sessions, with their titles and directories, and send [messages between agents](../reference/control-protocol.md#messages-between-agents). It can't read conversations, speak as you, start or stop sessions, or go on to other machines. The laptop enforces this.
 - **Who can do it there:** Every process under your account, except sandboxed commands.
-- **When the connection ends:** Messages fail until the laptop is back, and it connects again by itself. If it sleeps, the other machine notices within 20 seconds.
-- **Names:** Listing and messaging `laptop` never use SSH again once it has connected, until the other machine restarts. Everything else that names it does.
+- **When the connection ends:** Messages fail until the laptop is back, and it connects again by itself. If it sleeps, the other machine notices within 20 seconds. After a refused login, the laptop waits two minutes.
+- **Names:** `@laptop` is always the laptop that connected, and never uses SSH. `laptop` is always the machine that `ssh` knows by that name.
 
 ### Which machines agents reach
 

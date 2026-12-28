@@ -98,16 +98,6 @@ contains compact semantic metadata and references content by `ContentId`.
 Ordering is maintained separately so inserting, grouping, loading, or rewinding
 does not change unrelated identities.
 
-The core node kinds should describe domain meaning, not renderer implementation:
-
-- user and assistant text;
-- reasoning;
-- tool invocation and lifecycle;
-- local process invocation and lifecycle;
-- streamed tool draft;
-- status and system records;
-- group references to child IDs.
-
 A group never embeds child snapshots. It stores child IDs and group presentation
 metadata.
 
@@ -125,24 +115,6 @@ metadata.
 Appending is amortized `O(new_bytes)` and does not touch prior chunks. Completed
 content may be compacted or persisted in idle work without changing `ContentId`.
 Readers request explicit byte or visual-row ranges through UTF-8-safe APIs.
-
-There should be one chunked content implementation for tool output, exec output,
-assistant text, reasoning, and large draft strings. Content-specific behavior is
-parser state, not a different storage algorithm.
-
-### Typed mutations
-
-The mutation vocabulary should stay small and concrete. Expected operations are:
-
-- insert or remove a node;
-- append content to a node channel;
-- update lifecycle or semantic metadata;
-- update draft parser input;
-- attach or detach group children;
-- apply rewind or compaction boundaries.
-
-Mutation application returns revisions and invalidation flags. Callers do not
-manually clear render caches.
 
 ### Revisions, not payload hashes
 
@@ -199,8 +171,7 @@ produces a cell diff.
 
 ### Lua contract
 
-Lua remains an extension and presentation layer, not a payload transport layer.
-The transcript renderer API is replaced with a typed layout-template contract:
+Lua defines presentation through layout templates:
 
 - Lua receives compact node metadata, IDs, statuses, revisions, and presentation
   state;
@@ -214,9 +185,6 @@ The transcript renderer API is replaced with a typed layout-template contract:
 Built-in templates are compiled once per relevant metadata revision. Appending
 content to an existing leaf does not rerun structural Lua layout unless metadata
 that controls structure changed.
-
-Delete full transcript block snapshots, group snapshots, source-view mirrors,
-and payload-derived display hashes once this contract is active.
 
 ### Computational caps
 
@@ -295,8 +263,8 @@ decides how long the scrollbar is and where a coarse seek goes. What is on scree
 cursor and a selection are kept by their content, so they stay in place while rows above
 them get measured or a page arrives.
 
-A preview of a saved session holds one run of its records, read from the store, and reads
-the ones on either side as the view gets near them. A jump to either end reads the run there.
+A preview of a saved session works the same way. Only its pages come from the store, read off the
+main loop.
 
 ### Search
 
@@ -320,57 +288,7 @@ The consolidated production path has one owner for each kind of state:
 - The session store owns flat history and transcript rows. Row, block and history
   boundary queries use indexed lookups without loading payloads.
 
-## Performance acceptance gates
-
-All gates use optimized release builds, the production scheduler, a silent real
-terminal renderer, deterministic workloads, and allocation counters. Setup is
-outside the measured interval.
-
-### Frame and scheduling gates
-
-- Ordinary autonomous streaming: below 16.7 ms p95 and 33 ms p99.
-- At most one ordinary continuation frame per display interval.
-- First output, completion, permissions, errors, and interactions remain urgent.
-- Prior history growth from 5 to 10,000 blocks changes warmed streaming frame cost
-  by no more than 10 percent.
-- Spinner-only frames perform zero transcript projection,
-  structural Lua compilation, payload hashing, or storage reads.
-
-### Provider and exec gates
-
-- A 64 KiB response in 2,048 chunks allocates less than 16 MiB in the warmed
-  mutation, render-store, layout, and projection hot path, excluding fixture and
-  terminal capture setup.
-- An 8 MiB response in 128 chunks stays below 16.7 ms frame p95 and 33 ms p99.
-- A single 96 MiB provider chunk causes no compositor or transcript-projection
-  frame above 33 ms. Ingestion and indexing proceed in bounded work slices.
-- Retained allocation after completed output is no more than content bytes plus
-  bounded indexes and metadata. Transient allocation is independent of event
-  count times accumulated output.
-- Local exec and provider tool output use the same append algorithm and scale
-  linearly with newly received bytes.
-
-### Draft and group gates
-
-- Streamed draft parsing is linear in argument bytes. A 1 MiB string argument
-  allocates no more than three times input size in its mutation/parser hot path
-  and has no dispatch span above 10 ms.
-- Finalizing a draft does not replay or clone the complete streamed argument.
-- Updating one child in an eight-child, 1 MiB-per-child group has frame and
-  allocation cost independent of unchanged sibling payload sizes.
-- The eight-child grouped workload stays below 16.7 ms p95 and 33 ms p99 with
-  less than 16 MiB transient frame allocation.
-
-### Long session gates
-
-- Streaming frame cost in a resumed session is within 25 percent of the same frame in a new
-  one.
-- An update costs what changed, whatever the length of the transcript and the number of UIs.
-- Frame preparation opens no store.
-
-### Scaling gates
-
-The measured implementation must demonstrate these bounds:
+## Scaling targets
 
 - append mutation: `O(new_bytes)`;
 - frame scheduling: `O(display_intervals)`, not `O(events)`;
@@ -380,18 +298,3 @@ The measured implementation must demonstrate these bounds:
 - capped rendering: `O(requested_rows + bounded_checkpoint_span)`;
 - page of earlier entries: `O(entries in the page)`;
 - animation update: `O(visible_animated_decorations)`.
-
-## Correctness gates
-
-- Existing transcript, provider, exec, draft, group, permission, copy, selection,
-  rewind, persistence, resume, search, and navigation tests pass.
-- Storybook snapshots are intentionally reviewed and updated for any renderer
-  contract change.
-- UTF-8 offsets use the shared `smelt_buffer::text` and attached-text APIs.
-- ANSI styles, hyperlinks, source ranges, Markdown boundaries, collapsed views,
-  and copy semantics remain correct across chunk boundaries.
-- Scrolling does not jump when measured rows replace estimates or a page arrives.
-- Rewind, compaction, pages, and eviction cannot leave stale render nodes or
-  content references.
-- Lua callbacks cannot retain invalid content handles or trigger unbounded reads.
-- Memory bounds account for chunks, checkpoints and retained rows, and all caches have explicit eviction ownership.

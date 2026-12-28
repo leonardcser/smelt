@@ -9,6 +9,14 @@ description: "Types that several namespaces of the smelt Lua API share, with the
 
 Types that several namespaces use. Every other type is at the end of its namespace's page.
 
+## `smelt.ExitCheckOpts`
+
+Options of `smelt.exit_check`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `reload` | `boolean` |  | The work is lost with the current Lua state too. Lua reloads, workspace changes and `smelt.restart()` then fail with the reason, and upgrades wait to restart. |
+
 ## `smelt.Guard`
 
 Cancellation and supersession guard returned by `smelt.guard`.

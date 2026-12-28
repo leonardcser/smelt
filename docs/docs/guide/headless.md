@@ -17,8 +17,8 @@ smelt --headless "summarize @src/main.rs" > summary.txt
 smelt --headless --prompt-file task.txt
 ```
 
-A message can attach files with `@` or run a shell command with `!`, as in the prompt.
-Slash commands do not work.
+A message can attach files with `@`, as in the prompt. Slash commands and `!` shell commands
+fail: smelt exits 1 without asking the model.
 
 ## In CI
 

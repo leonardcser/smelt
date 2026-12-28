@@ -189,15 +189,19 @@ end)
 | `native_tool`    | The agent's own name for it, such as `"Bash"` in Claude Code or `"execute"` over ACP  |
 
 For shell commands, use [`smelt.shell.parse`](api/shell.md#smeltshellparse) instead of
-matching the text. It returns `nil` for anything but plain commands:
+matching the text. It returns `nil` for anything but plain commands. This allows a line such
+as `grep -r TODO src | head -5` only if every command in it is on a list:
 
 ```lua
-smelt.extend("permissions.check", "my.sessions", function(next, call)
+local allowed = { cat = true, grep = true, head = true, ls = true, wc = true }
+
+smelt.extend("permissions.check", "my.commands", function(next, call)
   local commands = call.tool == "bash" and smelt.shell.parse(call.args.command)
-  if commands and #commands == 1 and smelt.shell.join(commands[1]) == "smelt session list" then
-    return "allow"
+  if not commands then return next(call) end
+  for _, argv in ipairs(commands) do
+    if not allowed[argv[1]] then return next(call) end
   end
-  return next(call)
+  return "allow"
 end)
 ```
 

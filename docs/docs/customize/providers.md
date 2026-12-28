@@ -114,15 +114,7 @@ Use `openai-compatible` with the server's `/v1` URL. smelt reads the context
 limit from `/v1/models`. If it's missing, set `context_window` to the number
 of tokens the server allows per request.
 
-If tool calls appear as text, check the server's chat template and parser:
-
-- **vLLM:** use `--enable-auto-tool-choice` with `--tool-call-parser`.
-- **SGLang:** set `--tool-call-parser` for your model.
-- **llama.cpp:** use a tool-capable Jinja template (`--jinja`).
-
-For separate reasoning, check `--reasoning-parser` on vLLM and SGLang or
-`--reasoning-format` on llama.cpp. For cache hit counts, enable
-`--enable-prompt-tokens-details` on vLLM or `--enable-cache-report` on SGLang.
+If tool calls appear as text, check the server's chat template and tool parser.
 
 ## Claude Code
 
@@ -216,7 +208,6 @@ smelt.provider.register("ollama", {
 | ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
 | `name`                                                             | Model id as sent to the API                                                                                                       |
 | `temperature`, `top_p`, `top_k`                                    | Sampling                                                                                                                          |
-| `min_p`, `repeat_penalty`                                          | Sampling (`openai-compatible` only). smelt sends `repeat_penalty` as `repetition_penalty`.                                        |
 | `extra_body`                                                       | [Request fields](#extra-request-fields) that override provider defaults.                                                          |
 | `max_tokens`                                                       | Maximum output tokens. Defaults to the model's limit, or 4096 if unknown.                                                         |
 | `context_window`                                                   | Context size in tokens. Overrides provider metadata.                                                                              |
@@ -227,7 +218,6 @@ smelt.provider.register("ollama", {
 | `default_reasoning_effort`                                         | Level used when a selection is unsupported. Must be in `supported_reasoning_efforts`.                                             |
 | `thinking_token_budget`                                            | Per-response reasoning token limit for compatible Chat Completions endpoints                                                      |
 | `thinking_budgets`                                                 | Per-level budgets for budget-based thinking, e.g. `{ low = 2048, medium = 8192, high = 16384, max = 16384 }`                      |
-| `chat_template_kwargs`                                             | Chat-template options forwarded to OpenAI-compatible servers, e.g. `{ enable_thinking = true }`. Independent of reasoning effort. |
 | `supports_fast_mode`                                               | Enables `/fast` for this model                                                                                                    |
 | `input_modalities`                                                 | Accepted inputs, e.g. `{ "text", "image", "pdf" }`                                                                                |
 
@@ -240,8 +230,10 @@ Keep secrets out of `extra_body` because requests can appear in logs.
 Model values override provider defaults. Objects merge recursively, arrays
 replace, and `smelt.json.null` removes an inherited field. Explicit model
 settings and runtime overrides take precedence over `extra_body`.
-For servers that expect `repeat_penalty` instead of `repetition_penalty`,
-set `extra_body = { repeat_penalty = 1.1 }`.
+Put `min_p`, repetition penalties and `chat_template_kwargs` in `extra_body`,
+not directly on the model. Use the field names your server expects, for example
+`extra_body = { min_p = 0.05, repetition_penalty = 1.1 }`. For llama.cpp, use
+`repeat_penalty` instead of `repetition_penalty`.
 
 ### Custom reasoning models
 

@@ -23,7 +23,7 @@ Resolved capabilities for the active model/provider as `{ provider, provider_typ
 smelt.model.config(): table?
 ```
 
-Sampling overrides configured for the active model as `{ temperature, top_p, top_k, min_p, repeat_penalty, thinking_token_budget, thinking_budgets }`. Each field is `nil` unless the provider config sets it; `thinking_budgets` is `{ low, medium, high, max }`. Returns `nil` when no model is active. Capabilities, pricing and reasoning levels live in `capabilities()`, `pricing()` and `smelt.reasoning.options()`.
+Sampling overrides configured for the active model as `{ temperature, top_p, top_k, thinking_token_budget, thinking_budgets }`. Each field is `nil` unless the provider config sets it; `thinking_budgets` is `{ low, medium, high, max }`. Returns `nil` when no model is active. Capabilities, pricing and reasoning levels live in `capabilities()`, `pricing()` and `smelt.reasoning.options()`.
 
 ## `smelt.model.fast`
 

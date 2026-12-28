@@ -11,7 +11,8 @@ Steer the agent while it works, come back to a session later, and keep long task
 
 You don't have to wait for a response to finish. Keep typing:
 
-- `Enter` while busy queues your message for after the turn.
+- `Enter` while busy queues your message for after the turn. `↑` marks a message that is
+  still on its way to the session.
 - `Ctrl+Enter` or `Ctrl+Q` steers the response in progress.
 - `Enter` on an empty prompt promotes the next queued message to steering. The
   agent reads it once its running tools return.
@@ -109,7 +110,8 @@ multiplexer beside its list:
 smelt --preview --resume <SESSION_ID>
 ```
 
-- It shows a session that runs, here or on another machine. It never starts one.
+- It takes the address of a session that runs, such as `dev-vm/<id>` on another machine. It doesn't
+  start that one, only those that you open in it.
 - While its terminal has no focus, the session does not count it as open. It keeps no
   session running, and a turn that ends still needs your attention.
 - Once it has the focus, you can type, scroll and answer as in any other terminal.

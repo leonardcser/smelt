@@ -167,8 +167,6 @@ Request settings of a command. Plugin commands set them in the header of their M
 | `temperature` | `number` |  | Sampling temperature override. |
 | `top_p` | `number` |  | Nucleus-sampling cutoff override. |
 | `top_k` | `integer` |  | Top-k sampling cutoff override. |
-| `min_p` | `number` |  | Minimum-probability cutoff override. |
-| `repeat_penalty` | `number` |  | Repeat-penalty override. |
 | `reasoning_effort` | `string` |  | Reasoning-effort override. Known and provider-defined string labels are accepted. |
 
 ### `smelt.engine.CommandSpec`

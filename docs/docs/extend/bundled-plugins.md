@@ -190,8 +190,9 @@ To change the colors, set `SmeltPlotZero`, `SmeltPlotPos1` to `SmeltPlotPos5` an
 require("smelt.plugins.progress")
 ```
 
-The agent can then show live progress bars for long work, such as downloads. They run on a
-background command that prints lines like these, with a name for each bar if there are several:
+The agent can use `show_progress` to show live progress bars for long work, such as downloads.
+The command runs in the background and prints a line for each update. Give each bar a name
+when there are several:
 
 ```text
 42/100 page-42.png
@@ -255,9 +256,7 @@ require("smelt.plugins.peers")
 Lets the agents of your running smelt sessions message each other. Add it to each
 session. It needs Linux or macOS.
 
-- `list_peers` finds the other sessions of the project, across its worktrees. Set `all_projects` to search every project.
-  Use `query` to match part of a title, project, branch or path. Matching ignores case for ASCII letters.
-  Combine it with `status` to narrow results further, for example `{"query":"auth","status":"idle"}`.
+- `list_peers` lists the other sessions, those of the same project and its worktrees first.
 - `send_peer_message` sends one of them up to 4 KiB, whatever project it works in. It needs write access, so Read
   mode asks first. Success means the message was queued, not answered.
 
@@ -272,7 +271,8 @@ require("smelt.plugins.peers").setup({ hosts = { "dev-vm" }, name = "laptop" })
 ```
 
 If a machine can't be reached with `ssh`, it can
-[share its sessions](../guide/control.md#let-another-machine-reach-yours) instead.
+[share its sessions](../guide/control.md#let-another-machine-reach-yours) instead. Its name then starts
+with `@`: use `hosts = { "@laptop" }` here, and `name = "@laptop"` there.
 
 An agent only sees what is sent to it, not the other conversation. A message can wake
 an idle agent and cost tokens. Any process of your user can send one, so only turn it

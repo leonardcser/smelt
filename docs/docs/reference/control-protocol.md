@@ -59,20 +59,20 @@ that machine names them, without `host`. If it can't be reached, the request
 fails with what `ssh` printed.
 
 A machine that [shares its sessions](../guide/control.md#let-another-machine-reach-yours)
-is found by the name it chose, for `sessions/list` and `sessions/message` only.
-Other methods reach the machine that `ssh` knows by that name.
+as `laptop` is `@laptop`. It answers only `sessions/list`, `sessions/find` and
+`sessions/message`, and refuses the rest.
 
 Any request about a session also takes `caller`, the ID of the session that
 asks. It is only a label.
 
 ## Find a session
 
-| Method            | Parameters            | Result                                                                                                                                |
-| ----------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `sessions/list`   | None                  | `{sessions, incompatible}`: what runs                                                                                                 |
-| `sessions/find`   | `session`             | `{session}`: the full ID for one cut to 8 or more characters, running or saved                                                        |
-| `sessions/saved`  | Optional `started_by` | `{sessions}`: saved ones, newest first, or only those that this session started. `ended` tells [how each ended](#how-a-session-ended) |
-| `sessions/search` | `text`                | `{matches}`: `{session, history_index, user_match}` for each saved session whose conversation has it                                  |
+| Method            | Parameters            | Result                                                                                               |
+| ----------------- | --------------------- | ---------------------------------------------------------------------------------------------------- |
+| `sessions/list`   | None                  | `{sessions, incompatible}`: what runs                                                                |
+| `sessions/find`   | `session`             | `{session}`: the full ID for one cut to 8 or more characters, running or saved                       |
+| `sessions/saved`  | Optional `started_by` | `{sessions}`: saved ones, newest first, or only those that this session started                      |
+| `sessions/search` | `text`                | `{matches}`: `{session, history_index, user_match}` for each saved session whose conversation has it |
 
 ## Usage
 
@@ -80,19 +80,20 @@ asks. It is only a label.
 ones included, and answers `{totals}`, oldest first. All parameters are
 optional:
 
-| Parameter  | Meaning                                                                             |
-| ---------- | ----------------------------------------------------------------------------------- |
-| `since_ms` | Leave out calls before this time                                                    |
-| `until_ms` | Leave out calls from this time on                                                   |
-| `by`       | What to tell apart: any of `hour`, `day`, `provider`, `model`, `project`, `session` |
+| Parameter  | Meaning                                                                     |
+| ---------- | --------------------------------------------------------------------------- |
+| `since_ms` | Leave out calls before this time                                            |
+| `until_ms` | Leave out calls from this time on                                           |
+| `by`       | What to tell apart: any of `day`, `provider`, `model`, `project`, `session` |
 
 Without `by`, the answer is one total. Each total has `calls`,
 `prompt_tokens`, `completion_tokens`, `cache_read_tokens`,
 `cache_write_tokens`, `reasoning_tokens` and `cost_usd`, which is `null` when
 no call has a price. It also has what `by` asked for: `provider`, `model`,
-`project`, `session` and `start_ms`, when its hour or day starts. Others are
-`null`. Days are in UTC, and calls before yesterday may count as made in the
-first hour of their day. Add up days for weeks and months.
+`project`, `session` and `start_ms`, when its day starts. Others are `null`.
+Days are in UTC. Add them up for weeks and months. Calls before yesterday count
+as made when their day starts, so let `since_ms` and `until_ms` be the start of
+a day.
 
 ## Requests
 
@@ -154,7 +155,8 @@ Session records include `pid`, `state`, `workspace`, `session` and:
 - `activity`: `turn` (active ID or `null`), `queued`, `history_count`, `last_finished_turn` and `last_finished_at_ms`.
 - `control`: `approvals` (whether an approver is configured) and `requests`, the IDs that wait for a decision.
 - `windows`: PIDs of the processes on its machine whose terminals show the session, the latest last. Empty in the background. They differ from `pid`, the session itself.
-- `attachable`: Whether `smelt --resume <id>` can show the running session in another terminal. Missing if the session runs a smelt from before that was possible.
+- `attachable`: Whether `smelt --resume <id>` can show the running session in another terminal.
+- `ready`: Whether the session launched with all it needs. `false` while one that failed to launch exits.
 - `ending`: `true` while the process saves what is left and exits. Absent otherwise.
 
 ## Methods
@@ -183,7 +185,7 @@ Every method here requires `session`.
 | `sessions/modes`       | None                                                     | Registered modes with access and above-limit policy                                          |
 | `sessions/permissions` | None                                                     | Projects, roots, directory grants, tool and path approvals                                   |
 | `sessions/usage`       | Optional `refresh` provider name                         | `tokens`, `cost_usd` and `accounts` with `fetched_at_ms` and `report`                        |
-| `sessions/commands`    | None                                                     | Array of `{name, desc, args, spec?, busy, busy_varies?, headless}`                           |
+| `sessions/commands`    | None                                                     | Array of `{name, desc, args, spec?, busy, headless}`                                         |
 | `sessions/requests`    | None                                                     | Requests that wait for a decision                                                            |
 | `sessions/restart`     | None                                                     | Accepted if idle                                                                             |
 | `sessions/stop`        | Optional `now` to end running work too                   | Accepted if idle or `now`                                                                    |
@@ -273,9 +275,7 @@ always bring it to the current state. Of the `events` it gets the latest 64.
 | Parameter | Meaning                                                                                                                                                                                                                                                                    |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `since`   | The last `cursor` you got. You get only what came after it, also on a new connection.                                                                                                                                                                                      |
-| `before`  | An entry ID. The first update also has the entries before it, in `page`.                                                                                                                                                                                                   |
-| `after`   | The same for the entries after it                                                                                                                                                                                                                                          |
-| `at`      | The same for the entries around a [place](#read-more-of-the-transcript)                                                                                                                                                                                                    |
+| `wanted`  | [More entries](#read-more-of-the-transcript), which the first update that can has in `page`                                                                                                                                                                                |
 | `agent`   | `{session, since?}` of an agent that works for the session. Updates have its transcript too, in `agent`.                                                                                                                                                                   |
 | `viewer`  | `{id, focused, holds?, pid?, preview?}` if a person looks at your UI. An attended session stays for as long as one shows it. With `preview`, it counts only while focused or while it `holds` something. `holds` says what ending the session would lose, such as a draft. |
 
@@ -285,11 +285,11 @@ An update has these fields. All but `cursor` can be absent:
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `cursor`     | Names what you have seen. Opaque.                                                                                                                                                                 |
 | `reset`      | Forget everything before you apply this update                                                                                                                                                    |
-| `changed`    | The `key` of your last [action](#act-as-the-user) that this update shows. Every action with a `key` that the session did brings an update, also if nothing else changed.                          |
+| `acted`      | The `key` of your last [action](#act-as-the-user) that this update shows. Every action with a `key` that the session did brings an update, also if nothing else changed.                          |
 | `parts`      | The small documents that changed, each whole                                                                                                                                                      |
 | `events`     | What happened, as `{name, payload}`, such as `turn_end` or `notice`. Changes nothing by itself. A `reset` only has what happened before anyone followed.                                          |
 | `transcript` | `records`, the number of saved entries, and `changes`                                                                                                                                             |
-| `page`       | [Entries that you asked for](#read-more-of-the-transcript). With `reset` it has no entries, only the `prompt` above the ones you got. If it is missing with `reset`, ask with `sessions/earlier`. |
+| `page`       | [Entries that you asked for](#read-more-of-the-transcript). With `reset` it has no entries, only the `prompt` above the ones you got. If it is missing with `reset`, ask with `sessions/page`.    |
 | `unread`     | `true` if the entries you asked for can't be read now. The session tries again, and they follow in `page`.                                                                                        |
 | `agent`      | `{session, cursor, reset?, transcript}` of the agent that you watch. It has a cursor of its own.                                                                                                  |
 | `moved`      | `{session}`: the user [went on to another session](#when-the-user-moves-on).                                                                                                                      |
@@ -300,7 +300,7 @@ An update has these fields. All but `cursor` can be absent:
 | `status`                                   | The same as `sessions/get`                                                                                                                                                       |
 | `info`                                     | What `smelt.session.info()` returns there                                                                                                                                        |
 | `work`                                     | What the agent does now, and since when                                                                                                                                          |
-| `turn`                                     | `turn_active`, `pause` if the last turn stopped early, and `queues`, which tells whether `messages` and `commands` wait if they are sent now, and whether `steers` join the turn |
+| `turn`                                     | `turn_active`, and `pause` if the last turn stopped early                                                                                                                        |
 | `requests`                                 | What waits for the user                                                                                                                                                          |
 | `queue`                                    | Input that waits, as `{stage, text, sent_at_ms}`                                                                                                                                 |
 | `signals`                                  | Values that plugins share with every UI, by name                                                                                                                                 |
@@ -326,25 +326,34 @@ transcript, subscribe again without `since`.
 
 ### Read more of the transcript
 
-Ask with `sessions/earlier`, `sessions/later` or `sessions/at`, one at a time: a new request
-replaces one that waits. The answer is the `page` of an update, whose other changes come first:
+Ask with `sessions/page`, one page at a time: a new request replaces one that waits. `wanted` is one
+of these:
 
-| Field                   | Meaning                                                                                       |
-| ----------------------- | --------------------------------------------------------------------------------------------- |
-| `before`, `after`, `at` | What you asked for                                                                            |
-| `entries`               | The entries, oldest first, without gaps                                                       |
-| `first`                 | The number of saved entries before them. Missing if the transcript has no entry with that ID. |
-| `end`                   | `true` if the transcript ends with them                                                       |
-| `prompt`                | `{id, text}`, the user's last message before them. Not with `after`.                          |
+| `wanted`           | Entries               |
+| ------------------ | --------------------- |
+| `{"before": <id>}` | Before the entry `id` |
+| `{"after": <id>}`  | After the entry `id`  |
+| `{"at": <place>}`  | Around a place        |
 
 A place is `"start"`, `"end"`, `{"entry": <id>}`, or `{"record": <n>}`, behind `n` saved entries.
-Its page has some entries on both sides. They don't have to touch the ones you have, so forget
+
+The answer is the `page` of an update, whose other changes come first. It repeats `wanted`. What it
+`found` is missing if the transcript no longer has the entry that `wanted` names, and else has:
+
+| Field     | Meaning                                                              |
+| --------- | -------------------------------------------------------------------- |
+| `entries` | The entries, oldest first, without gaps                              |
+| `first`   | The number of saved entries before them                              |
+| `end`     | `true` if the transcript ends with them                              |
+| `prompt`  | `{id, text}`, the user's last message before them. Not with `after`. |
+
+The page of a place has some entries on both sides. They don't have to touch the ones you have, so forget
 those. From then on, also ignore new entries behind one you don't have, until a page had `end`.
 
 ### Search the transcript
 
 `sessions/find_entry` looks for `text` in all entries, also those you don't have, and returns the ID
-of the next one that may show it. Then ask for that entry with `sessions/at`.
+of the next one that may show it. Then ask for the page around that entry.
 
 | Parameter  | Meaning                                                                                                                                              |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -361,14 +370,12 @@ show the text after all, search on from there.
 These take the `subscription`. They reach the session in the order you send them, on the
 connection that shows it:
 
-| Method                | Parameters                           | Effect                                                                                           |
-| --------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------ |
-| `sessions/act`        | `subscription`, `action`, `key?`     | [Act as the user](#act-as-the-user)                                                              |
-| `sessions/earlier`    | `subscription`, `before`, `through?` | An update brings the entries before that one, or all back to `through`, as far as one update can |
-| `sessions/later`      | `subscription`, `after`              | An update brings the entries after that one                                                      |
-| `sessions/at`         | `subscription`, `at`                 | An update brings the entries around a place                                                      |
-| `sessions/watch`      | `subscription`, `agent?`             | Updates have the transcript of the agent with that session, or of none                           |
-| `sessions/start_over` | `subscription`                       | The next update has everything again, with `reset`                                               |
+| Method                | Parameters                       | Effect                                                                 |
+| --------------------- | -------------------------------- | ---------------------------------------------------------------------- |
+| `sessions/act`        | `subscription`, `action`, `key?` | [Act as the user](#act-as-the-user)                                    |
+| `sessions/page`       | `subscription`, `wanted`         | An update brings [these entries](#read-more-of-the-transcript)         |
+| `sessions/watch`      | `subscription`, `agent?`         | Updates have the transcript of the agent with that session, or of none |
+| `sessions/start_over` | `subscription`                   | The next update has everything again, with `reset`                     |
 
 An answer comes after an update that shows what the request did. Answers to several requests can
 come in any order.
@@ -437,7 +444,6 @@ cancelled message, and what a `call` returned.
 | `unknown_session`     | No controllable process has this session open                                                              |
 | `not_running`         | The session is saved, but no process runs it. `ended` tells [how it ended](#how-a-session-ended), if known |
 | `unsupported`         | The session runs a smelt version that can't take the request                                               |
-| `outdated`            | The session runs a smelt from before other terminals could show it                                         |
 | `stale_turn`          | The turn to steer or cancel no longer runs                                                                 |
 | `turn_running`        | The turn hasn't finished                                                                                   |
 | `turn_expired`        | The turn is older than the latest 128                                                                      |
@@ -461,5 +467,5 @@ counts until it finishes, even after disconnect.
 A saved session keeps `{at_ms, how, by?}` from when its process ended until one runs it
 again. It is missing if an older smelt ran it last. A restart does not end a session.
 
-- `how`: `stopped` by someone, `left` by its user with nothing to do, `idle` for too long, `disconnected` from its terminal, `done` with its one task, `failed`, or `signal`. `crashed` if its process was gone without a word, with `at_ms` from its last save. `restarting` if no other process went on with it.
-- `by`: who `stopped` it, and absent for any other `how`. `"user"` in a UI that showed it, `{"session": {id, title?}}` for the `caller` that did, `"program"` for one that gave no `caller`, or `"itself"`. A `caller` is a label, not proof.
+- `how`: `stopped` by someone, `finished` with nothing left to do or nobody to do it for, or `failed`. `crashed` if its process was gone without a word, with `at_ms` from its last save. `restarting` if no other process went on with it.
+- `by`: who `stopped` it, and absent for any other `how`. `"user"` in a UI that showed it, `{"session": {id, title?}}` for the `caller` that did, `"program"` for one that gave no `caller` or sent a signal, or `"itself"`. A `caller` is a label, not proof.

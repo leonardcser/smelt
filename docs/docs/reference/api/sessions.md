@@ -44,6 +44,18 @@ Delete the saved session with `id`. Returns `true`, or `nil, err` when the sessi
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
+## `smelt.sessions.find`
+
+```lua
+smelt.sessions.find(id: string): smelt.sessions.Session?, string?
+```
+
+Find the session at `id`, whose own part may be cut to 8 or more characters,
+whether it runs or is only saved. Must run in a yieldable task. Returns
+`nil, err` if none or several match.
+
+Types: [`smelt.sessions.Session`](sessions.md#smeltsessionssession)
+
 ## `smelt.sessions.get`
 
 ```lua
@@ -65,16 +77,14 @@ smelt.sessions.list(opts?: smelt.sessions.ListOpts): table[]?, string?
 List saved sessions other than the current one, newest first, reading
 the store off the main thread. Must run in a yieldable task. Rows are
 `{ id, host?, title?, slug?, subtitle?, mode?, cwd?, project?, worktree?, gone,
-parent_id?, started_by?, ended?, updated_at_ms, created_at_ms, size_bytes? }`;
+parent_id?, started_by?, updated_at_ms, created_at_ms, size_bytes? }`;
 `subtitle` is the start of the first user message. `project` is
 `{ name, root, current }`: the repository's main checkout the session
 ran in (the directory itself outside Git), and whether it is the
 current working directory's project. `worktree` names the linked
 worktree the session ran in. `gone` is true once that directory, or
 that worktree, no longer exists. `parent_id` is the session it was forked
-from, `started_by` the one that started it. `ended` tells how it ended, as
-`{ at_ms, how, by? }`, unless it runs or that is unknown. `by`, for
-`how = "stopped"`, is `"user"`, `"program"`, `"itself"` or `{ session = { id, title? } }`.
+from, `started_by` the one that started it.
 Returns `nil, err` when the store cannot be read.
 
 Types: [`smelt.sessions.ListOpts`](sessions.md#smeltsessionslistopts)
@@ -166,7 +176,7 @@ Where `smelt.sessions` looks.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `host` | `string` |  | Look on this machine instead, by the name `ssh` knows it by. |
+| `host` | `string` |  | Look on this machine instead, by the name `ssh` knows it by, or `@name` if it shares its sessions with this one. |
 
 ### `smelt.sessions.ListOpts`
 

@@ -80,22 +80,22 @@ These also work with a command, such as `smelt config check --clean`.
 
 ## Commands
 
-| Command                                            | Description                                    |
-| -------------------------------------------------- | ---------------------------------------------- |
-| `smelt auth`                                       | Add a provider, sign in or sign out            |
-| `smelt config default`                             | Print an example `init.lua` with every setting |
-| `smelt config check`                               | Load your config and report errors             |
-| `smelt models [--json]`                            | List keys for `--model` or full model details  |
-| [`smelt diff`](#smelt-diff-files-and-search)       | Review changes                                 |
-| [`smelt edit`](#smelt-diff-files-and-search)       | Edit a file                                    |
-| [`smelt open`](#smelt-diff-files-and-search)       | View a file                                    |
-| [`smelt files`](#smelt-diff-files-and-search)      | Find files by name                             |
-| [`smelt search`](#smelt-diff-files-and-search)     | Search in files                                |
-| [`smelt export`](#smelt-export)                    | Export a session as JSONL                      |
-| [`smelt session`](#smelt-session)                  | Check, back up or complete sessions            |
-| [`smelt session`](#live-sessions), `smelt control` | Read and drive running sessions                |
-| [`smelt status`](#smelt-status)                    | Show what running smelt processes do           |
-| [`smelt upgrade`](#smelt-upgrade)                  | Install the newest version                     |
+| Command                                            | Description                                                                      |
+| -------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `smelt auth`                                       | Add a provider, sign in or sign out                                              |
+| `smelt config default`                             | Print an example `init.lua` with every setting                                   |
+| `smelt config check`                               | Load your config and report errors                                               |
+| `smelt models [--json]`                            | List model keys and resolved aliases. `--json` includes capabilities and prices. |
+| [`smelt diff`](#smelt-diff-files-and-search)       | Review changes                                                                   |
+| [`smelt edit`](#smelt-diff-files-and-search)       | Edit a file                                                                      |
+| [`smelt open`](#smelt-diff-files-and-search)       | View a file                                                                      |
+| [`smelt files`](#smelt-diff-files-and-search)      | Find files by name                                                               |
+| [`smelt search`](#smelt-diff-files-and-search)     | Search in files                                                                  |
+| [`smelt export`](#smelt-export)                    | Export a session as JSONL                                                        |
+| [`smelt session`](#smelt-session)                  | Check, back up or complete sessions                                              |
+| [`smelt session`](#live-sessions), `smelt control` | Read and drive running sessions                                                  |
+| [`smelt status`](#smelt-status)                    | Show what running smelt processes do                                             |
+| [`smelt upgrade`](#smelt-upgrade)                  | Install the newest version                                                       |
 
 ### smelt diff, files and search
 
@@ -212,6 +212,7 @@ can't read.
 | `state_since_ms`, `updated_at_ms`        | When the state began, and the last change                                                    |
 | `windows`                                | Processes here whose terminals show the session, the latest last. None in the background     |
 | `attachable`                             | Whether `smelt --resume` can show it in another terminal                                     |
+| `ready`                                  | Whether it launched with all it needs                                                        |
 | `focused`                                | Whether its terminal has focus                                                               |
 | `running_procs`, `running_agents`        | Number of background commands and subagents                                                  |
 | `workspace.cwd`, `workspace.root`        | Working directory, and its Git checkout                                                      |
@@ -242,6 +243,7 @@ Servers started with `background_no_followup` do not count.
 | `--background`       | Return at once                                                                    |
 | `--channel stable`   | Use the latest release                                                            |
 | `--channel unstable` | Use the last commit of `main` that passed its tests                               |
+| `--policy auto`      | Install only what [automatic upgrades](#turn-off-automatic-upgrades) would        |
 | `--json`             | Print JSON                                                                        |
 
 smelt also upgrades on its own: it checks at startup and every hour, and installs in the
@@ -252,8 +254,9 @@ This needs write access to the directory of `smelt`, as in `~/.local/bin`. For
 `/usr/local/bin`, run `sudo smelt upgrade`. A smelt that you built yourself, also with
 `cargo install`, only tells you. After one `smelt upgrade` it installs new versions on its own.
 
-A build of `main` is ready about an hour after its commit. smelt never replaces a commit that is
-newer or that is not on `main`.
+The unstable channel only upgrades published builds: releases and builds of `main`. It never replaces
+a smelt that you built yourself, since that may come from another branch. Install a release first to
+use it.
 
 #### Restart
 
@@ -273,8 +276,8 @@ newer or that is not on `main`.
 - It waits for commands and agents that report back, and for
   [programs in windows](../extend/ui.md#programs-in-windows). Servers and other
   `background_no_followup` commands are stopped and run again.
-- Sessions also follow other installs, such as `cargo install`, but never move to an older
-  version by themselves.
+- Sessions also notice other installs, such as `cargo install`. They only move by themselves from one
+  published build to another that is not older. For a smelt that you built yourself, run `/restart`.
 
 #### Turn off automatic upgrades
 
@@ -297,5 +300,5 @@ restarting your sessions. See [`autoupgrade`](../customize/settings.md#autoupgra
 | `3`   | Headless: the turn failed, or the model gave no usable answer after two retries |
 | `130` | Headless: interrupted                                                           |
 
-A headless run without a message exits with `1`, and one with a `!` shell command with the
-code of that command.
+A headless run without a message exits with `1`, and so does one whose message is a slash
+command or a `!` shell command.

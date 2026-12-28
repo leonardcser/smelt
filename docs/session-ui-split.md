@@ -112,7 +112,7 @@ UI runs its own clock from there.
 
 A client can also watch the transcript of one agent that works for the session. It
 arrives in the same updates, with a cursor of its own. A saved session that nobody runs
-has no feed: its preview reads the store.
+has no feed: its preview reads the same pages from the store, and applies them the same way.
 
 ## Requests
 
@@ -128,9 +128,9 @@ session decides, and the result shows in the feed of every client.
   for its end stays unanswered, and the UI sends it again to the process that goes on.
   After a crash nothing is sent again: a message without an answer returns to the prompt.
 - An answer comes after an update that shows what the request did, so a UI never has to
-  guess. Until then it shows its own request, in one list that the updates clear. The
-  session tells what it would queue, so a message shows where it lands: in the queue, or
-  at the end of the transcript. A command that waits for an answer says that it loads.
+  guess. Until then it shows its own request, in one list that the updates clear. A
+  message or command shows as sending, behind the queue. The session alone decides whether
+  it starts, steers, waits or runs a command.
 - Input that a cancelled turn gives back returns to the UI that sent it.
 - The first answer to a request wins. It leaves `requests`, which closes the
   dialog in every UI.
@@ -161,9 +161,11 @@ both sides need is a **signal of the session** (`home = "session"`), which the
 session writes and every UI reads.
 
 A UI calls what belongs to the session with the same function, which then asks the
-session. `bootstrap/remote.lua` gives every function its home, and a test fails for one
-without. Which ones cross is settled when a UI loads, so one that goes to a session on
-another machine starts again there.
+session. Each function declares its home where it is registered: `.at(Home::Session)` in
+Rust, `internal.remote.home(path, "session")` in Lua. One without a home runs where it is
+called, and a test fails for a Lua function without one beside functions that cross.
+`bootstrap/remote.lua` then replaces the ones that cross. Which ones do is settled when a
+UI loads, so one that goes to a session on another machine starts again there.
 
 UI code that touches files, Git or processes acts on the session's machine, and
 `smelt.here` on its own. A program in a window runs over there too, through an `ssh` of
