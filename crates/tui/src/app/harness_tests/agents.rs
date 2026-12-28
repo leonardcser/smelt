@@ -1652,4 +1652,24 @@ fn the_viewer_shows_sessions_that_this_one_started_and_their_newest_output() {
     for hidden in ["ctrl+x stop", "o attach", "Unrelated worker"] {
         assert!(!frame.contains(hidden), "{frame}");
     }
+
+    app.run_lua_result(
+        r#"
+        smelt.sessions.live = function() return {} end
+        outcome = 'complete'
+        smelt.sessions.get = function()
+            return {
+                submissions = function() return {} end,
+                turns = function() return { turns = { { outcome = 'cancelled' }, { outcome = outcome } } } end,
+            }
+        end
+        "#,
+    )
+    .unwrap();
+    let frame = wait_for(&mut app, "1 done");
+    assert!(!frame.contains("ctrl+x stop"), "{frame}");
+    app.run_lua_result("outcome = 'failed'").unwrap();
+    say("last report");
+    let frame = wait_for(&mut app, "1 failed");
+    assert!(!frame.contains("ctrl+x stop"), "{frame}");
 }

@@ -169,6 +169,36 @@ fn ephemeral_headless_session_is_visible_only_while_running() {
 }
 
 #[test]
+fn saved_headless_children_report_their_finished_turn_without_a_submission() {
+    for outcome in ["complete", "failed"] {
+        let dir = Home::new();
+        let home = dir.path();
+        let (mut cmd, request) = model(home, "", 1);
+        let mut owner = spawn_owner(
+            cmd.env("SMELT_SESSION_ID", "a".repeat(64))
+                .args(["--headless", "hello"]),
+        );
+        let (mut stream, _) = request();
+        let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
+        let live = rpc.call("sessions/list", json!({})).0;
+        let session = &live["sessions"][0]["session"]["id"];
+        if outcome == "complete" {
+            answer(stream, "done");
+        } else {
+            write!(
+                stream,
+                "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            drop(stream);
+        }
+        assert_eq!(owner.child.wait().unwrap().success(), outcome == "complete");
+        let turns = rpc.call("sessions/turns", json!({"session":session})).0;
+        assert_eq!(turns["turns"][0]["outcome"], outcome, "{turns}");
+    }
+}
+
+#[test]
 fn discover_child_by_pid_and_reconcile_missed_turns() {
     let dir = Home::new();
     let home = dir.path();

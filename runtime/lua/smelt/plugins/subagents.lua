@@ -85,7 +85,7 @@ local function started_run(row)
     changed_at_ms = row.updated_at_ms,
     elapsed_ms = working and smelt.time.now_ms() - row.live.since_ms or nil,
     attach = not headless and function() smelt.detach(row.id) end or nil,
-    stop = not headless and function()
+    stop = row.live and not headless and function()
       started.read_at = nil
       smelt.spawn(function() started_sessions.stop(row.id) end)
     end or nil,

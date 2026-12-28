@@ -105,7 +105,14 @@ function M.status(row)
   for _, job in ipairs(jobs) do
     if job.state == "running" or job.state == "preparing" then return "running" end
   end
-  return jobs[1] and status_of(session:receipt(jobs[1].submission):state()) or "queued"
+  if jobs[1] then return status_of(session:receipt(jobs[1].submission):state()) end
+  if row.live then return "queued" end
+  -- A headless prompt starts a turn without a submission. Read all retained
+  -- summaries (at most 128), oldest first, to find how the last one ended.
+  local page = session:turns({ limit = 128 })
+  local last = page and page.turns[#page.turns]
+  if not last then return "failed" end
+  return last.outcome == "complete" and "completed" or last.outcome
 end
 
 -- Cancel what it works on and what waits for it. Returns why it could not.
