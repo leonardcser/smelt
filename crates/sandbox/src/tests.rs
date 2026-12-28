@@ -104,6 +104,14 @@ fn standard_streams_and_null_device_stay_writable() {
 }
 
 #[test]
+fn sandboxed_processes_can_allocate_a_pty() {
+    let Some(output) = run(&[], "python3 -c 'import os; os.openpty()'") else {
+        return;
+    };
+    assert!(succeeded(&output), "{output:?}");
+}
+
+#[test]
 fn child_processes_inherit_the_sandbox() {
     let other = tempfile::tempdir().unwrap();
     let target = other.path().join("a");
