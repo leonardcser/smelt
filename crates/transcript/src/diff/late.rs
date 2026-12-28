@@ -19,6 +19,10 @@ use super::{Diff, DiffView};
 /// wait long.
 const REQUEST_LINES: usize = 4096;
 
+/// How far around what a window shows its text is here soon, so that scrolling
+/// finds it and highlighting knows what the shown lines are in.
+const NEAR_LINES: usize = 4096;
+
 /// Where the text of a line is in its patch, unless it comes later.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Place {
@@ -56,8 +60,8 @@ impl Place {
 pub(super) struct LateText {
     /// The text by raw line. That of a line that came with the diff stays empty.
     lines: Vec<OnceLock<Box<str>>>,
-    /// The raw lines to get even if no view asks for them, first to last.
-    rest: Mutex<VecDeque<Range<usize>>>,
+    /// The raw lines outside the folds that a view starts with, first to last.
+    unfolded: Vec<Range<usize>>,
     sought: Mutex<Sought>,
 }
 
@@ -78,11 +82,11 @@ struct SoughtLines {
 }
 
 impl LateText {
-    /// For a diff of `lines` raw lines. `rest` gives those outside closed folds.
-    pub fn new(lines: usize, rest: impl Iterator<Item = Range<usize>>) -> Self {
+    /// For a diff of `lines` raw lines, `unfolded` of them outside closed folds.
+    pub fn new(lines: usize, unfolded: Vec<Range<usize>>) -> Self {
         Self {
             lines: std::iter::repeat_with(OnceLock::new).take(lines).collect(),
-            rest: Mutex::new(rest.collect()),
+            unfolded,
             sought: Mutex::default(),
         }
     }
@@ -99,6 +103,39 @@ impl LateText {
 
     pub fn get(&self, raw: usize) -> Option<&str> {
         self.lines.get(raw)?.get().map(AsRef::as_ref)
+    }
+
+    /// The unfolded lines near `shown`, first to last.
+    fn near(&self, mut shown: Vec<Range<usize>>) -> Vec<Range<usize>> {
+        shown.sort_unstable_by_key(|lines| lines.start);
+        let mut near = Vec::new();
+        let mut done = 0;
+        for lines in shown {
+            let start = self.unfolded_before(lines.start).max(done);
+            done = self.unfolded_after(lines.end).max(done);
+            let first = self.unfolded.partition_point(|open| open.end <= start);
+            let open = self.unfolded[first..].iter();
+            near.extend(
+                open.take_while(|open| open.start < done)
+                    .map(|open| open.start.max(start)..open.end.min(done)),
+            );
+        }
+        near
+    }
+
+    /// Where the last [`NEAR_LINES`] unfolded lines before `raw` start.
+    fn unfolded_before(&self, raw: usize) -> usize {
+        let ranges = &self.unfolded[..self.unfolded.partition_point(|open| open.start < raw)];
+        let lines = ranges.iter().rev();
+        let mut lines = lines.flat_map(|open| (open.start..open.end.min(raw)).rev());
+        lines.nth(NEAR_LINES - 1).unwrap_or(0)
+    }
+
+    /// Where the first [`NEAR_LINES`] unfolded lines from `raw` on end.
+    fn unfolded_after(&self, raw: usize) -> usize {
+        let ranges = &self.unfolded[self.unfolded.partition_point(|open| open.end <= raw)..];
+        let mut lines = ranges.iter().flat_map(|open| open.start.max(raw)..open.end);
+        lines.nth(NEAR_LINES).unwrap_or(self.lines.len())
     }
 }
 
@@ -118,13 +155,17 @@ impl Diff {
         runs
     }
 
-    /// The first lines of `rest` without their text. Drops what comes before
-    /// them from it.
-    fn missing_rest(&self, rest: &mut VecDeque<Range<usize>>) -> Vec<Range<usize>> {
-        let missing = self.missing(rest.iter().cloned());
+    /// The first of the `sought` lines without their text. Drops what comes
+    /// before them.
+    fn missing_sought(&self, sought: &mut SoughtLines) -> Vec<Range<usize>> {
+        let missing = self.missing(sought.lines.iter().cloned());
         let first = missing.first().map_or(usize::MAX, |run| run.start);
-        while rest.pop_front_if(|lines| lines.end <= first).is_some() {}
-        if let Some(lines) = rest.front_mut() {
+        while sought
+            .lines
+            .pop_front_if(|lines| lines.end <= first)
+            .is_some()
+        {}
+        if let Some(lines) = sought.lines.front_mut() {
             lines.start = first;
         }
         missing
@@ -138,7 +179,7 @@ impl Diff {
         let Some(sought) = sought.views.get_mut(&view) else {
             return TextStatus::Here;
         };
-        if self.missing_rest(&mut sought.lines).is_empty() {
+        if self.missing_sought(sought).is_empty() {
             TextStatus::Here
         } else if sought.failed {
             TextStatus::Unavailable
@@ -148,12 +189,12 @@ impl Diff {
     }
 
     /// The next lines that something waits for.
-    fn missing_sought(&self, late: &LateText) -> Vec<Range<usize>> {
+    fn next_sought(&self, late: &LateText) -> Vec<Range<usize>> {
         let mut sought = late.sought.lock().unwrap();
         let mut waiting = sought.views.values_mut().filter(|sought| !sought.failed);
         waiting
             .find_map(|sought| {
-                let missing = self.missing_rest(&mut sought.lines);
+                let missing = self.missing_sought(sought);
                 (!missing.is_empty()).then_some(missing)
             })
             .unwrap_or_default()
@@ -183,24 +224,22 @@ impl TextLoader {
     }
 
     /// The raw lines to get next: what a window shows, then what something waits
-    /// for, then what a window may show soon, then the rest of a shown diff.
-    /// `None` once no view is left.
+    /// for, then what a window may show soon. `None` once no view is left.
     pub fn wanted(&self) -> Option<Vec<Range<usize>>> {
         let (diff, syntax) = (self.diff.upgrade()?, self.syntax.upgrade()?);
         let Some(late) = &diff.late else {
             return Some(Vec::new());
         };
         let (visible, prefetch) = syntax.requested();
-        let shown = !visible.is_empty();
-        let mut wanted = diff.missing(visible);
+        let mut wanted = diff.missing(visible.iter().cloned());
         if wanted.is_empty() {
-            wanted = diff.missing_sought(late);
+            wanted = diff.next_sought(late);
         }
         if wanted.is_empty() {
             wanted = diff.missing(prefetch);
         }
-        if wanted.is_empty() && shown {
-            wanted = diff.missing_rest(&mut late.rest.lock().unwrap());
+        if wanted.is_empty() {
+            wanted = diff.missing(late.near(visible));
         }
         Some(wanted)
     }
@@ -248,7 +287,7 @@ impl TextLoader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use smelt_buffer::document::{DocumentViewport, RowSource, RowView};
+    use smelt_buffer::document::{DocumentViewport, RowSource, RowView, TextSeek};
     use smelt_buffer::theme::Theme;
 
     /// Show `rows` of `view` until their syntax is ready.
@@ -283,13 +322,37 @@ mod tests {
         let whole = DiffView::new(Arc::new(Diff::parse(patch)), 3);
         let view = Arc::new(DiffView::from_data(whole.to_data().unwrap()));
         let loader = view.loader();
-        let window = RowView::new(view.clone());
-        show(&window, 0..40);
+        let _seek = TextSeek::new(view.clone(), 0..view.snapshot().total_rows);
         let answers = std::iter::from_fn(|| Some(get(&loader, &whole)));
         let answers = answers.take_while(|wanted| !wanted.is_empty()).count();
         assert!((1..=10).contains(&answers), "{answers}");
         let last = whole.diff.lines.len() - 1;
         assert_eq!(view.diff.source(last), whole.diff.source(last));
+    }
+
+    #[test]
+    fn a_window_gets_the_text_near_it_and_no_more() {
+        let edits = 8000;
+        let hunk = format!("{}-old\n+new\n", " same same same same\n".repeat(98));
+        let patch = format!(
+            "diff --git a/a.txt b/a.txt\n@@ -1,{0} +1,{0} @@\n{1}",
+            edits * 99,
+            hunk.repeat(edits)
+        );
+        let whole = DiffView::new(Arc::new(Diff::parse(patch)), 3);
+        let view = Arc::new(DiffView::from_data(whole.to_data().unwrap()));
+        let loader = view.loader();
+        let window = RowView::new(view.clone());
+        let total = view.snapshot().total_rows;
+        let here = |rows: Range<u64>| view.unread_row(rows, true).is_none();
+        let middle = total / 2;
+        assert!(!here(middle..middle + 40));
+        show(&window, middle..middle + 40);
+        while !get(&loader, &whole).is_empty() {}
+        // Folds have a row but no text to get.
+        assert!(here(middle - 4000..middle + 4000));
+        assert!(!here(middle + 8000..middle + 8100));
+        assert!(!here(total - 100..total));
     }
 
     #[test]
@@ -332,8 +395,10 @@ mod tests {
         let expected = RowView::new(Arc::new(whole.fork()));
         show(&expected, last.clone());
         assert_eq!(rows(&view, last.clone()), rows(&whole, last));
+        let seek = TextSeek::new(view.clone(), 0..total);
         while !get(&loader, &whole).is_empty() {}
         assert_eq!(texts(&view), texts(&whole));
+        drop(seek);
 
         let fold = 6;
         assert_eq!(view.toggle_fold(fold), whole.toggle_fold(fold));

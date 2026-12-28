@@ -189,14 +189,14 @@ impl Diff {
         if !(0..self.lines.len()).any(late) {
             return;
         }
-        let mut rest = Vec::new();
+        let mut unfolded = Vec::new();
         let mut start = 0;
         for fold in self.context_folds(0..self.lines.len(), context) {
-            rest.push(start..fold.start);
+            unfolded.push(start..fold.start);
             start = fold.end;
         }
-        rest.push(start..self.lines.len());
-        self.late = Some(LateText::new(self.lines.len(), rest.into_iter()));
+        unfolded.push(start..self.lines.len());
+        self.late = Some(LateText::new(self.lines.len(), unfolded));
     }
 }
 
