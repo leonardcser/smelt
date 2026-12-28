@@ -3,7 +3,7 @@ import { existsSync, globSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { parse as parseYaml } from "yaml";
-import { home, versions, type Version } from "./versions";
+import { home, published, type Version } from "./versions";
 
 export interface Page {
   /** Where it was read from. Its assets and code samples are there too. */
@@ -23,8 +23,8 @@ const folder = (version: Version) => join(version.root, "docs/docs");
 export const slug = (file: string) => file.replace(/(^|\/)index\.md$/, "$1").replace(/\.md$/, "/");
 
 export const isChangelog = (file: string) => file.startsWith("changelog/");
-/** The changelog's index and the notes of every release. Main can also hold notes of one that is not out yet. */
-const changelog = globSync("changelog/*.md", { cwd: folder(home) }).map((file) => file.replaceAll("\\", "/"));
+const [main] = published;
+const changelog = globSync("changelog/*.md", { cwd: folder(main) }).map((file) => file.replaceAll("\\", "/"));
 
 /** Pages that do not belong to one version of the docs. They come from main and live outside the versions. */
 export const SITE_PAGES: Record<string, string> = {
@@ -57,7 +57,7 @@ export function files(version: Version): Set<string> {
   let all = listed.get(version.name);
   if (!all) {
     const found = globSync("**/*.md", { cwd: folder(version) }).map((file) => file.replaceAll("\\", "/"));
-    all = new Set(found.filter((file) => !(file in SITE_PAGES) && !isChangelog(file)).sort());
+    all = new Set(found.filter((file) => !(file in SITE_PAGES)).sort());
     listed.set(version.name, all);
   }
   return all;
@@ -80,14 +80,11 @@ export function menu(version: Version): Entry[] {
     return typeof value === "string" ? { title: name, file: value } : { title: name, entries: value.map(entry) };
   };
   const versioned = (item: Entry): Entry[] => {
-    if ("file" in item) return isChangelog(item.file) === item.file in SITE_PAGES ? [item] : [];
+    if ("file" in item) return isChangelog(item.file) || !(item.file in SITE_PAGES) ? [item] : [];
     const entries = item.entries.flatMap(versioned);
     return entries.length ? [{ ...item, entries }] : [];
   };
-  const { file, title } = page(
-    versions.find((v) => v.name === "main")!,
-    "guide/design.md",
-  );
+  const { file, title } = page(main, "guide/design.md");
   return [...(nav as TomlEntry[]).map(entry).flatMap(versioned), { title, file }];
 }
 
@@ -109,7 +106,7 @@ export function resolveLink(version: Version, from: string, target: string): str
   const file = posix.join(posix.dirname(from), target);
   if (file in SITE_PAGES) return SITE_PAGES[file];
   // Pages outside the versions come from main and can link to what the newest release lacks.
-  const holder = [version, versions.at(1)!].find((v) => files(v).has(file));
+  const holder = [version, main].find((v) => files(v).has(file));
   return holder && address(holder, file);
 }
 
