@@ -233,10 +233,12 @@ pub(super) async fn follow(ui: String, mut wants: mpsc::UnboundedReceiver<LineCo
                 let back = left.as_ref().map(|left| left.follow.client().clone());
                 match opened {
                     Ok(()) => {
-                        if let Some(Before { mut follow, then: Some(then) }) = left {
-                            let _ = timeout(LEAVE_BEHIND, leave(&mut follow, &ui, then)).await;
-                        }
-                        let (next, follow) = follow_one(&ui, show, back, &mut wants).await;
+                        // The next one shows meanwhile. Whatever follows it waits
+                        // for both, as the user may come back.
+                        let ((next, follow), ()) = tokio::join!(
+                            follow_one(&ui, show, back, &mut wants),
+                            leave_behind(left, &ui),
+                        );
                         before = follow.map(|follow| Before { follow, then: None });
                         next
                     }
@@ -251,12 +253,17 @@ pub(super) async fn follow(ui: String, mut wants: mpsc::UnboundedReceiver<LineCo
             next = wants.recv() => next,
         };
     }
+    leave_behind(before, &ui).await;
+}
+
+/// Tells the session of `before` that the UI `ui` left it, if its user did.
+async fn leave_behind(before: Option<Before>, ui: &str) {
     if let Some(Before {
         mut follow,
         then: Some(then),
     }) = before
     {
-        let _ = timeout(LEAVE_BEHIND, leave(&mut follow, &ui, then)).await;
+        let _ = timeout(LEAVE_BEHIND, leave(&mut follow, ui, then)).await;
     }
 }
 
