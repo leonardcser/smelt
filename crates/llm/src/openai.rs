@@ -213,6 +213,9 @@ fn build_body_with_user_shape(
                 "name": t.function.name,
                 "description": t.function.description,
                 "parameters": t.function.parameters,
+                // The Responses API otherwise tries strict mode, which makes
+                // the model fill in every optional parameter.
+                "strict": false,
             })
         })
         .collect();
@@ -1067,6 +1070,7 @@ mod tests {
         assert_eq!(t["name"], "do");
         assert_eq!(t["description"], "desc");
         assert_eq!(t["parameters"]["type"], "object");
+        assert_eq!(t["strict"], false);
     }
 
     #[test]
