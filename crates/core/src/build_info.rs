@@ -14,8 +14,10 @@ pub struct BuildInfo {
     pub version: &'static str,
     /// Short commit.
     pub sha: Option<&'static str>,
-    /// Full commit.
-    pub revision: Option<&'static str>,
+    /// Commits up to this one, if the build is published. Those builds are all
+    /// from `main`, so the greater of two is newer. A source build may come from
+    /// any branch, where the number says nothing.
+    pub order: Option<u32>,
     /// When the commit was made.
     pub date: Option<&'static str>,
     pub target: Option<&'static str>,
@@ -36,7 +38,7 @@ impl BuildInfo {
     const UNKNOWN: Self = Self {
         version: SOURCE_VERSION,
         sha: None,
-        revision: None,
+        order: None,
         date: None,
         target: None,
         tag: None,

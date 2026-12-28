@@ -36,6 +36,7 @@ smelt-store.workspace = true
 smelt-text.workspace = true
 smelt-tools.workspace = true
 smelt-transcript.workspace = true
+smelt-upgrade.workspace = true
 smelt-worktree.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "io-util", "io-std", "signal"] }

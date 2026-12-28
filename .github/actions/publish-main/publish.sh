@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Adds the archives in $ARCHIVES to the prerelease `unstable`. SHA256SUMS lists
-# the newest build last. It changes after its archives are there, and those it
-# no longer lists go last, so a download works at any time.
+# the newest build last, and above each one a line `# <commit> <order>`, where
+# <order> is the number of commits up to it. The file changes after its archives
+# are there, and those it no longer lists go last, so a download works at any
+# time.
 set -euo pipefail
 
 TAG=unstable
@@ -21,12 +23,13 @@ fi
 touch "$sums"
 
 commits() {
-  sed -E 's/.*-([0-9a-f]{40})\.tar\.gz$/\1/' "$sums" | awk '!seen[$0]++'
+  sed -nE 's/.*-([0-9a-f]{40})\.tar\.gz$/\1/p' "$sums" | awk '!seen[$0]++'
 }
 
-newest="$(commits | tail -n 1)"
-if [ -n "$newest" ] && ! git merge-base --is-ancestor "$newest" "$COMMIT"; then
-  echo "$newest is published, which $COMMIT does not contain"
+order="$(git rev-list --count "$COMMIT")"
+newest="$(awk '$1 == "#" { order = $3 } END { print order + 0 }' "$sums")"
+if [ "$order" -lt "$newest" ]; then
+  echo "a build of commit number $newest is published, and $COMMIT is number $order"
   exit 0
 fi
 
@@ -36,6 +39,7 @@ listed="$(grep -F "${kept:-none}" "$sums" || true)"
   if [ -n "$listed" ]; then
     echo "$listed"
   fi
+  echo "# $COMMIT $order"
   (cd "$ARCHIVES" && sha256sum -- *"-$COMMIT.tar.gz")
 } >"$sums.new"
 mv "$sums.new" "$sums"

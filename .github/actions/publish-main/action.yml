@@ -1,7 +1,8 @@
 name: Publish a build of main
 description: >-
   Puts archives named `<program>-<target>-<commit>.tar.gz` into the prerelease
-  `unstable`, where `smelt-upgrade` finds them. Needs a checkout with the whole
+  `unstable`, where `smelt-upgrade` finds them, unless a newer build is there.
+  Needs a checkout with the whole
   history and `contents: write`.
 inputs:
   commit:

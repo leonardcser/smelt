@@ -144,9 +144,14 @@ The reported version must equal the immutable release tag.
 
 Every commit of `main` that passes CI is built like a release, without a tag. `publish-main.yml` adds the
 archives to the prerelease `unstable`, for `smelt upgrade --channel unstable`, and removes all but the last
-three builds. While one builds, only the newest commit waits. There is nothing to do by hand.
+three builds. It always builds the newest commit that passed, so it can skip some while another one builds.
+There is nothing to do by hand.
 
-The action `.github/actions/publish-main` does the same for other programs that update with `smelt-upgrade`.
+Builds are ordered by the number of commits up to them (`git rev-list --count`), which each published binary embeds and
+`SHA256SUMS` lists. Source builds do not embed it, since they may come from any branch. Never rewrite `main`:
+installed builds would not see newer ones until it is as long as before.
+
+The action `.github/actions/publish-main` does the same for smelt-mux, which updates with `smelt-upgrade` too.
 
 ## Library crates
 

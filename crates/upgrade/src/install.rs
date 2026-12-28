@@ -67,10 +67,11 @@ impl Identity {
 /// What an installation does now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
-    Downloading { bytes: u64, total: Option<u64> },
-    Verifying,
-    Extracting,
-    Validating,
+    Downloading {
+        bytes: u64,
+        total: Option<u64>,
+    },
+    /// Verifies, extracts and tries the build, then swaps it in.
     Installing,
 }
 
@@ -152,15 +153,12 @@ impl Program {
             report(Step::Downloading { bytes, total })
         })
         .await?;
-        report(Step::Verifying);
+        report(Step::Installing);
         verify_checksum(&data, &expected).map_err(|actual| {
             format!("{file} checksum mismatch: expected {expected}, got {actual}")
         })?;
-        report(Step::Extracting);
         let candidate = staging.unpack(self.name, &data)?;
-        report(Step::Validating);
         let version = self.check_itself(&candidate, &archive.identity).await?;
-        report(Step::Installing);
         staging.install(&self.exe, &candidate)?;
         Ok(version)
     }
@@ -328,10 +326,11 @@ fn verify_checksum(data: &[u8], expected: &str) -> Result<(), String> {
     }
 }
 
-/// Private directory next to the executable. Removed on drop unless it must
-/// outlive the process (Windows keeps the replaced executable there).
+/// Private directory next to the executable. Removed on drop, except on Windows
+/// once it holds the replaced executable, which still runs.
 struct Staging {
     root: PathBuf,
+    #[cfg(windows)]
     keep: bool,
 }
 
@@ -342,7 +341,13 @@ impl Staging {
         for attempt in 0..100u32 {
             let root = parent.join(format!("{prefix}{}-{attempt}", std::process::id()));
             match fs::create_dir(&root) {
-                Ok(()) => return Ok(Self { root, keep: false }),
+                Ok(()) => {
+                    return Ok(Self {
+                        root,
+                        #[cfg(windows)]
+                        keep: false,
+                    })
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
                     return Err(program.cannot_write(&error));
@@ -380,28 +385,46 @@ impl Staging {
         Ok(self.root.join(executable))
     }
 
+    /// The rename is atomic, so there is always one whole executable.
+    #[cfg(unix)]
+    fn install(self, exe: &Path, candidate: &Path) -> Result<(), String> {
+        fs::rename(candidate, exe).map_err(|error| cannot_replace(exe, &error))
+    }
+
+    /// A running executable cannot be replaced, only moved away.
+    #[cfg(windows)]
     fn install(mut self, exe: &Path, candidate: &Path) -> Result<(), String> {
-        let backup = self
-            .root
-            .join(format!("previous{}", std::env::consts::EXE_SUFFIX));
-        match replace_executable(exe, candidate, &backup, |from, to| fs::rename(from, to)) {
-            Ok(keep) => {
-                self.keep = keep;
-                Ok(())
+        let previous = self.root.join("previous.exe");
+        fs::rename(exe, &previous).map_err(|error| cannot_replace(exe, &error))?;
+        self.keep = true;
+        let Err(error) = fs::rename(candidate, exe) else {
+            return Ok(());
+        };
+        let error = cannot_replace(exe, &error);
+        match fs::rename(&previous, exe) {
+            Ok(()) => {
+                self.keep = false;
+                Err(error)
             }
-            Err(error) => {
-                self.keep = error.rollback_failed;
-                Err(error.message)
-            }
+            Err(rollback) => Err(format!(
+                "{error}; it is now at {}, since it could not be moved back: {rollback}",
+                previous.display()
+            )),
         }
     }
 }
 
+fn cannot_replace(exe: &Path, error: &std::io::Error) -> String {
+    format!("cannot replace {}: {error}", exe.display())
+}
+
 impl Drop for Staging {
     fn drop(&mut self) {
-        if !self.keep {
-            let _ = fs::remove_dir_all(&self.root);
+        #[cfg(windows)]
+        if self.keep {
+            return;
         }
+        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
@@ -425,93 +448,6 @@ fn validate_candidate(candidate: &Path) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-#[derive(Debug)]
-struct ReplaceExecutableError {
-    message: String,
-    rollback_failed: bool,
-}
-
-/// Swap `candidate` in at `executable`. Returns whether `backup` must outlive
-/// this process.
-fn replace_executable(
-    executable: &Path,
-    candidate: &Path,
-    backup: &Path,
-    mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
-) -> Result<bool, ReplaceExecutableError> {
-    #[cfg(unix)]
-    {
-        fs::hard_link(executable, backup).map_err(|error| ReplaceExecutableError {
-            message: format!(
-                "back up current executable {} to {}: {error}",
-                executable.display(),
-                backup.display()
-            ),
-            rollback_failed: false,
-        })?;
-
-        if let Err(install_error) = rename(candidate, executable) {
-            return match fs::remove_file(backup) {
-                Ok(()) => Err(ReplaceExecutableError {
-                    message: format!(
-                        "install replacement executable {}: {install_error}; current executable was not changed",
-                        executable.display()
-                    ),
-                    rollback_failed: false,
-                }),
-                Err(cleanup_error) => Err(ReplaceExecutableError {
-                    message: format!(
-                        "install replacement executable {}: {install_error}; current executable was not changed; cleanup failed and its backup remains at {}: {cleanup_error}",
-                        executable.display(),
-                        backup.display()
-                    ),
-                    rollback_failed: true,
-                }),
-            };
-        }
-        fs::remove_file(backup).map_err(|error| ReplaceExecutableError {
-            message: format!(
-                "replacement installed but removing previous executable {} failed: {error}",
-                backup.display()
-            ),
-            rollback_failed: true,
-        })?;
-        Ok(false)
-    }
-
-    #[cfg(not(unix))]
-    {
-        rename(executable, backup).map_err(|error| ReplaceExecutableError {
-            message: format!(
-                "move current executable {} to staging: {error}",
-                executable.display()
-            ),
-            rollback_failed: false,
-        })?;
-
-        if let Err(install_error) = rename(candidate, executable) {
-            return match rename(backup, executable) {
-                Ok(()) => Err(ReplaceExecutableError {
-                    message: format!(
-                        "install replacement executable {}: {install_error}; restored previous executable",
-                        executable.display()
-                    ),
-                    rollback_failed: false,
-                }),
-                Err(rollback_error) => Err(ReplaceExecutableError {
-                    message: format!(
-                        "install replacement executable {}: {install_error}; rollback failed: {rollback_error}; previous executable remains at {}",
-                        executable.display(),
-                        backup.display()
-                    ),
-                    rollback_failed: true,
-                }),
-            };
-        }
-        Ok(true)
-    }
 }
 
 #[cfg(test)]
@@ -586,6 +522,27 @@ mod tests {
         assert!(other.exists() && unrelated.exists());
     }
 
+    #[test]
+    fn a_swap_leaves_one_executable_even_if_it_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = program(dir.path());
+        fs::write(&program.exe, "old").unwrap();
+
+        let staging = Staging::create(&program).unwrap();
+        let missing = staging.root.join("missing");
+        assert!(staging.install(&program.exe, &missing).is_err());
+        assert_eq!(fs::read_to_string(&program.exe).unwrap(), "old");
+
+        let staging = Staging::create(&program).unwrap();
+        let candidate = staging.root.join("candidate");
+        fs::write(&candidate, "new").unwrap();
+        staging.install(&program.exe, &candidate).unwrap();
+        assert_eq!(fs::read_to_string(&program.exe).unwrap(), "new");
+        // Windows keeps the old one, which may still run.
+        let left = fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(left, if cfg!(windows) { 2 } else { 1 });
+    }
+
     #[cfg(unix)]
     mod unix {
         use super::*;
@@ -594,78 +551,6 @@ mod tests {
         fn executable(path: &Path, contents: &str) {
             fs::write(path, contents).unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-
-        #[test]
-        fn replacement_is_atomic_and_removes_the_previous_binary() {
-            let dir = tempfile::tempdir().unwrap();
-            let current = dir.path().join("current-smelt");
-            let candidate = dir.path().join("candidate-smelt");
-            let backup = dir.path().join("previous-smelt");
-            executable(&current, "old");
-            executable(&candidate, "new");
-
-            replace_executable(&current, &candidate, &backup, |from, to| {
-                assert_eq!(fs::read_to_string(&current).unwrap(), "old");
-                assert_eq!(fs::read_to_string(&backup).unwrap(), "old");
-                assert_eq!(from, candidate);
-                assert_eq!(to, current);
-                fs::rename(from, to)
-            })
-            .unwrap();
-
-            assert_eq!(fs::read_to_string(&current).unwrap(), "new");
-            assert!(!candidate.exists());
-            assert!(!backup.exists());
-        }
-
-        #[test]
-        fn failed_install_keeps_the_previous_binary_untouched() {
-            let dir = tempfile::tempdir().unwrap();
-            let current = dir.path().join("current-smelt");
-            let candidate = dir.path().join("candidate-smelt");
-            let backup = dir.path().join("previous-smelt");
-            executable(&current, "old");
-            executable(&candidate, "new");
-            let mut calls = 0;
-
-            let error = replace_executable(&current, &candidate, &backup, |_, _| {
-                calls += 1;
-                Err(std::io::Error::other("injected install failure"))
-            })
-            .unwrap_err();
-
-            assert_eq!(calls, 1);
-            assert!(!error.rollback_failed);
-            assert!(error.message.contains("current executable was not changed"));
-            assert_eq!(fs::read_to_string(&current).unwrap(), "old");
-            assert_eq!(fs::read_to_string(&candidate).unwrap(), "new");
-            assert!(!backup.exists());
-        }
-
-        #[test]
-        fn backup_creation_failure_does_not_touch_either_executable() {
-            let dir = tempfile::tempdir().unwrap();
-            let current = dir.path().join("current-smelt");
-            let candidate = dir.path().join("candidate-smelt");
-            let backup = dir.path().join("previous-smelt");
-            executable(&current, "old");
-            executable(&candidate, "new");
-            executable(&backup, "occupied");
-            let mut rename_called = false;
-
-            let error = replace_executable(&current, &candidate, &backup, |_, _| {
-                rename_called = true;
-                Ok(())
-            })
-            .unwrap_err();
-
-            assert!(!rename_called);
-            assert!(!error.rollback_failed);
-            assert!(error.message.contains("back up current executable"));
-            assert_eq!(fs::read_to_string(&current).unwrap(), "old");
-            assert_eq!(fs::read_to_string(&candidate).unwrap(), "new");
-            assert_eq!(fs::read_to_string(&backup).unwrap(), "occupied");
         }
 
         #[test]
@@ -687,25 +572,5 @@ mod tests {
             symlink(&target, &candidate).unwrap();
             assert!(validate_candidate(&candidate).is_err());
         }
-    }
-
-    #[cfg(not(unix))]
-    #[test]
-    fn replacement_defers_running_binary_cleanup_until_next_launch() {
-        let dir = tempfile::tempdir().unwrap();
-        let current = dir.path().join("current-smelt.exe");
-        let candidate = dir.path().join("candidate-smelt.exe");
-        let backup = dir.path().join("previous-smelt.exe");
-        fs::write(&current, b"old").unwrap();
-        fs::write(&candidate, b"new").unwrap();
-
-        let keep = replace_executable(&current, &candidate, &backup, |from, to| {
-            fs::rename(from, to)
-        })
-        .unwrap();
-
-        assert!(keep);
-        assert_eq!(fs::read(&current).unwrap(), b"new");
-        assert_eq!(fs::read(&backup).unwrap(), b"old");
     }
 }

@@ -12,20 +12,18 @@
 //! sessions never download or build the same upgrade twice. An install keeps
 //! running if smelt quits meanwhile, and keeps the lock until it ends.
 //!
-//! `--json` preserves [`Report`] fields for completed foreground commands.
-//! Background startup and status reads return the same [`Snapshot`] envelope.
-//! Older sessions run the new binary's CLI, so keep report fields backward
-//! compatible (see `json_report_keeps_its_field_names`).
+//! `--json` prints a [`Snapshot`] for every command. Older sessions and
+//! smelt-mux run the CLI of a newer binary, so its fields and `--policy` stay
+//! (see `json_keeps_the_fields_that_others_read`).
 
 use smelt_harness::releases;
 mod status;
-mod unstable;
 
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use smelt_cli::{Flag, Matches};
 use smelt_core::build_info::BuildInfo;
-use smelt_upgrade::{main_build, Archive, Identity, Program};
+use smelt_upgrade::{main_build, Archive, Check, Identity, Program};
 use status::{Snapshot, Stage, Status};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -33,8 +31,10 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 const WEB_URL: &str = "https://github.com/leonardcser/smelt";
-const REPO_URL: &str = "https://github.com/leonardcser/smelt.git";
 const NO_TARGET: &str = "smelt build target is unknown; cannot pick a release asset";
+const FROM_SOURCE: &str =
+    "the unstable channel only upgrades published builds, and this smelt was built \
+     from source; install a release first";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct UpgradeArgs {
@@ -95,7 +95,7 @@ pub fn command() -> smelt_cli::Command {
                 .choices(&["always", "auto"])
                 .default_value("always")
                 .global()
-                .hidden(),
+                .help("`auto` installs only published builds, over published builds, and only if the `autoupgrade` setting allows it"),
         )
         .conflict("background", "worker")
         .command(smelt_cli::Command::new("check").about("Check for updates without installing"))
@@ -129,33 +129,26 @@ struct InstallOptions {
     acknowledge: bool,
 }
 
-enum Outcome {
-    Complete(Report),
-    Following(Snapshot),
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum WorkerReply {
-    Snapshot(Snapshot),
+    Snapshot(Box<Snapshot>),
     Error { error: String },
 }
 
 /// Outcome of a check or an install.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct Report {
     channel: Channel,
-    /// Identity of the binary that produced this report, as `--version` prints it.
-    current: String,
     /// Newest build on the channel: a release tag or `main@<sha>`.
     latest: String,
-    /// Whether `latest` is newer than `current`.
+    /// Whether `latest` is newer than the binary that checked.
     update: bool,
     /// Whether the update may install without asking: a published build
     /// replacing itself with another.
     auto_install: bool,
     /// Build that this run installed.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     installed: Option<String>,
     #[serde(skip)]
     archive: Option<Archive>,
@@ -166,7 +159,8 @@ struct Build {
     display: String,
     version: Version,
     published: bool,
-    sha: Option<String>,
+    /// Its place in `main`. Only published builds have one.
+    order: Option<u32>,
     target: Option<String>,
 }
 
@@ -181,17 +175,16 @@ impl Build {
             display: build.display.to_owned(),
             version: version.unwrap_or(Version::new(0, 0, 0)),
             published: build.published,
-            sha: build.revision.map(str::to_owned),
+            order: build.order,
             target: build.target.map(archive_target),
         }
     }
 }
 
-/// Where releases and source live. Tests point this at a local server.
+/// Where releases live. Tests point this at a local server.
 #[derive(Clone)]
 struct Source {
     web: String,
-    repo: String,
     feed: String,
     cache: PathBuf,
     force: bool,
@@ -201,7 +194,6 @@ impl Default for Source {
     fn default() -> Self {
         Self {
             web: WEB_URL.to_string(),
-            repo: REPO_URL.to_string(),
             feed: releases::FEED_URL.to_string(),
             cache: releases::cache_dir(),
             force: true,
@@ -236,10 +228,8 @@ pub async fn run_upgrade_command(
 ) {
     match execute(&args, configured).await {
         Ok(_) if args.worker => {}
-        Ok(Outcome::Complete(report)) if args.json => print_json(&report),
-        Ok(Outcome::Complete(report)) => print_report(&report, args.command.is_some()),
-        Ok(Outcome::Following(snapshot)) if args.json => print_json(&snapshot),
-        Ok(Outcome::Following(snapshot)) => say_out(format_args!("{}", snapshot.text())),
+        Ok(snapshot) if args.json => print_json(&snapshot),
+        Ok(snapshot) => print_text(&snapshot, args.command.is_some()),
         Err(error) => {
             if args.worker {
                 print_json(&WorkerReply::Error { error });
@@ -261,10 +251,11 @@ fn print_json(value: &impl Serialize) {
 async fn execute(
     args: &UpgradeArgs,
     configured: impl FnOnce() -> Result<Configured, String>,
-) -> Result<Outcome, String> {
+) -> Result<Snapshot, String> {
+    let build = Build::current();
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate smelt: {e}"))?;
     if matches!(args.command, Some(UpgradeCommand::Status)) {
-        return Snapshot::read(&exe, crate::build::INFO.display).map(Outcome::Following);
+        return Snapshot::read(&exe, &build);
     }
     let Configured { channel, installs } = match args.channel {
         Some(channel) => Configured {
@@ -276,9 +267,7 @@ async fn execute(
     let only_checks = matches!(args.command, Some(UpgradeCommand::Check))
         || matches!(args.policy, InstallPolicy::Auto) && !installs;
     if args.background && !only_checks {
-        return start_background(channel, args.policy)
-            .await
-            .map(Outcome::Following);
+        return start_background(&exe, &build, channel, args.policy).await;
     }
     let client = smelt_llm::http_client_builder()
         .user_agent(concat!("smelt-upgrade/", env!("CARGO_PKG_VERSION")))
@@ -288,11 +277,9 @@ async fn execute(
         force: matches!(args.policy, InstallPolicy::Always),
         ..Source::default()
     };
-    let build = Build::current();
     if only_checks {
-        return check(&client, &source, &build, channel)
-            .await
-            .map(Outcome::Complete);
+        let report = check(&client, &source, &build, channel).await?;
+        return Ok(Snapshot::of(&build, None, Some(report)));
     }
     upgrade_inner(
         &client,
@@ -308,20 +295,24 @@ async fn execute(
     .await
 }
 
-fn print_report(report: &Report, check_only: bool) {
+fn print_text(snapshot: &Snapshot, check_only: bool) {
+    let Some(report) = &snapshot.report else {
+        return say_out(format_args!("{}", snapshot.text()));
+    };
+    let current = &snapshot.current;
     if let Some(installed) = &report.installed {
         say_out(format_args!(
             "upgraded to {installed}; restart smelt to use it"
         ));
     } else if !check_only && !report.update {
-        say_out(format_args!("smelt is up to date ({})", report.current));
+        say_out(format_args!("smelt is up to date ({current})"));
     } else {
         let channel = match report.channel {
             Channel::Stable => "stable",
             Channel::Unstable => "unstable",
         };
         say_out(format_args!("channel: {channel}"));
-        say_out(format_args!("current: {}", report.current));
+        say_out(format_args!("current: {current}"));
         say_out(format_args!("latest:  {}", report.latest));
         let status = if report.update {
             "update available"
@@ -340,8 +331,9 @@ async fn check(
 ) -> Result<Report, String> {
     let (latest, update, archive) = match channel {
         Channel::Stable => {
-            let cache = releases::refresh(client, &source.cache, &source.feed, source.force).await;
-            let tag = match cache.latest() {
+            let feed = releases::refresh(client, &source.cache, &source.feed, source.force).await;
+            let feed = feed.found().ok();
+            let tag = match feed.as_ref().and_then(|feed| feed.newest()) {
                 Some(version) => format!("v{version}"),
                 None => latest_stable_tag(client, &source.web).await?,
             };
@@ -354,19 +346,21 @@ async fn check(
             (tag, update, archive)
         }
         Channel::Unstable => {
+            let order = build.order.ok_or(FROM_SOURCE)?;
             let target = build.target.as_deref().ok_or(NO_TARGET)?;
-            let (commit, update) = unstable::check(source, build, target).await?;
-            let archive = main_build::archive(&source.web, "smelt", target, &commit);
+            let ask = main_build::newest(&source.web, "smelt", target);
+            let newest = Check::refresh(&source.cache, "unstable", source.force, ask, |_, _| false);
+            let newest = newest.await.found()?;
+            let archive = main_build::archive(&source.web, "smelt", target, &newest.commit);
             (
-                format!("main@{}", short_sha(&commit)),
-                update,
+                format!("main@{}", short_sha(&newest.commit)),
+                newest.order > order,
                 Some(archive),
             )
         }
     };
     Ok(Report {
         channel,
-        current: build.display.clone(),
         latest,
         update,
         auto_install: update && build.published,
@@ -381,7 +375,7 @@ async fn upgrade_inner(
     build: &Build,
     exe: &Path,
     options: InstallOptions,
-) -> Result<Outcome, String> {
+) -> Result<Snapshot, String> {
     let InstallOptions {
         channel,
         policy,
@@ -395,14 +389,11 @@ async fn upgrade_inner(
         }
         if let Some(status) = status::read(exe)? {
             if status.running {
-                let snapshot = Snapshot {
-                    current: build.display.clone(),
-                    status: Some(status),
-                };
+                let snapshot = Snapshot::of(build, Some(status), None);
                 if acknowledge {
                     print_json(&snapshot);
                 }
-                return Ok(Outcome::Following(snapshot));
+                return Ok(snapshot);
             }
         }
         // A status reader briefly holds a shared lock, or the installer is
@@ -415,16 +406,13 @@ async fn upgrade_inner(
     let mut status = Status::new(exe, Some(channel), Stage::Checking);
     status.save()?;
     if acknowledge {
-        print_json(&Snapshot {
-            current: build.display.clone(),
-            status: Some(status.clone()),
-        });
+        print_json(&Snapshot::of(build, Some(status.clone()), None));
     }
     let result: Result<Report, String> = async {
         let mut report = check(client, source, build, channel).await?;
         status.target = Some(report.latest.clone());
         if !report.update {
-            status.target = Some(report.current.clone());
+            status.target = Some(build.display.clone());
             status.stage(Stage::UpToDate);
             return Ok(report);
         }
@@ -452,20 +440,24 @@ async fn upgrade_inner(
         status.error = Some(err.clone());
         status.stage(Stage::Failed);
     }
-    result.map(Outcome::Complete)
+    result.map(|report| Snapshot::of(build, Some(status), Some(report)))
 }
 
 /// The worker acknowledges only after acquiring the installation lock and
 /// publishing status. It has no terminal or inherited UI output pipes.
-async fn start_background(channel: Channel, policy: InstallPolicy) -> Result<Snapshot, String> {
+async fn start_background(
+    exe: &Path,
+    build: &Build,
+    channel: Channel,
+    policy: InstallPolicy,
+) -> Result<Snapshot, String> {
     use tokio::io::{AsyncBufReadExt, BufReader};
-    let exe = std::env::current_exe().map_err(|e| format!("cannot locate smelt: {e}"))?;
-    if let Ok(snapshot) = Snapshot::read(&exe, crate::build::INFO.display) {
+    if let Ok(snapshot) = Snapshot::read(exe, build) {
         if snapshot.status.as_ref().is_some_and(|s| s.running) {
             return Ok(snapshot);
         }
     }
-    let mut command = tokio::process::Command::new(&exe);
+    let mut command = tokio::process::Command::new(exe);
     command
         .args([
             "upgrade",
@@ -506,7 +498,7 @@ async fn start_background(channel: Channel, policy: InstallPolicy) -> Result<Sna
     match serde_json::from_str(&line)
         .map_err(|e| format!("invalid upgrade worker response: {e}"))?
     {
-        WorkerReply::Snapshot(snapshot) => Ok(snapshot),
+        WorkerReply::Snapshot(snapshot) => Ok(*snapshot),
         WorkerReply::Error { error } => Err(error),
     }
 }
@@ -592,7 +584,7 @@ mod tests {
         Build::of(&BuildInfo {
             version,
             sha: Some("abc1234"),
-            revision: Some("abc1234"),
+            order: None,
             date: None,
             target: Some("x86_64-unknown-linux-musl"),
             tag,
@@ -607,6 +599,7 @@ mod tests {
         Build {
             display: format!("v{version}"),
             published: true,
+            order: Some(10),
             ..build(version, None)
         }
     }
@@ -614,7 +607,6 @@ mod tests {
     fn source(server: &MockServer) -> Source {
         Source {
             web: server.uri(),
-            repo: String::new(),
             feed: format!("{}/releases.json", server.uri()),
             cache: PathBuf::new(),
             force: true,
@@ -659,24 +651,28 @@ mod tests {
         }
     }
 
-    /// Older sessions' upgrade plugins parse this JSON from newer binaries.
-    /// Only add fields; renaming or removing one breaks them silently.
+    /// The upgrade plugins of older sessions and smelt-mux read this JSON from
+    /// newer binaries. Only add fields; renaming or removing one breaks them
+    /// silently.
     #[test]
-    fn json_report_keeps_its_field_names() {
-        let report = Report {
+    fn json_keeps_the_fields_that_others_read() {
+        let mut snapshot = Snapshot::of(&release_build("0.6.2"), None, None);
+        let current = serde_json::json!({ "current": "v0.6.2", "current_order": 10 });
+        assert_eq!(serde_json::to_value(&snapshot).unwrap(), current);
+        snapshot.report = Some(Report {
             channel: Channel::Stable,
-            current: "v0.6.2".into(),
             latest: "v0.6.3".into(),
             update: true,
             auto_install: true,
             installed: Some("v0.6.3".into()),
             archive: None,
-        };
+        });
         assert_eq!(
-            serde_json::to_value(&report).unwrap(),
+            serde_json::to_value(&snapshot).unwrap(),
             serde_json::json!({
                 "channel": "stable",
                 "current": "v0.6.2",
+                "current_order": 10,
                 "latest": "v0.6.3",
                 "update": true,
                 "auto_install": true,
@@ -724,7 +720,7 @@ mod tests {
         source.cache = dir.path().into();
         source.force = false;
         let build = release_build("98.0.0");
-        let snapshot = || releases::Cache::read(&source.cache).notes(&build.version);
+        let snapshot = || releases::notes(releases::known(&source.cache), &build.version);
         let bundled = snapshot();
         assert!(bundled["releases"].as_array().unwrap().len() >= 3);
         assert_eq!(bundled["refresh"], true);
@@ -745,7 +741,7 @@ mod tests {
             releases::refresh(&client, &source.cache, &source.feed, false)
         );
         assert_eq!(report.unwrap().latest, "v99.0.0");
-        let notes = notes.notes(&build.version);
+        let notes = releases::notes(notes, &build.version);
         assert_eq!(snapshot(), notes);
         assert_eq!(notes["releases"][0]["new"], true);
         assert_eq!(notes["releases"][1]["running"], true);
@@ -804,7 +800,6 @@ mod tests {
             serde_json::to_value(&report).unwrap(),
             serde_json::json!({
                 "channel": "stable",
-                "current": "v0.6.3",
                 "latest": "v0.6.3",
                 "update": false,
                 "auto_install": false,
@@ -924,44 +919,16 @@ mod tests {
                 .collect()
         }
 
-        /// A published commit of `main` updates to the newest build, whatever
-        /// came to `main` after that.
         #[tokio::test]
-        async fn installs_the_newest_build_of_main() {
+        async fn installs_a_build_of_main_that_is_newer() {
             let dir = tempfile::tempdir().unwrap();
-            let repo = dir.path().join("repo");
-            fs::create_dir(&repo).unwrap();
-            let git = |args: &[&str]| {
-                let out = Command::new("git")
-                    .current_dir(&repo)
-                    .args(["-c", "user.name=test"])
-                    .args(["-c", "user.email=test@example.org"])
-                    .args(["-c", "commit.gpgsign=false"])
-                    .args(args)
-                    .output()
-                    .unwrap();
-                assert!(out.status.success(), "{out:?}");
-                String::from_utf8(out.stdout).unwrap().trim().to_string()
-            };
-            let commit = |message| {
-                git(&["commit", "--allow-empty", "-m", message]);
-                git(&["rev-parse", "HEAD"])
-            };
-            git(&["init", "-b", "main"]);
-            let [running, built, untested] = ["running", "built", "untested"].map(commit);
-
+            let commit = "ca1253964".repeat(5)[..40].to_owned();
             let server = MockServer::start().await;
-            let version = format!("v0.6.2-2-{}", &built[..9]);
-            let archive = release_archive(&version);
-            let file = format!("smelt-{TARGET}-{built}.tar.gz");
-            let files = [
-                (
-                    "SHA256SUMS",
-                    format!("{}  {file}\n", sha256_hex(&archive)).into_bytes(),
-                ),
-                (&*file, archive),
-            ];
-            for (file, data) in files {
+            let version = "v0.6.2-2-ca1253964";
+            let archive = release_archive(version);
+            let file = format!("smelt-{TARGET}-{commit}.tar.gz");
+            let sums = format!("# {commit} 12\n{}  {file}\n", sha256_hex(&archive));
+            for (file, data) in [("SHA256SUMS", sums.into_bytes()), (&*file, archive)] {
                 Mock::given(method("GET"))
                     .and(path(format!("/releases/download/unstable/{file}")))
                     .respond_with(ResponseTemplate::new(200).set_body_bytes(data))
@@ -969,14 +936,13 @@ mod tests {
                     .await;
             }
             let source = Source {
-                repo: repo.to_str().unwrap().into(),
                 cache: dir.path().join("cache"),
                 force: false,
                 ..source(&server)
             };
-            let build = |sha: &str, published| Build {
-                sha: Some(sha.into()),
-                published,
+            let build = |order| Build {
+                order: Some(order),
+                published: true,
                 ..build(SOURCE_VERSION, Some("v0.6.2"))
             };
             let exe = dir.path().join("smelt");
@@ -988,28 +954,45 @@ mod tests {
                     acknowledge: false,
                 };
                 let client = smelt_llm::http_client();
-                match upgrade_inner(&client, &source, &build, &exe, options).await {
-                    Ok(Outcome::Complete(report)) => report,
-                    _ => panic!("the upgrade failed"),
-                }
+                let done = upgrade_inner(&client, &source, &build, &exe, options).await;
+                done.unwrap().report.unwrap()
             };
 
-            assert!(!upgrade(build(&untested, true)).await.update);
-            let by_hand = upgrade(build(&running, false)).await;
-            assert!(by_hand.update && by_hand.installed.is_none());
+            for order in [12, 13] {
+                assert!(!upgrade(build(order)).await.update);
+            }
             assert_eq!(fs::read_to_string(&exe).unwrap(), "old");
 
-            let report = upgrade(build(&running, true)).await;
-            assert_eq!(report.latest, format!("main@{}", &built[..7]));
-            assert_eq!(report.installed, Some(version));
-            assert!(fs::read_to_string(&exe).unwrap().contains(&built[..9]));
+            let report = upgrade(build(11)).await;
+            assert_eq!(report.latest, "main@ca12539");
+            assert_eq!(report.installed.as_deref(), Some(version));
+            assert!(fs::read_to_string(&exe).unwrap().contains(version));
 
-            // The last check still holds without the network.
-            drop(server);
-            fs::remove_dir_all(&repo).unwrap();
-            let (client, running) = (smelt_llm::http_client(), build(&running, true));
-            let cached = check(&client, &source, &running, Channel::Unstable);
-            assert!(cached.await.unwrap().update);
+            let downloads = server.received_requests().await.unwrap();
+            assert_eq!(downloads.len(), 3, "the checks share one listing");
+        }
+
+        #[tokio::test]
+        async fn the_unstable_channel_never_replaces_a_source_build() {
+            let server = MockServer::start().await;
+            let dir = tempfile::tempdir().unwrap();
+            let exe = dir.path().join("smelt");
+            executable(&exe, "old");
+            let build = build(SOURCE_VERSION, Some("v0.6.2"));
+            let (client, source) = (smelt_llm::http_client(), source(&server));
+            let checked = check(&client, &source, &build, Channel::Unstable).await;
+            assert_eq!(checked.unwrap_err(), FROM_SOURCE);
+            for policy in [InstallPolicy::Always, InstallPolicy::Auto] {
+                let options = InstallOptions {
+                    channel: Channel::Unstable,
+                    policy,
+                    acknowledge: false,
+                };
+                let done = upgrade_inner(&client, &source, &build, &exe, options).await;
+                assert_eq!(done.unwrap_err(), FROM_SOURCE);
+            }
+            assert_eq!(fs::read_to_string(&exe).unwrap(), "old");
+            assert!(server.received_requests().await.unwrap().is_empty());
         }
 
         #[tokio::test]
@@ -1038,22 +1021,14 @@ mod tests {
             policy: InstallPolicy,
         ) -> Result<Report, String> {
             let client = smelt_llm::http_client();
-            match upgrade_inner(
-                &client,
-                &source(server),
-                build,
-                &dir.join("smelt"),
-                InstallOptions {
-                    channel: Channel::Stable,
-                    policy,
-                    acknowledge: false,
-                },
-            )
-            .await?
-            {
-                Outcome::Complete(report) => Ok(report),
-                Outcome::Following(_) => Err("unexpected installer reply".into()),
-            }
+            let options = InstallOptions {
+                channel: Channel::Stable,
+                policy,
+                acknowledge: false,
+            };
+            let exe = dir.join("smelt");
+            let done = upgrade_inner(&client, &source(server), build, &exe, options).await?;
+            Ok(done.report.expect("nothing else installs"))
         }
 
         #[tokio::test]

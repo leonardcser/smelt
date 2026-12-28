@@ -15,6 +15,7 @@ Which build of smelt runs.
 | `display` | Name to show, such as `v0.5.0` or `v0.5.0-122-97dce0e8`. |
 | `release` | `true` for official builds, `false` for source builds. |
 | `tag`, `commits` | Latest Git tag, if any, and the number of commits since. |
+| `order` | Number of commits up to this one, or `nil` for source builds. The greater of two builds is newer. |
 | `sha`, `date` | Git commit and its date, if known. |
 | `dirty` | Whether a release-profile source build has uncommitted changes. |
 | `target` | Rust target triple. |

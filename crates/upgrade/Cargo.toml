@@ -10,8 +10,11 @@ repository = "https://github.com/leonardcser/smelt"
 
 [dependencies]
 reqwest = { workspace = true }
+serde.workspace = true
+serde_json.workspace = true
 sha2 = { workspace = true }
 smelt-http = { workspace = true }
+smelt-paths.workspace = true
 tokio = { workspace = true, features = ["process", "time"] }
 
 [dev-dependencies]

@@ -78,6 +78,13 @@ impl Installation {
 struct Worker(u32);
 
 impl Worker {
+    /// The installer that `reply` tells of.
+    fn of(reply: &Value) -> Self {
+        let operation = reply["status"]["operation_id"].as_str().unwrap();
+        let (_, pid) = operation.rsplit_once('-').unwrap();
+        Self(pid.parse().unwrap())
+    }
+
     fn kill(&mut self) {
         if self.0 != 0 {
             // This PID comes from the worker this test started in its private installation.
@@ -113,7 +120,7 @@ async fn start_with(install: &Installation, args: &[&str]) -> (Worker, Value, Tc
     let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", proxy.local_addr().unwrap());
     let report = install.cli_via(args, Some(&url)).await;
-    let worker = Worker(report["status"]["worker_pid"].as_u64().unwrap() as u32);
+    let worker = Worker::of(&report);
     let (stream, _) = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, proxy.accept())
         .await
         .expect("worker connects to local proxy")
@@ -258,7 +265,7 @@ async fn killing_initiating_process_group_does_not_kill_worker() {
     .expect("parent receives worker acknowledgement")
     .unwrap();
     let report: Value = serde_json::from_str(&line).unwrap();
-    let mut worker = Worker(report["status"]["worker_pid"].as_u64().unwrap() as u32);
+    let mut worker = Worker::of(&report);
     let (_connection, _) = tokio::time::timeout(smelt_test_support::wait::WATCHDOG, proxy.accept())
         .await
         .expect("worker reaches proxy")
@@ -268,7 +275,10 @@ async fn killing_initiating_process_group_does_not_kill_worker() {
     parent.wait().await.unwrap();
     let status = install.cli(&["upgrade", "status", "--json"]).await;
     assert_eq!(status["status"]["running"], true);
-    assert_eq!(status["status"]["worker_pid"], worker.0);
+    assert_eq!(
+        status["status"]["operation_id"],
+        report["status"]["operation_id"]
+    );
     worker.kill();
     wait_for_unlock(&install.exe).await;
 }
@@ -278,10 +288,9 @@ async fn sessions_follow_detached_worker_without_network_or_duplicate_installs()
     let install = Installation::new();
     assert!(install.cli(&["upgrade", "status", "--json"]).await["status"].is_null());
     let (mut worker, started, _connection) = start(&install).await;
-    assert_eq!(
-        started.as_object().unwrap().len(),
-        2,
-        "startup returns only current identity and status"
+    assert!(
+        started["latest"].is_null(),
+        "startup does not wait for the check"
     );
     assert!(
         started["status"]["target"].is_null(),
@@ -309,7 +318,6 @@ async fn sessions_follow_detached_worker_without_network_or_duplicate_installs()
             attached["status"]["channel"], "stable",
             "report actual active channel"
         );
-        assert_eq!(attached["status"]["worker_pid"], worker.0);
     }
     worker.kill();
     wait_for_unlock(&install.exe).await;
@@ -345,15 +353,22 @@ async fn upgrade_without_channel_flag_follows_the_configured_channel() {
             smelt.settings.autoupgrade_channel = "unstable"
         "#,
     );
-    let (mut worker, started, _connection, request) =
-        start_with(&install, &["upgrade", "--background", "--json"]).await;
-    assert_eq!(started["status"]["channel"], "unstable");
+    // This binary is built from source, which only the unstable channel refuses.
+    let unreachable = Some("http://127.0.0.1:9");
+    let output = install
+        .command(&install.exe, unreachable)
+        .args(["upgrade", "check", "--json"])
+        .output()
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        request.starts_with("CONNECT github.com:443"),
-        "unstable checks main through Git: {request}"
+        stderr.contains("the unstable channel only upgrades published builds"),
+        "{stderr}"
     );
-    worker.kill();
-    wait_for_unlock(&install.exe).await;
+    let status = install.cli(&["upgrade", "status", "--json"]).await;
+    assert!(status["current_order"].is_null(), "{status}");
 
     let (mut worker, started, _connection, request) = start_with(
         &install,
@@ -395,9 +410,8 @@ async fn upgrade_by_itself_follows_the_autoupgrade_setting() {
     fs::create_dir_all(&cache).unwrap();
     let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
     let releases = serde_json::json!({
-        "feed": { "releases": [{ "version": "99.0.0", "date": "2026-12-27", "notes": "New" }] },
+        "answer": { "releases": [{ "version": "99.0.0", "date": "2026-12-27", "notes": "New" }] },
         "checked": now,
-        "failed": false,
     });
     fs::write(cache.join("stable.json"), releases.to_string()).unwrap();
     // Without the setting, this starts a worker.

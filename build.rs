@@ -2,7 +2,8 @@
 //!
 //! Emits `cargo:rustc-env=KEY=VAL` lines so the binary can report:
 //!   - SMELT_BUILD_SHA       short git commit, or "unknown"
-//!   - SMELT_BUILD_REVISION  full commit for ancestry checks, or "unknown"
+//!   - SMELT_BUILD_ORDER     commits up to this one, to compare published builds,
+//!     or "unknown" for a source build, whose commits need not be on `main`
 //!   - SMELT_BUILD_DATE      committer ISO date, or "unknown"
 //!   - SMELT_TARGET          target triple (e.g. aarch64-apple-darwin)
 //!   - SMELT_BUILD_TAG       most recent reachable app version tag, or "unknown"
@@ -53,15 +54,18 @@ fn main() {
     .unwrap_or_else(|error| panic!("{error}"));
     let sha = sha.unwrap_or_else(|| "unknown".into());
 
-    let revision = git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".into());
-    println!("cargo:rustc-env=SMELT_BUILD_REVISION={revision}");
+    let published = release_tag.is_some() || std::env::var_os("SMELT_PUBLISH_MAIN").is_some();
+    let order = published
+        .then(|| git(&["rev-list", "--count", "HEAD"]))
+        .flatten()
+        .unwrap_or_else(|| "unknown".into());
+    println!("cargo:rustc-env=SMELT_BUILD_ORDER={order}");
     println!("cargo:rustc-env=SMELT_BUILD_SHA={sha}");
     println!("cargo:rustc-env=SMELT_BUILD_DATE={date}");
     println!("cargo:rustc-env=SMELT_TARGET={target}");
     println!("cargo:rustc-env=SMELT_BUILD_TAG={}", identity.tag);
     println!("cargo:rustc-env=SMELT_BUILD_COMMITS={}", identity.commits);
     println!("cargo:rustc-env=SMELT_BUILD_DIRTY={}", identity.dirty);
-    let published = release_tag.is_some() || std::env::var_os("SMELT_PUBLISH_MAIN").is_some();
     println!(
         "cargo:rustc-env=SMELT_BUILD_PUBLISHED={}",
         u8::from(published)

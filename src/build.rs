@@ -5,7 +5,10 @@ use smelt_core::build_info::BuildInfo;
 pub const INFO: BuildInfo = BuildInfo {
     version: env!("CARGO_PKG_VERSION"),
     sha: known(env!("SMELT_BUILD_SHA")),
-    revision: known(env!("SMELT_BUILD_REVISION")),
+    order: match known(env!("SMELT_BUILD_ORDER")) {
+        Some(order) => Some(number(order)),
+        None => None,
+    },
     date: known(env!("SMELT_BUILD_DATE")),
     target: known(env!("SMELT_TARGET")),
     tag: known(env!("SMELT_BUILD_TAG")),

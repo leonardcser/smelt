@@ -1,7 +1,8 @@
 name: Publish main
 
-# Publishes a build of each commit of main that passed CI, for the unstable
-# channel of `smelt upgrade`. While one builds, only the newest waits.
+# Publishes a build of the newest commit of main that passed CI, for the
+# unstable channel of `smelt upgrade`. While one builds, one run waits. It looks
+# for the newest commit once it starts, so it does not matter which run that is.
 
 on:
   workflow_run:
@@ -17,16 +18,42 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  newest:
+    name: Find the newest commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      commit: ${{ steps.newest.outputs.commit }}
+    steps:
+      - id: newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          commit="$(gh run list --workflow ci.yml --branch main --event push --status success \
+            --limit 1 --json headSha --jq '.[].headSha')"
+          published="$(gh release download unstable --pattern SHA256SUMS --output - || true)"
+          if [ -z "$commit" ] || grep -qF -- "-$commit.tar.gz" <<<"$published"; then
+            echo "nothing new to publish"
+          else
+            echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: Build
-    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    needs: newest
+    if: needs.newest.outputs.commit != ''
     uses: ./.github/workflows/build.yml
     with:
-      commit: ${{ github.event.workflow_run.head_sha }}
+      commit: ${{ needs.newest.outputs.commit }}
 
   publish:
     name: Publish
-    needs: build
+    needs: [newest, build]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -41,5 +68,5 @@ jobs:
           merge-multiple: true
       - uses: ./.github/actions/publish-main
         with:
-          commit: ${{ github.event.workflow_run.head_sha }}
+          commit: ${{ needs.newest.outputs.commit }}
           archives: archives

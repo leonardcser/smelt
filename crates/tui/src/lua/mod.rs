@@ -3064,6 +3064,7 @@ mod tests {
                     smelt.build.version = "0.6.2"
                     smelt.build.display = "v0.6.2"
                     smelt.build.release = true
+                    smelt.build.order = 12
                     smelt.frontend.shows_ui = function() return true end
                     smelt.os.exe_path = function() return "/opt/smelt/bin/smelt" end
                     _G.stores = {{ last_version = {{ version = "0.6.2" }}, restart = {{}} }}
@@ -3152,12 +3153,12 @@ mod tests {
                     end
                     function _G.report(json) return {{ exit_code = 0, stdout = json, stderr = "" }} end
                     function _G.status_report(json, current)
-                      return report('{{"current":"' .. (current or "v0.6.2") .. '","status":' .. json .. '}}')
+                      return report('{{"current":"' .. (current or "v0.6.2") .. '","current_order":13,"status":' .. json .. '}}')
                     end
                     function _G.check_report(update, auto_install, current)
                       current = current or "v0.6.2"
                       local latest = update and "v0.6.3" or current
-                      return report('{{"channel":"stable","current":"' .. current .. '","latest":"' .. latest
+                      return report('{{"channel":"stable","current_order":13,"current":"' .. current .. '","latest":"' .. latest
                         .. '","update":' .. tostring(update) .. ',"auto_install":' .. tostring(auto_install or false) .. '}}')
                     end
                     _G.cli.check = check_report(true, true)
@@ -3284,22 +3285,28 @@ mod tests {
     }
 
     #[test]
-    fn upgrade_leaves_moving_to_an_older_version_to_the_user() {
-        for (running, installed, automatic) in [
-            ("v0.6.2", "v0.6.1", false),
-            ("v0.10.0", "v0.9.9", false),
-            ("v0.6.2-12-abc1234", "v0.6.2-3-def5678", false),
-            ("v0.9.9", "v0.10.0", true),
-            ("v0.6.2-3-def5678", "v0.6.2-12-abc1234", true),
+    fn upgrade_restarts_by_itself_only_between_published_builds_and_never_back() {
+        for (running, order, automatic) in [
+            ("12", "11", false),
+            ("12", "null", false),
+            ("nil", "13", false),
+            ("nil", "null", false),
+            ("12", "13", true),
         ] {
+            let installed = "v0.6.3";
             let rt = LuaRuntime::new();
             load_upgrade_plugin(
                 &rt,
                 &format!(
-                    "smelt.build.display = '{running}'; _G.cli.status = status_report('null', '{installed}')"
+                    r#"smelt.build.order = {running}
+                    _G.cli.status = report('{{"current":"{installed}","current_order":{order}}}')"#
                 ),
             );
-            assert_eq!(restart_poll_ms(&rt).is_some(), automatic, "{installed}");
+            assert_eq!(
+                restart_poll_ms(&rt).is_some(),
+                automatic,
+                "{running} to {order}"
+            );
             let action = if automatic {
                 "restarts when idle"
             } else {
@@ -3946,7 +3953,7 @@ mod tests {
               assert(spec.title == "upgrade")
               _G.close_status = spec.on_close
             end
-            _G.cli.status = status_report('{"operation_id":"worker","running":true,"stage":"building","channel":"unstable","target":"main@abc1234","activity":"Compiling smelt-tui"}')
+            _G.cli.status = status_report('{"operation_id":"worker","running":true,"stage":"installing","channel":"unstable","target":"main@abc1234"}')
         "#,
         );
         assert!(rt.run_command("upgrade", Some("status".into())));

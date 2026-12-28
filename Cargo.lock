@@ -2733,6 +2733,7 @@ dependencies = [
  "smelt-text",
  "smelt-tools",
  "smelt-transcript",
+ "smelt-upgrade",
  "smelt-worktree",
  "tempfile",
  "tokio",
@@ -3111,8 +3112,11 @@ name = "smelt-upgrade"
 version = "0.0.0-dev"
 dependencies = [
  "reqwest",
+ "serde",
+ "serde_json",
  "sha2",
  "smelt-http",
+ "smelt-paths",
  "tempfile",
  "tokio",
  "wiremock",

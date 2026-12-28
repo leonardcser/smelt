@@ -20,7 +20,8 @@
 -- file, and any other way to replace the executable, such as `cargo install`,
 -- through the file itself. With `"install"` a session keeps its version until
 -- `/restart`. With `"auto"` the restart plugin moves it to a newer installed
--- version by itself.
+-- version by itself. Only published builds can be compared, so moving from or to
+-- a source build is left to the user.
 --
 -- Commands:
 --   /upgrade         start or follow an installation
@@ -86,9 +87,8 @@ local function run_cli(args)
 end
 
 local stages = {
-  starting = "starting", checking = "checking for updates", downloading = "downloading",
+  checking = "checking for updates", downloading = "downloading",
   available = "update available, run /upgrade to install",
-  verifying = "verifying checksum", extracting = "extracting", validating = "validating executable",
   installing = "installing", installed = "installed, run /restart to use it",
   up_to_date = "up to date", failed = "failed", interrupted = "interrupted, run /upgrade to retry",
 }
@@ -122,35 +122,26 @@ local function progress_text(status)
 end
 
 -- The version installed where this session's executable lives, when it is not
--- the one running.
+-- the one running, and its place in `main` if it is a published build.
 local function installed_version()
   local snapshot, check = session.snapshot, session.check
   if snapshot and snapshot.status and snapshot.status.running then return nil end
-  local current = check and check.current or snapshot and snapshot.current
-  if current and current ~= "" and current ~= smelt.build.display then return current end
+  local reply = check or snapshot
+  local current = reply and reply.current
+  if current and current ~= "" and current ~= smelt.build.display then return current, reply.current_order end
 end
 
--- Major, minor, patch, and commits since that release: "v0.6.3-12-abc1234".
-local function version_parts(version)
-  local major, minor, patch, commits = version:match("^v?(%d+)%.(%d+)%.(%d+)%-?(%d*)")
-  if not major then return nil end
-  return { tonumber(major), tonumber(minor), tonumber(patch), tonumber(commits) or 0 }
-end
-
--- Whether `version` is older than the running one. It may not read what this
--- session saved, so only the user moves a session to it.
-local function is_older(version)
-  local theirs, ours = version_parts(version), version_parts(smelt.build.display)
-  if not theirs or not ours then return false end
-  for i = 1, #ours do
-    if theirs[i] ~= ours[i] then return theirs[i] < ours[i] end
-  end
-  return false
+-- Whether the build with this place in `main` is known to be at least as new as
+-- the running one. Any other may not read what this session saved, so only the
+-- user moves a session to it.
+local function is_as_new(order)
+  local ours = smelt.build.order
+  return ours ~= nil and order ~= nil and order >= ours
 end
 
 local function follow_installed()
-  local target = installed_version()
-  restart.follow(target, mode() == "auto" and target ~= nil and not is_older(target))
+  local target, order = installed_version()
+  restart.follow(target, mode() == "auto" and target ~= nil and is_as_new(order))
 end
 
 -- "→ target  rest" on the banner's version row, the target in green.
@@ -429,10 +420,8 @@ schedule_check()
 
 -- Status kind and the word for each stage.
 local STAGE_VIEW = {
-  starting = { "running", "starting" }, checking = { "running", "checking" },
-  downloading = { "running", "downloading" }, verifying = { "running", "verifying" },
-  extracting = { "running", "extracting" }, validating = { "running", "validating" },
-  installing = { "running", "installing" }, building = { "running", "building" },
+  checking = { "running", "checking" }, downloading = { "running", "downloading" },
+  installing = { "running", "installing" },
   available = { "waiting", "update available" }, installed = { "ok", "installed" },
   up_to_date = { "ok", "up to date" }, failed = { "failed", "failed" },
   interrupted = { "failed", "interrupted" },
@@ -490,7 +479,6 @@ function status_lines(view, width)
     if width - rows.LABEL - 2 - bar_w - 2 - #value >= #size + 2 then line[#line + 1] = { text = "  " .. size, style = rows.MUTED } end
     lines[#lines + 1] = line
   end
-  if status.activity then rows.add(lines, rows.kv(width, "activity", status.activity)) end
   local finished = status.stage == "installed" or status.stage == "failed" or status.stage == "interrupted"
   if status.started_at_ms and (status.running or finished) then
     local ended = status.running and smelt.time.now_ms() or (status.updated_at_ms or smelt.time.now_ms())
