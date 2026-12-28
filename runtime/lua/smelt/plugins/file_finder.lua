@@ -220,6 +220,8 @@ local function open_files(opts)
   local query, displayed_query = opts.query or ""
   local highlight
   local ui, list, poll
+  -- Enter was pressed before the rows of the query came.
+  local submitted = false
 
   local function target_at(index)
     local item = list:visible()[index]
@@ -234,6 +236,8 @@ local function open_files(opts)
   end
 
   local function submit()
+    submitted = displayed_query ~= query
+    if submitted then return end
     local item = list:selected()
     if not item then return end
     if not tracked then smelt.files.accept(item) end
@@ -286,6 +290,7 @@ local function open_files(opts)
       displayed_query, highlight, reset = query, search.path(query), true
     end
     show(result.items, reset)
+    if submitted then submit() end
   end
 
   list = smelt.list.new({
@@ -305,7 +310,7 @@ local function open_files(opts)
     text = query,
     projects = attached(opts),
     rescope = function() displayed_query = nil; refilter(true) end,
-    query = function(text) query = text; refilter(true) end,
+    query = function(text) query, submitted = text, false; refilter(true) end,
     move = function(delta) list:move_cursor(delta); show_selected() end,
     selected = show_selected,
     submit = submit,

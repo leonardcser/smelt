@@ -221,8 +221,10 @@ fn file_finder_rearranges_live_controls_and_keeps_selection() {
     assert!(col("alpha_preview") < col("alpha.rs"), "{frame}");
     app.type_text("alpha");
     app.press(KeyCode::Enter);
-    app.run_lua_result("assert(opened_file:match('alpha.rs$'))")
-        .unwrap();
+    wait_until(&mut app, "the selected file", |app| {
+        app.run_lua_result("assert(opened_file:match('alpha.rs$'))")
+            .is_ok()
+    });
     app.assert_invariants();
 }
 
