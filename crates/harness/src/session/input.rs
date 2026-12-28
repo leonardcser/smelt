@@ -202,6 +202,11 @@ impl Session {
         if self.sender.is_none() {
             return false;
         }
+        // The engine still owes the first caller a withdrawal. Leave newer
+        // input queued for a retry, without cancelling the turn under it.
+        if self.unqueued_by.is_some() {
+            return self.queue().has_waiting();
+        }
         for (_, queued) in self.queue().pending() {
             if let QueuedInput::PreparingCommand(command) = queued {
                 command.preparation.cancel();

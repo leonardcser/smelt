@@ -255,6 +255,34 @@ fn a_message_without_an_answer_moves_from_the_transcript_to_the_prompt_within_on
 }
 
 #[test]
+fn a_pending_withdrawal_keeps_its_recipient() {
+    let mut app = TestApp::builder().build();
+    app.start_turn(1);
+    app.type_text("steer");
+    app.press_mod(KeyCode::Enter, KeyModifiers::CONTROL);
+    let mut first = Box::pin(
+        app.tui
+            .viewer()
+            .unwrap()
+            .session()
+            .act(smelt_control::Action::Unqueue),
+    );
+    app.sync();
+    app.type_text("later");
+    app.press(KeyCode::Enter);
+    assert!(app.tui.unqueue());
+    app.sync();
+    assert!((&mut first).now_or_never().is_none());
+    app.answer_withdraw();
+    let answer = first.now_or_never().unwrap().unwrap();
+    assert_eq!(answer.prompt.unwrap().text, "steer");
+    assert_eq!(app.state().queued_inputs, ["later"]);
+    assert!(app.tui.unqueue());
+    app.sync();
+    assert_eq!(app.state().prompt_text, "later");
+}
+
+#[test]
 fn taking_back_a_steer_that_the_agent_read_is_answered() {
     let mut app = TestApp::builder().build();
     app.start_turn(1);
@@ -754,7 +782,8 @@ fn pending_queued_interrupt() -> (TestApp, std::sync::mpsc::Sender<()>) {
     }
     let (started, release) = app.session.hold_turn_input();
     app.press(KeyCode::Enter);
-    app.press(KeyCode::Enter);
+    app.tui.submit_prompt(None, QueueStage::Turn);
+    assert_each_frame_shows_once(&mut app, &["first", "second"]);
     started
         .recv_timeout(smelt_test_support::wait::WATCHDOG)
         .unwrap();
