@@ -102,6 +102,50 @@ pub trait RowSource: Send + Sync {
     fn search_text(&self, _rows: Range<u64>, _visit: &mut dyn FnMut(u64, Option<&str>)) -> bool {
         false
     }
+    /// The first of `rows`, or the last unless `forward`, whose text comes
+    /// later. It reads as blank until then.
+    fn unread_row(&self, _rows: Range<u64>, _forward: bool) -> Option<u64> {
+        None
+    }
+    /// Get the text of `rows` for `view` until it is released.
+    fn seek_text(&self, _view: ViewId, _rows: Range<u64>) {}
+    /// Whether the text that `view` seeks came.
+    fn sought_text(&self, _view: ViewId) -> TextStatus {
+        TextStatus::Here
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextStatus {
+    Here,
+    Coming,
+    /// It could not be loaded.
+    Unavailable,
+}
+
+/// Rows whose text something waits for. Dropping it gives up on them.
+pub struct TextSeek(RowView);
+
+impl TextSeek {
+    pub fn new(source: Arc<dyn RowSource>, rows: Range<u64>) -> Self {
+        let view = RowView::new(source);
+        view.source.seek_text(view.id, rows);
+        Self(view)
+    }
+
+    pub fn source(&self) -> &Arc<dyn RowSource> {
+        self.0.source()
+    }
+
+    pub fn status(&self) -> TextStatus {
+        self.0.source.sought_text(self.0.id)
+    }
+}
+
+impl std::fmt::Debug for TextSeek {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("TextSeek").field(&self.0.id).finish()
+    }
 }
 
 /// A window's subscription to shared row storage. Cloning creates an independent

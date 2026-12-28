@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 
 use crate::style::{Color, Style};
 use smelt_buffer::buffer::{LineDecoration, SourceLine, Span, SpanMeta};
-use smelt_buffer::document::{DocumentRow, DocumentSnapshot, DocumentViewport, RowSource, ViewId};
+use smelt_buffer::document::{
+    DocumentRow, DocumentSnapshot, DocumentViewport, RowSource, TextStatus, ViewId,
+};
 use smelt_buffer::text::display_text;
 use smelt_buffer::theme::{intern, intern_anonymous_style, HlGroup, Theme};
 
@@ -840,6 +842,29 @@ impl Projection {
         })
     }
 
+    /// The raw lines that `rows` show.
+    fn raw_lines(&self, rows: Range<u64>) -> impl DoubleEndedIterator<Item = Range<usize>> + '_ {
+        let first = self
+            .segments
+            .partition_point(|segment| segment.start + segment.len() <= rows.start);
+        let end = self
+            .segments
+            .partition_point(|segment| segment.start < rows.end);
+        let segments = self.segments.get(first..end).unwrap_or_default();
+        segments.iter().filter_map(move |segment| {
+            if segment.fold && !segment.expanded {
+                return None;
+            }
+            let top = segment.start + u64::from(segment.fold);
+            let line = |row: u64| {
+                let offset = row.saturating_sub(top) as usize;
+                segment.raw.start + offset.min(segment.raw.len())
+            };
+            let lines = line(rows.start)..line(rows.end);
+            (!lines.is_empty()).then_some(lines)
+        })
+    }
+
     fn raw_row(&self, row: u64) -> Option<usize> {
         let segment = self.segment(row)?;
         let offset = if segment.raw.is_empty() {
@@ -1424,6 +1449,9 @@ impl RowSource for DiffView {
     }
 
     fn release(&self, view: ViewId) {
+        if let Some(late) = &self.diff.late {
+            late.release(view);
+        }
         self.syntax.release(view);
     }
 
@@ -1513,6 +1541,32 @@ impl RowSource for DiffView {
 
     fn is_pending(&self) -> bool {
         self.syntax.pending()
+    }
+
+    fn unread_row(&self, rows: Range<u64>, forward: bool) -> Option<u64> {
+        self.diff.late.as_ref()?;
+        let projection = self.projection.lock().unwrap();
+        let mut raws = projection.raw_lines(rows).flatten();
+        let unread = |raw: &usize| self.diff.source(*raw).is_none();
+        let raw = if forward {
+            raws.find(unread)
+        } else {
+            raws.rfind(unread)
+        }?;
+        Some(projection.display_row(raw))
+    }
+
+    fn seek_text(&self, view: ViewId, rows: Range<u64>) {
+        let Some(late) = &self.diff.late else {
+            return;
+        };
+        let lines = self.projection.lock().unwrap().raw_lines(rows).collect();
+        late.seek(view, lines);
+        self.syntax.wake_loader();
+    }
+
+    fn sought_text(&self, view: ViewId) -> TextStatus {
+        self.diff.sought_text(view)
     }
 
     fn search_text(&self, rows: Range<u64>, visit: &mut dyn FnMut(u64, Option<&str>)) -> bool {

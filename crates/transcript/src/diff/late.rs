@@ -5,16 +5,19 @@
 //! folds and hunks never move. Views ask for the lines near what they show, and
 //! a [`TextLoader`] gets those first.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+
+use smelt_buffer::document::{TextStatus, ViewId};
 
 use super::syntax::SyntaxCache;
 use super::{Diff, DiffView};
 
-/// The most lines to get at once, so that those a view asks for meanwhile do not
+/// The most lines to ask for at once. They about fill an answer, so a slow
+/// connection needs few round trips, and those a view asks for meanwhile do not
 /// wait long.
-const REQUEST_LINES: usize = 1024;
+const REQUEST_LINES: usize = 4096;
 
 /// Where the text of a line is in its patch, unless it comes later.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +58,23 @@ pub(super) struct LateText {
     lines: Vec<OnceLock<Box<str>>>,
     /// The raw lines to get even if no view asks for them, first to last.
     rest: Mutex<VecDeque<Range<usize>>>,
+    sought: Mutex<Sought>,
+}
+
+/// The text that something waits for, such as a search or a copy.
+#[derive(Debug, Default)]
+struct Sought {
+    views: BTreeMap<ViewId, SoughtLines>,
+    /// No more text comes.
+    ended: bool,
+}
+
+#[derive(Debug)]
+struct SoughtLines {
+    /// The raw lines left, first to last.
+    lines: VecDeque<Range<usize>>,
+    /// Getting them failed.
+    failed: bool,
 }
 
 impl LateText {
@@ -63,7 +83,18 @@ impl LateText {
         Self {
             lines: std::iter::repeat_with(OnceLock::new).take(lines).collect(),
             rest: Mutex::new(rest.collect()),
+            sought: Mutex::default(),
         }
+    }
+
+    pub fn seek(&self, view: ViewId, lines: VecDeque<Range<usize>>) {
+        let mut sought = self.sought.lock().unwrap();
+        let failed = sought.ended;
+        sought.views.insert(view, SoughtLines { lines, failed });
+    }
+
+    pub fn release(&self, view: ViewId) {
+        self.sought.lock().unwrap().views.remove(&view);
     }
 
     pub fn get(&self, raw: usize) -> Option<&str> {
@@ -72,10 +103,13 @@ impl LateText {
 }
 
 impl Diff {
-    /// The runs of `lines` without their text, at most `limit` lines.
-    fn missing(&self, lines: Range<usize>, limit: usize) -> Vec<Range<usize>> {
+    /// The first lines of `ranges` without their text, as many as one request
+    /// may name.
+    fn missing(&self, ranges: impl IntoIterator<Item = Range<usize>>) -> Vec<Range<usize>> {
+        let raws = ranges.into_iter().flatten();
+        let missing = raws.filter(|&raw| self.source(raw).is_none());
         let mut runs: Vec<Range<usize>> = Vec::new();
-        for raw in lines.filter(|&raw| self.source(raw).is_none()).take(limit) {
+        for raw in missing.take(REQUEST_LINES) {
             match runs.last_mut().filter(|run| run.end == raw) {
                 Some(run) => run.end += 1,
                 None => runs.push(raw..raw + 1),
@@ -84,33 +118,45 @@ impl Diff {
         runs
     }
 
-    /// The same for several ranges.
-    fn missing_in(&self, ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
-        let mut left = REQUEST_LINES;
-        let mut runs = Vec::new();
-        for range in ranges {
-            let found = self.missing(range, left);
-            left -= found.iter().map(ExactSizeIterator::len).sum::<usize>();
-            runs.extend(found);
+    /// The first lines of `rest` without their text. Drops what comes before
+    /// them from it.
+    fn missing_rest(&self, rest: &mut VecDeque<Range<usize>>) -> Vec<Range<usize>> {
+        let missing = self.missing(rest.iter().cloned());
+        let first = missing.first().map_or(usize::MAX, |run| run.start);
+        while rest.pop_front_if(|lines| lines.end <= first).is_some() {}
+        if let Some(lines) = rest.front_mut() {
+            lines.start = first;
         }
-        runs
+        missing
     }
 
-    /// The next lines that no view asks for.
-    fn missing_rest(&self) -> Vec<Range<usize>> {
+    pub(super) fn sought_text(&self, view: ViewId) -> TextStatus {
         let Some(late) = &self.late else {
-            return Vec::new();
+            return TextStatus::Here;
         };
-        let mut rest = late.rest.lock().unwrap();
-        while let Some(next) = rest.front_mut() {
-            let missing = self.missing(next.clone(), REQUEST_LINES);
-            if let Some(first) = missing.first() {
-                next.start = first.start;
-                return missing;
-            }
-            rest.pop_front();
+        let mut sought = late.sought.lock().unwrap();
+        let Some(sought) = sought.views.get_mut(&view) else {
+            return TextStatus::Here;
+        };
+        if self.missing_rest(&mut sought.lines).is_empty() {
+            TextStatus::Here
+        } else if sought.failed {
+            TextStatus::Unavailable
+        } else {
+            TextStatus::Coming
         }
-        Vec::new()
+    }
+
+    /// The next lines that something waits for.
+    fn missing_sought(&self, late: &LateText) -> Vec<Range<usize>> {
+        let mut sought = late.sought.lock().unwrap();
+        let mut waiting = sought.views.values_mut().filter(|sought| !sought.failed);
+        waiting
+            .find_map(|sought| {
+                let missing = self.missing_rest(&mut sought.lines);
+                (!missing.is_empty()).then_some(missing)
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -136,26 +182,45 @@ impl TextLoader {
         }
     }
 
-    /// The raw lines to get next: what a window shows, then what it may show
-    /// soon, then the rest of a shown diff. `None` once no view is left.
+    /// The raw lines to get next: what a window shows, then what something waits
+    /// for, then what a window may show soon, then the rest of a shown diff.
+    /// `None` once no view is left.
     pub fn wanted(&self) -> Option<Vec<Range<usize>>> {
         let (diff, syntax) = (self.diff.upgrade()?, self.syntax.upgrade()?);
-        if diff.late.is_none() {
+        let Some(late) = &diff.late else {
             return Some(Vec::new());
-        }
+        };
         let (visible, prefetch) = syntax.requested();
         let shown = !visible.is_empty();
-        for ranges in [visible, prefetch] {
-            let missing = diff.missing_in(ranges);
-            if !missing.is_empty() {
-                return Some(missing);
-            }
+        let mut wanted = diff.missing(visible);
+        if wanted.is_empty() {
+            wanted = diff.missing_sought(late);
         }
-        Some(if shown {
-            diff.missing_rest()
-        } else {
-            Vec::new()
-        })
+        if wanted.is_empty() {
+            wanted = diff.missing(prefetch);
+        }
+        if wanted.is_empty() && shown {
+            wanted = diff.missing_rest(&mut late.rest.lock().unwrap());
+        }
+        Some(wanted)
+    }
+
+    /// The `wanted` lines did not come, so nothing waits for them any longer.
+    /// Once this `ended`, no others come either.
+    pub fn fail(&self, ended: bool) {
+        let (Some(diff), Some(syntax)) = (self.diff.upgrade(), self.syntax.upgrade()) else {
+            return;
+        };
+        let Some(late) = &diff.late else {
+            return;
+        };
+        let mut sought = late.sought.lock().unwrap();
+        sought.ended |= ended;
+        for sought in sought.views.values_mut() {
+            sought.failed = true;
+        }
+        drop(sought);
+        syntax.wake_views();
     }
 
     /// Take `text`, the first of the `wanted` lines, from [`Diff::text`].
@@ -203,6 +268,28 @@ mod tests {
             loader.fill(&wanted, &text).unwrap();
         }
         wanted
+    }
+
+    #[test]
+    fn many_small_hunks_share_a_request() {
+        let hunks: String = (0..5000)
+            .map(|n| {
+                let line = n * 100 + 1;
+                let text = "text ".repeat(20);
+                format!("@@ -{line},2 +{line},2 @@\n same\n-{text}\n+{text}{n}\n")
+            })
+            .collect();
+        let patch = format!("diff --git a/a.txt b/a.txt\n{hunks}");
+        let whole = DiffView::new(Arc::new(Diff::parse(patch)), 3);
+        let view = Arc::new(DiffView::from_data(whole.to_data().unwrap()));
+        let loader = view.loader();
+        let window = RowView::new(view.clone());
+        show(&window, 0..40);
+        let answers = std::iter::from_fn(|| Some(get(&loader, &whole)));
+        let answers = answers.take_while(|wanted| !wanted.is_empty()).count();
+        assert!((1..=10).contains(&answers), "{answers}");
+        let last = whole.diff.lines.len() - 1;
+        assert_eq!(view.diff.source(last), whole.diff.source(last));
     }
 
     #[test]

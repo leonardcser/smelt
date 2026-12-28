@@ -96,6 +96,39 @@ impl DocumentCommand {
         }
     }
 
+    /// Whether what it does follows from the text of rows, rather than from
+    /// where they are.
+    pub fn reads_text(self) -> bool {
+        match self {
+            Self::Move { motion, count } => {
+                !motion.counts_from_start(count)
+                    && !matches!(
+                        motion,
+                        Motion::Up
+                            | Motion::Down
+                            | Motion::LineStart
+                            | Motion::BufferEnd
+                            | Motion::ScreenTop
+                            | Motion::ScreenMiddle
+                            | Motion::ScreenBottom
+                    )
+            }
+            Self::TextObject(_) => true,
+            _ => self.copies(),
+        }
+    }
+
+    pub fn copies(self) -> bool {
+        matches!(
+            self,
+            Self::YankSelection
+                | Self::YankSelectionLinewise
+                | Self::YankLines(_)
+                | Self::YankMotion { .. }
+                | Self::YankTextObject(_)
+        )
+    }
+
     /// Move the cursor to the zero-based display row `row`.
     #[cfg(test)]
     pub(crate) fn goto_row(row: RowIndex) -> Self {

@@ -324,6 +324,20 @@ impl SyntaxCache {
         self.shared.state.lock().unwrap().loader = Some(wake);
     }
 
+    /// Have the loader look again at which text is wanted.
+    pub fn wake_loader(&self) {
+        if let Some(loader) = &self.shared.state.lock().unwrap().loader {
+            loader.wake();
+        }
+    }
+
+    /// Have what shows the diff look at it again.
+    pub fn wake_views(&self) {
+        if let Some(wake) = &self.shared.state.lock().unwrap().wake {
+            wake.wake();
+        }
+    }
+
     /// The raw rows of the chunks that views show, and of those they may show
     /// next.
     pub fn requested(&self) -> (Vec<Range<usize>>, Vec<Range<usize>>) {

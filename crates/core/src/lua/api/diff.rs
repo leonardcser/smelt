@@ -535,6 +535,11 @@ impl mlua::UserData for LuaTextLoader {
                 filled.map_err(LuaError::runtime)
             },
         );
+        // The wanted lines did not come. With `ended`, none will.
+        methods.add_method("fail", |_, this, ended: bool| {
+            this.text.fail(ended);
+            Ok(())
+        });
         // Resume task `id` once other lines may be wanted.
         methods.add_method("resume", |_, this, id: u64| {
             let mut demand = this.demand.lock().unwrap();

@@ -112,8 +112,9 @@ pub use overlay::{
 pub use row::{
     add_signed_row, display_row_matches, doc_range_for_match, row_match_is_selectable,
     row_to_usize, CopiedRows, DisplayAction, DisplayDocument, DisplayRow, DisplayRows,
-    DisplaySnapshot, DocMarks, DocPosition, DocRange, DocumentHandle, MaterializeRequest,
-    MaterializedRows, PreparedWindowRequest, RowBreak, RowIndex, RowsCopy, SearchPattern,
+    DisplaySnapshot, DocMarks, DocPosition, DocRange, DocumentHandle, DocumentSearch,
+    MaterializeRequest, MaterializedRows, PreparedWindowRequest, ReadDocument, RowBreak, RowIndex,
+    RowsCopy, SearchPattern, SearchStep,
 };
 pub use smelt_buffer::copy::BlockMarkdown;
 pub use vim::VimMode;

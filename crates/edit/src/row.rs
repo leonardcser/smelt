@@ -211,17 +211,20 @@ pub trait DisplayDocument {
         marks
     }
 
-    /// The next match from `origin` on, around the ends of the document: one
-    /// that starts there or after it, or before it when not `forward`.
+    /// The next match from where `search` is, around the ends of the document.
     fn search_next_match(
         &mut self,
         query: &str,
-        origin: DocPosition,
-        forward: bool,
+        search: DocumentSearch,
         chunk_rows: RowIndex,
-    ) -> Option<DocRange> {
-        let total_rows = self.snapshot().total_rows;
-        search_document_next(self, query, origin, forward, total_rows, chunk_rows)
+    ) -> SearchStep {
+        search_document_next(self, query, search, chunk_rows)
+    }
+
+    /// The first of `rows`, or the last unless `forward`, whose text comes
+    /// later. It reads as blank until then.
+    fn unread_row(&mut self, _rows: Range<RowIndex>, _forward: bool) -> Option<RowIndex> {
+        None
     }
 
     /// Visits each row of `rows` with text that contains every match of its
@@ -410,93 +413,153 @@ fn candidate_runs<D: DisplayDocument + ?Sized>(
     }
 }
 
-pub(crate) fn search_document_next<D: DisplayDocument + ?Sized>(
-    document: &mut D,
-    query: &str,
+/// How far a search in a document got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DocumentSearch {
     origin: DocPosition,
     forward: bool,
-    total_rows: RowIndex,
-    chunk_rows: RowIndex,
-) -> Option<DocRange> {
-    if query.is_empty() || total_rows == 0 {
-        return None;
+    /// It went on at the other end of the document.
+    wrapped: bool,
+    /// The row to go on with.
+    next: Option<RowIndex>,
+}
+
+impl DocumentSearch {
+    /// For a match that starts at `origin` or after it, or before it when not
+    /// `forward`.
+    pub fn new(origin: DocPosition, forward: bool) -> Self {
+        Self {
+            origin,
+            forward,
+            wrapped: false,
+            next: None,
+        }
     }
-    let start = origin.row.min(total_rows.saturating_sub(1));
-    if forward {
-        search_forward_range(document, query, start..total_rows, Some(origin), chunk_rows).or_else(
-            || {
-                search_forward_range(
-                    document,
-                    query,
-                    0..start.saturating_add(1),
-                    None,
-                    chunk_rows,
-                )
-            },
-        )
-    } else {
-        search_backward_range(
-            document,
-            query,
-            0..start.saturating_add(1),
-            Some(origin),
-            chunk_rows,
-        )
-        .or_else(|| search_backward_range(document, query, start..total_rows, None, chunk_rows))
+
+    /// The rows left before it wraps, or before it ends once it did.
+    fn rows_left(self, total_rows: RowIndex) -> Range<RowIndex> {
+        let origin = self.origin.row.min(total_rows.saturating_sub(1));
+        let rows = if self.forward == self.wrapped {
+            0..origin + 1
+        } else {
+            origin..total_rows
+        };
+        match self.next {
+            Some(next) if self.forward => next.max(rows.start)..rows.end,
+            Some(next) => rows.start..rows.end.min(next + 1),
+            None => rows,
+        }
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SearchStep {
+    Found(DocRange),
+    Missing,
+    /// The search goes on once the text of `rows` is here.
+    Unread {
+        rows: Range<RowIndex>,
+        search: DocumentSearch,
+    },
+}
+
+/// The most rows a search asks the text of at once.
+const SEARCH_AHEAD_ROWS: RowIndex = 4096;
+
+fn search_document_next<D: DisplayDocument + ?Sized>(
+    document: &mut D,
+    query: &str,
+    mut search: DocumentSearch,
+    chunk_rows: RowIndex,
+) -> SearchStep {
+    let total_rows = document.snapshot().total_rows;
+    if query.is_empty() || total_rows == 0 {
+        return SearchStep::Missing;
+    }
+    loop {
+        let rows = search.rows_left(total_rows);
+        let limit = (!search.wrapped).then_some(search.origin);
+        let found = if search.forward {
+            search_forward_range(document, query, rows.clone(), limit, chunk_rows)
+        } else {
+            search_backward_range(document, query, rows.clone(), limit, chunk_rows)
+        };
+        match found {
+            Ok(Some(found)) => return SearchStep::Found(found),
+            Ok(None) if search.wrapped => return SearchStep::Missing,
+            Ok(None) => {
+                search.wrapped = true;
+                search.next = None;
+            }
+            Err(unread) => {
+                search.next = Some(unread);
+                let rows = if search.forward {
+                    unread..rows.end.min(unread.saturating_add(SEARCH_AHEAD_ROWS))
+                } else {
+                    let end = unread + 1;
+                    rows.start.max(end.saturating_sub(SEARCH_AHEAD_ROWS))..end
+                };
+                return SearchStep::Unread { rows, search };
+            }
+        }
+    }
+}
+
+/// The first match in `range`, or `Err` with a row before it whose text comes
+/// later.
 fn search_forward_range<D: DisplayDocument + ?Sized>(
     document: &mut D,
     query: &str,
     range: std::ops::Range<RowIndex>,
     min_pos: Option<DocPosition>,
     chunk_rows: RowIndex,
-) -> Option<DocRange> {
-    if range.start >= range.end {
-        return None;
-    }
+) -> Result<Option<DocRange>, RowIndex> {
     let chunk_rows = chunk_rows.max(1);
     let mut row = range.start;
     while row < range.end {
-        let count = chunk_rows.min(range.end - row);
-        for run in candidate_runs(document, query, row..row.saturating_add(count)) {
+        let end = row.saturating_add(chunk_rows).min(range.end);
+        let unread = document.unread_row(row..end, true);
+        for run in candidate_runs(document, query, row..unread.unwrap_or(end)) {
             let display = document.materialize(run.clone());
             if let Some(found) = first_forward_match(&display.rows, run.start, query, min_pos) {
-                return Some(found);
+                return Ok(Some(found));
             }
         }
-        row = row.saturating_add(count);
+        if let Some(unread) = unread {
+            return Err(unread);
+        }
+        row = end;
     }
-    None
+    Ok(None)
 }
 
+/// The last match in `range`, or `Err` with a row after it whose text comes
+/// later.
 fn search_backward_range<D: DisplayDocument + ?Sized>(
     document: &mut D,
     query: &str,
     range: std::ops::Range<RowIndex>,
     max_pos: Option<DocPosition>,
     chunk_rows: RowIndex,
-) -> Option<DocRange> {
-    if range.start >= range.end {
-        return None;
-    }
+) -> Result<Option<DocRange>, RowIndex> {
     let chunk_rows = chunk_rows.max(1);
     let mut end = range.end;
     while end > range.start {
         let start = end.saturating_sub(chunk_rows).max(range.start);
-        for run in candidate_runs(document, query, start..end)
-            .into_iter()
-            .rev()
-        {
+        let unread = document.unread_row(start..end, false);
+        let read = unread.map_or(start, |row| row + 1);
+        for run in candidate_runs(document, query, read..end).into_iter().rev() {
             let display = document.materialize(run.clone());
             if let Some(found) = first_backward_match(&display.rows, run.start, query, max_pos) {
-                return Some(found);
+                return Ok(Some(found));
             }
+        }
+        if let Some(unread) = unread {
+            return Err(unread);
         }
         end = start;
     }
-    None
+    Ok(None)
 }
 
 /// A search query. Vim's `\<word\>` form, which `*` and `#` search for, only
@@ -693,6 +756,10 @@ impl DisplayDocument for RowSourceDocument<'_> {
         self.source.search_text(rows, visit)
     }
 
+    fn unread_row(&mut self, rows: Range<RowIndex>, forward: bool) -> Option<RowIndex> {
+        self.source.unread_row(rows, forward)
+    }
+
     fn copy_range(&mut self, range: DocRange, _markdown: BlockMarkdown) -> Option<CopyOutput> {
         const CHUNK_ROWS: RowIndex = 256;
         let total_rows = self.source.snapshot().total_rows;
@@ -719,6 +786,53 @@ impl DisplayDocument for RowSourceDocument<'_> {
             }
             Some(())
         })
+    }
+}
+
+/// A document read only where its text is here. Once a read reaches other rows,
+/// none gives any, and what was read tells nothing until those rows came.
+pub struct ReadDocument<'a> {
+    document: &'a mut dyn DisplayDocument,
+    unread: Option<Range<RowIndex>>,
+}
+
+impl<'a> ReadDocument<'a> {
+    pub fn new(document: &'a mut dyn DisplayDocument) -> Self {
+        Self {
+            document,
+            unread: None,
+        }
+    }
+
+    /// The rows that a read needs the text of.
+    pub fn unread(self) -> Option<Range<RowIndex>> {
+        self.unread
+    }
+
+    fn reads(&mut self, rows: Range<RowIndex>) -> bool {
+        if self.unread.is_none() && self.document.unread_row(rows.clone(), true).is_some() {
+            self.unread = Some(rows);
+        }
+        self.unread.is_none()
+    }
+}
+
+impl DisplayDocument for ReadDocument<'_> {
+    fn snapshot(&mut self) -> DisplaySnapshot {
+        self.document.snapshot()
+    }
+
+    fn materialize(&mut self, range: Range<RowIndex>) -> DisplayRows {
+        if self.reads(range.clone()) {
+            self.document.materialize(range)
+        } else {
+            DisplayRows::empty()
+        }
+    }
+
+    fn copy_range(&mut self, range: DocRange, markdown: BlockMarkdown) -> Option<CopyOutput> {
+        self.reads(range.start.row..range.last_selected_row().saturating_add(1))
+            .then(|| self.document.copy_range(range, markdown))?
     }
 }
 
@@ -1330,17 +1444,13 @@ mod tests {
 
         let found = doc.search_next_match(
             "needle",
-            DocPosition {
-                row: 0,
-                byte_col: 0,
-            },
-            true,
+            DocumentSearch::new(DocPosition::default(), true),
             4,
         );
 
         assert_eq!(
             found,
-            Some(DocRange {
+            SearchStep::Found(DocRange {
                 start: DocPosition {
                     row: 12,
                     byte_col: 8
@@ -1418,9 +1528,10 @@ mod tests {
             materialized: Vec::new(),
         };
         for forward in [true, false] {
+            let search = DocumentSearch::new(origin, forward);
             assert_eq!(
-                filtered.search_next_match("needle", origin, forward, 8),
-                unfiltered.search_next_match("needle", origin, forward, 8),
+                filtered.search_next_match("needle", search, 8),
+                unfiltered.search_next_match("needle", search, 8),
             );
         }
         // Only rows holding the needle, plus the opaque row, ever render.
@@ -1446,17 +1557,13 @@ mod tests {
 
         let found = doc.search_next_match(
             "needle",
-            DocPosition {
-                row: 0,
-                byte_col: 0,
-            },
-            false,
+            DocumentSearch::new(DocPosition::default(), false),
             2,
         );
 
         assert_eq!(
             found,
-            Some(DocRange {
+            SearchStep::Found(DocRange {
                 start: DocPosition {
                     row: 2,
                     byte_col: 5
@@ -1480,19 +1587,12 @@ mod tests {
             DisplayRow::new(visible, std::iter::once(start..end).collect()),
         ]);
 
-        let found = doc.search_next_match(
-            "βγ",
-            DocPosition {
-                row: 0,
-                byte_col: 0,
-            },
-            true,
-            8,
-        );
+        let found =
+            doc.search_next_match("βγ", DocumentSearch::new(DocPosition::default(), true), 8);
 
         assert_eq!(
             found,
-            Some(DocRange {
+            SearchStep::Found(DocRange {
                 start: DocPosition {
                     row: 1,
                     byte_col: start
@@ -1503,6 +1603,76 @@ mod tests {
                 },
             })
         );
+    }
+
+    #[test]
+    fn search_stops_at_rows_whose_text_comes_later_and_goes_on_once_it_is_here() {
+        struct LateDoc {
+            rows: StaticRowsDocument,
+            late: Vec<RowIndex>,
+        }
+
+        impl DisplayDocument for LateDoc {
+            fn snapshot(&mut self) -> DisplaySnapshot {
+                self.rows.snapshot()
+            }
+
+            fn materialize(&mut self, range: Range<RowIndex>) -> DisplayRows {
+                assert!(!range.clone().any(|row| self.late.contains(&row)));
+                self.rows.materialize(range)
+            }
+
+            fn copy_range(
+                &mut self,
+                range: DocRange,
+                markdown: BlockMarkdown,
+            ) -> Option<CopyOutput> {
+                self.rows.copy_range(range, markdown)
+            }
+
+            fn unread_row(&mut self, mut rows: Range<RowIndex>, forward: bool) -> Option<RowIndex> {
+                let late = |row: &RowIndex| self.late.contains(row);
+                if forward {
+                    rows.find(late)
+                } else {
+                    rows.rfind(late)
+                }
+            }
+        }
+
+        let text = |row| match row {
+            1 | 5 | 9 => format!("needle {row}"),
+            _ => format!("row {row}"),
+        };
+        for (forward, late, order) in [
+            (true, vec![7, 9, 0], [5, 9, 1]),
+            (false, vec![0, 7, 3], [1, 9, 5]),
+        ] {
+            let mut doc = LateDoc {
+                rows: StaticRowsDocument::from_text_rows((0..12).map(text).collect()),
+                late,
+            };
+            let mut origin = DocPosition {
+                row: 4,
+                byte_col: 0,
+            };
+            for expected in order {
+                let mut search = DocumentSearch::new(origin, forward);
+                let found = loop {
+                    match doc.search_next_match("needle", search, 4) {
+                        SearchStep::Found(found) => break found,
+                        SearchStep::Unread { rows, search: next } => {
+                            assert!(doc.late.iter().any(|row| rows.contains(row)));
+                            doc.late.retain(|row| !rows.contains(row));
+                            search = next;
+                        }
+                        SearchStep::Missing => panic!("row {expected} matches"),
+                    }
+                };
+                assert_eq!(found.start.row, expected);
+                origin = if forward { found.end } else { found.start };
+            }
+        }
     }
 
     #[test]
