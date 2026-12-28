@@ -83,7 +83,7 @@ scripts/slow_threads/run.sh test -p smelt-agent --test startup -E 'test(<name>)'
 ```
 
 `workers` delays background threads, `test` the thread of the test itself.
-`SLOW_THREADS_US` sets the longest delay, 15000 by default. Nightly CI runs all
+The shim delays each wake by up to 15 ms. Nightly CI runs all
 tests both ways. To check a fix, run the test this way with `--stress-count 20`.
 
 ## Website

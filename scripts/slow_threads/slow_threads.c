@@ -6,7 +6,6 @@
  * starts, which runs the test: finds tests that do not wait for background work.
  * SLOW_THREADS=test delays only the thread of the test: finds tests that expect
  * to act before background work goes on.
- * SLOW_THREADS_US is the longest delay in microseconds.
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -27,7 +26,6 @@ enum role { MAIN, TEST, WORKER };
 static __thread enum role role;
 static __thread unsigned random_state;
 static enum role delayed = WORKER;
-static unsigned longest_us;
 static atomic_bool started_test;
 
 static long (*real_syscall)(long, ...);
@@ -39,18 +37,15 @@ __attribute__((constructor)) static void setup(void) {
     real_epoll_wait = dlsym(RTLD_NEXT, "epoll_wait");
     real_pthread_create = dlsym(RTLD_NEXT, "pthread_create");
     const char *mode = getenv("SLOW_THREADS");
-    const char *us = getenv("SLOW_THREADS_US");
     delayed = mode && !strcmp(mode, "test") ? TEST : WORKER;
-    longest_us = us ? (unsigned)strtoul(us, NULL, 10) : 15000;
 }
 
 static void delay(void) {
-    if (role != delayed || !longest_us) return;
+    if (role != delayed) return;
     int saved = errno;
     if (!random_state) random_state = (unsigned)gettid() * 2654435761u;
     random_state = random_state * 1103515245u + 12345u;
-    long us = (random_state >> 8) % longest_us;
-    struct timespec time = {us / 1000000, us % 1000000 * 1000};
+    struct timespec time = {.tv_nsec = (random_state >> 8) % 15000 * 1000};
     nanosleep(&time, NULL);
     errno = saved;
 }

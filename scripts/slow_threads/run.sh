@@ -4,8 +4,6 @@
 # Usage: scripts/slow_threads/run.sh [workers|test] [cargo nextest run args...]
 #
 # `workers` delays background threads, `test` the thread of the test itself.
-# SLOW_THREADS_US sets the longest delay (default 15000). Delays add up: with much
-# longer ones, a test that wakes threads very often runs into its watchdog.
 # Linux only.
 set -eu
 
