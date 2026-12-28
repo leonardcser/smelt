@@ -16,7 +16,10 @@ const PIECE_BYTES: usize = 32 * 1024;
 
 /// Bytes of pieces on their way that the controller did not confirm yet. More
 /// would fill the buffers of the connection, where nothing can overtake them.
-const UNCONFIRMED_BYTES: usize = 256 * 1024;
+/// Less would have common large answers, such as a list of 1,000 sessions or
+/// the first part of a large diff, wait for a round trip halfway. `ssh`
+/// compresses them to about an eighth.
+const UNCONFIRMED_BYTES: usize = 512 * 1024;
 
 /// A message of a request.
 pub(crate) struct Message {
