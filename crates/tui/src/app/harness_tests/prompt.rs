@@ -1088,7 +1088,7 @@ fn replayed_stale_or_invalid_steering_keeps_the_next_request_queued() {
     }
 }
 
-fn user_item(text: &str) -> protocol::HistoryItem {
+pub(super) fn user_item(text: &str) -> protocol::HistoryItem {
     protocol::HistoryItem::user(protocol::Content::text(text)).with_sent_at_ms(1_742_567_823_000)
 }
 

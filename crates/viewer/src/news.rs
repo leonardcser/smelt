@@ -6,6 +6,7 @@ use super::next::Next;
 use super::status::What;
 use super::{part, Viewer};
 use protocol::feed::{Ended, Found, Moved, Update};
+use serde::Deserialize;
 use smelt_control::wire::Operation;
 use smelt_control::{
     Action, Actor, Client, ControlError, EndedHow, Ending, Followed, Prompt, SessionChange,
@@ -61,6 +62,8 @@ pub struct Changes {
     pub asks: Option<Asks>,
     /// The session goes on in a new process.
     pub restarted: bool,
+    /// What goes back to the user, as the session no longer has it.
+    pub back: Vec<Prompt>,
 }
 
 /// The sessions that the UI shows from now on, and before.
@@ -182,18 +185,21 @@ impl Viewer {
         } = answered;
         let error = match acted {
             Ok(acted) => {
-                match acted.prompt {
-                    Some(_) => drop(self.change_status(|status| status.undone(&key))),
-                    None => self.known.status.done(&key),
-                }
-                return News::Acted {
-                    error: None,
-                    back: acted.prompt,
+                let back = match acted.prompt {
+                    Some(prompt) => {
+                        let undone = self.change_status(|status| status.undone(&key));
+                        (!undone.returned).then_some(prompt)
+                    }
+                    None => {
+                        self.known.status.done(&key);
+                        None
+                    }
                 };
+                return News::Acted { error: None, back };
             }
             Err(error) => error,
         };
-        let waited = self.change_status(|status| status.undone(&key));
+        let undone = self.change_status(|status| status.undone(&key));
         // The session tells anew what it waits for.
         if request.is_some_and(|request| self.known.asked.remove(&request).is_some()) {
             self.line.session.start_over();
@@ -201,8 +207,8 @@ impl Viewer {
         // The user knows already that a session they left is gone.
         let gone = matches!(error, SessionError::Control(ControlError::Disconnected));
         News::Acted {
-            error: (waited || !gone).then(|| format!("cannot {name}: {error}")),
-            back: prompt,
+            error: (undone.waited || !gone).then(|| format!("cannot {name}: {error}")),
+            back: prompt.filter(|_| !undone.returned),
         }
     }
 
@@ -282,6 +288,7 @@ impl Viewer {
             commands: commands.is_some(),
             asks: part(update, "requests").map(|asks| self.take_asks(asks)),
             restarted: update.reset && std::mem::take(&mut self.known.restarts),
+            back: self.take_returned(update),
             ..Changes::default()
         };
         let said = part(update, "status");
@@ -293,6 +300,17 @@ impl Viewer {
             self.find_projects();
         }
         changes
+    }
+
+    /// The input that `update` gives back to the user of this UI.
+    fn take_returned(&mut self, update: &Update) -> Vec<Prompt> {
+        let returned = update.returned.iter();
+        let returned = returned.filter_map(|returned| {
+            let prompt = Prompt::deserialize(&returned.prompt).ok()?;
+            self.change_status(|status| status.returned(&returned.key))
+                .then_some(prompt)
+        });
+        returned.collect()
     }
 
     /// The session, the first time that it told its name.

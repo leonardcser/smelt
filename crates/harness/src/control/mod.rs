@@ -5,10 +5,11 @@ use crate::session::{
     actions::{Done, SETTLED},
     changes::Review,
     control::ExitIntent,
-    feed::{Follower, LastAction, Next},
+    feed::{Acts, Follower, Next},
     inspect::{self, Providers},
     observe::Observer,
     queue::Literal,
+    sender::Asker,
     submissions::{self, Submitted},
     viewers::Presence,
     Session,
@@ -65,7 +66,7 @@ struct Caller {
     /// It is the connection of a viewer.
     shows: bool,
     /// Of its connection.
-    last_action: LastAction,
+    acts: Acts,
     /// If it asks what changes next, it hears of it even if nothing did.
     at_once: bool,
     /// Takes what a function it calls gives before the answer.
@@ -86,7 +87,7 @@ impl Caller {
             from,
             slot: None,
             shows: false,
-            last_action: LastAction::default(),
+            acts: Acts::default(),
             at_once: false,
             parts: None,
             cancel: CancellationToken::new(),
@@ -423,7 +424,7 @@ fn dispatch(
         from,
         slot,
         shows,
-        last_action,
+        acts,
         at_once,
         parts,
         cancel,
@@ -461,7 +462,7 @@ fn dispatch(
             let follower = Follower {
                 at,
                 shows: shows || presence.is_some(),
-                last_action,
+                acts,
                 at_once,
             };
             let connection = Connection {
@@ -547,6 +548,10 @@ fn dispatch(
                 Action::Operation { operation } => matches!(**operation, Operation::Change(_)),
                 _ => true,
             };
+            let asker = key.clone().map(|key| Asker {
+                acts: acts.clone(),
+                key,
+            });
             let act = |session: &mut Session| match action {
                 Action::Operation { operation }
                     if operation.streams() || matches!(*operation, Operation::Act { .. }) =>
@@ -561,12 +566,14 @@ fn dispatch(
                     };
                     dispatch(*operation, session, caller)
                 }
-                action => Ok(match session.act(action, ApiCaller { parts, cancel })? {
-                    Done::Now(acted) => Response::Ready(json!(acted)),
-                    Done::Later(acted) => {
-                        Response::Later(Box::pin(async move { Ok(json!(acted.await?)) }))
-                    }
-                }),
+                action => Ok(
+                    match session.act(action, asker, ApiCaller { parts, cancel })? {
+                        Done::Now(acted) => Response::Ready(json!(acted)),
+                        Done::Later(acted) => {
+                            Response::Later(Box::pin(async move { Ok(json!(acted.await?)) }))
+                        }
+                    },
+                ),
             };
             let Some(key) = key else {
                 return act(session);
@@ -581,7 +588,7 @@ fn dispatch(
                 let answer = session.clients.answers.keep(key.clone(), answer);
                 Response::Later(Box::pin(answer))
             };
-            session.clients.feed.acted(&last_action, key);
+            session.clients.feed.acted(&acts, key);
             Ok(response)
         }
         _ if session.session_is_read_only() => Err("session is read-only".into()),

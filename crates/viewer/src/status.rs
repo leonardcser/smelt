@@ -14,10 +14,12 @@ struct Sent {
     /// How an update names it.
     key: String,
     what: What,
-    /// The session did it.
+    /// The session answered it.
     done: bool,
     /// An update shows it.
     shown: bool,
+    /// An update brought the input that it gives back.
+    returned: bool,
 }
 
 /// What this UI shows of an action by itself.
@@ -45,14 +47,23 @@ impl From<&Action> for What {
 
 impl Sent {
     fn is_over(&self) -> bool {
-        self.shown && (self.done || !matches!(self.what, What::Message(_)))
+        self.shown && (self.done || matches!(self.what, What::Change(_)))
     }
+}
+
+/// What the UI knew of an action that turns out to be undone.
+#[derive(Default)]
+pub(super) struct Undone {
+    /// The user could not see yet that the session did it.
+    pub waited: bool,
+    /// The user has its input back already.
+    pub returned: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Status {
     said: Option<Snapshot>,
-    /// What no update shows yet, oldest first.
+    /// What no update shows yet, or may still give input back, oldest first.
     sent: Vec<Sent>,
 }
 
@@ -68,6 +79,7 @@ impl Status {
             what,
             done: false,
             shown: false,
+            returned: false,
         });
     }
 
@@ -78,16 +90,30 @@ impl Status {
         self.sent.retain(|sent| !sent.is_over());
     }
 
-    /// The session did not do it, or gave it back. Returns whether it still
-    /// waited for that.
-    pub(super) fn undone(&mut self, key: &str) -> bool {
-        let Some(sent) = self.sent.iter_mut().find(|sent| sent.key == key) else {
+    /// An update brought the input that the action `key` gives back. Returns
+    /// whether the user does not have it yet.
+    pub(super) fn returned(&mut self, key: &str) -> bool {
+        let mut sent = self.sent.iter_mut();
+        let Some(sent) = sent.find(|sent| sent.key == key && !sent.done && !sent.returned) else {
             return false;
+        };
+        (sent.what, sent.returned) = (What::Other, true);
+        true
+    }
+
+    /// The session answered that it did not do it, or gave it back.
+    pub(super) fn undone(&mut self, key: &str) -> Undone {
+        let Some(sent) = self.sent.iter_mut().find(|sent| sent.key == key) else {
+            return Undone::default();
+        };
+        let undone = Undone {
+            waited: !sent.shown || matches!(sent.what, What::Message(_)),
+            returned: sent.returned,
         };
         // An update can still name it.
         (sent.what, sent.done) = (What::Other, true);
         self.sent.retain(|sent| !sent.is_over());
-        true
+        undone
     }
 
     /// Takes an update that names the action `last`. Returns whether anything

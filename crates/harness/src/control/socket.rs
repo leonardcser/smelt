@@ -2,7 +2,7 @@
 //! slow reader nor a stalled owner may accumulate unbounded tasks or hold up the
 //! session loop.
 use super::{Call, Caller, Envelope, Operation, Reply, Response};
-use crate::session::feed::{LastAction, Next};
+use crate::session::feed::{Acts, Next};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use protocol::feed::Update;
 use smelt_control::wire::{Answer, Following, Part, Say};
@@ -112,7 +112,7 @@ async fn serve(
         session,
         from,
         shows,
-        last_action: LastAction::default(),
+        acts: Acts::default(),
     };
     let needs_control = super::needs_control(&operation);
     let revoked = async move {
@@ -386,7 +386,7 @@ pub(super) struct Speaker {
     /// It is a UI.
     pub shows: bool,
     /// Of this connection.
-    pub last_action: LastAction,
+    pub acts: Acts,
 }
 
 impl Speaker {
@@ -416,7 +416,7 @@ impl Speaker {
             operation,
             caller: Caller {
                 shows: self.shows,
-                last_action: self.last_action.clone(),
+                acts: self.acts.clone(),
                 controls: true,
                 ..Caller::trusted(self.from.clone())
             },

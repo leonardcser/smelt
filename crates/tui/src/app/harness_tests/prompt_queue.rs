@@ -1,6 +1,7 @@
 //! What the user sends while the session works: the queue, steering and interrupts.
 
 use super::*;
+use futures_util::FutureExt;
 use protocol::session::TurnPause;
 use smelt_harness::session::status::Intake;
 use smelt_harness::session::turn::TurnEnd;
@@ -193,6 +194,89 @@ fn a_message_can_be_taken_back_before_the_session_answers() {
     assert!(app.queue_is_empty());
     assert_eq!(app.state().prompt_text, "not yet");
     assert!(app.agent_running());
+}
+
+/// Asserts that every frame until the session settled shows each of `texts`
+/// exactly once, whether it waits, is in the prompt or in the transcript.
+fn assert_each_frame_shows_once(app: &mut TestApp, texts: &[&str]) {
+    let mut frames = 0;
+    app.sync_with(|tui| {
+        tui.render_normal_to(&mut std::io::sink());
+        let frame = tui.ui.flushed_snapshot().text();
+        for text in texts {
+            assert_eq!(frame.matches(text).count(), 1, "{text}:\n{frame}");
+        }
+        frames += 1;
+    });
+    assert!(frames > 0);
+}
+
+#[test]
+fn queued_messages_move_to_the_prompt_within_one_frame() {
+    for cancels in [false, true] {
+        let mut app = TestApp::builder().build();
+        app.start_turn(1);
+        for text in ["first message", "second message"] {
+            app.type_text(text);
+            app.press(KeyCode::Enter);
+        }
+        app.sync();
+        if cancels {
+            app.tui.cancel_work();
+        } else {
+            assert!(app.tui.unqueue());
+        }
+        assert_each_frame_shows_once(&mut app, &["first message", "second message"]);
+        assert_eq!(app.state().prompt_text, "first message\nsecond message");
+        assert!(app.queue_is_empty());
+    }
+}
+
+#[test]
+fn a_message_taken_back_at_once_shows_in_every_frame() {
+    let mut app = TestApp::builder().build();
+    app.start_turn(1);
+    app.sync();
+    app.tui
+        .submit_prompt(Some("not yet".into()), QueueStage::Turn);
+    assert!(app.tui.unqueue());
+    assert_each_frame_shows_once(&mut app, &["not yet"]);
+    assert_eq!(app.state().prompt_text, "not yet");
+}
+
+#[test]
+fn a_message_without_an_answer_moves_from_the_transcript_to_the_prompt_within_one_frame() {
+    let mut app = TestApp::builder().build();
+    app.start_submitted_turn("wrong prompt");
+    app.tui.cancel_work();
+    assert_each_frame_shows_once(&mut app, &["wrong prompt"]);
+    assert_eq!(app.state().prompt_text, "wrong prompt");
+    assert!(!app.agent_running());
+}
+
+#[test]
+fn taking_back_a_steer_that_the_agent_read_is_answered() {
+    let mut app = TestApp::builder().build();
+    app.start_turn(1);
+    app.type_text("steer");
+    app.press_mod(KeyCode::Enter, KeyModifiers::CONTROL);
+    let id = app.sent_steer_id("steer");
+    let viewer = app.tui.viewer().expect("a UI");
+    let mut answer = Box::pin(viewer.session().act(smelt_control::Action::Unqueue));
+    app.sync();
+    assert!((&mut answer).now_or_never().is_none());
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        protocol::TurnEvent::Steered {
+            turn_id: 1,
+            ids: vec![id],
+            delta: protocol::HistoryDelta::new(
+                app.session_message_count(),
+                vec![super::prompt::user_item("steer")],
+            ),
+        },
+    )));
+    let acted = answer.now_or_never().expect("an answer").expect("no error");
+    assert_eq!(acted.prompt, None);
 }
 
 #[test]

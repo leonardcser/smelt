@@ -583,7 +583,7 @@ impl Session {
     /// The history ends before `text`, which goes back to its user.
     pub(super) fn finish_rewind(&mut self, text: AttachedText, sender: Option<Sender>) {
         if let Some(sender) = sender {
-            sender.give_back(&text);
+            sender.give_back(&text, &mut self.clients.feed);
         }
         self.conversation.turns.invalidate_callbacks();
         self.conversation.turns.history_replaced();

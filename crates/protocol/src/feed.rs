@@ -29,6 +29,11 @@ pub struct Update {
     /// also if nothing else changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acted: Option<String>,
+    /// Input that the session no longer shows because it goes back to the user,
+    /// oldest first. The answer to the action has it too, and is the only one to
+    /// have it if it is large.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub returned: Vec<Returned>,
     /// The session that the UIs of this one show next. It is the last update.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved: Option<Moved>,
@@ -58,6 +63,14 @@ pub struct Update {
     /// What changed in the transcript of the agent that the client watches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentUpdate>,
+}
+
+/// Input that goes back to the user who asked for that.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Returned {
+    /// Of the action that returned it.
+    pub key: String,
+    pub prompt: Value,
 }
 
 /// The transcript of an agent that works for the session. It has a cursor of

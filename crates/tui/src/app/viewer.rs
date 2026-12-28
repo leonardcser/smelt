@@ -288,6 +288,9 @@ impl TuiApp {
         if changes.commands {
             self.offer_session_commands();
         }
+        for prompt in changes.back {
+            self.take_back(prompt);
+        }
         if let Some(states) = part(update, "signals") {
             self.core.signals.show_session_states(states);
         }

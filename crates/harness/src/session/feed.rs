@@ -4,10 +4,12 @@
 //! slow one gets fewer, larger updates and the session keeps nothing for it.
 use super::agent_transcripts::AgentTranscript;
 use super::Session;
-use protocol::feed::{AgentUpdate, Cursor, Ended, EntryChange, Event, Moved, Page, Update, Wanted};
+use protocol::feed::{
+    AgentUpdate, Cursor, Ended, EntryChange, Event, Moved, Page, Returned, Update, Wanted,
+};
 use serde_json::{json, Value};
 use smelt_control::wire::{Following, Watched};
-use smelt_control::Queued;
+use smelt_control::{Prompt, Queued};
 use smelt_core::part::Part as _;
 use smelt_session::document::PageRead;
 use smelt_session::RecordLog;
@@ -24,6 +26,11 @@ const LATEST_BYTES: usize = 256 * 1024;
 const AGENT_BYTES: usize = 4 * 1024 * 1024;
 /// How many events are kept for a client that is behind.
 const LATEST_EVENTS: usize = 64;
+
+/// How much input that returns to its user waits for an update. Larger input
+/// only comes with the answer, which may be too large without ending the
+/// connection.
+const RETURNED_BYTES: usize = 4 * 1024 * 1024;
 
 /// What the followers of a session see.
 #[derive(Default)]
@@ -65,12 +72,26 @@ struct Part {
     value: Value,
 }
 
-/// The key of the last action that the session did for a connection.
+/// What the session did for a connection.
 #[derive(Clone, Default)]
-pub(crate) struct LastAction(Arc<Mutex<Option<String>>>);
+pub(crate) struct Acts(Arc<Mutex<Acted>>);
 
-impl LastAction {
-    fn key(&self) -> MutexGuard<'_, Option<String>> {
+#[derive(Default)]
+struct Acted {
+    /// The key of the last action.
+    last: Option<String>,
+    /// The input that went back to its user, until the connection has it.
+    returned: Vec<Returning>,
+}
+
+struct Returning {
+    revision: u64,
+    bytes: usize,
+    input: Returned,
+}
+
+impl Acts {
+    fn lock(&self) -> MutexGuard<'_, Acted> {
         self.0.lock().unwrap_or_else(|error| error.into_inner())
     }
 }
@@ -80,7 +101,7 @@ pub(crate) struct Follower {
     /// It is a UI, which goes where its user goes.
     pub shows: bool,
     /// Of its connection.
-    pub last_action: LastAction,
+    pub acts: Acts,
     /// It takes an update even if nothing changed.
     pub at_once: bool,
 }
@@ -151,11 +172,12 @@ fn fields<'a>(cursor: &'a Cursor, opening: &str) -> Option<std::str::Split<'a, c
 
 impl Feed {
     /// The feed once the session was read from the store. The followers start
-    /// over.
+    /// over, and what returns to them keeps its order.
     pub(crate) fn replaced(self) -> Self {
         Self {
             followers: self.followers,
             connections: self.connections,
+            revision: self.revision,
             ..Self::default()
         }
     }
@@ -208,11 +230,30 @@ impl Feed {
         update
     }
 
-    /// The session did the action `key` of the connection that `last` belongs to.
+    /// The session did the action `key` of the connection that `acts` belongs to.
     /// Its followers hear of it even if nothing else changed.
-    pub(crate) fn acted(&mut self, last: &LastAction, key: String) {
-        *last.key() = Some(key);
+    pub(crate) fn acted(&mut self, acts: &Acts, key: String) {
+        acts.lock().last = Some(key);
         self.revision += 1;
+    }
+
+    /// The action `key` of the connection that `acts` belongs to gave `prompt`
+    /// back to its user.
+    pub(super) fn returned(&mut self, acts: &Acts, key: String, prompt: &Prompt) {
+        let images = prompt.images.iter().map(|image| image.url.len());
+        let bytes = prompt.text.len() + images.sum::<usize>();
+        let returned = &mut acts.lock().returned;
+        let waiting: usize = returned.iter().map(|returned| returned.bytes).sum();
+        if waiting + bytes > RETURNED_BYTES {
+            return;
+        }
+        self.revision += 1;
+        let prompt = json!(prompt);
+        returned.push(Returning {
+            revision: self.revision,
+            bytes,
+            input: Returned { key, prompt },
+        });
     }
 
     fn cursor(&self, at: Position) -> Cursor {
@@ -381,11 +422,19 @@ impl Feed {
                 (first, 0)
             }
         };
+        let mut acts = follower.acts.lock();
+        // It has what came before its cursor.
+        if let Some(since) = since {
+            acts.returned
+                .retain(|returned| returned.revision > since.parts);
+        }
+        let returned = acts.returned.iter();
         let parts = self.parts.iter();
         let update = Update {
             cursor: self.cursor(now),
             reset,
-            acted: follower.last_action.key().clone(),
+            acted: acts.last.clone(),
+            returned: returned.map(|returned| returned.input.clone()).collect(),
             moved: None,
             ended: None,
             parts: parts
@@ -467,14 +516,14 @@ mod tests {
     use super::*;
     use smelt_session::document::NoRecords;
 
-    fn follower(since: Option<&Update>, last_action: LastAction) -> Follower {
+    fn follower(since: Option<&Update>, acts: Acts) -> Follower {
         Follower {
             at: Following {
                 since: since.map(|update| update.cursor.clone()),
                 ..Following::default()
             },
             shows: true,
-            last_action,
+            acts,
             at_once: false,
         }
     }
@@ -482,11 +531,11 @@ mod tests {
     #[test]
     fn an_action_that_changes_nothing_brings_an_update_to_its_connection_or_the_next() {
         let mut feed = Feed::default();
-        let next = |feed: &Feed, since, last: &LastAction| {
+        let next = |feed: &Feed, since, last: &Acts| {
             let next = feed.next(&follower(since, last.clone()), &NoRecords::default());
             next.map(|next| next.update)
         };
-        let connection = LastAction::default();
+        let connection = Acts::default();
         let first = next(&feed, None, &connection).unwrap();
         assert!(next(&feed, Some(&first), &connection).is_none());
 
@@ -496,9 +545,37 @@ mod tests {
         assert_eq!(second.acted.as_deref(), Some("key"));
         assert!(next(&feed, Some(&second), &connection).is_none());
 
-        let after_loss = next(&feed, Some(&first), &LastAction::default()).unwrap();
+        let after_loss = next(&feed, Some(&first), &Acts::default()).unwrap();
         assert!(!after_loss.reset);
         assert_eq!(after_loss.acted, None);
+    }
+
+    #[test]
+    fn returned_input_comes_until_its_connection_asks_for_what_follows_it() {
+        let mut feed = Feed::default();
+        let next = |feed: &Feed, since, acts: &Acts| {
+            let next = feed.next(&follower(since, acts.clone()), &NoRecords::default());
+            next.map(|next| next.update)
+        };
+        let connection = Acts::default();
+        let first = next(&feed, None, &connection).unwrap();
+        feed.returned(&connection, "key".into(), &"text".to_owned().into());
+        // The first of these did not reach the connection.
+        next(&feed, Some(&first), &connection).unwrap();
+        let second = next(&feed, Some(&first), &connection).unwrap();
+        let returned = Returned {
+            key: "key".into(),
+            prompt: json!({"text": "text"}),
+        };
+        assert_eq!(second.returned, [returned]);
+        assert!(next(&feed, Some(&second), &connection).is_none());
+
+        let another = next(&feed, Some(&first), &Acts::default()).unwrap();
+        assert!(another.returned.is_empty());
+
+        let large = "a".repeat(RETURNED_BYTES + 1);
+        feed.returned(&connection, "large".into(), &large.into());
+        assert!(next(&feed, Some(&second), &connection).is_none());
     }
 
     #[test]
@@ -512,7 +589,7 @@ mod tests {
             feed.occurred(vec![Event { name, payload }]);
         };
         occur(&mut feed, "heard");
-        let mut known = follower(None, LastAction::default());
+        let mut known = follower(None, Acts::default());
         known.at.since = Some(feed.cursor(Position {
             parts: feed.revision,
             epoch: NoRecords::default().epoch() + 1,
@@ -527,7 +604,7 @@ mod tests {
             events.map(|event| event.name).collect::<Vec<_>>()
         };
         assert_eq!(events(known), ["missed"]);
-        assert!(events(follower(None, LastAction::default())).is_empty());
+        assert!(events(follower(None, Acts::default())).is_empty());
     }
 
     #[test]
@@ -540,7 +617,7 @@ mod tests {
         let follow = |feed: &mut Feed, since: Option<&Update>| {
             let follower = Follower {
                 at_once: true,
-                ..follower(since, LastAction::default())
+                ..follower(since, Acts::default())
             };
             let mut next = feed.follow(follower);
             feed.answer(&NoRecords::default());
@@ -558,13 +635,13 @@ mod tests {
     #[test]
     fn a_follower_that_waits_starts_over_once_when_the_session_is_read_again() {
         let mut feed = Feed::default();
-        let mut waits = feed.follow(follower(None, LastAction::default()));
+        let mut waits = feed.follow(follower(None, Acts::default()));
         let mut feed = feed.replaced();
         feed.answer(&NoRecords::default());
         let first = waits.try_recv().unwrap().update;
         assert!(first.reset);
 
-        let again = follower(Some(&first), LastAction::default());
+        let again = follower(Some(&first), Acts::default());
         assert!(feed.next(&again, &NoRecords::default()).is_none());
     }
 }

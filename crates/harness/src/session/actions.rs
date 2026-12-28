@@ -2,7 +2,7 @@
 //!
 //! Every such request has the authority of the user in front of the UI.
 
-use super::sender::Sender;
+use super::sender::{Asker, Sender};
 use super::Session;
 use futures_util::future::{FutureExt, Shared};
 use protocol::ask::{Approval, Ask};
@@ -99,7 +99,13 @@ fn returned(prompt: Option<Prompt>) -> Acted {
 pub(crate) const SETTLED: &str = "the request is no longer pending";
 
 impl Session {
-    pub(crate) fn act(&mut self, action: Action, caller: ApiCaller) -> Result<Done, String> {
+    /// Does `action`, for `asker` if it names that.
+    pub(crate) fn act(
+        &mut self,
+        action: Action,
+        asker: Option<Asker>,
+        caller: ApiCaller,
+    ) -> Result<Done, String> {
         match action {
             Action::Submit { prompt, steer } => {
                 let stage = if steer {
@@ -107,29 +113,29 @@ impl Session {
                 } else {
                     QueueStage::Turn
                 };
-                self.act_for_user(|session| {
+                self.act_for_user(asker, |session| {
                     session.submit(prompt, stage);
                     Ok(())
                 })
             }
-            Action::Continue => self.act_for_user(|session| {
+            Action::Continue => self.act_for_user(asker, |session| {
                 session.go_on();
                 Ok(())
             }),
-            Action::Cancel => self.act_for_user(|session| {
+            Action::Cancel => self.act_for_user(asker, |session| {
                 session.cancel();
                 Ok(())
             }),
-            Action::Unqueue => self.act_for_user(|session| {
+            Action::Unqueue => self.act_for_user(asker, |session| {
                 session.return_queue();
                 Ok(())
             }),
-            Action::Rewind { history_index } => self.act_for_user(|session| {
+            Action::Rewind { history_index } => self.act_for_user(asker, |session| {
                 session.rewind_to_history_index(history_index, Actor::User);
                 Ok(())
             }),
             Action::Answer { request, answer } => {
-                self.act_for_user(|session| session.answer_request(&request, answer))
+                self.act_for_user(asker, |session| session.answer_request(&request, answer))
             }
             Action::Restart { now } => {
                 self.request_restart(now)?;
@@ -178,10 +184,11 @@ impl Session {
     /// Runs `act` for one user, who gets the input that it gives back.
     fn act_for_user(
         &mut self,
+        asker: Option<Asker>,
         act: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<Done, String> {
         self.last_input = self.core.clock.instant_now();
-        let (sender, mut input) = Sender::new();
+        let (sender, mut input) = Sender::new(asker);
         self.sender = Some(sender);
         let done = act(self);
         self.sender = None;

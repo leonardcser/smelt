@@ -349,15 +349,16 @@ impl<T: QueueInput> InputQueue<T> {
         Some(ids)
     }
 
-    /// Restore in submission order only once all withdrawals are settled.
-    pub fn take_returned(&mut self) -> Vec<T> {
+    /// What returns to the user, in submission order. `None` until all
+    /// withdrawals are settled.
+    pub fn take_returned(&mut self) -> Option<Vec<T>> {
         if self.returning.iter().any(|entry| entry.awaiting.is_some()) {
-            return Vec::new();
+            return None;
         }
         if !self.returning.is_empty() {
             self.changed();
         }
-        self.returning.drain(..).map(|entry| entry.input).collect()
+        Some(self.returning.drain(..).map(|entry| entry.input).collect())
     }
 
     pub fn take_for_interrupt(&mut self) -> InterruptedQueue<T> {

@@ -60,7 +60,7 @@ impl Session {
         let typed = input.typed();
         if !self.enqueue(stage, input) {
             if let Some(sender) = self.sender.take() {
-                sender.give_back(&typed);
+                sender.give_back(&typed, &mut self.clients.feed);
             }
         }
     }
@@ -220,9 +220,13 @@ impl Session {
     }
 
     /// Gives the withdrawn input back, once the engine answered for every steer
-    /// among it.
+    /// among it. If it committed them all, whoever asked hears that nothing
+    /// returns.
     pub(super) fn give_back_returned(&mut self) {
-        let returned = self.queue_mut().take_returned();
+        let Some(returned) = self.queue_mut().take_returned() else {
+            return;
+        };
+        let sender = self.unqueued_by.take();
         if returned.is_empty() {
             return;
         }
@@ -233,8 +237,8 @@ impl Session {
             }
             text.push(&input.typed());
         }
-        if let Some(sender) = self.unqueued_by.take() {
-            sender.give_back(&text);
+        if let Some(sender) = sender {
+            sender.give_back(&text, &mut self.clients.feed);
         }
     }
 
@@ -257,7 +261,7 @@ impl Session {
             sender,
         } = recovery;
         if let Some(sender) = sender {
-            sender.give_back(&input.typed());
+            sender.give_back(&input.typed(), &mut self.clients.feed);
             return;
         }
         self.queue_mut().push_front(stage, input);

@@ -1,6 +1,7 @@
 //! The session behind the UI under test.
 use super::part::TestPart;
 use super::{Parts, TestApp};
+use crate::app::TuiApp;
 use engine::EngineHandle;
 use smelt_control::{Afterwards, Followed};
 use smelt_core::host::LuaPart;
@@ -82,6 +83,12 @@ impl TestApp {
     /// Lets the session and the UI hear each other until neither has anything
     /// new to say. Returns whether one of them had.
     pub(crate) fn sync(&mut self) -> bool {
+        self.sync_with(|_| {})
+    }
+
+    /// The same, with `seen` called after each thing that the UI hears, when it
+    /// may draw a frame.
+    pub(crate) fn sync_with(&mut self, mut seen: impl FnMut(&mut TuiApp)) -> bool {
         let _runtime = runtime().enter();
         if self.linked.is_some() {
             self.session.settle_session();
@@ -103,10 +110,12 @@ impl TestApp {
             let mut told = false;
             if let Some(followed) = link.next(&mut self.session) {
                 self.hear(followed);
+                seen(&mut self.tui);
                 told = true;
             }
             while let Some(news) = self.tui.viewer_mut().and_then(|viewer| viewer.take_news()) {
                 self.tui.handle_news(news);
+                seen(&mut self.tui);
                 told = true;
             }
             if told {
