@@ -313,9 +313,10 @@ fn a_session_that_crashed_runs_again_in_its_window() {
     let pid = kill_session(&mut rpc, &session);
     screen.wait_for("had stopped and starts again");
     wait_other_pid(&mut rpc, &session, &pid);
+    // The old frame can still show both the answer and the draft.
+    let status = wait_window(&mut rpc, &session, Some(&screen));
     screen.wait_for("hi there");
     screen.wait_for("a draft");
-    let status = rpc.call("sessions/get", json!({"session":session})).0;
     assert_eq!(status["session"]["mode"], "plan", "{status}");
 
     // One that does not stay up leaves a usable terminal.
@@ -323,7 +324,11 @@ fn a_session_that_crashed_runs_again_in_its_window() {
     assert_eq!(screen.closed().code(), Some(1));
     let shown = screen.parser.screen();
     assert!(!shown.alternate_screen() && !shown.hide_cursor() && !shown.bracketed_paste());
-    assert!(shown.contents().contains("stopped unexpectedly"));
+    assert!(
+        shown.contents().contains("stopped unexpectedly"),
+        "{}",
+        shown.contents()
+    );
 }
 
 #[test]
