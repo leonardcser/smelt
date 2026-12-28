@@ -1,5 +1,6 @@
 use crate::host::{try_with_core, SessionChange, SessionStatus};
-use crate::lua::{doc::Tier, module::LuaMod};
+use crate::lua::doc::{Home, Tier};
+use crate::lua::module::LuaMod;
 use crate::ActiveModel;
 use mlua::prelude::*;
 
@@ -52,7 +53,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         &["name"],
         move |_, model: String| crate::lua::control::set(SessionChange::SetModel { model }),
     )?;
-    m.fn_("list",
+    let state = m.at(Home::State);
+    state.fn_("list",
         "Return picker-visible `{ key, name, display_name?, provider, api_base, provider_type }` records. Hidden catalog models remain selectable by explicit key.",
         &[],
         |lua, ()| -> LuaResult<mlua::Table> {
@@ -78,8 +80,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             Ok(out)
         })?;
 
-    m.fn_("config",
-        "Sampling overrides configured for the active model as `{ temperature, top_p, top_k, min_p, repeat_penalty, thinking_token_budget, thinking_budgets }`. Each field is `nil` unless the provider config sets it; `thinking_budgets` is `{ low, medium, high, max }`. Returns `nil` when no model is active. Capabilities, pricing and reasoning levels live in `capabilities()`, `pricing()` and `smelt.reasoning.options()`.",
+    state.fn_("config",
+        "Sampling overrides configured for the active model as `{ temperature, top_p, top_k, thinking_token_budget, thinking_budgets }`. Each field is `nil` unless the provider config sets it; `thinking_budgets` is `{ low, medium, high, max }`. Returns `nil` when no model is active. Capabilities, pricing and reasoning levels live in `capabilities()`, `pricing()` and `smelt.reasoning.options()`.",
         &[],
         |lua, ()| -> LuaResult<Option<mlua::Table>> {
             let Some(config) = try_with_core(|core| {
@@ -92,8 +94,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             t.set("temperature", config.temperature)?;
             t.set("top_p", config.top_p)?;
             t.set("top_k", config.top_k)?;
-            t.set("min_p", config.min_p)?;
-            t.set("repeat_penalty", config.repeat_penalty)?;
             t.set("thinking_token_budget", config.thinking_token_budget)?;
             if let Some(budgets) = config.thinking_budgets {
                 let b = lua.create_table()?;
@@ -106,7 +106,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             Ok(Some(t))
         })?;
 
-    m.fn_(
+    state.fn_(
         "pricing",
         "Resolved pricing for the active model as `{ input, output, cache_read, cache_write, source }`. `source` is one of `\"config override\"`, `\"models.dev\"`, or `\"none\"`. Prices are USD per 1M tokens.",
         &[],
@@ -126,7 +126,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         },
     )?;
 
-    m.fn_("capabilities",
+    state.fn_("capabilities",
         "Resolved capabilities for the active model/provider as `{ provider, provider_type, model, api_base, input_modalities, supports_image, supports_pdf, supports_video, supports_reasoning, tool_calling, max_tokens, context_window, transport = { ... }, sources = { ... } }`.",
         &[],
         |lua, ()| -> LuaResult<Option<mlua::Table>> {

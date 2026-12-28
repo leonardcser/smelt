@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+/// The kind of the entries that hold what the user said.
+pub const PROMPT_KIND: &str = "user";
+
 /// Names what a client has seen. Only the session that made it can read it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -25,7 +28,7 @@ pub struct Update {
     /// later. Every action with a key that the session did brings an update,
     /// also if nothing else changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub changed: Option<String>,
+    pub acted: Option<String>,
     /// The session that the UIs of this one show next. It is the last update.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved: Option<Moved>,
@@ -44,10 +47,9 @@ pub struct Update {
     pub transcript: Option<TranscriptUpdate>,
     /// The entries that the client asked for, once they can be read. An update
     /// that starts from nothing has a page without entries, for the
-    /// [`Page::prompt`] above the ones it brings. It may lack that when it can't
-    /// be read, and then the client has to ask.
-    // COMPAT(feed-page): a session of 0.12 calls it `earlier`.
-    #[serde(default, alias = "earlier", skip_serializing_if = "Option::is_none")]
+    /// [`Entries::prompt`] above the ones it brings. It may lack that when it
+    /// can't be read, and then the client has to ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<Box<Page>>,
     /// The entries that the client asked for can't be read now. The session
     /// tries again, and they come with a later update.
@@ -118,36 +120,21 @@ pub struct Event {
 
 /// Which entries a client wants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(rename_all = "snake_case")]
 pub enum Wanted {
-    Before(Earlier),
-    /// The ones right after this one.
-    After {
-        after: u64,
-    },
+    /// The ones right before the entry with this ID.
+    Before(u64),
+    /// The ones right after it.
+    After(u64),
     /// The ones around a place, instead of all that the client has.
-    At {
-        at: Place,
-    },
+    At(Place),
 }
 
 impl Wanted {
-    pub fn before(before: u64) -> Self {
-        Self::Before(Earlier::before(before))
-    }
-
     /// Whether a client still wants it after it had to start over, and lost the
     /// entries it had.
     pub fn outlasts_reset(&self) -> bool {
-        matches!(self, Self::At { .. })
-    }
-
-    /// Whether a page for `self` is what a client gets that wants `other`.
-    pub fn answers(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Before(page), Self::Before(wanted)) => page.before == wanted.before,
-            _ => self == other,
-        }
+        matches!(self, Self::At(_))
     }
 }
 
@@ -161,25 +148,6 @@ pub enum Place {
     Entry(u64),
     /// Behind this many saved entries.
     Record(u64),
-}
-
-/// Entries that come before one that the client has.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Earlier {
-    /// The ones right before this one.
-    pub before: u64,
-    /// All of them back to this one, as far as one update can. Otherwise some.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub through: Option<u64>,
-}
-
-impl Earlier {
-    pub fn before(before: u64) -> Self {
-        Self {
-            before,
-            through: None,
-        }
-    }
 }
 
 /// A search for the next entry that shows some text.
@@ -209,18 +177,23 @@ pub struct Found {
     pub entry: Option<u64>,
 }
 
-/// Entries that follow each other, oldest first.
+/// The answer to a client that asked for entries.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Page {
     /// What the client asked for.
-    #[serde(flatten)]
     pub wanted: Wanted,
-    pub entries: Vec<Entry>,
-    /// Saved entries before these. `None` when the transcript no longer has the
-    /// entry that the client named.
-    // COMPAT(feed-page): a session of 0.12 never tells it.
+    /// `None` when the transcript no longer has the entry that the client named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub first: Option<u64>,
+    pub found: Option<Entries>,
+}
+
+/// Entries that follow each other.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Entries {
+    /// Oldest first.
+    pub entries: Vec<Entry>,
+    /// Saved entries before these.
+    pub first: u64,
     /// The transcript ends with these.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub end: bool,
@@ -228,13 +201,6 @@ pub struct Page {
     /// come `after` one do not tell it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<Prompt>,
-}
-
-impl Page {
-    /// Whether the transcript no longer has what the client named.
-    pub fn is_gone(&self) -> bool {
-        self.first.is_none() && self.entries.is_empty()
-    }
 }
 
 /// A message of the user, for a client that does not have its entry.
@@ -334,19 +300,167 @@ impl std::fmt::Display for Desync {
 
 impl std::error::Error for Desync {}
 
-/// What a client knows of a session. Of the transcript, that is entries that
-/// follow each other, at first the latest ones.
+/// Where the entries that a client has sit in the transcript. They follow each
+/// other, and at first they are the latest ones.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Extent {
+    /// Saved entries of the whole transcript.
+    records: u64,
+    /// Saved entries before the known ones.
+    first: u64,
+    /// The transcript ends with the known entries.
+    end: bool,
+    /// The last message of the user before the known entries.
+    prompt: Option<Prompt>,
+    /// Whether the session told `prompt`, or that there is none.
+    prompt_known: bool,
+}
+
+/// The entries that a client has, as far as an [`Extent`] needs to know them.
+#[derive(Clone, Copy, Debug)]
+pub struct Held {
+    /// The IDs of the first entry and the last one.
+    pub ends: Option<(u64, u64)>,
+    /// How many of them are saved.
+    pub records: u64,
+}
+
+/// Where the entries of a page go among the ones that a client has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Join {
+    /// Before them.
+    Front,
+    /// After them.
+    Back,
+    /// In place of them.
+    Replace,
+}
+
+impl Extent {
+    /// That of a client which starts over and has no entries yet.
+    pub fn start() -> Self {
+        Self {
+            end: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn records(&self) -> u64 {
+        self.records
+    }
+
+    pub fn earlier(&self) -> u64 {
+        self.first
+    }
+
+    pub fn has_end(&self) -> bool {
+        self.end
+    }
+
+    /// Whether the client has the whole transcript.
+    pub fn is_whole(&self) -> bool {
+        self.first == 0 && self.end
+    }
+
+    pub fn prompt(&self) -> Option<&Prompt> {
+        self.prompt.as_ref()
+    }
+
+    pub fn prompt_known(&self) -> bool {
+        self.prompt_known
+    }
+
+    /// The transcript has `records` saved entries now, and the client `held` of
+    /// them.
+    pub fn count(&mut self, records: u64, held: u64) {
+        self.records = records;
+        let others = records.saturating_sub(held);
+        // While entries after the known ones are missing too, changes to others
+        // do not tell their place. They are most likely at the end, and the next
+        // page tells.
+        self.first = match self.end {
+            true => others,
+            false => self.first.min(others),
+        };
+    }
+
+    /// Whether `entry` goes among the known ones, behind the entry `after`, which
+    /// the client may have, or before every other one.
+    pub fn takes(
+        &mut self,
+        after: Option<u64>,
+        has: impl Fn(u64) -> bool,
+        is_empty: bool,
+        entry: &Entry,
+    ) -> Result<bool, Desync> {
+        if after.map_or(self.first == 0, has) {
+            return Ok(true);
+        }
+        if is_empty || self.is_whole() {
+            let id = entry.id;
+            return Err(Desync::new(format!("entry {id} follows an unknown one")));
+        }
+        if self.end && entry.kind == PROMPT_KIND {
+            // It comes before the known entries.
+            self.prompt_known = false;
+        }
+        Ok(false)
+    }
+
+    /// The transcript no longer has the entry `id`.
+    pub fn removed(&mut self, id: u64) {
+        let removed = self.prompt.take_if(|prompt| prompt.id == id);
+        self.prompt_known &= removed.is_none();
+    }
+
+    /// Where the entries of `page` go. `None` if they no longer fit the ones that
+    /// the client has, which stay.
+    pub fn show(&mut self, page: &Page, held: Held) -> Result<Option<Join>, Desync> {
+        let (first, last) = held.ends.unzip();
+        let (join, known_before) = match page.wanted {
+            Wanted::Before(before) if first == Some(before) => (Join::Front, 0),
+            Wanted::After(after) if !self.end && last == Some(after) => (Join::Back, held.records),
+            Wanted::At(_) if page.found.is_some() => (Join::Replace, 0),
+            _ => return Ok(None),
+        };
+        let Some(found) = &page.found else {
+            return Err(Desync::new("the session lacks a known entry"));
+        };
+        self.first = found.first.saturating_sub(known_before);
+        if join != Join::Front {
+            self.end = found.end;
+        }
+        if join != Join::Back {
+            self.prompt.clone_from(&found.prompt);
+            self.prompt_known = true;
+        }
+        Ok(Some(join))
+    }
+
+    /// The client forgets `records` saved entries at the front, of which the last
+    /// message of the user is `prompt`.
+    pub fn forget_front(&mut self, records: u64, prompt: Option<Prompt>) {
+        self.first += records;
+        if prompt.is_some() {
+            self.prompt = prompt;
+            self.prompt_known = true;
+        }
+    }
+
+    /// The client forgets entries at the back.
+    pub fn forget_back(&mut self) {
+        self.end = false;
+    }
+}
+
+/// What a client knows of a session, with the part of the transcript that it
+/// asked for.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mirror {
     cursor: Option<Cursor>,
     parts: BTreeMap<String, Value>,
-    records: u64,
-    /// Saved entries before the known ones.
-    first: u64,
+    extent: Extent,
     entries: Vec<Entry>,
-    /// The transcript ends with the known entries.
-    end: bool,
-    prompt: Option<Prompt>,
 }
 
 impl Mirror {
@@ -367,26 +481,26 @@ impl Mirror {
     /// The last message of the user before the first known entry, if the session
     /// told it. A page of earlier entries does.
     pub fn prompt(&self) -> Option<&Prompt> {
-        self.prompt.as_ref()
+        self.extent.prompt()
     }
 
     /// Saved entries before the first known one.
     pub fn earlier(&self) -> u64 {
-        self.first
+        self.extent.earlier()
     }
 
     /// The entry to ask about for what comes before the known ones. `None` when
     /// all are known.
     pub fn earliest(&self) -> Option<u64> {
         let first = self.entries.first()?;
-        (self.first > 0).then_some(first.id)
+        (self.extent.earlier() > 0).then_some(first.id)
     }
 
     /// The entry to ask about for what comes after the known ones. `None` when the
     /// transcript ends with them.
     pub fn latest(&self) -> Option<u64> {
         let last = self.entries.last()?;
-        (!self.end).then_some(last.id)
+        (!self.extent.has_end()).then_some(last.id)
     }
 
     /// After an error the mirror knows nothing, so the next follow starts over.
@@ -401,7 +515,7 @@ impl Mirror {
     fn try_apply(&mut self, update: Update) -> Result<(), Desync> {
         if update.reset {
             *self = Self {
-                end: true,
+                extent: Extent::start(),
                 ..Self::default()
             };
         } else if self.cursor.is_none() {
@@ -409,19 +523,17 @@ impl Mirror {
         }
         self.parts.extend(update.parts);
         if let Some(transcript) = update.transcript {
-            let complete = self.first == 0 && self.end;
+            let whole = self.extent.is_whole();
             for change in transcript.changes {
                 self.change(change)?;
             }
-            self.records = transcript.records;
-            self.count();
-            if self.entries.is_empty() && !complete {
+            self.extent.count(transcript.records, self.known_records());
+            if self.entries.is_empty() && !whole {
                 return Err(Desync::new("no known entry is left"));
             }
         }
         if let Some(page) = update.page {
             self.show_page(*page)?;
-            self.count();
         }
         self.cursor = Some(update.cursor);
         Ok(())
@@ -431,55 +543,19 @@ impl Mirror {
         self.entries.iter().filter(|entry| entry.saved).count() as u64
     }
 
-    /// Brings `first` up to date.
-    fn count(&mut self) {
-        let others = self.records.saturating_sub(self.known_records());
-        // Without the end, only a page tells on which side the others are.
-        self.first = match self.end {
-            true => others,
-            false => self.first.min(others),
-        };
-    }
-
-    /// Adds the page, unless the entry that it is next to is no longer the outer
-    /// one.
     fn show_page(&mut self, page: Page) -> Result<(), Desync> {
-        let gone = page.is_gone();
-        let known_before = match page.wanted {
-            Wanted::Before(Earlier { before, .. }) => {
-                if self.entries.first().is_none_or(|entry| entry.id != before) {
-                    return Ok(());
-                }
-                0
-            }
-            Wanted::After { after } => {
-                if self.latest() != Some(after) {
-                    return Ok(());
-                }
-                self.known_records()
-            }
-            // Nothing takes the place of what is known.
-            Wanted::At { .. } if gone => return Ok(()),
-            Wanted::At { .. } => {
-                self.entries.clear();
-                0
-            }
+        let ends = self.entries.first().zip(self.entries.last());
+        let held = Held {
+            ends: ends.map(|(first, last)| (first.id, last.id)),
+            records: self.known_records(),
         };
-        if gone {
-            return Err(Desync::new("the session lacks a known entry"));
-        }
-        if let Some(first) = page.first {
-            self.first = first.saturating_sub(known_before);
-        }
-        match page.wanted {
-            Wanted::After { .. } => self.entries.extend(page.entries),
-            _ => {
-                self.entries.splice(..0, page.entries);
-                self.prompt = page.prompt;
-            }
-        }
-        if !matches!(page.wanted, Wanted::Before(_)) {
-            self.end = page.end;
+        let Some((join, found)) = self.extent.show(&page, held)?.zip(page.found) else {
+            return Ok(());
+        };
+        match join {
+            Join::Front => drop(self.entries.splice(..0, found.entries)),
+            Join::Back => self.entries.extend(found.entries),
+            Join::Replace => self.entries = found.entries,
         }
         Ok(())
     }
@@ -487,27 +563,21 @@ impl Mirror {
     fn change(&mut self, change: EntryChange) -> Result<(), Desync> {
         match change {
             EntryChange::Remove { id } => {
-                self.prompt.take_if(|prompt| prompt.id == id);
+                self.extent.removed(id);
                 if let Some(index) = self.position(id) {
                     self.entries.remove(index);
                 }
             }
             EntryChange::Insert { after, entry } => {
-                let index = match after {
-                    Some(id) => self.position(id).map(|index| index + 1),
-                    None => (self.first == 0).then_some(0),
-                };
                 if self.position(entry.id).is_some() {
                     return Err(Desync::new(format!("entry {} is already there", entry.id)));
                 }
-                match index {
-                    Some(index) => self.entries.insert(index, entry),
-                    // It is not next to what the mirror knows.
-                    None if !self.entries.is_empty() && (self.first > 0 || !self.end) => {}
-                    None => {
-                        let id = entry.id;
-                        return Err(Desync::new(format!("entry {id} follows an unknown one")));
-                    }
+                let behind = after.and_then(|id| self.position(id));
+                let is_empty = self.entries.is_empty();
+                let has = |_| behind.is_some();
+                if self.extent.takes(after, has, is_empty, &entry)? {
+                    let index = behind.map_or(0, |index| index + 1);
+                    self.entries.insert(index, entry);
                 }
             }
             EntryChange::Put { entry } => {

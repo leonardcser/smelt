@@ -53,12 +53,12 @@ fn configured_upgrades(
     lua: smelt_core::lua::LuaRuntime,
     env: Arc<smelt_core::env::RuntimeEnv>,
 ) -> Result<upgrade::Configured, String> {
-    let desired =
+    let runtime =
         tui::app::TuiApp::preview_config(lua, env, smelt_core::lua::LoadSource::UserConfig)
             .map_err(|err| {
                 format!("{err}\nhint: fix the config, or pass --channel stable|unstable")
             })?;
-    let settings = &desired.config.settings;
+    let settings = &runtime.settings;
     Ok(upgrade::Configured {
         channel: match settings.autoupgrade_channel.as_str() {
             "unstable" => upgrade::Channel::Unstable,
@@ -91,15 +91,16 @@ fn run_models_command(
     lua: smelt_core::lua::LuaRuntime,
     env: Arc<smelt_core::env::RuntimeEnv>,
 ) -> Result<(), String> {
-    let desired = tui::app::TuiApp::preview_config(lua, env, smelt_core::lua::LoadSource::Config)?;
-    let startup =
-        smelt_lifecycle::startup::resolve(&Default::default(), desired.config, &desired.modes)?;
-    let models = smelt_harness::session::models(&startup.runtime);
+    let runtime = tui::app::TuiApp::preview_config(lua, env, smelt_core::lua::LoadSource::Config)?;
+    let models = smelt_harness::session::models(&runtime);
     if json {
         return print_json(&models);
     }
     for model in models {
-        println!("{}", model.key);
+        match model.resolved.filter(|id| id != &model.name) {
+            Some(id) => println!("{}\t{id}", model.key),
+            None => println!("{}", model.key),
+        }
     }
     Ok(())
 }
@@ -550,20 +551,15 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
         std::process::exit(2);
     }
     // The session to show, which may not have started yet.
-    let find = awaited.as_deref().or(resume);
-    let find = find.filter(|_| apart || args.preview);
-    let find = find.map(|id| match args.host.as_ref().filter(|_| args.preview) {
-        Some(host) => format!("{host}/{id}"),
-        None => id.to_owned(),
-    });
+    let find = awaited.as_deref().or(resume).filter(|_| apart);
     // A preview with a whole ID asks nobody before it draws.
     let is_whole = |address: &str| {
         let id = address.rsplit('/').next();
         id.is_some_and(smelt_session::is_session_id)
     };
     let shown = match find {
-        Some(address) if args.preview && is_whole(&address) => Some(here.session(&address)),
-        Some(address) => match here.find(&address).await {
+        Some(address) if args.preview && is_whole(address) => Some(here.session(address)),
+        Some(address) => match here.find(address).await {
             Ok(session) => Some(session),
             Err(error) => {
                 eprintln!("error: {error}");
@@ -576,7 +572,8 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
             here.session(&id)
         }),
     };
-    if let Some(id) = resume.filter(|_| args.host.is_none()) {
+    let resumed_here = resume.filter(|id| args.host.is_none() && !id.contains('/'));
+    if let Some(id) = resumed_here {
         match restore_canonical_session_cwd_for_launch(&env, id) {
             Ok(restored) => cwd = restored.unwrap_or(cwd),
             // Nobody watches the session, so it must not work in a directory
@@ -633,8 +630,7 @@ async fn async_main(launched: Launched) -> Option<restart::Restart> {
     }
 
     let flags = restart::window_flags(&args.explicit_flags, args.ephemeral);
-    let start_on = args.host.take().filter(|_| !args.preview);
-    let (initial_message, viewer) = match (start_on, shown) {
+    let (initial_message, viewer) = match (args.host.take(), shown) {
         (Some(host), _) => {
             let start = smelt_control::Start {
                 task: initial_message,

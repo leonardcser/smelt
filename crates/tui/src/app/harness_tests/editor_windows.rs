@@ -405,10 +405,12 @@ fn unsaved_edits_block_a_restart() {
 }
 
 #[test]
-fn a_broken_unsaved_check_does_not_block_a_reload() {
+fn a_broken_exit_check_does_not_block_a_reload() {
     let mut app = TestApp::builder().build();
-    app.run_lua_result("smelt.unsaved_check('broken', function() error('oops') end)")
-        .unwrap();
+    app.run_lua_result(
+        "smelt.exit_check('broken', function() error('oops') end, { reload = true })",
+    )
+    .unwrap();
     app.run_lua_result("_G.old_state = true").unwrap();
     app.reload_lua();
     assert!(app.eval_lua::<bool>("return old_state == nil").unwrap());

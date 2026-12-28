@@ -1,6 +1,6 @@
 //! `smelt.sandbox` - the OS sandbox that confines commands to the workspace.
 
-use crate::lua::doc::Tier;
+use crate::lua::doc::{Home, Tier};
 use crate::lua::module::LuaMod;
 use crate::lua::LuaShared;
 use crate::permissions::{Access, PathRules};
@@ -14,7 +14,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "The OS sandbox (bubblewrap on Linux, Seatbelt on macOS) that confines commands to what their access allows, so a mistake cannot change files outside the project. Every command may write the temp directories. A `write` command may also change the workspace and `allow` paths (see `smelt.permissions.paths`). The paths the access may not read are hidden. The network stays open: it is a convenience, not a security boundary.",
         Tier::Host,
     )?;
-    m.fn_(
+    m.at(Home::Session).fn_(
         "status",
         "Return `{ available = boolean, backend = string?, reason = string? }`. `backend` is `\"bwrap\"` or `\"seatbelt\"`; `reason` explains why the sandbox is unavailable.",
         &[],

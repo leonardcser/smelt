@@ -50,8 +50,6 @@ pub struct SessionStoreResume {
     pub head: smelt_store::StoreHead,
     /// Plain user turns in the durable history.
     pub user_turn_count: usize,
-    /// Where the durable history holds compaction notes.
-    pub compactions: Vec<usize>,
     /// The latest transcript records.
     pub transcript_tail: Vec<smelt_store::StoredTranscriptBlock>,
 }
@@ -63,7 +61,6 @@ impl SessionStoreResume {
             self.address.clone(),
             self.head.history_len.as_usize(),
             self.user_turn_count,
-            self.compactions.iter().copied(),
         )
     }
 }
@@ -244,17 +241,16 @@ impl SessionStorage {
         let _perf = smelt_perf::perf::begin("session:load_resume");
         let address = self.resolve(id_or_prefix)?;
         let reader = address.reader().context("open session")?;
-        let (state, user_turn_count, compactions, transcript_tail) = reader
+        let (state, user_turn_count, transcript_tail) = reader
             .read_snapshot(|reader| {
                 let state = reader.state()?;
                 let history_len = state.head.history_len.get();
                 let user_turn_count = reader.history_user_turn_count_before(history_len)?;
-                let compactions = reader.history_compactions()?;
                 let tail = reader.transcript_before(
                     state.head.transcript_record_count.as_usize(),
                     transcript_bytes,
                 )?;
-                Ok((state, user_turn_count, compactions, tail))
+                Ok((state, user_turn_count, tail))
             })
             .context("read session")?;
         let head = state.head;
@@ -264,10 +260,6 @@ impl SessionStorage {
             address,
             head,
             user_turn_count: user_turn_count as usize,
-            compactions: compactions
-                .into_iter()
-                .map(|index| index as usize)
-                .collect(),
             transcript_tail,
         })
     }
@@ -346,10 +338,7 @@ impl SessionStorage {
                 .sessions
                 .into_iter()
                 .filter(|session| !hide_agents || !self.is_agent_session(&session.id))
-                .map(|session| {
-                    let ended = self.ending(&session);
-                    list_meta(session, ended)
-                })
+                .map(list_meta)
                 .collect(),
             next_cursor: page.next_cursor.map(|cursor| SessionListCursor {
                 updated_at_ms: cursor.updated_at.max(0) as u64,
@@ -388,7 +377,7 @@ impl SessionStorage {
     /// The usage of every session, oldest first.
     pub fn usage(
         &self,
-        query: &smelt_store::UsageQuery,
+        query: &protocol::UsageQuery,
     ) -> SessionStoreResult<Vec<smelt_store::UsageGroup>> {
         self.store().usage(query).context("read usage")
     }
@@ -519,10 +508,7 @@ fn corrupt(what: &str) -> impl Fn(String) -> SessionStoreError + '_ {
     }
 }
 
-fn list_meta(
-    session: smelt_store::CatalogSession,
-    ended: Option<protocol::session::Ending>,
-) -> SessionListMeta {
+fn list_meta(session: smelt_store::CatalogSession) -> SessionListMeta {
     SessionListMeta {
         id: session.id,
         title: session.title,
@@ -540,7 +526,6 @@ fn list_meta(
         cwd: session.cwd,
         parent_id: session.parent_id,
         started_by: session.started_by,
-        ended,
         display_context_tokens: session
             .context_tokens
             .and_then(|tokens| u32::try_from(tokens).ok()),

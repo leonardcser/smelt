@@ -3,12 +3,15 @@
 use super::entry;
 use crate::older::{Contents, Older, OlderRecords, StoredRecords};
 use crate::transcript_model::{BlockHistory, BlockId};
-use protocol::feed::{Earlier, Entry, Page, Place, Prompt, Wanted};
+use protocol::feed::{
+    Entries, Entry, Page, Place, Prompt, TranscriptUpdate, Update, Wanted, PROMPT_KIND,
+};
 use smelt_store::{Result, SessionReader};
+use std::borrow::Borrow;
 use std::collections::VecDeque;
 
-/// The kind of the entries that hold what the user said.
-pub(super) const PROMPT_KIND: &str = "user";
+/// About how much a page of entries holds.
+pub const PAGE_BYTES: usize = 256 * 1024;
 
 /// How long the text of a [`Prompt`] may get.
 const PROMPT_BYTES: usize = 512;
@@ -27,11 +30,9 @@ impl BlockHistory {
         let half = bytes / 2;
         let around = |id, spot| (id, spot, half, bytes - half);
         let (named, spot, before, after) = match wanted {
-            Wanted::Before(Earlier { before: id, .. }) => {
-                (Some(id), self.spot_before(BlockId::new(id)), bytes, 0)
-            }
-            Wanted::After { after: id } => (Some(id), self.spot_after(BlockId::new(id)), 0, bytes),
-            Wanted::At { at } => match at {
+            Wanted::Before(id) => (Some(id), self.spot_before(BlockId::new(id)), bytes, 0),
+            Wanted::After(id) => (Some(id), self.spot_after(BlockId::new(id)), 0, bytes),
+            Wanted::At(at) => match at {
                 Place::Start => (None, Some(self.spot_behind(0)), 0, bytes),
                 Place::End => (None, Some(Spot::Run(self.blocks().len())), bytes, 0),
                 Place::Entry(id) => around(Some(id), self.spot_before(BlockId::new(id))),
@@ -53,7 +54,7 @@ impl BlockHistory {
             next: run_start,
             end: false,
             prompt: None,
-            prompt_known: matches!(wanted, Wanted::After { .. }),
+            prompt_known: matches!(wanted, Wanted::After(_)),
             run_start,
             run: Vec::new(),
             run_complete: false,
@@ -108,7 +109,7 @@ impl BlockHistory {
             Spot::Run(position) => (&self.blocks()[..position], self.record_at(position)),
             Spot::Record(record) => (&[][..], record),
         };
-        if !matches!(page.wanted, Wanted::After { .. }) {
+        if !matches!(page.wanted, Wanted::After(_)) {
             while let Some((&id, older)) = run.split_last() {
                 // What is never saved shows in no count, so it can't stay out alone.
                 if page.before == 0 && first > 0 {
@@ -199,19 +200,38 @@ pub struct PageEntries {
 impl PageEntries {
     /// The page. `None` when it can't be read now. `open` gives the store, and is
     /// called only if memory lacks something.
-    pub fn read(self, open: impl FnOnce() -> Option<SessionReader>) -> Option<Page> {
+    pub fn read<R: Borrow<SessionReader>>(self, open: impl FnOnce() -> Option<R>) -> Option<Page> {
         let Self { mut page, older } = self;
         if page.needs_store() {
             older.read(open, |stored| page.read_stored(stored))?;
         }
         Some(Page {
             wanted: page.wanted,
-            entries: page.entries.into(),
-            first: page.first.map(|first| first as u64),
-            end: page.end,
-            prompt: page.prompt,
+            found: page.first.map(|first| Entries {
+                entries: page.entries.into(),
+                first: first as u64,
+                end: page.end,
+                prompt: page.prompt,
+            }),
         })
     }
+}
+
+/// The entries `wanted` of a saved transcript that no session tells about, up to
+/// about `bytes` of them, as an update for a [`Replica`](super::Replica). `None`
+/// when they can't be read.
+pub fn saved_page(reader: &SessionReader, wanted: Wanted, bytes: usize) -> Option<Update> {
+    let records = reader.head().ok()?.transcript_record_count;
+    let saved = BlockHistory::from_stored(records.as_usize(), Vec::new()).ok()?;
+    let page = saved.page(wanted, bytes).read(|| Some(reader))?;
+    Some(Update {
+        transcript: Some(TranscriptUpdate {
+            records: records.get(),
+            changes: Vec::new(),
+        }),
+        page: Some(Box::new(page)),
+        ..Update::default()
+    })
 }
 
 /// What is known of a page so far.
@@ -257,14 +277,7 @@ impl Partial {
     }
 
     fn push_front(&mut self, entry: Entry, bytes: usize) {
-        let through = match self.wanted {
-            Wanted::Before(earlier) => earlier.through,
-            _ => None,
-        };
-        self.before = match through == Some(entry.id) {
-            true => 0,
-            false => self.before.saturating_sub(bytes.max(1)),
-        };
+        self.before = self.before.saturating_sub(bytes.max(1));
         self.entries.push_front(entry);
     }
 
@@ -279,7 +292,7 @@ impl Partial {
             let Some(record) = stored.record_of(named)? else {
                 return Ok(Some(()));
             };
-            let place = record + usize::from(matches!(self.wanted, Wanted::After { .. }));
+            let place = record + usize::from(matches!(self.wanted, Wanted::After(_)));
             if place > self.run_start {
                 return Ok(None);
             }

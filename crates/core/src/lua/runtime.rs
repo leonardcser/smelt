@@ -856,9 +856,6 @@ impl LuaRuntime {
         if self.load_error.is_some() {
             return;
         }
-        if let Some(dir) = self.load_paths.user_config.dir() {
-            self.warn_about_plugin_dir(&dir.join("plugins"));
-        }
         let Some(path) = self.load_paths.init_lua() else {
             return;
         };
@@ -868,18 +865,6 @@ impl LuaRuntime {
                 self.set_load_error("user", Some(path), message);
             }
         }
-    }
-
-    // COMPAT(plugins-dir): files in `plugins/` loaded on their own before
-    // `init.lua` became the only entry point.
-    fn warn_about_plugin_dir(&mut self, dir: &std::path::Path) {
-        if lua_files_in(dir).is_empty() {
-            return;
-        }
-        self.load_warnings.push(format!(
-            "{}/ is ignored: move plugins to lua/ and require them from init.lua",
-            smelt_paths::collapse_tilde(dir).display()
-        ));
     }
 
     fn load_cli_lua(&mut self) {
@@ -1350,7 +1335,6 @@ impl LuaRuntime {
         if self.load_error.is_some() {
             return state;
         }
-        self.warn_about_plugin_dir(&smelt_dir.join("plugins"));
         let init = smelt_dir.join("init.lua");
         if init.exists() {
             if let Err(e) = self.load_init(&init) {
@@ -1781,23 +1765,24 @@ impl LuaRuntime {
             .unwrap_or_else(|| format!("now in {name} mode"))
     }
 
-    /// Why a reload would lose work, or `None`: see `smelt.unsaved_check`.
+    /// Why a reload would lose work, or `None`: see `smelt.exit_check`.
     pub fn unsaved_reason(&self) -> Option<String> {
-        self.exit_check("unsaved_reason").unwrap_or_default()
+        self.exit_reason("reload").unwrap_or_default()
     }
 
     /// Why a controller, which cannot confirm, may not quit now. A broken
     /// check counts as a reason.
     pub fn quit_reason(&self) -> Option<String> {
-        self.exit_check("quit_reason")
+        self.exit_reason("stop")
             .unwrap_or_else(|| Some("a broken check".into()))
     }
 
-    /// What `check` of the lifecycle bootstrap says, or `None` if it failed.
-    fn exit_check(&self, check: &str) -> Option<Option<String>> {
-        let said = super::module::internal_api_function(&self.lua, "smelt.lifecycle", check)
-            .and_then(|check| check.call(()));
-        said.inspect_err(|error| self.record_error(format!("{check}: {error}")))
+    /// What the checks say to `exit`, or `None` if asking them failed.
+    fn exit_reason(&self, exit: &str) -> Option<Option<String>> {
+        let said =
+            super::module::internal_api_function(&self.lua, "smelt.lifecycle", "exit_reason")
+                .and_then(|reason| reason.call(exit));
+        said.inspect_err(|error| self.record_error(format!("exit checks: {error}")))
             .ok()
     }
 
@@ -4201,20 +4186,6 @@ fn module_relpaths(module: &str) -> [PathBuf; 2] {
     [file, base.join("init.lua")]
 }
 
-fn lua_files_in(dir: &std::path::Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut out: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("lua"))
-        .filter(|p| p.is_file())
-        .collect();
-    out.sort();
-    out
-}
-
 fn build_tool_ctx(
     lua: &Lua,
     invocation_id: protocol::InvocationId,
@@ -4422,30 +4393,6 @@ mod tests {
             "smelt.dialogs.confirm"
         );
         assert_eq!(path_to_module("modes.lua"), "smelt.modes");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn lua_files_in_follows_symlinked_files_and_skips_directories() {
-        let tmp = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let real = outside.path().join("linked.lua");
-        std::fs::write(&real, "").unwrap();
-        std::fs::write(tmp.path().join("plain.lua"), "").unwrap();
-        std::fs::write(tmp.path().join("notes.txt"), "").unwrap();
-        std::fs::create_dir(tmp.path().join("dir.lua")).unwrap();
-        std::os::unix::fs::symlink(&real, tmp.path().join("linked.lua")).unwrap();
-        std::os::unix::fs::symlink(
-            outside.path().join("gone.lua"),
-            tmp.path().join("dangling.lua"),
-        )
-        .unwrap();
-
-        let names: Vec<_> = lua_files_in(tmp.path())
-            .iter()
-            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(names, ["linked.lua", "plain.lua"]);
     }
 
     #[test]
@@ -5169,7 +5116,7 @@ mod tests {
     }
 
     #[test]
-    fn project_init_runs_after_mark_trusted_and_plugins_dir_only_warns() {
+    fn project_init_is_the_only_entry_point_after_trust() {
         let tmp = tempfile::tempdir().unwrap();
         let smelt_dir = tmp.path().join(".smelt");
         std::fs::create_dir_all(smelt_dir.join("plugins")).unwrap();
@@ -5193,13 +5140,6 @@ mod tests {
         let plugin_ran: bool = rt.lua.load("return PROJECT_PLUGIN == true").eval().unwrap();
         assert!(init_ran, "project init.lua must run after trust");
         assert!(!plugin_ran, "init.lua is the only entry point");
-        let warnings = rt.take_load_warnings();
-        assert!(
-            warnings
-                .iter()
-                .any(|warning| warning.contains("plugins/ is ignored")),
-            "{warnings:?}"
-        );
     }
 
     #[test]

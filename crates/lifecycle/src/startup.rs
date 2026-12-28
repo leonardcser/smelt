@@ -75,7 +75,6 @@ fn resolve_inputs(
         registered_modes,
         selections: &inputs.selections,
         previous: None,
-        runs_session: true,
     })
     .map_err(|error| error.to_string())?;
     Ok(ResolvedStartup {

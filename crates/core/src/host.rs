@@ -277,21 +277,6 @@ pub struct EngineState {
     pub pause: Option<TurnPause>,
     /// The custom command the paused turn runs for.
     pub command: Option<String>,
-    /// What joins the queue if a user sends it now.
-    // COMPAT(turn-queues): a session of 0.12 does not tell.
-    pub queues: Option<Queues>,
-}
-
-/// Which input of a user waits in the queue instead of starting at once.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-pub struct Queues {
-    pub messages: bool,
-    /// The commands that wait for other work.
-    pub commands: bool,
-    /// A steer waits for the next request. Otherwise it waits for the next turn,
-    /// like any message.
-    pub steers: bool,
 }
 
 const RUNS_IN_SESSION: &str = "only a session can do this";

@@ -40,7 +40,7 @@ pub(crate) fn commit_request_item(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use protocol::feed::{Entry, EntryChange, Find, Page, Place, Wanted};
+    use protocol::feed::{Entries, Entry, EntryChange, Find, Place, Wanted};
     use protocol::{Content, ReasoningEffort, StyledLines};
     use serde::Deserialize;
     use smelt_session::document::{MetadataMutation, RuntimeSessionMetadata};
@@ -415,7 +415,7 @@ mod tests {
         let mut entries = latest;
         loop {
             let before = entries.first()?.id;
-            let page = document.records().page(Wanted::before(before), bytes)()?;
+            let page = document.records().page(Wanted::Before(before), bytes)()?.found?;
             if page.entries.is_empty() {
                 return Some(entries);
             }
@@ -424,11 +424,11 @@ mod tests {
     }
 
     /// Every entry from `at` on, read page by page.
-    fn page_on(document: &Document, at: Place, bytes: usize) -> Option<Page> {
-        let mut read = document.records().page(Wanted::At { at }, bytes)()?;
+    fn page_on(document: &Document, at: Place, bytes: usize) -> Option<Entries> {
+        let mut read = document.records().page(Wanted::At(at), bytes)()?.found?;
         while !read.end {
             let after = read.entries.last()?.id;
-            let page = document.records().page(Wanted::After { after }, bytes)()?;
+            let page = document.records().page(Wanted::After(after), bytes)()?.found?;
             assert!(page.end || !page.entries.is_empty());
             read.entries.extend(page.entries);
             read.end = page.end;
@@ -513,8 +513,8 @@ mod tests {
             let bytes = 200 + choice as usize % 2_000;
             let expected = latest(&whole, usize::MAX);
             let last = latest(&document, bytes).first().map(|entry| entry.id);
-            if let Some(page) = last.and_then(|id| document.records().page(Wanted::before(id), 0)())
-            {
+            let before = last.and_then(|id| document.records().page(Wanted::Before(id), 0)());
+            if let Some(page) = before.and_then(|page| page.found) {
                 let known = expected.iter().take_while(|entry| Some(entry.id) != last);
                 let above = known.filter(|entry| entry.kind == "user").last();
                 let id = page.prompt.map(|prompt| prompt.id);
@@ -540,7 +540,7 @@ mod tests {
                 assert_eq!(page.entries, expected[start..], "{context}");
                 let (before, after) = expected.split_at(start);
                 let saved = before.iter().filter(|entry| entry.saved).count() as u64;
-                assert_eq!(page.first, Some(saved), "{context}");
+                assert_eq!(page.first, saved, "{context}");
                 let above = before.iter().rfind(|entry| entry.kind == "user");
                 let prompt = page.prompt.map(|prompt| prompt.id);
                 assert_eq!(prompt, above.map(|entry| entry.id), "{context}");

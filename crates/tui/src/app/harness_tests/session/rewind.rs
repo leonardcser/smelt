@@ -178,10 +178,7 @@ fn failed_stored_count_preparation_leaves_history_and_navigation_unchanged() {
         .conversation
         .document_mut()
         .set_history_for_test(smelt_session::history::SessionHistory::stored(
-            missing,
-            128,
-            64,
-            [],
+            missing, 128, 64,
         ));
     assert!(app.session.session_truncate_from(64).is_err());
     assert_eq!(app.session_message_count(), 128);

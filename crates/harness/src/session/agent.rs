@@ -1025,21 +1025,12 @@ impl Session {
 
         let model_config_overrides = {
             let o = &overrides;
-            if o.temperature.is_some()
-                || o.top_p.is_some()
-                || o.top_k.is_some()
-                || o.min_p.is_some()
-                || o.repeat_penalty.is_some()
-            {
+            if o.temperature.is_some() || o.top_p.is_some() || o.top_k.is_some() {
                 Some(protocol::ModelConfigOverrides {
                     temperature: o.temperature,
                     top_p: o.top_p,
                     top_k: o.top_k,
-                    min_p: o.min_p,
-                    repeat_penalty: o.repeat_penalty,
-                    tool_calling: None,
-                    max_tokens: None,
-                    thinking_budgets: None,
+                    ..Default::default()
                 })
             } else {
                 None

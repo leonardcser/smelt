@@ -7,7 +7,7 @@ use protocol::feed::{Event, Mirror, Update, Wanted};
 use serde_json::{json, Value};
 use smelt_control::{
     Action, Afterwards, Approval, Ask, Client, ConfirmChoice, ControlError, Follow, Followed,
-    Prompt, Receipt, SessionError, ToolRequest, Viewer,
+    Prompt, Receipt, SessionError, ToolRequest, ViewerPresence,
 };
 use smelt_jsonrpc::RpcError;
 use std::collections::HashMap;
@@ -35,7 +35,7 @@ struct Shown {
     session: String,
     client: Client,
     editor: Editor,
-    viewer: Viewer,
+    viewer: ViewerPresence,
     told: Mutex<Told>,
     prompt: Mutex<Option<Running>>,
     /// The last turn of which the editor heard everything.
@@ -64,7 +64,7 @@ impl Thread {
     /// what it holds, if it wants to with `replay`.
     pub async fn open(client: Client, editor: Editor, replay: bool) -> Result<Arc<Self>, RpcError> {
         let client = client.as_user();
-        let viewer = Viewer::of(&client);
+        let viewer = ViewerPresence::of(&client);
         let shown = Arc::new(Shown {
             session: client.session().to_owned(),
             client: client.clone(),
@@ -284,7 +284,7 @@ impl Shown {
                 let more = mirror.earliest().filter(|first| reading != Some(*first));
                 if let Some(first) = more {
                     reading = Some(first);
-                    follow.handle().fetch(Wanted::before(first));
+                    follow.handle().fetch(Wanted::Before(first));
                     continue;
                 }
             }

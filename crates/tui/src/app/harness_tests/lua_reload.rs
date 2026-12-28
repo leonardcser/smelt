@@ -3048,46 +3048,6 @@ fn reload_runs_the_work_the_retiring_generation_queued() {
 }
 
 #[test]
-fn unknown_startup_model_keeps_the_user_config_and_reports_the_option() {
-    let tmp = tempfile::tempdir().unwrap();
-    let init = tmp.path().join("init.lua");
-    std::fs::write(
-        &init,
-        r#"smelt.cmd.register("user_config_command", function() end)"#,
-    )
-    .unwrap();
-
-    let mut app = TestApp::builder()
-        .with_config_dir(tmp.path())
-        .with_startup_model("bogus/model")
-        .build();
-
-    assert!(app.tui.lua.failure().is_none());
-    let summary = app.toast().unwrap().summary.clone();
-    assert!(
-        summary.starts_with("command-line options ignored: ") && summary.contains("bogus/model"),
-        "{summary}"
-    );
-    assert!(app
-        .lua_probe()
-        .command_names_handle()
-        .lock()
-        .unwrap()
-        .contains("user_config_command"));
-    assert_eq!(
-        app.session
-            .core
-            .config
-            .active_model()
-            .map(|model| model.key.clone()),
-        Some("test/test-model".to_string())
-    );
-
-    app.reload_lua();
-    assert!(app.tui.lua.failure().is_none());
-}
-
-#[test]
 fn module_bodies_read_and_set_signals_alike_at_launch_and_reload() {
     let tmp = tempfile::tempdir().unwrap();
     let init = tmp.path().join("init.lua");

@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 /// The work a completion request applies to once it ends.
 #[derive(Clone, Copy, PartialEq)]
-enum Scope {
+pub enum Scope {
     Turn(u64),
     /// An agent process working between turns.
     Native,
@@ -92,17 +92,6 @@ impl SessionControl {
         *self.state.lock().unwrap() = Completion::begin(session, Scope::Turn(turn));
     }
 
-    /// The turn ended. Returns whether the completion it asked for applies, if
-    /// it asked for one, or else why not.
-    pub fn finish_turn(
-        &self,
-        session: &str,
-        turn: u64,
-        eligible: bool,
-    ) -> Option<Result<(), &'static str>> {
-        self.finish(session, Scope::Turn(turn), eligible)
-    }
-
     /// The agent process works between turns; work already under way continues.
     pub fn begin_native_work(&self, session: &str) {
         let mut state = self.state.lock().unwrap();
@@ -111,31 +100,14 @@ impl SessionControl {
         }
     }
 
-    /// As [`Self::finish_turn`], for work between turns.
-    pub fn finish_native_work(
-        &self,
-        session: &str,
-        eligible: bool,
-    ) -> Option<Result<(), &'static str>> {
-        self.finish(session, Scope::Native, eligible)
-    }
-
-    fn finish(
-        &self,
-        session: &str,
-        scope: Scope,
-        eligible: bool,
-    ) -> Option<Result<(), &'static str>> {
+    /// End this scope and take its request to complete the session, if any.
+    pub fn finish(&self, session: &str, scope: Scope) -> bool {
         let mut state = self.state.lock().unwrap();
         if state.session != session || state.scope != Some(scope) {
-            return None;
+            return false;
         }
         state.scope = None;
-        std::mem::take(&mut state.requested).then_some(if eligible {
-            Ok(())
-        } else {
-            Err("session completion not applied: the work failed or more work is pending")
-        })
+        std::mem::take(&mut state.requested)
     }
 
     /// Captured before spawning, so a delayed shell cannot acquire a later turn's identity.
@@ -199,7 +171,7 @@ mod tests {
 
         control.begin_turn("session-a", 2);
         request_completion(socket, "session-a", None).await.unwrap();
-        assert_eq!(control.finish_turn("session-a", 2, true), Some(Ok(())));
+        assert!(control.finish("session-a", Scope::Turn(2)));
 
         assert!(
             request_completion(socket, "session-a", None).await.is_err(),
@@ -208,7 +180,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn completion_is_scoped_to_successful_turn() {
+    async fn completion_is_taken_once_per_turn() {
         let control = SessionControl::default();
         control.initialize().unwrap();
         control.begin_turn("session-a", 1);
@@ -226,8 +198,8 @@ mod tests {
         request_completion(socket, "session-a", Some(1))
             .await
             .unwrap();
-        assert!(control.finish_turn("session-b", 1, true).is_none());
-        assert_eq!(control.finish_turn("session-a", 1, true), Some(Ok(())));
+        assert!(!control.finish("session-b", Scope::Turn(1)));
+        assert!(control.finish("session-a", Scope::Turn(1)));
         assert!(request_completion(socket, "session-a", Some(1))
             .await
             .is_err());
@@ -235,9 +207,8 @@ mod tests {
         request_completion(socket, "session-a", Some(2))
             .await
             .unwrap();
-        let rejected = control.finish_turn("session-a", 2, false);
-        assert!(rejected.is_some_and(|applies| applies.is_err()));
-        assert!(control.finish_turn("session-a", 2, false).is_none());
+        assert!(control.finish("session-a", Scope::Turn(2)));
+        assert!(!control.finish("session-a", Scope::Turn(2)));
         control.begin_turn("session-b", 1);
         assert!(request_completion(socket, "session-a", Some(2))
             .await
@@ -270,7 +241,7 @@ mod tests {
         control.reset();
         assert!(control.shell_env().is_empty());
         assert!(request().await.is_err());
-        assert!(control.finish_turn("session", 1, true).is_none());
+        assert!(!control.finish("session", Scope::Turn(1)));
     }
 
     #[tokio::test]

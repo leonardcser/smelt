@@ -4626,6 +4626,148 @@ fn diff_preview_mouse_drag_paints_selection_and_copies() {
     );
 }
 
+/// Shows a diff that lacks the text of its last lines in the focused preview of
+/// `app`. Returns the whole diff too, which has it.
+fn show_late_diff(app: &mut TestApp) -> [Arc<smelt_transcript::diff::DiffView>; 2] {
+    use smelt_buffer::document::RowSource;
+    use smelt_transcript::diff::{Diff, DiffView};
+
+    let lines: String = (0..6000)
+        .map(|n| format!("+line {n} {}\n", "text ".repeat(12)))
+        .collect();
+    let patch = format!("diff --git a/a.txt b/a.txt\n@@ -0,0 +1,6001 @@\n{lines}+needle\n");
+    let whole = Arc::new(DiffView::new(Arc::new(Diff::parse(patch)), 3));
+    let late = Arc::new(DiffView::from_data(whole.to_data().unwrap()));
+    let total = late.snapshot().total_rows;
+    assert_eq!(late.unread_row(0..total, false), Some(total - 1));
+    let win = preview(app);
+    app.tui.ui.set_window_document(win, Some(late.clone()));
+    app.render_silent();
+    [late, whole]
+}
+
+/// Gives `late` the text it lacks, and the UI what waited for it.
+fn load_late_text(app: &mut TestApp, [late, whole]: &[Arc<smelt_transcript::diff::DiffView>; 2]) {
+    let loader = late.loader();
+    while app.tui.transcript.seek.is_waiting() {
+        let wanted = loader.wanted().unwrap();
+        assert!(!wanted.is_empty(), "nothing gets what the UI waits for");
+        let text = whole.diff.text(&wanted).unwrap();
+        loader.fill(&wanted, &text).unwrap();
+        app.tui.dispatch_held_keys(&mut std::io::sink());
+    }
+    app.render_silent();
+}
+
+#[test]
+fn search_and_yank_wait_for_diff_text_that_is_not_here() {
+    use smelt_edit::{DocPosition, DocRange, RowsCopy};
+
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(110, 28);
+    open_fixture(&mut app, 100);
+    let win = preview(&app);
+    focus_pane(&mut app, win);
+
+    let views = show_late_diff(&mut app);
+    app.type_text("/needle");
+    app.press(KeyCode::Enter);
+    assert!(app.tui.transcript.seek.is_waiting());
+    app.type_text("yy");
+    load_late_text(&mut app, &views);
+    assert_eq!(app.ui_probe().win(win).unwrap().cursor_abs_row(), 6002);
+    assert_eq!(app.transcript_last_copy().as_deref(), Some("needle"));
+
+    let views = show_late_diff(&mut app);
+    app.type_text("ggVG");
+    assert!(!app.tui.transcript.seek.is_waiting(), "moving never waits");
+    app.type_text("y");
+    assert!(app.tui.transcript.seek.is_waiting());
+    load_late_text(&mut app, &views);
+    let copied = app.transcript_last_copy().unwrap();
+    let lines: Vec<_> = copied.lines().collect();
+    assert_eq!(lines.len(), 6003);
+    assert!(lines[6001].starts_with("line 5999 text"), "{}", lines[6001]);
+    assert_eq!(lines[6002], "needle");
+
+    let views = show_late_diff(&mut app);
+    let at = |row, byte_col| DocPosition { row, byte_col };
+    let range = DocRange {
+        start: at(6001, 2),
+        end: at(6002, 5),
+    };
+    app.tui.copy_document_rows(win, RowsCopy::selection(range));
+    load_late_text(&mut app, &views);
+    let copied = app.transcript_last_copy().unwrap();
+    assert!(copied.starts_with("line 5999 text"), "{copied}");
+    assert!(copied.ends_with("\nnee"), "{copied}");
+}
+
+#[test]
+fn diff_text_that_cannot_load_ends_what_waits_for_it_without_a_copy() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(110, 28);
+    open_fixture(&mut app, 100);
+    let win = preview(&app);
+    focus_pane(&mut app, win);
+
+    let views = show_late_diff(&mut app);
+    app.type_text("ggVGy");
+    app.press(KeyCode::Esc);
+    assert!(!app.tui.transcript.seek.is_waiting());
+    let selected = |app: &TestApp| {
+        let state = app.ui_probe().win(win).unwrap().document_view_state();
+        state.selection_anchor.is_some()
+    };
+    assert!(!selected(&app));
+    app.type_text("ggVGy");
+    assert!(app.tui.transcript.seek.is_waiting());
+    views[0].loader().fail(false);
+    app.tui.dispatch_held_keys(&mut std::io::sink());
+    assert!(!app.tui.transcript.seek.is_waiting());
+    assert!(!selected(&app));
+    assert_eq!(app.transcript_last_copy(), None);
+    let notice = app.toast().unwrap().summary;
+    assert!(notice.contains("Could not copy the selection"), "{notice}");
+    // Asking again gets it once it can load.
+    app.type_text("ggVGy");
+    load_late_text(&mut app, &views);
+    let copied = app.transcript_last_copy().unwrap();
+    assert!(copied.ends_with("\nneedle"));
+}
+
+/// The session sends a large diff without all its text, which the UI gets from
+/// it once a search or a yank needs it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn search_and_yank_reach_the_end_of_a_large_diff_from_the_session() {
+    let (dir, _) = committed_repo();
+    let lines: String = (0..20_000)
+        .map(|n| format!("line {n} {}\n", "text ".repeat(12)))
+        .collect();
+    std::fs::write(dir.path().join("file.rs"), lines + "needle\n").unwrap();
+    let mut app = TestApp::builder().with_cwd(dir.path()).build();
+    app.set_terminal_size(110, 28);
+    app.type_text("/diff");
+    app.press(KeyCode::Enter);
+    wait_for_diff(&mut app, |app| {
+        app.render_to_frame().text().contains("line 1 text")
+    })
+    .await;
+    let win = preview(&app);
+    focus_pane(&mut app, win);
+    app.type_text("ggVGy");
+    app.type_text("gg/needle");
+    app.press(KeyCode::Enter);
+    wait_for_diff(&mut app, |app| {
+        let last = app.ui_probe().win(win).unwrap().cursor_abs_row();
+        !app.tui.transcript.seek.is_waiting() && last > 20_000
+    })
+    .await;
+    let copied = app.transcript_last_copy().unwrap();
+    assert!(copied.contains("\nline 19999 text"));
+    assert!(copied.ends_with("\nneedle"));
+}
+
 #[test]
 fn native_document_scroll_writes_use_rows_added_since_the_last_paint() {
     use smelt_buffer::document::{DocumentRow, DocumentSnapshot, RowSource};

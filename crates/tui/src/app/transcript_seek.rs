@@ -3,7 +3,8 @@
 //! ones next to them or for those at another place, which replace them. A preview
 //! of a saved session reads them from the store. A command that
 //! needs those waits here and goes on with each page. Keys typed meanwhile wait
-//! too, since they build on where it ends up.
+//! too, since they build on where it ends up. So does a command in another
+//! window that reads rows whose text comes later.
 
 use std::collections::VecDeque;
 
@@ -11,7 +12,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEventKind};
 use protocol::feed::Place;
 
 use super::reveal::{target_screen_row_for_reveal, RevealOptions};
-use super::search::TranscriptSearch;
+use super::search::{SearchDirection, TranscriptSearch};
 use super::transcript::{
     TranscriptNavigationDirection, TranscriptNavigationOrigin, TranscriptPosition,
     TranscriptProjectionRestore,
@@ -19,10 +20,12 @@ use super::transcript::{
 use super::transcript_scroll::{
     TranscriptRevealCursor, TranscriptScrollIntent, WindowScrollCommand,
 };
-use super::Viewer;
 use super::{AppFocus, TuiApp, TRANSCRIPT_WIN};
+use smelt_buffer::document::{TextSeek, TextStatus};
+use smelt_core::part::Part;
 use smelt_edit::{
-    tail_scroll_top, DocPosition, DocumentCommand, JumpMove, Motion, RowIndex, WinId,
+    tail_scroll_top, DocPosition, DocumentCommand, DocumentSearch, JumpMove, Motion, RowIndex,
+    RowsCopy, WinId,
 };
 use smelt_transcript::transcript_model::BlockId;
 use tokio_util::sync::DropGuard;
@@ -37,33 +40,31 @@ pub(crate) enum Side {
 /// Which entries something waits for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Needs {
-    /// Some right before the known ones, or as many as one page can hold back to
-    /// `through`.
-    Before { through: Option<u64> },
+    /// Some right before the known ones.
+    Before,
     /// Some right after the known ones.
     After,
     /// Those at a place, instead of the known ones.
     At(Place),
     /// The one that the session finds.
     Found,
+    /// The text of rows of another document.
+    Text,
 }
 
 impl Needs {
-    /// Every entry before the known ones.
-    const START: Self = Self::Before { through: Some(0) };
-
     pub(super) fn next_to(side: Side) -> Self {
         match side {
-            Side::Before => Self::Before { through: None },
+            Side::Before => Self::Before,
             Side::After => Self::After,
         }
     }
 
     fn side(self) -> Option<Side> {
         match self {
-            Self::Before { .. } => Some(Side::Before),
+            Self::Before => Some(Side::Before),
             Self::After => Some(Side::After),
-            Self::At(_) | Self::Found => None,
+            Self::At(_) | Self::Found | Self::Text => None,
         }
     }
 }
@@ -76,6 +77,12 @@ pub(crate) enum Goal {
         register: Option<char>,
     },
     Search(TranscriptSearch),
+    /// A search in a document other than the transcript.
+    DocumentSearch(DocumentSearch),
+    /// A search for the word under the cursor.
+    SearchWord(SearchDirection),
+    /// Rows that the mouse selected, to copy.
+    Copy(RowsCopy),
     /// The scrollbar, pressed at a part that is not known.
     Scrollbar {
         numerator: u64,
@@ -104,6 +111,8 @@ pub(crate) struct TranscriptSeek {
     goal: Goal,
     /// Has the session look for as long as this waits.
     _search: Option<DropGuard>,
+    /// The text that this waits for.
+    text: Option<TextSeek>,
 }
 
 impl TranscriptSeek {
@@ -114,6 +123,7 @@ impl TranscriptSeek {
             needs,
             goal,
             _search: None,
+            text: None,
         }
     }
 
@@ -136,7 +146,7 @@ pub(crate) struct SeekState {
 impl SeekState {
     pub(super) fn drop_search(&mut self) {
         self.seek
-            .take_if(|seek| matches!(seek.goal, Goal::Search(_)));
+            .take_if(|seek| matches!(seek.goal, Goal::Search(_) | Goal::DocumentSearch(_)));
     }
 
     /// The search that waits for what the session finds, which no longer does.
@@ -171,66 +181,29 @@ impl SeekState {
 }
 
 impl TuiApp {
-    /// Whether this UI can still get entries on `side` of the ones that
-    /// `window` has.
-    pub(super) fn more_entries_come(&self, window: WinId, side: Side) -> bool {
-        if window == TRANSCRIPT_WIN {
-            let history = self.transcript.history();
-            return self.viewer().is_some_and(|viewer| match side {
-                Side::Before => viewer.earliest(history).is_some(),
-                Side::After => viewer.latest(history).is_some(),
-            });
-        }
-        self.session_preview_has_more(window, side)
-    }
-
-    /// Whether the main window has a selection. The entries that it spans have to
-    /// stay, so others only join them.
-    pub(super) fn transcript_is_selected(&self) -> bool {
-        self.transcript_win().selection_active()
-    }
-
-    /// Whether entries of any place can take the place of those that the main
-    /// window has.
-    pub(super) fn goes_to_places(&self) -> bool {
-        self.viewer().is_some_and(Viewer::goes_to_places) && !self.transcript_is_selected()
-    }
-
-    /// How `window` gets to `place`: at once, or with every entry up to there,
-    /// which `walk` needs. `None` when it can't now.
+    /// How `window` gets to `place`: at once, or with every entry up to there for a
+    /// selection, which `walk` needs. `None` when it can't now.
     fn way_to(&self, window: WinId, place: Place, walk: Option<Needs>) -> Option<Needs> {
-        if window != TRANSCRIPT_WIN {
-            let end = matches!(place, Place::Start | Place::End);
-            let goes = end && self.session_preview_goes_to_ends(window);
-            return if goes { Some(Needs::At(place)) } else { walk };
-        }
-        let goes = self.goes_to_places();
-        let Some(viewer) = self.viewer().filter(|_| goes) else {
+        if self.is_selected_in(window) {
             return walk;
-        };
-        viewer.reads(place).then_some(Needs::At(place))
+        }
+        let (pages, _) = self.pages_in(window)?;
+        pages.reads(place).then_some(Needs::At(place))
     }
 
     /// What the main window needs to show entry `id`, which it lacks.
     pub(super) fn way_to_entry(&self, id: BlockId) -> Option<Needs> {
-        let before = self.more_entries_come(TRANSCRIPT_WIN, Side::Before);
-        if !before && !self.more_entries_come(TRANSCRIPT_WIN, Side::After) {
-            return None;
-        }
-        let walk = before.then_some(Needs::Before {
-            through: Some(id.get()),
-        });
+        let sides = [Side::Before, Side::After];
+        let mut sides = sides.into_iter();
+        let side = sides.find(|side| self.more_entries_come(TRANSCRIPT_WIN, *side))?;
+        let walk = Some(Needs::next_to(side));
         self.way_to(TRANSCRIPT_WIN, Place::Entry(id.get()), walk)
     }
 
     pub(super) fn seek_in_transcript(&mut self, seek: TranscriptSeek) {
         let window = seek.window;
         self.transcript.seek.seek = Some(seek);
-        if window == TRANSCRIPT_WIN {
-            self.fetch_entries();
-        } else {
-            self.extend_session_preview();
-        }
+        self.fetch_entries(window);
     }
 
     /// Has `command` in `window` wait for the entries it needs. Returns false
@@ -251,6 +224,69 @@ impl TuiApp {
         true
     }
 
+    /// Has `goal` in `window` wait for the text of `rows`.
+    pub(super) fn wait_for_text(
+        &mut self,
+        window: WinId,
+        rows: std::ops::Range<RowIndex>,
+        goal: Goal,
+    ) {
+        let Some(source) = self.ui.win(window).and_then(|win| win.row_source()) else {
+            return;
+        };
+        let text = TextSeek::new(source.clone(), rows);
+        self.transcript.seek.seek = Some(TranscriptSeek {
+            window,
+            text: Some(text),
+            ..TranscriptSeek::new(Needs::Text, goal)
+        });
+    }
+
+    /// Goes on with what waited for text, now that it is here or can't be read.
+    fn resume_text_seek(&mut self) {
+        let seek = self.transcript.seek.seek.as_ref();
+        let Some((window, text)) = seek.and_then(|seek| Some((seek.window, seek.text.as_ref()?)))
+        else {
+            return;
+        };
+        let source = self.ui.win(window).and_then(|win| win.row_source());
+        if !source.is_some_and(|source| std::sync::Arc::ptr_eq(source, text.source())) {
+            self.transcript.seek.give_up_in(window);
+            return;
+        }
+        match text.status() {
+            TextStatus::Coming => {}
+            TextStatus::Here => self.resume_transcript_seek(),
+            TextStatus::Unavailable => {
+                let failed = match self.abandon_seek() {
+                    Some(Goal::DocumentSearch(_) | Goal::SearchWord(_)) => "search all lines",
+                    Some(Goal::Command { command, .. }) if !command.copies() => "move the cursor",
+                    _ => "copy the selection",
+                };
+                self.notify_error(format!("Could not {failed}: the text cannot be read now"));
+            }
+        }
+    }
+
+    /// Ends the seek without what it was for, which it returns. The key that
+    /// yanks a selection has left visual mode, so the selection goes too.
+    fn abandon_seek(&mut self) -> Option<Goal> {
+        let TranscriptSeek { window, goal, .. } = self.transcript.seek.seek.take()?;
+        if let Goal::Command {
+            command: DocumentCommand::YankSelection | DocumentCommand::YankSelectionLinewise,
+            ..
+        } = goal
+        {
+            if let Some(win) = self.ui.win_mut(window) {
+                let mut state = win.document_view_state();
+                state.selection_anchor = None;
+                win.set_document_view_state(state);
+            }
+            self.request_urgent_render();
+        }
+        Some(goal)
+    }
+
     /// The entries that `command` in `window` needs and that this UI gets only
     /// later.
     fn needed_entries(&mut self, window: WinId, command: DocumentCommand) -> Option<Needs> {
@@ -269,7 +305,7 @@ impl TuiApp {
             true => walk,
             false => self.way_to(window, place, walk),
         };
-        let start = before.then_some(Needs::START);
+        let start = before.then_some(Needs::Before);
         match motion {
             Motion::Block(motion) => {
                 let side = match motion.forward {
@@ -287,7 +323,8 @@ impl TuiApp {
             // `50%` goes to a part of the whole, not to a row.
             Motion::MatchBracket => {
                 let part = count?.min(100) as u64;
-                let records = self.viewer().map_or(0, Viewer::records);
+                let (pages, _) = self.pages_in(window)?;
+                let records = pages.records();
                 let walk = start.or(after.then_some(Needs::After));
                 way_to(Place::Record(records * part / 100), walk)
             }
@@ -370,7 +407,8 @@ impl TuiApp {
             (row > above.saturating_add(last_top)).then_some(Side::After)
         };
         if side.is_some() {
-            let records = self.viewer().map_or(0, Viewer::records);
+            let pages = self.pages_in(TRANSCRIPT_WIN);
+            let records = pages.map_or(0, |(pages, _)| pages.records());
             let place = match part(records.into()) {
                 0 => Place::Start,
                 record => Place::Record(record),
@@ -507,19 +545,25 @@ impl TuiApp {
         true
     }
 
-    /// Shows the known entry that is closest to being behind `record` others.
-    fn show_record(&mut self, record: u64, cursor: Option<TranscriptRevealCursor>) {
-        let Some(block_id) = self.closest_known_entry(record) else {
+    /// Shows the known entry of `window` that is closest to being behind `record`
+    /// others.
+    fn show_record(&mut self, window: WinId, record: u64, cursor: Option<TranscriptRevealCursor>) {
+        let Some(block_id) = self.closest_known_entry(window, record) else {
             return;
         };
+        let intent = TranscriptScrollIntent::RevealBlock {
+            block_id,
+            screen_padding_top: 0,
+            cursor,
+        };
+        if window != TRANSCRIPT_WIN {
+            self.navigate_session_preview(window, intent);
+            return;
+        }
         let scroll_top = self.transcript_scroll_top();
         self.record_transcript_scroll_intent_for_projection(
             "record",
-            TranscriptScrollIntent::RevealBlock {
-                block_id,
-                screen_padding_top: 0,
-                cursor,
-            },
+            intent,
             scroll_top,
             TranscriptProjectionRestore::default(),
             None,
@@ -531,9 +575,16 @@ impl TuiApp {
     pub(super) fn resume_transcript_seek(&mut self) {
         let seek = &self.transcript.seek.seek;
         let awaited = seek.as_ref().is_none_or(|seek| match seek.needs {
-            Needs::At(place) => self.viewer().is_some_and(|viewer| viewer.awaits(place)),
+            Needs::At(place) => {
+                let pages = self.pages_in(seek.window);
+                pages.is_some_and(|(pages, _)| pages.awaits(place))
+            }
             Needs::Found => true,
-            Needs::Before { .. } | Needs::After => false,
+            Needs::Text => {
+                let text = seek.text.as_ref();
+                text.is_some_and(|text| text.status() == TextStatus::Coming)
+            }
+            Needs::Before | Needs::After => false,
         });
         if awaited {
             return;
@@ -553,7 +604,7 @@ impl TuiApp {
         };
         match (goal, record) {
             (Goal::Command { .. }, Some(record)) => {
-                self.show_record(record, Some(TranscriptRevealCursor::TextStart));
+                self.show_record(window, record, Some(TranscriptRevealCursor::TextStart));
             }
             (Goal::Command { command, register }, None) => {
                 if self.command_waits(window, command, register) {
@@ -562,7 +613,14 @@ impl TuiApp {
                 self.run_viewer_command(window, command, register);
             }
             (Goal::Search(search), _) => self.search_found_entry(search),
-            (Goal::Scrollbar { .. }, Some(record)) => self.show_record(record, None),
+            (Goal::DocumentSearch(search), _) => {
+                self.search_document(window, search);
+            }
+            (Goal::SearchWord(direction), _) => {
+                self.search_word_under_cursor(window, direction);
+            }
+            (Goal::Copy(copy), _) => self.copy_document_rows(window, copy),
+            (Goal::Scrollbar { .. }, Some(record)) => self.show_record(window, record, None),
             (
                 Goal::Scrollbar {
                     numerator,
@@ -615,6 +673,7 @@ impl TuiApp {
                 modifiers: KeyModifiers::CONTROL,
                 ..
             }) if takes_keys => {
+                self.abandon_seek();
                 self.transcript.seek = SeekState::default();
                 true
             }
@@ -628,6 +687,7 @@ impl TuiApp {
                     MouseEventKind::Moved | MouseEventKind::Up(_) | MouseEventKind::Drag(_)
                 ) =>
             {
+                self.abandon_seek();
                 self.transcript.seek = SeekState::default();
                 false
             }
@@ -638,6 +698,7 @@ impl TuiApp {
     /// Dispatches the keys that waited for a seek that ended. Returns `true` if
     /// the app should quit.
     pub(crate) fn dispatch_held_keys<W: std::io::Write>(&mut self, out: &mut W) -> bool {
+        self.resume_text_seek();
         let mut any = false;
         while !self.transcript.seek.is_waiting() {
             let Some(event) = self.transcript.seek.typed.pop_front() else {

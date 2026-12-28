@@ -14,8 +14,8 @@ use std::collections::{HashMap, HashSet};
 mod page;
 mod replica;
 
-pub use page::PageEntries;
-pub use replica::Replica;
+pub use page::{saved_page, PageEntries, PAGE_BYTES};
+pub use replica::{Replica, Spare};
 
 /// A block as another history has it.
 type Contents = (Block, Option<BlockOrigin>, Option<ToolState>);
@@ -533,16 +533,17 @@ mod tests {
             let transcript = changes.unwrap_or_else(|| history.latest_entries(bytes));
             let (wanted, bytes) = match transcript.changes.first() {
                 Some(EntryChange::Insert { entry, .. }) if reset => {
-                    (Some(Wanted::before(entry.id)), 0)
+                    (Some(Wanted::Before(entry.id)), 0)
                 }
                 _ => (wanted.filter(|_| !reset), bytes),
             };
             let page = wanted.map(|wanted| history.page(wanted, bytes));
+            let store = || None::<smelt_store::SessionReader>;
             Update {
                 cursor: Cursor(history.change_revision().to_string()),
                 reset,
                 transcript: Some(transcript),
-                page: page.and_then(|page| page.read(|| None)).map(Box::new),
+                page: page.and_then(|page| page.read(store)).map(Box::new),
                 ..Update::default()
             }
         }
@@ -592,12 +593,10 @@ mod tests {
                     0..=2 => {
                         let records = conversation.transcript.history.record_count() as u64;
                         let wanted = match random.below(12) {
-                            0..=2 => mirror.earliest().map(Wanted::before),
-                            3..=5 => mirror.latest().map(|after| Wanted::After { after }),
-                            6 => Some(Wanted::At {
-                                at: Place::Record(random.below(records + 2)),
-                            }),
-                            7 => Some(Wanted::At { at: Place::End }),
+                            0..=2 => mirror.earliest().map(Wanted::Before),
+                            3..=5 => mirror.latest().map(Wanted::After),
+                            6 => Some(Wanted::At(Place::Record(random.below(records + 2)))),
+                            7 => Some(Wanted::At(Place::End)),
                             _ => None,
                         };
                         let update = conversation.update(mirror.cursor(), wanted, bytes);
@@ -630,7 +629,7 @@ mod tests {
                     _ => {}
                 }
             }
-            let end = Some(Wanted::At { at: Place::End });
+            let end = Some(Wanted::At(Place::End));
             let update = conversation.update(mirror.cursor(), end, bytes);
             if mirror.apply(update).is_err() {
                 let update = conversation.update(None, None, bytes);
@@ -678,19 +677,18 @@ mod tests {
                 let known = told.resident_blocks().map(|(_, id, _)| id.get());
                 let known = known.collect::<Vec<_>>();
                 let wanted = match random.below(12) {
-                    0 => replica.earliest(&copy).map(Wanted::before),
-                    1..=3 => replica.latest(&copy).map(|after| Wanted::After { after }),
+                    0 => replica.earliest(&copy).map(Wanted::Before),
+                    1..=3 => replica.latest(&copy).map(Wanted::After),
                     4 if !known.is_empty() => {
                         let id = known[random.below(known.len() as u64) as usize];
-                        let at = Place::Entry(id);
-                        Some(Wanted::At { at })
+                        Some(Wanted::At(Place::Entry(id)))
                     }
                     5 => {
                         let at = Place::Record(random.below(told.record_count() as u64 + 2));
-                        Some(Wanted::At { at })
+                        Some(Wanted::At(at))
                     }
-                    6 => Some(Wanted::At { at: Place::Start }),
-                    7 => Some(Wanted::At { at: Place::End }),
+                    6 => Some(Wanted::At(Place::Start)),
+                    7 => Some(Wanted::At(Place::End)),
                     _ => None,
                 };
                 let bytes = random.below(3_000) as usize + 2;
@@ -709,10 +707,11 @@ mod tests {
                     let ids = ids.collect::<Vec<_>>();
                     let first = random.below(ids.len() as u64) as usize;
                     let last = first + random.below((ids.len() - first) as u64) as usize;
-                    let most = random.below(3_000) as usize;
-                    let least = random.below(most as u64 + 1) as usize;
+                    let least = random.below(3_000) as usize;
                     let held = copy.resident_retained_bytes();
-                    replica.trim(&mut copy, (ids[first], ids[last]), (least, most));
+                    if let Some(spare) = replica.spare(&copy, (ids[first], ids[last]), least) {
+                        replica.forget(&mut copy, spare);
+                    }
                     let shown = ids[first..=last].iter();
                     assert!(shown.clone().all(|id| copy.contains(*id)), "{context}");
                     let left = copy.resident_retained_bytes();
@@ -755,8 +754,8 @@ mod tests {
                 // after an entry that is no longer the last does not apply.
                 let same = update.transcript.is_none_or(|it| it.changes.is_empty());
                 let paged = update.page.is_some_and(|page| match page.wanted {
-                    Wanted::After { .. } => same,
-                    wanted => matches!(wanted, Wanted::At { .. }),
+                    Wanted::After(_) => same,
+                    wanted => matches!(wanted, Wanted::At(_)),
                 });
                 if paged || replica.has_end() {
                     let first = ours.iter().find(|entry| entry.saved);

@@ -225,12 +225,6 @@ impl ContentTextRow<'_> {
     pub fn row_offset(&self) -> usize {
         self.row_offset
     }
-
-    fn has_visible_text(&self) -> bool {
-        let mut visible = false;
-        self.visit_text(|text| visible |= !text.trim().is_empty());
-        visible
-    }
 }
 
 #[derive(Clone)]
@@ -767,19 +761,6 @@ impl TranscriptContent {
             });
         }
         end.saturating_sub(start)
-    }
-
-    pub fn text_layout_range_has_visible_text(
-        &self,
-        width: u16,
-        ansi: bool,
-        row_range: Range<usize>,
-    ) -> bool {
-        let mut visible = false;
-        self.visit_text_layout_rows(width, ansi, row_range, |row| {
-            visible |= row.has_visible_text();
-        });
-        visible
     }
 
     pub fn visit_text_layout_rows(

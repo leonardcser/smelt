@@ -2,7 +2,7 @@
 //! that decide what it looks at.
 
 use super::document::LuaDocument;
-use crate::lua::doc::{record_class, Tier};
+use crate::lua::doc::{record_class, Home, Tier};
 use crate::lua::index::LuaIndex;
 use crate::lua::lua_type::{LuaCallback, LuaClassDecl, LuaClassField, LuaType};
 use crate::lua::module::LuaMod;
@@ -148,7 +148,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
 
     let search_context = Arc::clone(shared);
-    files.fn_(
+    files.at(Home::Search).fn_(
         "search",
         "Search workspace files by fuzzy path or by whitespace-separated words anywhere in the path, in any order. Returns `{ items, total_matched, total_files, total_dirs, scanned, scanning, searching, ready, status, message, root }`. `root` is nil for multiple roots. Items are `{ id, root, label, path, insert_text, kind, score }`. Use each item's root and relative path for file operations. A project label followed by `/` scopes the query to that project. With no `cwd`, searches all attached projects.",
         &["query", "opts"],
@@ -175,7 +175,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
 
     let grep_context = Arc::clone(shared);
-    files.fn_(
+    files.at(Home::Stays).fn_(
         "grep",
         "Search the contents of workspace files and stream matching lines. Returns a `smelt.files.Grep`, or `(nil, err)` for an invalid pattern. The query is literal unless `opts.regex`, and case-insensitive unless it has an uppercase letter. Files come from the same index as `files.search`; binary files are skipped. Files are searched in parallel and results arrive in path order.",
         &["query", "opts"],
@@ -285,7 +285,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
 
     let accept_context = Arc::clone(shared);
-    files.live_only_fn(
+    files.at(Home::Change).live_only_fn(
         "accept",
         "Record a selected file result for recent-selection ranking. Returns true, or `(nil, err)`.",
         &["item", "opts"],

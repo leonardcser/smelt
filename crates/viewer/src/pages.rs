@@ -1,111 +1,189 @@
-//! Which entries of the transcript the UI has, and how it gets others.
+//! Which entries of a transcript a UI has, and how it gets others.
 
 use super::line::Heard;
 use super::Viewer;
-use protocol::feed::{self, Find, Place, Update};
+use protocol::feed::{Desync, Find, Place, Prompt, Update, Wanted};
 use smelt_control::wire::Operation;
+use smelt_transcript::feed::{Replica, Spare};
 use smelt_transcript::transcript_model::{BlockHistory, BlockId};
+use std::time::Instant;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
-/// Above this many bytes of entries, the viewer has plenty.
-pub const PLENTY_BYTES: usize = 768 * 1024;
-/// How many bytes of entries are left when the viewer forgets some. The session
-/// has the rest.
-const KNOWN_BYTES: usize = 1024 * 1024;
-/// How many more come before it does so again.
-const GROWTH_BYTES: usize = 256 * 1024;
+/// How many bytes of entries a UI has before it forgets some.
+const MOST_BYTES: usize = 1024 * 1024;
+/// Leave room for another page before trimming again.
+const LEFT_BYTES: usize = MOST_BYTES * 3 / 4;
 
-/// The entries that stayed because the view needs them.
-#[derive(Clone, Copy, Default)]
-pub(super) struct Left {
-    bytes: usize,
-    /// Whether a selection needed them.
-    selected: bool,
+/// The part of a transcript that a UI has, and what it asked for. The rest comes
+/// in pages, from a session that runs or from what one saved.
+#[derive(Debug)]
+pub struct Pages {
+    replica: Replica,
+    /// The entries that were asked for last, until they arrive.
+    wanted: Option<Wanted>,
+    /// The ones that can't be read now, or are gone. The next page tells that
+    /// this may have changed.
+    unread: Vec<Wanted>,
+    /// How many bytes of entries there may be.
+    most: usize,
 }
 
-impl Viewer {
-    /// The first entry in `history`, while entries from before it can be read.
-    pub fn earliest(&self, history: &BlockHistory) -> Option<u64> {
-        let first = self.known.replica.earliest(history)?;
-        self.can_read(feed::Wanted::before(first)).then_some(first)
+impl Default for Pages {
+    fn default() -> Self {
+        Self {
+            replica: Replica::default(),
+            wanted: None,
+            unread: Vec::new(),
+            most: MOST_BYTES,
+        }
+    }
+}
+
+impl Pages {
+    /// Asks for the entries right before those in `history`, while there are any
+    /// that can be read.
+    pub fn before(&self, history: &BlockHistory) -> Option<Wanted> {
+        let before = self.replica.earliest(history).map(Wanted::Before);
+        before.filter(|wanted| self.can_read(*wanted))
     }
 
-    /// The last entry in `history`, while entries from after it can be read.
-    pub fn latest(&self, history: &BlockHistory) -> Option<u64> {
-        let after = self.known.replica.latest(history)?;
-        self.can_read(feed::Wanted::After { after })
-            .then_some(after)
-    }
-
-    /// Whether the session can be asked for the entries at any place.
-    pub fn goes_to_places(&self) -> bool {
-        self.known.goes_to_places
+    /// The same for those right after.
+    pub fn after(&self, history: &BlockHistory) -> Option<Wanted> {
+        let after = self.replica.latest(history).map(Wanted::After);
+        after.filter(|wanted| self.can_read(*wanted))
     }
 
     /// Whether the entries at `place` can be read.
     pub fn reads(&self, place: Place) -> bool {
-        self.can_read(feed::Wanted::At { at: place })
+        self.can_read(Wanted::At(place))
+    }
+
+    fn can_read(&self, wanted: Wanted) -> bool {
+        !self.unread.contains(&wanted)
     }
 
     /// Whether the entries at `place` are on their way.
     pub fn awaits(&self, place: Place) -> bool {
-        self.known.wanted == Some(feed::Wanted::At { at: place })
+        self.wanted == Some(Wanted::At(place))
     }
 
-    fn can_read(&self, wanted: feed::Wanted) -> bool {
-        let mut unread = self.known.unread.iter();
-        !unread.any(|unread| unread.answers(&wanted))
+    /// Whether entries were asked for that did not arrive yet.
+    pub fn waits(&self) -> bool {
+        self.wanted.is_some()
+    }
+
+    /// Notes that the entries `wanted` are asked for, in place of any others.
+    /// False if they are on their way already.
+    pub fn ask(&mut self, wanted: Wanted) -> bool {
+        self.wanted.replace(wanted) != Some(wanted)
+    }
+
+    /// What was asked for does not arrive any more.
+    pub fn stop_waiting(&mut self) {
+        self.wanted = None;
+    }
+
+    /// Whether anything arrived yet.
+    pub fn has_started(&self) -> bool {
+        self.replica.has_started()
     }
 
     /// Saved entries of the whole transcript.
     pub fn records(&self) -> u64 {
-        self.known.replica.records()
+        self.replica.records()
     }
 
-    /// Takes from `update` which of the wanted entries it answers.
-    pub(super) fn hear_of_pages(&mut self, update: &Update) {
-        let known = &mut self.known;
-        if update.reset {
-            known.wanted = None;
-            known.unread.clear();
-        }
-        if let Some(page) = &update.page {
-            known.goes_to_places |= page.first.is_some();
-            known.wanted.take_if(|wanted| page.wanted.answers(wanted));
-            known.unread.clear();
-            if page.is_gone() && matches!(page.wanted, feed::Wanted::At { .. }) {
-                known.unread.push(page.wanted);
-            }
-        }
-        if update.unread {
-            known.unread.extend(known.wanted.take());
-        }
+    /// How many saved entries come before the known ones.
+    pub fn earlier(&self) -> u64 {
+        self.replica.earlier()
+    }
+
+    /// Whether the transcript goes on behind the known entries.
+    pub fn lacks_end(&self) -> bool {
+        self.replica.has_started() && !self.replica.has_end()
     }
 
     /// The last message of the user before the known entries, if it is known.
-    pub fn prompt(&self) -> Option<&protocol::feed::Prompt> {
-        self.known.replica.prompt()
+    pub fn prompt(&self) -> Option<&Prompt> {
+        self.replica.prompt()
+    }
+
+    /// Whether it is known which message of the user is above the known entries.
+    pub fn prompt_known(&self) -> bool {
+        self.replica.prompt_known()
+    }
+
+    /// Takes in `update`, whose entries go to `history`. A page that comes too
+    /// `late` for whoever asked is dropped from it. After an error, everything
+    /// has to come again.
+    pub fn show(
+        &mut self,
+        history: &mut BlockHistory,
+        update: &mut Update,
+        late: bool,
+        now: Instant,
+    ) -> Result<(), Desync> {
+        if update.reset {
+            self.wanted = None;
+            self.unread.clear();
+        }
+        if let Some(page) = &update.page {
+            self.wanted.take_if(|wanted| *wanted == page.wanted);
+            self.unread.clear();
+            if page.found.is_none() && matches!(page.wanted, Wanted::At(_)) {
+                self.unread.push(page.wanted);
+            }
+        }
+        if update.unread {
+            self.unread.extend(self.wanted.take());
+        }
+        if late {
+            update.page = None;
+        }
+        self.replica.apply(history, update, now)
+    }
+
+    /// Lets the time pass that the session does not tell.
+    pub fn pass_time(&mut self, history: &mut BlockHistory, now: Instant) {
+        self.replica.pass_time(history, now);
+    }
+
+    /// Whether `history` has so many entries that some should leave it.
+    pub fn knows_too_much(&self, history: &BlockHistory) -> bool {
+        history.resident_retained_bytes() > self.most
+    }
+
+    /// The entries of `history` that can leave, the ones furthest from those in
+    /// `used`: the first and the last that a view needs.
+    pub fn spare(&self, history: &BlockHistory, used: (BlockId, BlockId)) -> Option<Spare> {
+        self.replica.spare(history, used, LEFT_BYTES)
+    }
+
+    /// Drops the entries `spare` from `history`.
+    pub fn forget(&mut self, history: &mut BlockHistory, spare: Spare) {
+        self.replica.forget(history, spare);
     }
 
     /// Has this UI keep every entry that it gets.
     #[cfg(feature = "harness")]
     pub fn keep_every_entry(&mut self) {
-        self.known.left = Left {
-            bytes: usize::MAX - GROWTH_BYTES,
-            selected: false,
-        };
+        self.most = usize::MAX;
+    }
+}
+
+impl Viewer {
+    /// The part of the transcript that this UI has.
+    pub fn pages(&self) -> &Pages {
+        &self.known.pages
     }
 
-    /// Whether entries were asked for that did not arrive yet.
-    pub fn waits_for_page(&self) -> bool {
-        self.known.wanted.is_some()
+    pub fn pages_mut(&mut self) -> &mut Pages {
+        &mut self.known.pages
     }
 
     /// Asks the session for the entries `wanted`, unless they are on their way.
-    pub fn ask_for(&mut self, wanted: feed::Wanted) {
-        let asked = self.known.wanted;
-        if asked.is_none_or(|asked| !wanted.answers(&asked)) {
-            self.known.wanted = Some(wanted);
+    pub fn ask_for(&mut self, wanted: Wanted) {
+        if self.known.pages.ask(wanted) {
             self.line.session.fetch(wanted);
         }
     }
@@ -124,48 +202,5 @@ impl Viewer {
             })))
         });
         guard
-    }
-
-    /// Whether the transcript goes on behind the entries in `history`.
-    pub fn lacks_end(&self, history: &BlockHistory) -> bool {
-        self.known.replica.latest(history).is_some()
-    }
-
-    /// How many saved entries come before the known ones.
-    pub fn earlier(&self) -> u64 {
-        self.known.replica.earlier()
-    }
-
-    /// Whether it is known which message of the user is above the known entries.
-    pub fn prompt_known(&self) -> bool {
-        self.known.replica.prompt_known()
-    }
-
-    /// Whether this UI has so many entries that it should forget some. A view
-    /// may need more than [`KNOWN_BYTES`], which only changes slowly unless
-    /// something `selected` ends.
-    pub fn knows_too_much(&self, history: &BlockHistory, selected: bool) -> bool {
-        let left = self.known.left;
-        let left = match left.selected && !selected {
-            true => KNOWN_BYTES,
-            false => left.bytes.max(KNOWN_BYTES),
-        };
-        history.resident_retained_bytes() > left + GROWTH_BYTES
-    }
-
-    /// Forgets the entries furthest from those in `used`, the first and the last
-    /// that the view needs.
-    pub fn forget_distant(
-        &mut self,
-        history: &mut BlockHistory,
-        used: (BlockId, BlockId),
-        selected: bool,
-    ) {
-        let bytes = (PLENTY_BYTES, KNOWN_BYTES);
-        self.known.replica.trim(history, used, bytes);
-        self.known.left = Left {
-            bytes: history.resident_retained_bytes(),
-            selected,
-        };
     }
 }

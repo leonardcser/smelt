@@ -1,17 +1,18 @@
 //! Another machine, reached through a command that runs
-//! `smelt control --stdio` there, such as `ssh`. One that opened a connection
-//! to this machine itself gets the requests it takes over that one.
+//! `smelt control --stdio` there, such as `ssh`, or through the connection that
+//! it opened to this one. Its name says which, so every request goes one way.
 //!
 //! The command starts with the first request and again with the first one after
 //! it ended, so a link outlives every connection to the machine.
-use crate::bridge::Grant;
 use crate::program::{login_shell, ssh, Program, PIPES, TERMINAL};
 use crate::public_status::Inventory;
 use crate::reception;
-use crate::shared::{self, Lane};
+use crate::shared::{Lane, Sharing};
 use crate::stream::Stream;
 use crate::wire::{self, Envelope, Operation, Reply, Say};
-use crate::{ControlError, Match, SavedSession, SessionError, Start, UsageGroup, UsageQuery};
+use crate::{
+    ControlError, GuestName, Match, SavedSession, SessionError, Start, UsageGroup, UsageQuery,
+};
 use rpc::ndjson::{Frame, FrameReader, FrameWriter};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -19,18 +20,19 @@ use smelt_jsonrpc as rpc;
 use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, BufReader};
-use tokio::process::Command;
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 /// The error of a host that has too much to do for a request now.
 pub(crate) const BUSY: i64 = -32001;
 /// How long to wait for why a command ended.
-pub(crate) const LAST_WORDS: Duration = Duration::from_secs(1);
+const LAST_WORDS: Duration = Duration::from_secs(1);
 /// The newest version of the protocol this one speaks.
 pub(crate) const PROTOCOL_VERSION: u64 = 1;
 /// Opening a connection may wake a machine or ask for a key's passphrase.
@@ -55,9 +57,6 @@ const PENDING: usize = 256;
 #[derive(Clone)]
 pub(crate) struct Remote {
     link: Arc<Link>,
-    /// Another link to the machine at the end, for the requests that one takes
-    /// which shares its sessions.
-    guest: Option<Arc<Link>>,
     /// What the machine at the end of the link calls this one, if it is
     /// another.
     beyond: Option<String>,
@@ -66,27 +65,28 @@ pub(crate) struct Remote {
 struct Link {
     name: String,
     way: Way,
-    /// Whether the config of the user shares the connections to it, once known.
-    shared: OnceLock<bool>,
     connection: tokio::sync::Mutex<Option<Arc<Connection>>>,
 }
 
 /// How to connect to a machine.
 enum Way {
-    Ssh,
+    Ssh(Arc<Sharing>),
     Command(Box<dyn Fn() -> Command + Send + Sync>),
     /// Over the connection that the machine opened to this one.
-    Reception,
+    Reception(GuestName),
     /// It is that connection, and only the machine can open it again.
     Guest,
 }
 
 impl Remote {
+    /// The machine that connected as `name`, if that is a [`GuestName`], or the
+    /// one that `ssh` knows by it.
     pub(crate) fn named(name: &str) -> Self {
-        Self {
-            guest: Some(Link::new(name.to_owned(), Way::Reception, None)),
-            ..Self::new(Link::new(name.to_owned(), Way::Ssh, None))
-        }
+        let way = match GuestName::from_address(name) {
+            Some(guest) => Way::Reception(guest),
+            None => Way::Ssh(Arc::new(Sharing::new(name.to_owned()))),
+        };
+        Self::new(Link::new(name.to_owned(), way, None))
     }
 
     pub(crate) fn through(
@@ -109,19 +109,7 @@ impl Remote {
     }
 
     fn new(link: Arc<Link>) -> Self {
-        Self {
-            link,
-            guest: None,
-            beyond: None,
-        }
-    }
-
-    /// The link for requests of `method`.
-    fn link(&self, method: &str) -> &Link {
-        let guest = self.guest.as_ref().filter(|guest| {
-            self.beyond.is_none() && Grant::Messages.has(method) && reception::was_here(&guest.name)
-        });
-        guest.unwrap_or(&self.link)
+        Self { link, beyond: None }
     }
 
     pub(crate) async fn connect(&self) -> Result<(), SessionError> {
@@ -175,21 +163,19 @@ impl Remote {
     }
 
     fn over_ssh(&self, options: &[&str], mut program: Program) -> Result<Program, SessionError> {
-        if !matches!(self.link.way, Way::Ssh) {
-            let name = &self.link.name;
-            return Err(format!("only ssh runs programs elsewhere, not {name}").into());
-        }
+        let only_ssh = |name: &str| format!("only ssh runs programs elsewhere, not {name}");
+        let Way::Ssh(sharing) = &self.link.way else {
+            return Err(only_ssh(&self.link.name).into());
+        };
         for name in self.beyond.iter().flat_map(|beyond| beyond.rsplit('/')) {
+            if GuestName::from_address(name).is_some() {
+                return Err(only_ssh(name).into());
+            }
             program = program.over_ssh(options, name)?;
         }
-        let name = &self.link.name;
-        let by_user = || shared::by_user(name);
-        let shared = match self.link.shared.get_or_init(by_user) {
-            true => Vec::new(),
-            false => shared::options(Lane::Programs, name),
-        };
         // The machines on the way know nothing of the sockets here.
-        program.over_ssh(&with(options, &shared), name)
+        let shared = sharing.options(Lane::Programs);
+        program.over_ssh(&with(options, &shared), sharing.destination())
     }
 
     pub(crate) async fn find(&self, selector: &str) -> Result<String, SessionError> {
@@ -275,7 +261,7 @@ impl Remote {
     }
 
     async fn request(&self, method: &str, params: Value) -> Reply {
-        let connection = self.link(method).connection().await?;
+        let connection = self.link.connection().await?;
         connection.request(method, self.address(params)).await
     }
 
@@ -312,7 +298,6 @@ impl Link {
         Arc::new(Self {
             name,
             way,
-            shared: OnceLock::new(),
             connection: connection.into(),
         })
     }
@@ -330,10 +315,10 @@ impl Link {
         match &self.way {
             Way::Guest => Err(ControlError::Disconnected.into()),
             Way::Command(command) => run(command()).await,
-            Way::Ssh => run(self.over_ssh().await).await,
-            Way::Reception => {
-                let name = &self.name;
-                let Some((input, output)) = reception::connect(name).await else {
+            Way::Ssh(sharing) => run(bridge_over_ssh(sharing.clone()).await).await,
+            Way::Reception(guest) => {
+                let Some((input, output)) = reception::connect(guest).await else {
+                    let name = &self.name;
                     return Err(format!("{name} is not connected to this machine now").into());
                 };
                 let connection = Connection::new(input, output);
@@ -342,28 +327,56 @@ impl Link {
             }
         }
     }
+}
 
-    /// The `ssh` that serves the sessions of the machine.
-    async fn over_ssh(&self) -> Command {
-        let name = &self.name;
-        if self.shared.get().is_none() {
-            let name = name.clone();
-            let by_user = tokio::task::spawn_blocking(move || shared::by_user(&name)).await;
-            let _ = self.shared.set(by_user.unwrap_or(false));
-        }
-        let shared = match self.shared.get() {
-            Some(true) => Vec::new(),
-            _ => shared::options(Lane::Sessions, name),
-        };
-        let bridge = login_shell("exec smelt control --stdio");
-        let ssh = ssh(&with(&PIPES, &shared), name, bridge);
-        ssh.command().expect("it has a name")
+/// The `ssh` that serves the sessions of the machine.
+async fn bridge_over_ssh(sharing: Arc<Sharing>) -> Command {
+    let known = sharing.clone();
+    let shared = tokio::task::spawn_blocking(move || known.options(Lane::Sessions)).await;
+    let bridge = login_shell("exec smelt control --stdio");
+    let options = with(&PIPES, shared.as_deref().unwrap_or_default());
+    let ssh = ssh(&options, sharing.destination(), bridge);
+    ssh.command().expect("it has a name")
+}
+
+/// A command that runs with pipes. Dropping it ends the command.
+pub(crate) struct Piped {
+    pub child: Child,
+    pub input: ChildStdin,
+    pub output: ChildStdout,
+    pub errors: JoinHandle<String>,
+}
+
+impl Piped {
+    pub(crate) fn spawn(mut command: Command) -> Result<Self, SessionError> {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|error| {
+                let program = command.as_std().get_program().to_string_lossy();
+                format!("cannot run {program}: {error}")
+            })?;
+        Ok(Self {
+            input: child.stdin.take().expect("piped"),
+            output: child.stdout.take().expect("piped"),
+            errors: tokio::spawn(last_errors(child.stderr.take().expect("piped"))),
+            child,
+        })
     }
+}
+
+/// What a command that ends printed last as errors.
+pub(crate) async fn last_words(errors: JoinHandle<String>) -> String {
+    let printed = timeout(LAST_WORDS, errors).await;
+    printed.ok().and_then(Result::ok).unwrap_or_default()
 }
 
 /// Reads what a command prints as errors until it ends, since unread ones would
 /// block it. Returns the last of them.
-pub(crate) async fn last_errors(mut errors: impl AsyncRead + Unpin) -> String {
+async fn last_errors(mut errors: impl AsyncRead + Unpin) -> String {
     const LAST: usize = 64 * 1024;
     let (mut last, mut read) = (Vec::new(), [0; 4096]);
     while let Ok(count @ 1..) = errors.read(&mut read).await {
@@ -376,20 +389,13 @@ pub(crate) async fn last_errors(mut errors: impl AsyncRead + Unpin) -> String {
 }
 
 /// Talks to what `command` runs.
-async fn run(mut command: Command) -> Result<Connection, SessionError> {
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| {
-            let program = command.as_std().get_program().to_string_lossy();
-            format!("cannot run {program}: {error}")
-        })?;
-    let input = child.stdin.take().expect("piped");
-    let output = child.stdout.take().expect("piped");
-    let errors = tokio::spawn(last_errors(child.stderr.take().expect("piped")));
+async fn run(command: Command) -> Result<Connection, SessionError> {
+    let Piped {
+        mut child,
+        input,
+        output,
+        errors,
+    } = Piped::spawn(command)?;
     let connection = Connection::new(output, input);
     let error = match connection.check(OPEN).await {
         Ok(()) => {
@@ -406,9 +412,7 @@ async fn run(mut command: Command) -> Result<Connection, SessionError> {
     };
     // The command knows better why it failed.
     let _ = child.start_kill();
-    let printed = timeout(LAST_WORDS, errors).await;
-    let printed = printed.ok().and_then(Result::ok).unwrap_or_default();
-    Err(match printed.trim() {
+    Err(match last_words(errors).await.trim() {
         "" => error,
         printed => printed.into(),
     })

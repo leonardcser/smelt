@@ -56,7 +56,6 @@ pub mod public_status;
 #[cfg_attr(not(unix), path = "reception_unsupported.rs")]
 mod reception;
 mod remote;
-#[cfg_attr(not(unix), path = "shared_unsupported.rs")]
 mod shared;
 mod socket;
 mod start;
@@ -77,7 +76,7 @@ use door::Door;
 pub use follow::{Answered, Calling, Delivery, Follow, FollowHandle, Followed};
 #[doc(hidden)]
 pub use follow::{Answers, Order, Orders};
-pub use guest::{accept, share, GuestName};
+pub use guest::{accept, keep_sharing, share, GuestName};
 pub use host::{Host, HOST_IDLE_EXIT};
 pub use inspection::*;
 pub use local::Here;
@@ -90,9 +89,9 @@ pub use protocol::session::{
     SessionChange, SessionError, SubmissionId, SubmissionInfo, SubmissionState, TurnAnswer,
     TurnPage, TurnPause, TurnRecord, TurnSummary, View,
 };
-pub use protocol::{Access, AgentMode, ReasoningEffort, UsageTotal};
+pub use protocol::{Access, AgentMode, ReasoningEffort, UsageBy, UsageQuery, UsageTotal};
 pub use start::{detach, Launcher, Start, Started};
-pub use store::{Match, SavedProject, SavedSession, Store, UsageBy, UsageGroup, UsageQuery};
-pub use viewer::Viewer;
+pub use store::{Match, SavedProject, SavedSession, Store, UsageGroup};
+pub use viewer::ViewerPresence;
 pub use watch::Watch;
 use wire::Operation;

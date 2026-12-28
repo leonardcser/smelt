@@ -50,16 +50,34 @@ impl Absence {
 
     fn ending(self) -> EndedHow {
         match self {
-            Self::Expected { .. } => EndedHow::Disconnected,
-            Self::Left => EndedHow::Left,
+            Self::Expected { .. } => EndedHow::Finished,
+            Self::Left => EndedHow::Stopped { by: Actor::User },
         }
     }
+
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Expected { .. } => "no UI came back",
+            Self::Left => "the user left",
+        }
+    }
+}
+
+/// Log what an [`EndedHow`] does not tell apart.
+pub(super) fn log_end(reason: &str) {
+    protocol::log::entry(
+        protocol::log::Level::Info,
+        "session_end",
+        &serde_json::json!({ "reason": reason }),
+    );
 }
 
 pub struct Lifetime {
     pub(super) once: Option<Once>,
     /// The message of the command line, until the session is open.
     pub(super) first_message: Option<String>,
+    /// The session launched with all it needs. It stays so when it ends later.
+    pub(super) ready: bool,
     background: bool,
     idle_exit: Option<Duration>,
     idle_since: Option<Instant>,
@@ -81,6 +99,7 @@ impl From<Stay> for Lifetime {
         let mut lifetime = Self {
             once: None,
             first_message: None,
+            ready: false,
             background: false,
             idle_exit: None,
             idle_since: None,
@@ -132,7 +151,7 @@ impl Session {
             Afterwards::Finish if self.lifetime.background => {}
             Afterwards::Finish if self.works_alone() => self.lifetime.absence = Absence::Left,
             Afterwards::Finish => {
-                self.end_as(ExitKind::Closed, EndedHow::Left);
+                self.end_as(ExitKind::Closed, EndedHow::Stopped { by: Actor::User });
             }
         }
     }
@@ -159,8 +178,8 @@ impl Session {
         if self.lifetime.first_message.is_some() {
             return None;
         }
-        if let Some(once) = &self.lifetime.once {
-            if once.runs_shell() || self.input_is_busy() {
+        if self.lifetime.once.is_some() {
+            if self.input_is_busy() {
                 return None;
             }
             self.fail_once();
@@ -190,16 +209,19 @@ impl Session {
         }
         self.lifetime.idle_since = None;
         if !background {
-            self.end_as(ExitKind::Closed, self.lifetime.absence.ending());
+            let absence = self.lifetime.absence;
+            log_end(absence.reason());
+            self.end_as(ExitKind::Closed, absence.ending());
             return Some(Duration::ZERO);
         }
         // What the session still waits for keeps it for another while. A
         // session that cannot be saved would never end otherwise.
         if self.check_no_work().is_ok()
             && self
-                .exit_for_control(ExitIntent::Stop, EndedHow::Idle)
+                .exit_for_control(ExitIntent::Stop, EndedHow::Finished)
                 .is_ok()
         {
+            log_end("unused for too long");
             return Some(Duration::ZERO);
         }
         Some(limit)

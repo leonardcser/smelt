@@ -74,5 +74,6 @@ pub use note::{
 };
 pub use style::{SpanStyle, StyledLines, StyledSpan};
 pub use usage::{
-    ModelConfigOverrides, RequestUsage, ThinkingBudgets, TokenUsage, TurnMeta, UsageTotal,
+    ModelConfigOverrides, RequestUsage, ThinkingBudgets, TokenUsage, TurnMeta, UsageBy, UsageQuery,
+    UsageTotal,
 };

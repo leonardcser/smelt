@@ -10,7 +10,7 @@ use smelt_core::part::Part;
 use smelt_core::signals::ConfirmRequested;
 use smelt_edit::ModalOwner;
 use smelt_transcript::transcript_model::ConfirmChoice;
-use smelt_viewer::{Asks, NewAsk, Shown};
+use smelt_viewer::{Asks, NewAsk, RequestView};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -33,15 +33,15 @@ impl TuiApp {
     }
 
     /// Closes what shows the requests that are `settled`.
-    pub(super) fn hide_asks(&mut self, settled: Vec<(String, Shown)>) {
+    pub(super) fn hide_asks(&mut self, settled: Vec<(String, RequestView)>) {
         for (request, shown) in settled {
             match shown {
-                Shown::Tool(_) => {
+                RequestView::Tool(_) => {
                     self.overlays.settle_approval(&request);
                     self.core.announce_confirm(request, "elsewhere");
                 }
-                Shown::Question => self.with_lua(|lua| lua.hide_question(&request)),
-                Shown::Answered => {}
+                RequestView::Question => self.with_lua(|lua| lua.hide_question(&request)),
+                RequestView::Answered => {}
             }
         }
     }
@@ -49,8 +49,8 @@ impl TuiApp {
     /// The call that approval `request` is about, while it is pending.
     pub(crate) fn asked(&self, request: &str) -> Option<Arc<ToolRequest>> {
         match self.viewer()?.shown_request(request)? {
-            Shown::Tool(call) => Some(call.clone()),
-            Shown::Question | Shown::Answered => None,
+            RequestView::Tool(call) => Some(call.clone()),
+            RequestView::Question | RequestView::Answered => None,
         }
     }
 
@@ -110,7 +110,7 @@ impl TuiApp {
         let Some(viewer) = self.viewer_mut() else {
             return;
         };
-        if matches!(viewer.shown_request(&request), Some(Shown::Question)) {
+        if matches!(viewer.shown_request(&request), Some(RequestView::Question)) {
             viewer.answer(request, answer);
         }
     }

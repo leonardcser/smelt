@@ -3,9 +3,11 @@
 //!
 //! A machine gets two: a program that prints a lot fills its connection, and
 //! must not hold up the sessions.
+#[cfg(unix)]
 use crate::public_status::control_dir;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 /// What a connection is for.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -20,19 +22,43 @@ const PERSIST: u32 = 60;
 /// characters while it opens one.
 const LONGEST: usize = 103 - 17;
 
-/// The `ssh` options that share the connection to `destination`.
-pub(crate) fn options(lane: Lane, destination: &str) -> Vec<String> {
-    let Some(path) = path(lane, destination) else {
-        return Vec::new();
-    };
+/// How connections to one destination are shared.
+pub(crate) struct Sharing {
+    destination: String,
+    /// Whether the config of the user shares them, once known.
+    by_user: OnceLock<bool>,
+}
+
+impl Sharing {
+    pub(crate) fn new(destination: String) -> Self {
+        Self {
+            destination,
+            by_user: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn destination(&self) -> &str {
+        &self.destination
+    }
+
+    /// The `ssh` options that share the connection for `lane`. The first call
+    /// blocks for as long as `ssh` takes to read its config.
+    pub(crate) fn options(&self, lane: Lane) -> Vec<String> {
+        match path(lane, &self.destination) {
+            Some(path) if !*self.by_user.get_or_init(|| by_user(&self.destination)) => {
+                options(lane, &path)
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+fn options(lane: Lane, path: &str) -> Vec<String> {
     let options = [
         "ControlMaster=auto".to_owned(),
         format!("ControlPersist={PERSIST}"),
         // A `%` starts a name for `ssh` to fill in.
         format!("ControlPath={}", path.replace('%', "%%")),
-        // Whoever opens it does so for all of them. One that went silent ends,
-        // so it can open again.
-        "ServerAliveInterval=5".to_owned(),
     ];
     // Sessions send text. Programs send little, and wait for each key.
     let compress = (lane == Lane::Sessions).then(|| "Compression=yes".to_owned());
@@ -40,6 +66,12 @@ pub(crate) fn options(lane: Lane, destination: &str) -> Vec<String> {
     options
         .flat_map(|option| ["-o".to_owned(), option])
         .collect()
+}
+
+/// The `ssh` of Windows cannot share a connection.
+#[cfg(not(unix))]
+fn control_dir() -> std::io::Result<std::path::PathBuf> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 /// Whoever reaches the socket can use the machine, so it is where sandboxed
@@ -57,8 +89,8 @@ fn path(lane: Lane, destination: &str) -> Option<String> {
 }
 
 /// Whether the config of the user says how to share it, such as to log in only
-/// once with a second factor. Blocks for as long as `ssh` takes to read it.
-pub(crate) fn by_user(destination: &str) -> bool {
+/// once with a second factor.
+fn by_user(destination: &str) -> bool {
     let config = Command::new("ssh")
         .args(["-G", "--", destination])
         .stdin(Stdio::null())

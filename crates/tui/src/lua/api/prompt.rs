@@ -275,20 +275,25 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     )?;
     m.declaration_fn(
         "queued",
-        "Return the queued prompts, oldest first, as `{ text, kind }` rows, including while execution is paused. `kind` is `request` for rows added to the current turn's next request, or `turn` for rows waiting for the next turn.",
+        "Return the queued prompts, oldest first, as `{ text, kind }` rows, including while execution is paused. `kind` is `request` for rows added to the current turn's next request, `turn` for rows waiting for the next turn, or `sending` for the last rows, which the session has not answered yet.",
         &[],
         |lua, ()| -> LuaResult<Vec<mlua::Table>> {
-            let queued = crate::lua::try_with_app(|app| app.viewer().map(|viewer| viewer.queued()));
-            let queued = queued.flatten().unwrap_or_default();
-            queued
-                .into_iter()
-                .map(|input| {
-                    let t = lua.create_table()?;
-                    t.set("text", input.text)?;
-                    t.set("kind", input.stage)?;
-                    Ok(t)
-                })
-                .collect()
+            let rows = crate::lua::try_with_app(|app| -> LuaResult<Vec<mlua::Table>> {
+                let Some(viewer) = app.viewer() else {
+                    return Ok(Vec::new());
+                };
+                let queued = viewer.queued().iter();
+                let queued = queued.map(|input| (input.text.as_str(), input.stage.as_str()));
+                let sending = viewer.sending().map(|text| (text, "sending"));
+                let rows = queued.chain(sending).map(|(text, kind)| {
+                    let row = lua.create_table()?;
+                    row.set("text", text)?;
+                    row.set("kind", kind)?;
+                    Ok(row)
+                });
+                rows.collect()
+            });
+            rows.unwrap_or_else(|| Ok(Vec::new()))
         },
     )?;
     m.declaration_fn(

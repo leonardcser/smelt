@@ -14,7 +14,7 @@ fn smelt(state_home: &std::path::Path, args: &[&str]) -> std::process::Output {
 #[tokio::test]
 async fn session_complete_targets_owning_turn_after_cwd_changes() {
     use protocol::event::{CONTROL_ENV_KEYS, CONTROL_SESSION_ENV};
-    use smelt_core::session_control::SessionControl;
+    use smelt_core::session_control::{Scope, SessionControl};
     let control = SessionControl::default();
     control.initialize().unwrap();
     control.begin_turn("session-a", 7);
@@ -48,7 +48,7 @@ async fn session_complete_targets_owning_turn_after_cwd_changes() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(control.finish_turn("session-a", 7, true), Some(Ok(())));
+    assert!(control.finish("session-a", Scope::Turn(7)));
     control.begin_turn("session-a", 8);
     assert!(
         !run(env).await.status.success(),
@@ -80,7 +80,7 @@ async fn session_complete_targets_owning_turn_after_cwd_changes() {
     )
     .await;
     assert!(!output.is_error, "{}", output.content);
-    assert_eq!(control.finish_turn("session-a", 8, true), Some(Ok(())));
+    assert!(control.finish("session-a", Scope::Turn(8)));
 }
 
 #[test]

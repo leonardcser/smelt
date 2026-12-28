@@ -1,6 +1,6 @@
 //! Which session the UI shows next.
 
-use super::asks::Shown;
+use super::asks::RequestView;
 use super::{Known, Opening, Viewer};
 use protocol::{AgentMode, ReasoningEffort};
 use smelt_control::{Afterwards, Client, SessionChange, Start};
@@ -130,7 +130,11 @@ impl Viewer {
     /// Shows `next` from now on, of which this UI knows nothing yet. `leaves`
     /// tells what becomes of the one before, if the user leaves it. What was sent
     /// there still gets its answer. Returns the requests that this UI showed.
-    pub fn show_next(&mut self, next: Next, leaves: Option<Afterwards>) -> Vec<(String, Shown)> {
+    pub fn show_next(
+        &mut self,
+        next: Next,
+        leaves: Option<Afterwards>,
+    ) -> Vec<(String, RequestView)> {
         let Next {
             client,
             opening,

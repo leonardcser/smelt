@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::lua::LuaShared;
 use lua_doc_derive::{LuaAlias, LuaOpts};
 use mlua::prelude::*;
-use smelt_core::lua::doc::{record_class, Tier};
+use smelt_core::lua::doc::{record_class, Home, Tier};
 use smelt_core::lua::lua_type::{LuaCallback, LuaClassDecl, LuaClassField, LuaType};
 use smelt_core::lua::module::LuaMod;
 use smelt_core::lua::reg::{LuaReg, RegistrationScope};
@@ -183,7 +183,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 
     {
         let shared = Arc::clone(shared);
-        m.declaration_fn(
+        m.at(Home::Program).declaration_fn(
             "new",
             "Run `argv`, such as `{ \"nvim\", \"notes.md\" }`, in a new window, and return its `Program` handle. Use `smelt.program.open` for a ready-made view.\n\
              \n\

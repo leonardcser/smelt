@@ -2842,28 +2842,6 @@ impl BlockHistory {
         self.add_entry(id, at, block, origin);
     }
 
-    /// Adds `records`, read from where this history was copied from, after
-    /// block `after`, or before every block.
-    pub fn insert_records(
-        &mut self,
-        mut after: Option<BlockId>,
-        records: Vec<TranscriptBlockRecordWithId>,
-    ) {
-        for TranscriptBlockRecordWithId { block_id, record } in records {
-            let TranscriptBlockRecord {
-                block,
-                origin,
-                tool_state,
-                ..
-            } = record;
-            self.insert_copy(block_id, after, block.clone(), origin);
-            if tool_state.is_some() {
-                self.replace_copy(block_id, block, origin, tool_state);
-            }
-            after = Some(block_id);
-        }
-    }
-
     /// Makes block `id` what it is in the history it was copied from.
     pub(crate) fn replace_copy(
         &mut self,

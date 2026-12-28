@@ -1,10 +1,10 @@
-//! Calls between a UI and the session it shows. `bootstrap/remote.lua` decides
-//! which functions they are for.
+//! Calls between a UI and the session it shows. `bootstrap/remote.lua` makes
+//! them for the functions whose home is the session.
 
 use crate::host::try_with_session_elsewhere;
-use crate::lua::doc::Tier;
+use crate::lua::doc::{Home, Tier};
 use crate::lua::lua_type::LuaType;
-use crate::lua::module::LuaMod;
+use crate::lua::module::{declare_home, LuaMod};
 use crate::lua::shared::lock;
 use crate::lua::{current_task_cancel, value, LuaResumeSink, LuaShared};
 use mlua::prelude::*;
@@ -75,6 +75,17 @@ pub(super) fn register(lua: &Lua, shared: &Arc<LuaShared>) -> LuaResult<()> {
         "remote",
         "Calls between a UI and the session it shows.",
         Tier::Host,
+    )?;
+    // Declare where `smelt.<path>` runs, for a function that Lua defines. `home`
+    // is the name of a `Home`.
+    m.private_fn(
+        "home",
+        &["path", "home"],
+        |lua, (path, home): (String, String)| {
+            let home = Home::from_name(&home)
+                .ok_or_else(|| LuaError::runtime(format!("smelt.{path}: unknown home `{home}`")))?;
+            declare_home(lua, &path, home)
+        },
     )?;
     let frontend = Arc::clone(shared);
     m.private_fn("_shows_session", &[], move |_, ()| -> LuaResult<bool> {

@@ -421,7 +421,6 @@ impl TuiApp {
                 transcript_visible,
             );
         }
-        self.fetch_entries();
         prepared_transcript
     }
 
@@ -720,6 +719,7 @@ impl TuiApp {
             self.compose_tool_layout();
             None
         };
+        self.fetch_shown_entries();
 
         // Late cursor-shape fill-ins. Each sync layer above sets `cursor_shape` for
         // the focus context it owns (transcript / prompt). Two cross-cutting cases

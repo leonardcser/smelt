@@ -24,10 +24,6 @@ pub struct CommandOverrides {
     pub top_p: Option<f64>,
     /// Top-k sampling cutoff override.
     pub top_k: Option<u32>,
-    /// Minimum-probability cutoff override.
-    pub min_p: Option<f64>,
-    /// Repeat-penalty override.
-    pub repeat_penalty: Option<f64>,
     /// Reasoning-effort override. Known and provider-defined string labels are accepted.
     pub reasoning_effort: Option<String>,
 }

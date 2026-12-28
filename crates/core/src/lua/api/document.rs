@@ -1,6 +1,6 @@
 //! Native row-source handles shared by Lua data providers and UI windows.
 
-use crate::lua::doc::{record_class, Tier};
+use crate::lua::doc::{record_class, Home, Tier};
 use crate::lua::lua_type::{LuaClassDecl, LuaClassField, LuaType};
 use crate::lua::module::LuaMod;
 use lua_doc_derive::LuaOpts;
@@ -198,7 +198,7 @@ pub(super) fn register(
         },
     )?;
     let file_shared = Arc::clone(shared);
-    m.fn_("file", "Read a file for previewing. Returns a file handle, or `(nil, err)` where `err` is `\"binary\"` for binary files and `\"not a file\"` for directories and other special files. Only rows a window shows are built; their syntax colours are parsed on a background thread from a nearby point, so a deep line costs the same as the first.", &["path", "opts"],
+    m.at(Home::Stays).fn_("file", "Read a file for previewing. Returns a file handle, or `(nil, err)` where `err` is `\"binary\"` for binary files and `\"not a file\"` for directories and other special files. Only rows a window shows are built; their syntax colours are parsed on a background thread from a nearby point, so a deep line costs the same as the first.", &["path", "opts"],
         move |_, (path, opts): (String, Option<FileOpts>)| -> LuaResult<(Option<LuaFile>, Option<String>)> {
             let max_bytes = opts.and_then(|opts| opts.max_bytes).filter(|&n| n > 0).unwrap_or(DEFAULT_LIMIT);
             let path = file_shared.resolve_project_path(std::path::PathBuf::from(path));

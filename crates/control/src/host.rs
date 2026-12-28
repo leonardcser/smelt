@@ -2,7 +2,7 @@
 //! may reach.
 //!
 //! Every host has the same methods, and names other machines like `ssh` on it
-//! does. A session has an address as a host sees it: its ID, behind the name of
+//! does, or `@name` if they connected to it. A session has an address as a host sees it: its ID, behind the name of
 //! its machine if that is another one, such as `dev-vm/<id>`.
 use crate::local::{self, Here};
 use crate::public_status::Inventory;
@@ -59,8 +59,9 @@ impl Host {
     }
 
     /// The machine `destination` names for `ssh`, with whatever its config
-    /// says about it. One that [`share`](crate::share)s its sessions with this
-    /// machine by that name lists them and takes messages without `ssh`.
+    /// says about it. `@laptop` is the one that [`share`](crate::share)s its
+    /// sessions with this machine as `laptop`, which only lists them and takes
+    /// messages for them.
     pub fn ssh(destination: &str) -> Self {
         Self(Place::Remote(Remote::named(destination)))
     }
@@ -392,8 +393,12 @@ fn a_program_goes_through_every_machine_on_the_way() {
     let outer = Host::ssh("a").host("b").program(vim).unwrap().argv;
     let (_, machine, outer) = ssh(outer);
     assert_eq!(machine, "a");
-    assert!(shell(&outer).starts_with("env 'ssh' '-t' '-o' 'LogLevel=ERROR' '--' 'b' "));
+    assert!(shell(&outer).starts_with(
+        "env 'ssh' '-t' '-o' 'LogLevel=ERROR' '-o' 'ServerAliveInterval=5' '--' 'b' "
+    ));
 
     let custom = Host::through("vm", || Command::new("true"));
     assert!(custom.program(Program::default()).is_err());
+    let guest = Host::ssh("a").host("@laptop");
+    assert!(guest.program(Program::default()).is_err());
 }

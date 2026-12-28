@@ -493,21 +493,8 @@ smelt.tools.register({
     call_tool(request().0, "list_peers", json!({}));
     let (stream, body) = request();
     let listing: Value = serde_json::from_str(&tool_result(&body)).unwrap();
-    assert_eq!(listing["peers"], json!([]), "{listing}");
-    let mut stream = stream;
-    for (query, status) in [("p.ay", "idle"), ("LAY", "busy")] {
-        let filters = json!({"all_projects":true, "query":query, "status":status});
-        call_tool(stream, "list_peers", filters);
-        let (next, body) = request();
-        let listing: Value = serde_json::from_str(&tool_result(&body)).unwrap();
-        assert_eq!(listing["peers"], json!([]), "{listing}");
-        stream = next;
-    }
-    let filters = json!({"all_projects":true, "query":"LAY", "status":"idle"});
-    call_tool(stream, "list_peers", filters);
-    let (stream, body) = request();
-    let listing: Value = serde_json::from_str(&tool_result(&body)).unwrap();
     assert_eq!(listing["peers"][0]["project"], "play", "{listing}");
+    assert_eq!(listing["peers"][0]["same_project"], false, "{listing}");
     let found = listing["peers"][0]["id"].as_str().unwrap();
     assert!(format!("box/{peer}").starts_with(found), "{listing}");
     assert!(listing["unreachable"]["gone"].is_string(), "{listing}");
@@ -634,7 +621,7 @@ fn a_machine_shares_its_sessions_for_messages_only() {
     let mut session = || {
         let deadline = smelt_test_support::wait::deadline();
         loop {
-            let answer = ask("sessions/list", json!({"host":"laptop"}));
+            let answer = ask("sessions/list", json!({"host":"@laptop"}));
             if let Some(id) = answer["result"]["sessions"][0]["session"]["id"].as_str() {
                 break id.to_owned();
             }
@@ -649,21 +636,25 @@ fn a_machine_shares_its_sessions_for_messages_only() {
     drop(first);
     assert_eq!(session(), id);
 
-    let message = json!({"host":"laptop", "session":id, "from":"box/agent", "text":"please pull"});
+    let message = json!({"host":"@laptop", "session":id, "from":"box/agent", "text":"please pull"});
     let answer = ask("sessions/message", message);
     assert_eq!(answer["result"]["accepted"], true, "{answer}");
     let (_stream, body) = request();
     let told = body["messages"].to_string();
     assert!(told.contains("please pull") && told.contains("box/agent"));
 
-    // The rest goes to the machine that `ssh` knows by that name.
-    let answer = ask("sessions/get", json!({"host":"laptop", "session":id}));
+    let found = ask(
+        "sessions/find",
+        json!({"host":"@laptop", "session":&id[..12]}),
+    );
+    assert_eq!(found["result"]["session"], id, "{found}");
+    let answer = ask("sessions/get", json!({"host":"@laptop", "session":id}));
     let error = answer["error"]["message"].as_str().unwrap();
-    assert!(!error.contains("only lists"), "{error}");
+    assert!(error.contains("only lists"), "{error}");
 
     drop(second);
     smelt_test_support::wait::until("the machine to be gone", || {
-        let answer = ask("sessions/list", json!({"host":"laptop"}));
-        answer["error"]["message"] == "laptop is not connected to this machine now"
+        let answer = ask("sessions/list", json!({"host":"@laptop"}));
+        answer["error"]["message"] == "@laptop is not connected to this machine now"
     });
 }

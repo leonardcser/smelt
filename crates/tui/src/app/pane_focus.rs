@@ -49,6 +49,7 @@ impl TuiApp {
                     motion: smelt_edit::Motion::BufferEnd,
                     count: None,
                 },
+                None,
                 viewport,
                 now,
             );

@@ -194,12 +194,26 @@ function smelt.sessions.get(id)
   if type(id) ~= "string" or id == "" then error("smelt.sessions.get: expected a session ID", 2) end
   return setmetatable({ id = id }, Session)
 end
+internal.remote.home("sessions.get", "caller")
+
+--- Find the session at `id`, whose own part may be cut to 8 or more characters,
+--- whether it runs or is only saved. Must run in a yieldable task. Returns
+--- `nil, err` if none or several match.
+---@tier host
+---@type fun(id: string): smelt.sessions.Session?, string?
+function smelt.sessions.find(id)
+  local found, err = internal.await("smelt.sessions.find", internal.sessions.__find, id)
+  if not found then return nil, err end
+  return smelt.sessions.get(found)
+end
+internal.remote.home("sessions.find", "session")
 
 --- Return this session. It keeps naming it after the user opens another one.
 --- Raises until the session opens, so also while the config loads.
 ---@tier host
 ---@type fun(): smelt.sessions.Session
 function smelt.sessions.current() return smelt.sessions.get(smelt.session.id()) end
+internal.remote.home("sessions.current", "caller")
 
 --- What `smelt.sessions.start` starts. Everything absent comes from the config.
 ---@class smelt.sessions.StartOpts
@@ -233,6 +247,7 @@ function smelt.sessions.start(opts)
   local session = smelt.sessions.get(started.session)
   return session, started.submission and session:receipt(started.submission)
 end
+internal.remote.home("sessions.start", "session")
 
 --- A live session as `smelt.sessions.live` returns it.
 ---@class smelt.sessions.LiveSession
@@ -252,7 +267,7 @@ end
 
 --- Where `smelt.sessions` looks.
 ---@class smelt.sessions.HostOpts
----@field host? string Look on this machine instead, by the name `ssh` knows it by.
+---@field host? string Look on this machine instead, by the name `ssh` knows it by, or `@name` if it shares its sessions with this one.
 
 --- List the running sessions, including this one. Must run in a yieldable task.
 ---@tier host
@@ -260,6 +275,7 @@ end
 function smelt.sessions.live(opts)
   return internal.await("smelt.sessions.live", internal.sessions.__live, opts and opts.host)
 end
+internal.remote.home("sessions.live", "session")
 
 --- Options of `smelt.sessions.list`.
 ---@class smelt.sessions.ListOpts: smelt.sessions.HostOpts
@@ -268,16 +284,14 @@ end
 --- List saved sessions other than the current one, newest first, reading
 --- the store off the main thread. Must run in a yieldable task. Rows are
 --- `{ id, host?, title?, slug?, subtitle?, mode?, cwd?, project?, worktree?, gone,
---- parent_id?, started_by?, ended?, updated_at_ms, created_at_ms, size_bytes? }`;
+--- parent_id?, started_by?, updated_at_ms, created_at_ms, size_bytes? }`;
 --- `subtitle` is the start of the first user message. `project` is
 --- `{ name, root, current }`: the repository's main checkout the session
 --- ran in (the directory itself outside Git), and whether it is the
 --- current working directory's project. `worktree` names the linked
 --- worktree the session ran in. `gone` is true once that directory, or
 --- that worktree, no longer exists. `parent_id` is the session it was forked
---- from, `started_by` the one that started it. `ended` tells how it ended, as
---- `{ at_ms, how, by? }`, unless it runs or that is unknown. `by`, for
---- `how = "stopped"`, is `"user"`, `"program"`, `"itself"` or `{ session = { id, title? } }`.
+--- from, `started_by` the one that started it.
 --- Returns `nil, err` when the store cannot be read.
 ---@tier host
 ---@type fun(opts?: smelt.sessions.ListOpts): table[]?, string?
@@ -285,6 +299,7 @@ function smelt.sessions.list(opts)
   opts = opts or {}
   return internal.await("smelt.sessions.list", internal.sessions.__list, opts.host, opts.started_by)
 end
+internal.remote.home("sessions.list", "session")
 
 --- One matching saved session.
 ---@class smelt.sessions.SearchMatch
@@ -302,3 +317,4 @@ end
 function smelt.sessions.search(query, opts)
   return internal.await("smelt.sessions.search", internal.sessions.__search, query, opts and opts.host)
 end
+internal.remote.home("sessions.search", "session")

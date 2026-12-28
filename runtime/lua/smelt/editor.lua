@@ -498,10 +498,10 @@ function M.recent(mode)
   end)
 end
 
-smelt.unsaved_check("editor", function()
+smelt.exit_check("editor", function()
   for _, open in pairs({ page, pinned }) do
     if open:dirty() and not (open.doc.autosave and open:save()) then return "unsaved edits" end
   end
-end)
+end, { reload = true })
 
 return M

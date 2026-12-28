@@ -1,65 +1,47 @@
 -- Keep guards active even when a plugin replaces the quit commands.
-local registry = require("smelt.ui.registry")
-local quit_checks, unsaved_checks = registry.new(), registry.new()
+local checks = require("smelt.ui.registry").new()
 
-local function register(list, name, check)
-  if type(name) ~= "string" or name == "" then error("check name must be a non-empty string", 3) end
-  if check == nil then list:remove(name); return nil end
-  if type(check) ~= "function" then error("check must be a function or nil", 3) end
-  return list:add({ name = name, check = check })
+--- Options of `smelt.exit_check`.
+---@class smelt.ExitCheckOpts
+---@field reload? boolean The work is lost with the current Lua state too. Lua reloads, workspace changes and `smelt.restart()` then fail with the reason, and upgrades wait to restart.
+
+--- Return a short reason from `check()`, such as `"tests running"`, to require
+--- a second quit within five seconds, or `nil` to allow quitting.
+--- `smelt.quit()` bypasses all checks. Reuse a name to override a check,
+--- including `turn`, `processes` or `stash`. Remove the registration to
+--- restore the previous check, or pass `nil` to disable it.
+---@type fun(name: string, check: (fun(): string?)?, opts?: smelt.ExitCheckOpts): smelt.Reg?
+function smelt.exit_check(name, check, opts)
+  if type(name) ~= "string" or name == "" then error("check name must be a non-empty string", 2) end
+  if check == nil then checks:remove(name); return nil end
+  if type(check) ~= "function" then error("check must be a function or nil", 2) end
+  opts = __smelt_internal.options("smelt.ExitCheckOpts", opts)
+  return checks:add({ name = name, check = check, reload = opts.reload })
 end
 
--- Append the reasons of `list` to `reasons`. A broken check says so. Only
--- `strict` lets it hold smelt back.
-local function collect(list, reasons, strict)
-  for _, entry in ipairs(list) do
-    local ok, reason = pcall(entry.check)
-    if not ok then
-      smelt.notify.error("check " .. entry.name .. ": " .. tostring(reason))
-      if strict then reasons[#reasons + 1] = "a broken check" end
-    elseif reason then
-      reasons[#reasons + 1] = tostring(reason)
+local lifecycle = {}
+__smelt_internal.lifecycle = lifecycle
+
+-- What speaks against an `exit`: "quit" of the user, "stop" by a controller, or
+-- "reload" of this Lua state. A broken check says so. It only holds back a
+-- controller, which cannot see that.
+function lifecycle.exit_reasons(exit)
+  local reasons = {}
+  for _, entry in ipairs(checks) do
+    if exit ~= "reload" or entry.reload then
+      local ok, reason = pcall(entry.check)
+      if not ok then
+        smelt.notify.error("check " .. entry.name .. ": " .. tostring(reason))
+        reason = exit == "stop" and "a broken check" or nil
+      end
+      if reason then reasons[#reasons + 1] = tostring(reason) end
     end
   end
   return reasons
 end
 
---- Return a short reason from `check()` to require a second quit within five
---- seconds, or `nil` to allow quitting. `smelt.quit()` bypasses all checks.
---- Reuse a name to override a check, including `turn`, `processes` or `stash`.
---- Remove the registration to restore the previous check, or pass `nil` to disable it.
---- For work that would be lost, use `smelt.unsaved_check`.
----@type fun(name: string, check: (fun(): string?)?): smelt.Reg?
-function smelt.quit_check(name, check)
-  return register(quit_checks, name, check)
-end
-
---- Return a short reason from `check()` while there is work that ending the
---- current Lua state would lose, such as `"unsaved notes"`, or `nil`.
---- Quitting then takes a second request, as with `smelt.quit_check`. Lua
---- reloads, workspace changes and `smelt.restart()` fail with the reason, and
---- upgrades wait to restart. Remove the registration or pass `nil` to disable
---- the check.
----@type fun(name: string, check: (fun(): string?)?): smelt.Reg?
-function smelt.unsaved_check(name, check)
-  return register(unsaved_checks, name, check)
-end
-
-__smelt_internal.lifecycle = {}
-
--- What ending this Lua state would lose, or nil.
-function __smelt_internal.lifecycle.unsaved_reason()
-  return collect(unsaved_checks, {})[1]
-end
-
--- Why quitting takes a second request.
-function __smelt_internal.lifecycle.quit_reasons()
-  return collect(unsaved_checks, collect(quit_checks, {}))
-end
-
--- Why a controller may not quit, or nil. It cannot see the notice or confirm
--- it, so any reason refuses it.
-function __smelt_internal.lifecycle.quit_reason()
-  local reasons = collect(unsaved_checks, collect(quit_checks, {}, true), true)
-  if #reasons > 0 then return table.concat(reasons, ", ") end
+-- The same as one text, or nil.
+function lifecycle.exit_reason(exit)
+  local reasons = lifecycle.exit_reasons(exit)
+  return #reasons > 0 and table.concat(reasons, ", ") or nil
 end

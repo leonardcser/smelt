@@ -4,11 +4,12 @@ use super::platform_runtime::PlatformEvent;
 use super::prompt;
 use super::{Event, Session};
 use crate::control::Endpoint;
-use smelt_control::EndedHow;
+use smelt_control::{Actor, EndedHow};
 use smelt_core::lua::BringUpKind;
 use smelt_core::part::Part;
 use smelt_core::signals::{EventStub, NotificationOperation};
-use smelt_lifecycle::exit::ExitKind;
+use smelt_core::StartupError;
+use smelt_lifecycle::exit::{ExitKind, ExitStatus};
 use smelt_lifecycle::Configured;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -55,13 +56,28 @@ impl Session {
         drop(platform_startup);
 
         let lua_launch_startup = smelt_perf::perf::begin("startup:lua_launch");
-        let failure = self.launch_lua();
+        let mut failure = self.launch_lua().map(|failure| failure.to_string());
         if failure.is_some() && self.lifetime.once.is_some() {
             self.fail_once();
             return;
         }
         // A session that ran before keeps running, whatever changed since.
         let taken_over = options.handoff.is_some();
+        if failure.is_none() {
+            let (config, startup) = (&self.core.config, &self.core.startup_overrides);
+            match config.check_startup(startup) {
+                Err(error) if error.is_fatal() && !taken_over => {
+                    let status = ExitStatus::failure(format!("error: {error}"));
+                    self.request_quit(EndedHow::Failed, Some(status));
+                    return;
+                }
+                Err(StartupError::Model { error, .. }) => {
+                    self.notify_workspace_error_sticky(error.clone());
+                    failure = Some(error);
+                }
+                Err(StartupError::Reasoning(_)) | Ok(()) => {}
+            }
+        }
         if let Some(handoff) = options.handoff {
             self.take_over(handoff).await;
         }
@@ -81,17 +97,11 @@ impl Session {
         let auth_error = model.and_then(|model| self.managed_models.catalog().auth_error(model));
         if !taken_over {
             if let Some(failure) = &failure {
-                self.end_unseen(&failure.to_string());
+                self.end_unseen(failure);
             } else if let Some(error) = &auth_error {
                 self.end_unseen(error);
-            } else if self.lifetime.background() {
-                // It would do its work with other options than its starter chose.
-                let ignored = self.lifecycle.ignored_options().map(str::to_owned);
-                if let Some(error) = ignored {
-                    self.end_unseen(&error);
-                } else if !has_model {
-                    self.end_unseen("no model is available");
-                }
+            } else if self.lifetime.background() && !has_model {
+                self.end_unseen("no model is available");
             }
         }
         if let Some(error) = auth_error {
@@ -109,6 +119,7 @@ impl Session {
             self.notify("project .smelt/ content not trusted; run /trust to load it".into());
         }
         self.lifetime.first_message = options.initial_message;
+        self.lifetime.ready = !self.quit_is_pending();
     }
 
     /// Runs the message of the command line, once the session can take it.
@@ -282,15 +293,10 @@ impl Session {
             Event::OwnershipRecoveryReady => self.poll_ownership_recovery(),
             Event::ContextWindow(update) => self.apply_context_window_update(*update),
             Event::RewindPrepared(result) => self.handle_rewind_worker_result(*result),
-            Event::ShellEnded(status) => {
-                let how = match status.code {
-                    0 => EndedHow::Done,
-                    _ => EndedHow::Failed,
-                };
-                self.request_quit(how, Some(status));
-            }
             Event::Terminate => {
-                self.end_as(ExitKind::Terminated, EndedHow::Signal);
+                super::lifetime::log_end("signal");
+                let by = Actor::Program;
+                self.end_as(ExitKind::Terminated, EndedHow::Stopped { by });
                 self.interrupt_once();
             }
         }
@@ -321,18 +327,15 @@ impl Session {
         self.poll_pending_rewind();
     }
 
-    /// Whether the first turn is still to come, and MCP servers still connect.
-    pub(super) fn mcp_tools_are_due(&self) -> bool {
-        let manager = self.core.mcp.as_ref().filter(|_| !self.mcp_awaited);
-        manager.is_some_and(|manager| !manager.controller_status().is_ready())
-    }
-
     /// Holds back the first turn while MCP servers still connect, so that it
     /// has their tools. Returns whether it waits.
     pub(super) fn wait_for_mcp_tools(&mut self) -> bool {
-        let due = self.mcp_tools_are_due();
-        self.mcp_awaited = true;
-        let Some(manager) = self.core.mcp.clone().filter(|_| due) else {
+        if std::mem::replace(&mut self.mcp_awaited, true) {
+            return false;
+        }
+        let manager = self.core.mcp.clone();
+        let Some(manager) = manager.filter(|manager| !manager.controller_status().is_ready())
+        else {
             return false;
         };
         let wait = self.core.busy.push_token("connecting MCP tools".into());

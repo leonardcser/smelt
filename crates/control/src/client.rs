@@ -8,8 +8,8 @@ use crate::follow::Follow;
 use crate::host::Place;
 use crate::local::{self, HANDOVER};
 use crate::stream::{Next, Stream};
-use crate::wire::{Following, Subscriber};
-use crate::{ControlError, Host, SessionChange, SessionError, Viewer, Watch};
+use crate::wire::Subscriber;
+use crate::{ControlError, Host, SessionChange, SessionError, ViewerPresence, Watch};
 use protocol::feed::Cursor;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -43,9 +43,6 @@ pub struct CommandInfo {
     pub desc: Option<String>,
     pub args: Vec<String>,
     pub busy: String,
-    /// The arguments can make it act otherwise than `busy` says.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub busy_varies: bool,
     pub headless: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spec: Option<Value>,
@@ -217,16 +214,16 @@ impl Client {
     /// Everything the session shows, and then each change to it. With the
     /// cursor of an earlier update, only what came after it.
     pub async fn follow(&self, since: Option<Cursor>) -> Result<Follow, SessionError> {
-        let at = Following {
+        let follower = Subscriber {
             since,
-            ..Following::default()
+            ..Subscriber::default()
         };
-        Follow::open(self.clone(), at.into()).await
+        Follow::open(self.clone(), follower).await
     }
 
     /// The same for the UI `viewer`, which the session counts on until this
     /// is dropped.
-    pub fn show(&self, viewer: Viewer) -> Follow {
+    pub fn show(&self, viewer: ViewerPresence) -> Follow {
         Follow::new(self.clone(), Some(viewer))
     }
 

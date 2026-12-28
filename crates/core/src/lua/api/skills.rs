@@ -1,7 +1,7 @@
 //! `smelt.skills` - list/load skill content from the `SkillLoader` populated at startup.
 
 use crate::host::{try_with_core, try_with_session_core};
-use crate::lua::doc::Tier;
+use crate::lua::doc::{Home, Tier};
 use crate::lua::module::LuaMod;
 use crate::lua::LuaShared;
 use crate::skills::SkillLoader;
@@ -15,7 +15,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "skills",
         "List and load skill content from the SkillLoader populated at startup. Markdown custom commands can opt into skill discovery with `agent_skill: true` (or `agent-skill: true`) in their frontmatter; the skill name is the command file stem. Loaded command skills are static context: slash-command arguments are not included, and shell output markers are not evaluated.",
         Tier::Host,
-    )?;
+    )?
+    .at(Home::Session);
     let content_skills = Arc::clone(shared);
     m.fn_(
         "content",

@@ -4,11 +4,12 @@ use crate::app::transcript::TranscriptProjectionRestore;
 use crate::app::transcript_scroll::{
     signed_row_delta, TranscriptRevealCursor, TranscriptScrollIntent, TranscriptViewportAnchor,
 };
+use crate::app::transcript_seek::Goal;
 use crate::app::TuiApp;
 use smelt_core::part::Part;
 use smelt_edit::{
     CopyOutput, DisplayDocument, DocPosition, DocumentCommand, DocumentViewExecutor,
-    MaterializedRows, RowIndex, RowsCopy, SpanAction, Status, WinId, Window,
+    MaterializedRows, ReadDocument, RowIndex, RowsCopy, SpanAction, Status, WinId, Window,
 };
 
 impl TuiApp {
@@ -61,6 +62,22 @@ impl TuiApp {
             document.copy_range(copy.range, copy.markdown)
         })
         .flatten()
+    }
+
+    /// Copies the rows that the mouse selected in `win`, now or once their text
+    /// is here.
+    pub(super) fn copy_document_rows(&mut self, win: WinId, copy: RowsCopy) {
+        let rows = copy.range.start.row..copy.range.last_selected_row().saturating_add(1);
+        let unread = self
+            .with_display_document_for_win(win, |document| document.unread_row(rows.clone(), true));
+        if unread.flatten().is_some() {
+            self.wait_for_text(win, rows, Goal::Copy(copy));
+            return;
+        }
+        let text = self.read_document_rows(win, copy);
+        if let Some(text) = self.notice_unless_copied(text) {
+            self.yank_to_clipboard(text);
+        }
     }
 
     /// Warns when the document could not read what the user copied, rather than
@@ -187,9 +204,10 @@ impl TuiApp {
                 return (Status::Ignored, None);
             };
             let (status, range) = win_ref.handle_row_mouse(buf_ref, event, click_count, now);
-            let copied =
-                range.map(|range| self.read_document_rows(win, RowsCopy::selection(range)));
-            (status, copied)
+            if let Some(range) = range {
+                self.copy_document_rows(win, RowsCopy::selection(range));
+            }
+            (status, None)
         } else {
             let Some((status, copied, state_after, vim_mode_after, scroll_top_after)) = self
                 .with_display_document_for_win(win, |document| {
@@ -257,11 +275,13 @@ impl TuiApp {
         }
     }
 
-    /// Runs `command` in `win` and returns the text it copies.
+    /// Runs `command` in `win` and returns the text it copies, if it goes to
+    /// `register` now. It waits for the text of rows that it has to read.
     pub(crate) fn execute_document_view_command_for_win(
         &mut self,
         win: WinId,
         command: DocumentCommand,
+        register: Option<char>,
         viewport_rows: u16,
         now: std::time::Instant,
     ) -> Option<CopyOutput> {
@@ -378,7 +398,12 @@ impl TuiApp {
             }
         }
 
-        let copied = self.with_display_document_for_win(win, |document| {
+        let reads_text = command.reads_text()
+            && self
+                .ui
+                .win(win)
+                .is_some_and(|win| win.row_source().is_some());
+        let mut run = |document: &mut dyn DisplayDocument| {
             let total_rows = document.snapshot().total_rows;
             if !state.active {
                 state.active = true;
@@ -406,7 +431,18 @@ impl TuiApp {
                 now,
             )
             .map(|copied| copied.text)
+        };
+        let (copied, unread) = self.with_display_document_for_win(win, |document| {
+            if !reads_text {
+                return (run(document), None);
+            }
+            let mut document = ReadDocument::new(document);
+            (run(&mut document), document.unread())
         })?;
+        if let Some(rows) = unread {
+            self.wait_for_text(win, rows, Goal::Command { command, register });
+            return None;
+        }
 
         let transcript_scroll_intent =
             if win == crate::app::TRANSCRIPT_WIN && scroll_top != command_scroll_before {

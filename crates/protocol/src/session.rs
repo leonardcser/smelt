@@ -168,8 +168,6 @@ pub enum ControlError {
     ResponseTooLarge,
     /// The session runs another version of smelt.
     Unsupported,
-    /// The session runs a smelt from before other terminals could show it.
-    Outdated,
     /// The owner ended before it answered.
     Disconnected,
 }
@@ -194,7 +192,8 @@ pub enum Actor {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
     },
-    /// A program that named no session, such as `smelt session stop` in a shell.
+    /// A program that named no session, such as `smelt session stop` in a shell,
+    /// or whatever sent its process a signal.
     Program,
     /// The session itself.
     Itself,
@@ -203,21 +202,12 @@ pub enum Actor {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "how", rename_all = "snake_case")]
 pub enum EndedHow {
-    /// It was told to end.
     Stopped {
         by: Actor,
     },
-    /// Its user left, and it had nothing left to do.
-    Left,
-    /// It went unused for as long as it may.
-    Idle,
-    /// The UI that it waited for did not come back.
-    Disconnected,
-    /// It did the one thing it was started for.
-    Done,
+    /// It had nothing left to do, or nobody to do it for.
+    Finished,
     Failed,
-    /// A signal ended its process.
-    Signal,
     /// Another process was to go on with it.
     Restarting,
     /// Its process was gone without a word, some time after it saved last.
@@ -229,9 +219,8 @@ impl EndedHow {
     pub fn by(&self) -> Option<Actor> {
         match self {
             Self::Stopped { by } => Some(by.clone()),
-            Self::Left => Some(Actor::User),
             Self::Restarting => None,
-            _ => Some(Actor::Itself),
+            Self::Finished | Self::Failed | Self::Crashed => Some(Actor::Itself),
         }
     }
 }
@@ -245,7 +234,7 @@ impl std::fmt::Display for Actor {
                 id,
                 title: Some(title),
             } => write!(f, "session {id} \"{title}\""),
-            Self::Program => f.write_str("a command outside smelt"),
+            Self::Program => f.write_str("a program outside smelt"),
             Self::Itself => f.write_str("the session itself"),
         }
     }
@@ -257,12 +246,8 @@ impl std::fmt::Display for EndedHow {
             Self::Stopped { by: Actor::User } => "the user closed it",
             Self::Stopped { by: Actor::Itself } => "it ended itself",
             Self::Stopped { by } => return write!(f, "{by} stopped it"),
-            Self::Left => "the user left it",
-            Self::Idle => "it went unused for too long",
-            Self::Disconnected => "its terminal did not come back",
-            Self::Done => "it finished its task",
+            Self::Finished => "it had nothing left to do",
             Self::Failed => "it failed",
-            Self::Signal => "a signal ended its process",
             Self::Restarting => "it was about to restart",
             Self::Crashed => "its process crashed or was killed",
         })
@@ -309,24 +294,13 @@ impl std::fmt::Display for SessionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Message(message) => f.write_str(message),
-            Self::Control(ControlError::NotRunning { ended: None }) => {
-                f.write_str("the session is saved but not running")
-            }
-            Self::Control(ControlError::NotRunning { ended: Some(ended) }) => {
-                let now = crate::clock::unix_ms(std::time::SystemTime::now());
-                write!(
-                    f,
-                    "the session is saved but not running: {}, {}",
-                    ended.how,
-                    ago(ended.at_ms, now)
-                )?;
-                match ended.how.by() {
-                    Some(Actor::User) => f.write_str("; resume it only if the user asks"),
-                    _ => Ok(()),
-                }
-            }
             Self::Control(kind) => f.write_str(match kind {
-                ControlError::NotRunning { .. } => unreachable!("handled above"),
+                ControlError::NotRunning { ended } => {
+                    f.write_str("the session is saved but not running")?;
+                    let Some(ended) = ended else { return Ok(()) };
+                    let now = crate::clock::unix_ms(std::time::SystemTime::now());
+                    return write!(f, ": {}, {}", ended.how, ago(ended.at_ms, now));
+                }
                 ControlError::UnknownSession => "no live session with this ID accepts control",
                 ControlError::StaleTurn => "turn is no longer active",
                 ControlError::TurnRunning => "turn has not finished",
@@ -337,9 +311,6 @@ impl std::fmt::Display for SessionError {
                 ControlError::ResponseTooLarge => "session response exceeds the frame limit",
                 ControlError::Unsupported => {
                     "the session's smelt version does not support this request"
-                }
-                ControlError::Outdated => {
-                    "the session runs an older smelt; restart it in its own terminal"
                 }
                 ControlError::Disconnected => "session disconnected; outcome unknown",
             }),

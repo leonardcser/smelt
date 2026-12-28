@@ -35,9 +35,9 @@ struct RestartOpts {
     now: Option<bool>,
 }
 
-/// What ending this Lua state would lose, from `smelt.unsaved_check`.
+/// What ending this Lua state would lose, from `smelt.exit_check`.
 fn unsaved_reason(lua: &Lua) -> LuaResult<Option<String>> {
-    crate::lua::module::internal_api_function(lua, "smelt.lifecycle", "unsaved_reason")?.call(())
+    crate::lua::module::internal_api_function(lua, "smelt.lifecycle", "exit_reason")?.call("reload")
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
@@ -80,7 +80,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
          \n\
          A running turn goes on in the new process: smelt restarts before the turn's next model request, once no command, agent, approval or question it waits for is left. A native agent such as Claude Code cannot stop there, so smelt restarts at the end of its turn. `{ now = true }` restarts at once and cancels the turn. Queued messages, the unsent prompt and the stash stay, and background commands that do not notify on completion run again; everything else that runs stops.\n\
          \n\
-         The exit-time `unload` event sees `reason == \"restart\"`. The new process keeps the command-line flags this one started with, except the message, `--prompt-file`, `-C`, `--worktree` and `--resume`; `--model`, `--mode` and `--reasoning-effort` keep their current values. Returns a `Reg` that withdraws a restart still waiting for the turn. Raises an error while there is unsaved work (see `smelt.unsaved_check`), in a session that is not saved (`--ephemeral`) or in a Lua subcommand.",
+         The exit-time `unload` event sees `reason == \"restart\"`. The new process keeps the command-line flags this one started with, except the message, `--prompt-file`, `-C`, `--worktree` and `--resume`; `--model`, `--mode` and `--reasoning-effort` keep their current values. Returns a `Reg` that withdraws a restart still waiting for the turn. Raises an error while there is unsaved work (see `smelt.exit_check`), in a session that is not saved (`--ephemeral`) or in a Lua subcommand.",
         &["opts"],
         |lua, opts: Option<RestartOpts>| -> LuaResult<LuaReg> {
             if let Some(reason) = unsaved_reason(lua)? {

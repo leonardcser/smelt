@@ -6,7 +6,7 @@ use crate::session::feed::Next;
 use crate::session::Session;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use smelt_control::wire::{self, Part, Say};
-use smelt_control::{Action, Answers, Delivery, Followed, Orders, Viewer};
+use smelt_control::{Action, Answers, Delivery, Followed, Orders, ViewerPresence};
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::pin;
@@ -17,7 +17,7 @@ use tokio_util::sync::DropGuard;
 /// The session's end of the link.
 pub struct Link {
     speaker: Speaker,
-    viewer: Viewer,
+    viewer: ViewerPresence,
     orders: Orders,
     at: wire::Following,
     /// The entries that the UI wants could not be read. They are read again
@@ -65,7 +65,7 @@ fn finished<F: Future + Unpin>(future: &mut F) -> F::Output {
 
 impl Link {
     /// Links the UI `viewer`, which says `orders`, to `session`.
-    pub fn new(session: &mut Session, viewer: Viewer, orders: Orders) -> Self {
+    pub fn new(session: &mut Session, viewer: ViewerPresence, orders: Orders) -> Self {
         Self {
             speaker: connect(session),
             viewer,
@@ -98,9 +98,7 @@ impl Link {
                 self.update = None;
             }
             match order.say {
-                Say::Act {
-                    id, action, key, ..
-                } => {
+                Say::Act { id, action, key } => {
                     let (operation, search) = match &action {
                         Action::Operation { operation } => {
                             let search = matches!(**operation, Operation::FindEntry(_));
@@ -125,7 +123,7 @@ impl Link {
                     self.asked.push(answer);
                 }
                 Say::Forget { id } => drop(self.answers.remove(&id)),
-                Say::Earlier(_) | Say::Later { .. } | Say::At { .. } => self.unread = false,
+                Say::Page { .. } => self.unread = false,
                 Say::Watch { .. } | Say::StartOver => {}
             }
         }
@@ -173,7 +171,7 @@ impl Link {
         let viewer = self.connection.is_none().then(|| self.viewer.clone());
         let mut at = self.at.clone();
         at.wanted = at.wanted.filter(|_| !self.unread);
-        let operation = Operation::Follow(wire::Subscriber { at, viewer });
+        let operation = Operation::Follow(wire::Subscriber::new(at, viewer));
         let (call, mut response) = self.speaker.call(operation);
         serve(call, session);
         match response.try_recv() {

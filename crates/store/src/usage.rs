@@ -1,9 +1,11 @@
 use crate::db::signed;
 use crate::error::Result;
 use crate::Store;
-use protocol::UsageTotal;
+use protocol::{UsageBy, UsageQuery, UsageTotal};
 
 pub(crate) const DAY_MS: u64 = 86_400_000;
+/// The UTC day of a call in SQL.
+const DAY: &str = "timestamp_ms / 86400000 * 86400000";
 /// Calls before yesterday that trigger folding them into daily rows.
 const FOLD_ROWS: i64 = 1_000;
 
@@ -22,23 +24,9 @@ const PUBLIC_COLUMNS: &[&str] = &[
     "background",
 ];
 
-/// Which calls to add up, and what to tell apart.
-#[derive(Clone, Debug, Default)]
-pub struct UsageQuery {
-    pub since_ms: Option<u64>,
-    /// Only the calls before this.
-    pub until_ms: Option<u64>,
-    /// Tell apart stretches of this length, counted from the Unix epoch.
-    pub every_ms: Option<u64>,
-    pub provider: bool,
-    pub model: bool,
-    /// The directory the session works in.
-    pub cwd: bool,
-    pub session: bool,
-}
-
-/// The calls that share everything a [`UsageQuery`] tells apart. What it does
-/// not is `None`, like what is unknown.
+/// The calls that share everything a [`UsageQuery`] tells apart, with the
+/// directory in place of the project, which may have several. What it does not
+/// tell apart is `None`, like what is unknown.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UsageGroup {
     pub start_ms: Option<u64>,
@@ -50,27 +38,28 @@ pub struct UsageGroup {
 }
 
 impl Store {
-    /// The usage of every session, oldest first. Calls before yesterday may
-    /// count as made at the start of their UTC day.
+    /// The usage of every session, oldest first.
     pub fn usage(&self, query: &UsageQuery) -> Result<Vec<UsageGroup>> {
-        let told_apart = |wanted, column: &'static str| if wanted { column } else { "NULL" };
-        // Dividing by NULL is NULL too.
+        let told_apart = |by, column: &'static str| match query.by.contains(&by) {
+            true => column,
+            false => "NULL",
+        };
         let sql = format!(
-            "SELECT timestamp_ms / ?1 * ?1, {}, {}, {}, {}, SUM(calls), SUM(prompt_tokens),
+            "SELECT {}, {}, {}, {}, {}, SUM(calls), SUM(prompt_tokens),
                  SUM(completion_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens),
                  SUM(reasoning_tokens), SUM(usage.cost_usd)
              FROM usage LEFT JOIN sessions ON sessions.id = session_id
-             WHERE timestamp_ms >= ?2 AND timestamp_ms < ?3
+             WHERE timestamp_ms >= ?1 AND timestamp_ms < ?2
              GROUP BY 1, 2, 3, 4, 5 ORDER BY 1",
-            told_apart(query.provider, "provider"),
-            told_apart(query.model, "usage.model"),
-            told_apart(query.cwd, "cwd"),
-            told_apart(query.session, "session_id"),
+            told_apart(UsageBy::Day, DAY),
+            told_apart(UsageBy::Provider, "provider"),
+            told_apart(UsageBy::Model, "usage.model"),
+            told_apart(UsageBy::Project, "cwd"),
+            told_apart(UsageBy::Session, "session_id"),
         );
         let conn = self.connect()?;
         let mut rows = conn.prepare(&sql)?;
         let range = rusqlite::params![
-            query.every_ms.map(signed),
             signed(query.since_ms.unwrap_or(0)),
             signed(query.until_ms.unwrap_or(u64::MAX)),
         ];
@@ -103,7 +92,7 @@ impl Store {
     /// A read-only SQL connection exposing only the public usage projection.
     pub fn public_reader(&self) -> Result<rusqlite::Connection> {
         use rusqlite::hooks::{AuthAction::*, AuthContext, Authorization};
-        // The first operation on a fresh or older store may itself be a read.
+        // The first operation on a fresh store may itself be a read.
         let flags =
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW;
         let open = || -> Result<_> {

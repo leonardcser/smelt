@@ -226,12 +226,12 @@ impl TuiApp {
         }
     }
 
-    /// Read launch declarations without a terminal or a session.
+    /// What the config resolves to, without a terminal or a session.
     pub fn preview_config(
         lua: smelt_core::lua::LuaRuntime,
         env: std::sync::Arc<smelt_core::env::RuntimeEnv>,
         source: smelt_core::lua::LoadSource,
-    ) -> Result<smelt_core::lua::LuaDesiredState, String> {
+    ) -> Result<smelt_core::RuntimeState, String> {
         let startup = smelt_lifecycle::startup::resolve(
             &Default::default(),
             lua.to_config(),

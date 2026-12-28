@@ -1119,7 +1119,7 @@ fn a_message_to_a_peer_that_ended_tells_who_ended_it() {
         last["content"].as_str().unwrap().to_owned()
     };
     assert!(
-        told(&body).contains("a command outside smelt stopped it"),
+        told(&body).contains("a program outside smelt stopped it"),
         "{body}"
     );
 
@@ -1332,12 +1332,12 @@ fn a_busy_session_stops_only_when_told_to_stop_now() {
 }
 
 #[test]
-fn repeated_remote_stop_cannot_override_a_local_quit_check() {
+fn repeated_remote_stop_cannot_override_a_local_exit_check() {
     let dir = Home::new();
     let home = dir.path();
     let (mut cmd, _request) = model(
         home,
-        "smelt.quit_check('unsaved', function() return 'a draft' end)",
+        "smelt.exit_check('unsaved', function() return 'a draft' end)",
         1,
     );
     cmd.env("TERM", "xterm-256color")
@@ -2199,8 +2199,11 @@ fn saved_row(rpc: &mut RpcPeer, session: &str) -> Value {
     rows.find(|row| row["id"] == session).unwrap().clone()
 }
 
-fn ending(rpc: &mut RpcPeer, session: &str) -> Value {
-    saved_row(rpc, session)["ended"].clone()
+/// What a command that needs `session` to run hears of how it ended.
+fn ending(home: &Path, session: &str) -> Value {
+    let refused = session_cli(home, &["get", session]);
+    let error: Value = serde_json::from_slice(&refused.stderr).unwrap();
+    error["data"]["ended"].clone()
 }
 
 #[test]
@@ -2224,7 +2227,7 @@ fn a_saved_session_tells_who_ended_it_until_it_runs_again() {
         .unwrap();
     assert!(stopped.status.success(), "{stopped:?}");
     wait_ended(home, &session);
-    let ended = ending(&mut rpc, &session);
+    let ended = ending(home, &session);
     assert_eq!(ended["by"], json!({"session":{"id":other}}));
     for args in [vec!["get", &session], vec!["send", &session, "hello?"]] {
         let refused = session_cli(home, &args);
@@ -2237,7 +2240,6 @@ fn a_saved_session_tells_who_ended_it_until_it_runs_again() {
 
     // Whoever waits for work that this interrupts hears it too.
     rpc.call("sessions/start", json!({"resume":session}));
-    assert_eq!(ending(&mut rpc, &session), Value::Null);
     let waits = command(home)
         .args(["session", "send", &session, "second", "--wait"])
         .stderr(Stdio::piped())
@@ -2249,11 +2251,11 @@ fn a_saved_session_tells_who_ended_it_until_it_runs_again() {
     let failed = waits.wait_with_output().unwrap();
     let told = String::from_utf8_lossy(&failed.stderr).into_owned();
     assert!(
-        told.contains("turn 2 cancelled by a command outside smelt"),
+        told.contains("turn 2 cancelled by a program outside smelt"),
         "{told}"
     );
     wait_ended(home, &session);
-    assert_eq!(ending(&mut rpc, &session)["by"], "program");
+    assert_eq!(ending(home, &session)["by"], "program");
 
     // Its user leaves it in a terminal.
     let show = || {
@@ -2270,16 +2272,13 @@ fn a_saved_session_tells_who_ended_it_until_it_runs_again() {
     pty.write_all(b"/exit\r").unwrap();
     process.child.wait().unwrap();
     wait_ended(home, &session);
-    assert_eq!(ending(&mut rpc, &session)["by"], "user");
-    let refused = session_cli(home, &["get", &session]);
-    let told = String::from_utf8_lossy(&refused.stderr).into_owned();
-    assert!(told.contains("resume it only if the user asks"), "{told}");
+    assert_eq!(ending(home, &session)["by"], "user");
 
     // The user hears it when someone else ends what the terminal shows.
     let (mut pty, mut screen, _process) = show();
     let stopped = session_cli(home, &["stop", &session, "--now"]);
     assert!(stopped.status.success(), "{stopped:?}");
-    wait_screen(&mut pty, &mut screen, "a command outside smelt stopped it");
+    wait_screen(&mut pty, &mut screen, "a program outside smelt stopped it");
     wait_ended(home, &session);
 
     // A process that dies at work leaves no word, and the last one is gone.
@@ -2296,7 +2295,7 @@ fn a_saved_session_tells_who_ended_it_until_it_runs_again() {
     // SAFETY: signals the session that this test started.
     unsafe { libc::kill(pid, libc::SIGKILL) };
     wait_ended(home, &session);
-    assert_eq!(ending(&mut rpc, &session)["how"], "crashed");
+    assert_eq!(ending(home, &session)["how"], "crashed");
     assert!(rpc.finish().success());
 }
 
@@ -2440,6 +2439,18 @@ fn a_session_starts_with_the_options_its_starter_chose_or_not_at_all() {
     assert!(!refused.status.success(), "{refused:?}");
     let error = String::from_utf8_lossy(&refused.stderr).into_owned();
     assert!(error.contains("test/missing"), "{error}");
+    // The same for one that a window shows, and for one that runs once.
+    for kind in ["--attended", "--headless"] {
+        let mut launch = command(home);
+        launch.args([kind, "--model", "test/missing", "hello"]);
+        let refused = launch.output().unwrap();
+        assert_eq!(refused.status.code(), Some(1), "{kind}: {refused:?}");
+        let error = String::from_utf8_lossy(&refused.stderr).into_owned();
+        assert!(
+            error.contains("error: unknown model or provider: test/missing"),
+            "{error}"
+        );
+    }
     let listed = session_cli(home, &["list"]);
     let listed: Value = serde_json::from_slice(&listed.stdout).unwrap();
     assert_eq!(listed["sessions"], json!([]));

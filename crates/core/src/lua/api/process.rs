@@ -11,7 +11,7 @@ use std::time::Duration;
 use crate::child_process::ChildEvent;
 use crate::child_process::ChildProcess;
 use crate::lua::children::ChildEntry;
-use crate::lua::doc::Tier;
+use crate::lua::doc::{Home, Tier};
 use crate::lua::event_stream::{EventStream, StreamReader};
 use crate::lua::lua_type::LuaCallback;
 use crate::lua::module::LuaMod;
@@ -217,7 +217,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "Run subprocesses and manage contained shell jobs. Background jobs are non-blocking; foreground jobs stream bounded output and wait for completion.",
         Tier::Host,
     )?;
-    m.fn_(
+    m.at(Home::State).fn_(
         "list",
         "List running jobs and native agent commands without reading output. Each row is `{ id, pid?, command, description?, cwd?, started_at_ms, elapsed_ms, running, stopping, awaited, exit_code?, termination? }`. `started_at_ms` is in Unix milliseconds; `elapsed_ms` stops counting when the job ends. `cwd` is absent for native commands. `awaited` tells whether the agent still gets the result; a server it left running is not awaited. Use the stable `id` for `output` and `stop`; the OS may not expose a `pid`. Pass `{ finished = true }` to include stopping jobs and retained background results, newest results first.",
         &["opts"],
@@ -243,7 +243,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             Ok(out)
         },
     )?;
-    m.live_only_fn(
+    m.at(Home::Change).live_only_fn(
         "stop",
         "Request a stop and return immediately. The job leaves `list()` but stays in `list({ finished = true })`. A failed or unanswered request triggers an error notification. No effect without a session.",
         &["id"],
@@ -252,7 +252,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             Ok(())
         },
     )?;
-    m.live_only_fn(
+    m.at(Home::Change).live_only_fn(
         "detach_foreground",
         "Move every command and agent the main agent waits for to the background. Those of a native agent return to the foreground on refusal or timeout. Returns `true` if a request was sent.",
         &[],
@@ -260,7 +260,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             Ok(crate::host::try_with_session_core(|core| core.detach_foreground()).unwrap_or(false))
         },
     )?;
-    m.fn_(
+    m.at(Home::Session).fn_(
         "output",
         "Read the latest output without draining it: `{ text, running, stopping, exit_code?, termination?, elapsed_ms, pid? }`. Output is bounded. Native commands show only the tail while running. Unknown or evicted jobs return `nil, err`.",
         &["id"],

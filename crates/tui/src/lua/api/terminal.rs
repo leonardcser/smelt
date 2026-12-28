@@ -2,7 +2,7 @@
 
 use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
-use smelt_core::lua::doc::{record_class, Tier};
+use smelt_core::lua::doc::{record_class, Home, Tier};
 use smelt_core::lua::lua_type::{LuaClassDecl, LuaClassField, LuaType};
 use smelt_core::lua::module::LuaMod;
 use std::sync::Arc;
@@ -179,7 +179,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         )?;
     }
 
-    m.live_only_fn(
+    m.at(Home::Stays).live_only_fn(
         "open_editor",
         "Open an existing file in $VISUAL, then $EDITOR, falling back to vi. Relative paths resolve against the session cwd. Suspends the terminal until the editor exits, then repaints smelt. Returns true, or `(nil, err)`.",
         &["path", "opts"],
@@ -192,7 +192,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         },
     )?;
 
-    m.live_only_fn(
+    m.at(Home::Program).live_only_fn(
         "run",
         "Run `argv`, such as `{ \"git\", \"commit\" }`, on the terminal: smelt suspends until it exits, then repaints. Use it for interactive commands such as `git commit`, which opens Git's own editor. Returns true, or `(nil, err)` with the command's error output, or its exit status when it printed none.",
         &["argv", "opts"],

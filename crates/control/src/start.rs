@@ -6,6 +6,7 @@ use crate::{wire, Client, ControlError, Host, Receipt, SessionError};
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -131,7 +132,7 @@ impl Launcher {
             let (session, starting) = self.launch(&start).await?;
             return starting.with_task(session, start).await;
         };
-        let runs = || runs(&known, |report| Ok(report.messages));
+        let runs = || runs(&known, |report| report.messages);
         let deadline = Instant::now() + HANDOVER;
         loop {
             ended(&known).await?;
@@ -160,7 +161,8 @@ impl Launcher {
         if let Some(cwd) = cwd.as_ref().filter(|cwd| !cwd.is_dir()) {
             return Err(format!("{} is not a directory", cwd.display()).into());
         }
-        let controls = |report: &StatusReport| report.control.is_some();
+        // A session that takes long to open has no control yet.
+        let controls = |report: &StatusReport| report.ready && report.control.is_some();
         self.spawn(start.args(), cwd.as_deref(), controls).await
     }
 
@@ -171,16 +173,14 @@ impl Launcher {
         cwd: Option<&Path>,
     ) -> Result<(), SessionError> {
         ended(id).await?;
-        let runs = || runs(id, StatusReport::can_be_shown);
+        let runs = || runs(id, |report| report.attachable);
         if runs()? {
             return Ok(());
         }
         let args = ["--attended".into(), format!("--session-id={id}").into()];
         let args = args.iter().chain(flags);
-        let started = self
-            .spawn(args, cwd, |report| report.attachable == Some(true))
-            .await;
-        match started {
+        // The UI follows a launch that fails too, and tells the user why.
+        match self.spawn(args, cwd, |report| report.attachable).await {
             Ok((_, starting)) => {
                 starting.leave_running();
                 Ok(())
@@ -280,10 +280,13 @@ impl Starting {
         let child = self.0.as_mut().expect("the process is starting");
         let pid = child.id().ok_or("the session exited")?;
         loop {
-            if let Ok(status) = read_status_for_pid(pid) {
-                if ready(&status.report) {
-                    return Ok(status.report.session.id);
+            match read_status_for_pid(pid) {
+                Ok(status) if ready(&status.report) => return Ok(status.report.session.id),
+                // The installed smelt is of another version.
+                Err(error) if error.kind() == ErrorKind::InvalidData => {
+                    return Err(error.to_string().into());
                 }
+                _ => {}
             }
             tokio::select! {
                 status = child.wait() => {
@@ -378,7 +381,7 @@ mod tests {
         let session = start.keyed_session().unwrap();
         let mut status = StatusPublisher::new().unwrap();
         let report = json!({
-            "messages": true, "state": "idle", "focused": false, "running_procs": 0,
+            "messages": true, "attachable": true, "ready": true, "state": "idle", "focused": false, "running_procs": 0,
             "running_agents": 0, "workspace": {"cwd": "/", "root": "/", "project": "p"},
             "session": {"id": session, "created_at_ms": 0},
         });

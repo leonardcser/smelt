@@ -40,10 +40,6 @@ const RECORD_FOR_HISTORY: &str =
     "SELECT min(idx) FROM transcript WHERE sid = ?1 AND history_idx = ?2";
 const LAST_RECORD_OF_KIND: &str = "SELECT idx, block_idx, first_line FROM transcript
      WHERE sid = ?1 AND kind = ?2 AND idx < ?3 ORDER BY idx DESC LIMIT 1";
-/// History notes of compactions, found through their transcript markers.
-const RECORDED_COMPACTIONS: &str = "SELECT h.idx FROM transcript t
-     JOIN history h ON h.sid = t.sid AND h.idx = t.history_idx
-     WHERE t.sid = ?1 AND t.kind = 'compacted' AND h.note_kind = 'compaction'";
 
 /// Decodes [`TRANSCRIPT_COLUMNS`].
 fn transcript_from_row(
@@ -314,24 +310,6 @@ impl SessionReader {
             .map_or(0, unsigned))
     }
 
-    /// Where an agent that manages its own context, such as Claude Code,
-    /// compacted it.
-    pub fn history_compactions(&self) -> Result<Vec<u64>> {
-        let recorded = self
-            .conn
-            .prepare_cached("SELECT 1 FROM transcript WHERE sid = ?1 LIMIT 1")?
-            .exists([self.sid])?;
-        // Sessions that never had a transcript have no index of their notes.
-        let sql = if recorded {
-            RECORDED_COMPACTIONS
-        } else {
-            "SELECT idx FROM history WHERE sid = ?1 AND note_kind = 'compaction'"
-        };
-        let mut statement = self.conn.prepare_cached(sql)?;
-        let indices = statement.query_map([self.sid], |row| row.get(0).map(unsigned))?;
-        Ok(indices.collect::<rusqlite::Result<_>>()?)
-    }
-
     pub fn history_last_user_index_before(&self, end: u64) -> Result<Option<u64>> {
         self.last_index(
             "SELECT max(idx) FROM history WHERE sid = ?1 AND user_turn AND idx < ?2",
@@ -561,12 +539,7 @@ mod tests {
 
     #[test]
     fn block_and_history_lookups_seek_an_index() {
-        for sql in [
-            RECORD_FOR_BLOCK,
-            RECORD_FOR_HISTORY,
-            LAST_RECORD_OF_KIND,
-            RECORDED_COMPACTIONS,
-        ] {
+        for sql in [RECORD_FOR_BLOCK, RECORD_FOR_HISTORY, LAST_RECORD_OF_KIND] {
             crate::db::assert_query_seeks(sql);
         }
     }

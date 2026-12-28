@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 /// The UI, as the session knows it. The session runs on for its user as long
 /// as one follows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Viewer {
+pub struct ViewerPresence {
     /// Names it to the session, also after a lost connection.
     pub id: String,
     /// Its process, on the machine of the session.
@@ -25,7 +25,7 @@ pub struct Viewer {
     pub holds: Option<String>,
 }
 
-impl Viewer {
+impl ViewerPresence {
     /// This process, as `client` reaches its session.
     pub fn of(client: &Client) -> Self {
         Self {

@@ -1,6 +1,6 @@
 //! `smelt.trust` - query and mutate the per-project content trust store.
 
-use crate::lua::doc::Tier;
+use crate::lua::doc::{Home, Tier};
 use crate::lua::module::LuaMod;
 use crate::lua::LuaShared;
 use mlua::prelude::*;
@@ -23,7 +23,7 @@ pub(super) fn register(
     let trust_store = crate::trust::TrustStore::new(state_root.to_path_buf());
     let status_store = trust_store.clone();
     let status_context = Arc::clone(shared);
-    m.fn_(
+    m.at(Home::Session).fn_(
         "status",
         "Return the trust state of the current working directory: `\"trusted\"`, `\"untrusted\"`, or `\"no_content\"`.",
         &[],
@@ -37,7 +37,7 @@ pub(super) fn register(
     )?;
 
     let mark_context = Arc::clone(shared);
-    m.live_only_fn(
+    m.at(Home::Change).live_only_fn(
         "mark",
         "Mark the current working directory as trusted, persisting it in the user's trust store.",
         &[],

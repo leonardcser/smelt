@@ -1,4 +1,5 @@
 if smelt and smelt.model then
+  local home = __smelt_internal.remote.home
   local preferences = require("smelt.model_preferences")
 
   --- Return the model key stored for the named preference, such as `"title"`
@@ -8,6 +9,7 @@ if smelt and smelt.model then
   function smelt.model.preferred(name)
     return preferences.get(name)
   end
+  home("model.preferred", "session")
 
   --- Store `key` as the model for the named preference; `nil` clears it.
   --- Bundled plugins such as title, compact and predict read their model
@@ -16,4 +18,5 @@ if smelt and smelt.model then
   function smelt.model.set_preferred(name, key)
     preferences.set(name, key)
   end
+  home("model.set_preferred", "change")
 end

@@ -295,11 +295,13 @@ impl TestApp {
     }
 
     /// What each input that waits behind the running work shows as, first in
-    /// line first.
+    /// line first, and then what the session did not answer yet.
     pub fn queued_texts(&self) -> Vec<String> {
-        let queued = self.tui.viewer().map(|viewer| viewer.queued());
-        let queued = queued.unwrap_or_default().into_iter();
-        queued.map(|input| input.text).collect()
+        let Some(viewer) = self.tui.viewer() else {
+            return Vec::new();
+        };
+        let queued = viewer.queued().iter().map(|input| input.text.as_str());
+        queued.chain(viewer.sending()).map(str::to_owned).collect()
     }
 
     /// The context note that describes the session now.
@@ -1339,18 +1341,14 @@ impl TestApp {
     /// Has the UI get every entry of the transcript.
     pub(crate) fn fetch_whole_transcript(&mut self) {
         if let Some(viewer) = self.tui.viewer_mut() {
-            viewer.keep_every_entry();
+            viewer.pages_mut().keep_every_entry();
         }
         loop {
-            let history = self.tui.transcript.history();
-            let viewer = self.tui.viewer();
-            let Some(first) = viewer.and_then(|viewer| viewer.earliest(history)) else {
+            let pages = self.tui.pages_in(crate::app::TRANSCRIPT_WIN);
+            let Some(wanted) = pages.and_then(|(pages, history)| pages.before(history)) else {
                 return;
             };
-            self.tui
-                .viewer_mut()
-                .unwrap()
-                .ask_for(protocol::feed::Wanted::before(first));
+            self.tui.viewer_mut().unwrap().ask_for(wanted);
             self.sync();
         }
     }

@@ -316,7 +316,7 @@ impl TestApp {
         now: std::time::Instant,
     ) -> Option<smelt_edit::CopyOutput> {
         self.tui
-            .execute_document_view_command_for_win(win, command, viewport_rows, now)
+            .execute_document_view_command_for_win(win, command, None, viewport_rows, now)
     }
 
     pub fn install_transcript_scroll_fixture(

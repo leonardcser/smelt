@@ -94,7 +94,6 @@ local function sections(info)
   if (tonumber(tokens.cached_input) or 0) > 0 then row("cached", fmt_tokens(tokens.cached_input)) end
   if (tonumber(tokens.reasoning) or 0) > 0 then row("reasoning", fmt_tokens(tokens.reasoning)) end
   row("cost", smelt.text.format_cost(tonumber(status.cost) or 0))
-  if (info.compaction_count or 0) > 0 then row("compactions", info.compaction_count) end
   if (compact.failures or 0) > 0 then
     row("failed", joined({ tostring(compact.failures), (compact.consecutive_failures or 0) .. " in a row" }), { style = { fg = "ErrorMsg" } })
   end

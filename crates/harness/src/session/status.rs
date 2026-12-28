@@ -7,7 +7,7 @@ use protocol::Audience;
 use smelt_control::public_status::{
     LiveActivity, PublicReason, PublicSession, PublicState, PublicWorkspace, StatusReport,
 };
-use smelt_core::host::{EngineState, Queues};
+use smelt_core::host::EngineState;
 
 /// What becomes of input that arrives now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -435,7 +435,8 @@ impl Session {
         StatusReport {
             control: endpoint.and_then(|endpoint| endpoint.status(&self.core)),
             messages: endpoint.is_some_and(Endpoint::takes_messages),
-            attachable: Some(endpoint.is_some()),
+            attachable: endpoint.is_some(),
+            ready: self.lifetime.ready,
             ending: self.quit_is_pending() && !self.restarts(),
             window: self.clients.viewers.window(),
             activity: LiveActivity {
@@ -476,19 +477,7 @@ impl Session {
         self.conversation.turns.engine_state(
             self.turn_lifecycle_is_active(),
             self.conversation.command.name.clone(),
-            self.queues(),
         )
-    }
-
-    /// What [`Self::submit`] queues now.
-    fn queues(&self) -> Queues {
-        let works = self.input_is_busy();
-        let connects = self.intake() == Intake::Idle && self.mcp_tools_are_due();
-        Queues {
-            messages: works || connects || self.conversation.turns.waits_for_limit(),
-            commands: works,
-            steers: self.takes_steers(),
-        }
     }
 
     /// Whether input for the next model request joins the active turn, or waits

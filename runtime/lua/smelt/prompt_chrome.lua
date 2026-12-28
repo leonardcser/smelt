@@ -47,6 +47,8 @@ local function stash_source()
   return { runs = runs, row = STASH_ROW }
 end
 
+local QUEUE_MARKS = { request = glyphs.now, turn = glyphs.next, sending = glyphs.up }
+
 -- One row per queued message, newest last. When the layout gives the queue
 -- fewer rows than it wants, the oldest messages fold into a "+N more" row.
 local function queued_source(ctx)
@@ -61,7 +63,7 @@ local function queued_source(ctx)
   local items = {}
   for i = #queued - shown + 1, #queued do
     local row = queued[i]
-    local marker = row.kind == "request" and glyphs.now or glyphs.next
+    local marker = QUEUE_MARKS[row.kind] or glyphs.next
     -- Each queued message owns one row. Normalize preview whitespace so line
     -- breaks and tabs cannot displace the prompt chrome.
     local preview = (row.text or ""):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")

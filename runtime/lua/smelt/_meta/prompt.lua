@@ -102,7 +102,7 @@ prompt.node = nil
 ---@type smelt.bar.Bar
 prompt.queue = nil
 
---- Return the queued prompts, oldest first, as `{ text, kind }` rows, including while execution is paused. `kind` is `request` for rows added to the current turn's next request, or `turn` for rows waiting for the next turn.
+--- Return the queued prompts, oldest first, as `{ text, kind }` rows, including while execution is paused. `kind` is `request` for rows added to the current turn's next request, `turn` for rows waiting for the next turn, or `sending` for the last rows, which the session has not answered yet.
 ---@type fun(): table[]
 prompt.queued = nil
 

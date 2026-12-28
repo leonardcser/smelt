@@ -1,6 +1,6 @@
 //! `smelt.agent` - adjust agent-facing prompt context from Lua plugins.
 
-use crate::lua::doc::Tier;
+use crate::lua::doc::{Home, Tier};
 use crate::lua::module::LuaMod;
 use crate::lua::reg::LuaReg;
 use crate::lua::LuaShared;
@@ -50,7 +50,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         },
     )?;
 
-    m.fn_(
+    m.at(Home::State).fn_(
         "runs",
         "List observed agents for a parent session. Records expose owner, parent_agent_id, typed status, supported controls, `started_at_ms` and `elapsed_ms` while running and the child transcript session_id. Sessions that a plugin started are not among them.",
         &["parent_id"],
@@ -73,7 +73,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         },
     )?;
     let summaries = Arc::downgrade(shared);
-    m.fn_(
+    m.at(Home::State).fn_(
         "recent_calls",
         "Return the last `limit` tool calls of a running agent, oldest first, as `{ name, summary }` records. `agent` is the `session_id` of its run, or the ID of the tool call that launched it. `summary` is the first line of what the call does, as plain text. Returns nil when no such agent runs.",
         &["agent", "limit"],
@@ -98,7 +98,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 .map(Some)
         },
     )?;
-    m.live_only_fn(
+    m.at(Home::Change).live_only_fn(
         "stop",
         "Request cancellation from an observed agent's execution owner. `runs` shows the agent cancelled at once; it runs again, with an error notification, when the owner refuses or does not answer. Returns false for unknown, terminal or unsupported agents; never interrupts the parent as a fallback.",
         &["parent_id", "id"],

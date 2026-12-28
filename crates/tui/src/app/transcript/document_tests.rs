@@ -285,7 +285,7 @@ fn copy_without_earlier_entries() -> (
     smelt_transcript::feed::Replica,
     protocol::feed::Update,
 ) {
-    use protocol::feed::{EntryChange, Page, Update, Wanted};
+    use protocol::feed::{Entries, EntryChange, Page, Update, Wanted};
 
     let mut latest = numbered(100).latest_entries(usize::MAX);
     let recent = latest.changes.split_off(60);
@@ -308,11 +308,13 @@ fn copy_without_earlier_entries() -> (
     };
     let page = Update {
         page: Some(Box::new(Page {
-            wanted: Wanted::before(before),
-            entries,
-            first: Some(0),
-            end: false,
-            prompt: None,
+            wanted: Wanted::Before(before),
+            found: Some(Entries {
+                entries,
+                first: 0,
+                end: false,
+                prompt: None,
+            }),
         })),
         ..Update::default()
     };

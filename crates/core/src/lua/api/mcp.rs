@@ -1,6 +1,6 @@
 //! `smelt.mcp` - config-time MCP server registration. Unknown fields and types raise errors.
 
-use crate::lua::doc::Tier;
+use crate::lua::doc::{Home, Tier};
 use crate::lua::lua_type::{LuaType, LuaTypeTuple};
 use crate::lua::module::LuaMod;
 use crate::lua::shared::lock;
@@ -198,7 +198,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         },
     )?;
 
-    m.fn_(
+    m.at(Home::Session).fn_(
         "list",
         "Snapshot every declared MCP server. Each row is `{ name, description, server_info, config, status, tool_count, tools, skipped_tools }` where `description` is the configured human summary, `server_info` is `{ name, version, instructions }?`, `status` is `{ kind = \"disabled\"|\"connecting\"|\"connected\"|\"error\", since_ms?, error?, at_ms? }`, `tools` contains `{ server, name, qualified_name, description, schema }` rows, and `skipped_tools` contains `{ name, reason }` rows for tools smelt cannot offer to a model.",
         &[],
@@ -255,7 +255,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             Ok(out)
         },
     )?;
-    m.fn_(
+    m.at(Home::Session).fn_(
         "tools",
         "Snapshot every discovered MCP tool. Each row is `{ server, name, qualified_name, description, schema }`. When `server` is provided, only that server's tools are returned; otherwise tools from every connected server.",
         &["server"],
@@ -286,7 +286,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             Ok(out)
         },
     )?;
-    m.fn_(
+    m.at(Home::State).fn_(
         "status",
         "Return the lifecycle status for server `name`: `\"disabled\"`, `\"connecting\"`, `\"connected\"`, or `\"error\"`. Returns `nil` when no server with that name is declared. Without a name, return the status of every server by name. Safe to call from a status renderer or keymap.",
         &["name"],

@@ -3,7 +3,7 @@
 //! A UI has the authority of the person in front of it, as their terminal
 //! does. The session takes an [`Action`] from any process of its user, and
 //! asks nobody to approve it.
-use crate::{Operation, Viewer};
+use crate::{Operation, ViewerPresence};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -95,7 +95,7 @@ pub enum Action {
         now: bool,
     },
     /// The UI `viewer`, which shows the session, is like this now.
-    Present { viewer: Viewer },
+    Present { viewer: ViewerPresence },
     /// The UI `viewer` closes. Returns whether the session ends with it.
     Leave { viewer: String, then: Afterwards },
     /// Run an operation without the limits of control.

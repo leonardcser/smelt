@@ -3,20 +3,28 @@
 //! decides what may come back over its connection.
 //!
 //! It runs `smelt control --accept NAME` here and answers over the standard
-//! input and output of that. Every smelt here finds it at a socket under `NAME`.
+//! input and output of that. Every smelt here finds it at a socket under `NAME`,
+//! and calls it `@NAME`, which no machine that `ssh` knows can be called.
 use crate::bridge::{self, Grant};
 use crate::host::Place;
 use crate::reception::Reception;
-use crate::remote::{last_errors, Remote, LAST_WORDS};
+use crate::remote::{last_words, Piped, Remote};
 use crate::{serve, Host, Program, SessionError};
 use std::io;
-use std::process::Stdio;
 use std::str::FromStr;
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::time::timeout;
+use tokio::time::sleep;
 
-/// What a machine calls another one. It can be part of an address and of a file
-/// name.
+/// How long to wait before connecting again to a machine that sessions are
+/// shared with.
+const AGAIN: Duration = Duration::from_secs(5);
+/// The same where the last login was refused. An SSH server locks out who keeps
+/// failing to log in.
+const REFUSED: Duration = Duration::from_secs(120);
+
+/// What a machine calls another one that connected to it. It can be part of an
+/// address and of a file name.
 #[derive(Clone, Debug)]
 pub struct GuestName(String);
 
@@ -36,14 +44,56 @@ impl FromStr for GuestName {
     }
 }
 
+impl GuestName {
+    /// The name of the machine in addresses.
+    pub fn address(&self) -> String {
+        format!("@{}", self.0)
+    }
+
+    pub(crate) fn from_address(name: &str) -> Option<Self> {
+        name.strip_prefix('@')?.parse().ok()
+    }
+}
+
 impl std::fmt::Display for GuestName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
 }
 
+/// Does what [`share`] does for ever, and connects again whenever the connection
+/// ends. Tells why it did each time the reason changes.
+pub async fn keep_sharing(host: Host, with: &Host, name: &GuestName, mut tell: impl FnMut(&str)) {
+    let mut told = String::new();
+    loop {
+        let ended = match share(host.clone(), with, name).await {
+            Ok(()) => "the connection ended".to_owned(),
+            Err(error) => error.to_string(),
+        };
+        if ended != told {
+            tell(&ended);
+        }
+        sleep(if is_refused(&ended) { REFUSED } else { AGAIN }).await;
+        told = ended;
+    }
+}
+
+/// Whether `error` is how `ssh` says that the machine lets nobody in, also when
+/// it locked them out.
+fn is_refused(error: &str) -> bool {
+    [
+        "Permission denied",
+        "Host key verification failed",
+        "Too many authentication failures",
+        "Connection closed by ",
+        "Connection reset by ",
+    ]
+    .iter()
+    .any(|part| error.contains(part))
+}
+
 /// Lets agents on `with` message the sessions of `host`, which they know as
-/// `name`, until the connection ends. Returns why it did. They see which
+/// `@name`, until the connection ends. Returns why it did. They see which
 /// sessions run, and can do nothing else.
 pub async fn share(host: Host, with: &Host, name: &GuestName) -> Result<(), SessionError> {
     let program = Program {
@@ -52,20 +102,14 @@ pub async fn share(host: Host, with: &Host, name: &GuestName) -> Result<(), Sess
             .into(),
         ..Program::default()
     };
-    let mut child = with
-        .command(program)?
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    let asked = child.stdout.take().expect("piped");
-    let answers = child.stdin.take().expect("piped");
-    let errors = tokio::spawn(last_errors(child.stderr.take().expect("piped")));
-    let served = bridge::serve_only(asked, answers, host, Grant::Messages).await;
-    let printed = timeout(LAST_WORDS, errors).await;
-    let printed = printed.ok().and_then(Result::ok).unwrap_or_default();
+    let Piped {
+        child: _child,
+        input,
+        output,
+        errors,
+    } = Piped::spawn(with.command(program)?)?;
+    let served = bridge::serve_only(output, input, host, Grant::Messages).await;
+    let printed = last_words(errors).await;
     // The other side knows better why it ended. A smelt says more below its error.
     let mut lines = printed.trim().lines();
     let error = lines.clone().find_map(|line| line.strip_prefix("error: "));
@@ -76,13 +120,13 @@ pub async fn share(host: Host, with: &Host, name: &GuestName) -> Result<(), Sess
 }
 
 /// Lets every smelt of this machine reach the one that answers on `input` as
-/// `name`, until it is gone. Waits for its turn while another one has the name.
+/// `@name`, until it is gone. Waits for its turn while another one has the name.
 pub async fn accept(
     name: &GuestName,
     input: impl AsyncRead + Unpin + Send + 'static,
     output: impl AsyncWrite + Unpin + Send + 'static,
 ) -> Result<(), SessionError> {
-    let machine = Remote::guest(name.to_string(), input, output).await?;
+    let machine = Remote::guest(name.address(), input, output).await?;
     tokio::select! {
         result = open_to_all(name, &machine) => result.map_err(|error| error.to_string().into()),
         () = machine.lost() => Ok(()),
@@ -113,7 +157,7 @@ async fn a_machine_that_shares_its_sessions_refuses_everything_else() {
         Grant::Messages,
     ));
     let (input, output) = tokio::io::split(here);
-    let machine = Remote::guest("laptop".into(), input, output).await;
+    let machine = Remote::guest("@laptop".into(), input, output).await;
     let host = Host(Place::Remote(machine.unwrap()));
     host.list().await.unwrap();
 

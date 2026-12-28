@@ -1,13 +1,13 @@
 //! Previews of other sessions: a window that shows the transcript of a saved
 //! session, or of an agent whose transcript the session shown here sends. A
-//! preview of a saved session holds one run of its records and reads the ones
-//! next to it as the view gets near them.
+//! preview of a saved session reads its entries from the store, in the pages that
+//! a session that runs sends.
 
 use std::collections::VecDeque;
-use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
-use protocol::feed::Place;
+use protocol::feed::{Desync, Place, Update, Wanted};
 use smelt_core::history_blocks::build_transcript_from_session;
 use smelt_core::part::Part as _;
 use smelt_core::{Block, BlockId, BlockOrigin};
@@ -15,22 +15,18 @@ use smelt_session::{SessionStorage, SessionStoreAddress};
 use smelt_store::SessionReader;
 use smelt_transcript::code_search::Pattern;
 use smelt_transcript::content::highlight::InlineOptions;
-use smelt_transcript::transcript_model::{BlockHistory, TranscriptBlockRecordWithId};
+use smelt_transcript::feed::{saved_page, Spare, PAGE_BYTES};
+use smelt_transcript::transcript_model::BlockHistory;
+use smelt_viewer::Pages;
 
 use super::render_loop::project_transcript_window;
 use super::search::{RowSearch, SearchRenderSession};
 use super::transcript::TranscriptDocument;
 use super::transcript_scroll::TranscriptScrollIntent;
-use super::transcript_seek::{Needs, Side};
-use super::viewer::FETCH_AHEAD;
 use super::{AppEvent, TuiApp};
 use smelt_edit::{MaterializeRequest, MaterializedRows, Rect, RowIndex, WinId};
 use smelt_session::latest_work::LatestWork;
 
-/// How much of a saved session one read takes.
-const PAGE_BYTES: usize = 256 * 1024;
-/// How much of what comes before a match the first read takes.
-const LEAD_BYTES: usize = 32 * 1024;
 /// How many previews stay laid out.
 const PREVIEWS: usize = 6;
 /// How large one may be to stay once another shows.
@@ -55,26 +51,16 @@ pub(crate) enum SessionPreviewRenderOutcome {
     Unavailable,
 }
 
-/// Which records of a saved session a preview holds.
-struct SavedRecords {
+/// Where the entries of a preview come from, and which it has.
+struct SavedSession {
     address: SessionStoreAddress,
-    known: Range<usize>,
-    count: usize,
-}
-
-impl SavedRecords {
-    fn has_more(&self, side: Side) -> bool {
-        match side {
-            Side::Before => self.known.start > 0,
-            Side::After => self.known.end < self.count,
-        }
-    }
+    pages: Pages,
 }
 
 pub(crate) struct SessionPreview {
     pub(super) document: TranscriptDocument,
     /// `None` when it holds the whole session or an agent sends the rest.
-    saved: Option<SavedRecords>,
+    saved: Option<SavedSession>,
 }
 
 impl SessionPreview {
@@ -85,40 +71,30 @@ impl SessionPreview {
         }
     }
 
-    fn has_more(&self, side: Side) -> bool {
-        self.saved
-            .as_ref()
-            .is_some_and(|saved| saved.has_more(side))
+    /// One of the session at `address`, which has no entries yet.
+    fn of(address: SessionStoreAddress) -> Self {
+        Self {
+            document: TranscriptDocument::default(),
+            saved: Some(SavedSession {
+                address,
+                pages: Pages::default(),
+            }),
+        }
     }
 
-    /// Adds the records next to the ones it holds. False when they do not
-    /// belong there, because the session changed since.
-    fn extend(&mut self, side: Side, records: Vec<TranscriptBlockRecordWithId>) -> bool {
-        let Some(saved) = &mut self.saved else {
-            return false;
-        };
-        let history = self.document.history_mut();
-        if records
-            .iter()
-            .any(|record| history.contains(record.block_id))
-        {
-            return false;
-        }
-        match side {
-            Side::Before if records.is_empty() => saved.known.start = 0,
-            Side::Before => saved.known.start = saved.known.start.saturating_sub(records.len()),
-            Side::After if records.is_empty() => saved.count = saved.known.end,
-            Side::After => {
-                saved.known.end += records.len();
-                saved.count = saved.count.max(saved.known.end);
-            }
-        }
-        let after = match side {
-            Side::Before => None,
-            Side::After => history.resident_records().last().map(|(_, id)| id),
-        };
-        history.insert_records(after, records);
-        true
+    /// Takes in what was read of its saved session, without a page that comes too
+    /// `late`. Fails when that does not fit, because the session changed since.
+    fn show(&mut self, update: &mut Update, late: bool, now: Instant) -> Result<(), Desync> {
+        self.change(|pages, history| pages.show(history, update, late, now))
+            .unwrap_or_else(|| Err(Desync::new("it has no pages")))
+    }
+
+    /// Has `change` change which entries of its saved session it has.
+    fn change<T>(&mut self, change: impl FnOnce(&mut Pages, &mut BlockHistory) -> T) -> Option<T> {
+        let pages = &mut self.saved.as_mut()?.pages;
+        let changed = change(pages, self.document.history_mut());
+        self.document.set_lacks_end(pages.lacks_end());
+        Some(changed)
     }
 }
 
@@ -192,40 +168,33 @@ impl SessionPreviews {
     }
 }
 
-/// A part of a saved session.
-#[derive(Clone, Copy)]
-enum Part {
-    Start,
-    End,
-    /// Around the message of this history item.
-    Message(usize),
-}
-
 enum Read {
-    /// A part of session `id`, in place of what the preview holds.
+    /// The entries of session `id` around the `message` of this history item, or
+    /// else its latest ones.
     Open {
         sessions: SessionStorage,
         id: String,
-        part: Part,
+        message: Option<usize>,
     },
-    /// The records next to `known`.
-    More {
+    /// Others of the session that the preview shows.
+    Page {
         address: SessionStoreAddress,
-        known: Range<usize>,
-        side: Side,
+        wanted: Wanted,
     },
 }
 
-/// What a [`Read`] found. `None` when the session is missing or empty.
+/// What a [`Read`] found.
 enum Found {
+    /// `None` when the session is missing or empty.
     Opened(Option<Opened>),
-    More(Side, Vec<TranscriptBlockRecordWithId>),
+    /// `None` when they can't be read.
+    Page(Option<Box<Update>>),
 }
 
 enum Opened {
-    Records {
-        saved: SavedRecords,
-        records: Vec<TranscriptBlockRecordWithId>,
+    Entries {
+        address: SessionStoreAddress,
+        update: Box<Update>,
     },
     /// The session with its history, when a frontend without a transcript saved
     /// it. Lua words its tool calls, so the app builds the transcript.
@@ -267,16 +236,15 @@ fn said(error: impl std::fmt::Display) -> String {
 impl Read {
     fn run(self, retained: &mut RetainedReader) -> Result<Found, String> {
         match self {
-            Read::Open { sessions, id, part } => {
-                open(&sessions, &id, part, retained).map(Found::Opened)
-            }
-            Read::More {
-                address,
-                known,
-                side,
-            } => {
-                let records = read_side(retained.get(&address)?, &known, side, PAGE_BYTES)?;
-                Ok(Found::More(side, records))
+            Read::Open {
+                sessions,
+                id,
+                message,
+            } => open(&sessions, &id, message, retained).map(Found::Opened),
+            Read::Page { address, wanted } => {
+                let reader = retained.get(&address).ok();
+                let page = reader.and_then(|reader| saved_page(reader, wanted, PAGE_BYTES));
+                Ok(Found::Page(page.map(Box::new)))
             }
         }
     }
@@ -285,7 +253,7 @@ impl Read {
 fn open(
     sessions: &SessionStorage,
     id: &str,
-    part: Part,
+    message: Option<usize>,
     retained: &mut RetainedReader,
 ) -> Result<Option<Opened>, String> {
     let Ok(address) = sessions.resolve(id) else {
@@ -293,46 +261,25 @@ fn open(
     };
     let reader = retained.get(&address)?;
     let count = reader.head().map_err(said)?.transcript_record_count;
-    let count = count.as_usize();
-    if count == 0 {
+    if count.as_usize() == 0 {
         let session = sessions.load_full(id).map_err(said)?;
         let empty = session.history.is_empty();
         return Ok((!empty).then(|| Opened::History(Box::new(session))));
     }
-    let message = |at: usize| reader.transcript_record_index_for_history_idx(at as u64);
-    let at = match part {
-        Part::Start => Some(0),
-        Part::End => None,
-        Part::Message(at) => message(at).map_err(said)?,
+    let record = match message {
+        Some(at) => reader
+            .transcript_record_index_for_history_idx(at as u64)
+            .map_err(said)?,
+        None => None,
     };
-    let edge = at.unwrap_or(count);
-    let (before, after) = at.map_or((PAGE_BYTES, 0), |_| (LEAD_BYTES, PAGE_BYTES));
-    let mut records = read_side(reader, &(edge..edge), Side::Before, before)?;
-    let start = edge - records.len();
-    records.extend(read_side(reader, &(edge..edge), Side::After, after)?);
-    let known = start..start + records.len();
-    Ok(Some(Opened::Records {
-        saved: SavedRecords {
-            address,
-            count: count.max(known.end),
-            known,
-        },
-        records,
-    }))
-}
-
-fn read_side(
-    reader: &SessionReader,
-    known: &Range<usize>,
-    side: Side,
-    bytes: usize,
-) -> Result<Vec<TranscriptBlockRecordWithId>, String> {
-    let rows = match side {
-        Side::Before => reader.transcript_before(known.start, bytes),
-        Side::After => reader.transcript_from(known.end, bytes),
-    };
-    let records = rows.map_err(said)?.into_iter().map(TryInto::try_into);
-    records.collect::<Result<_, _>>().map_err(said)
+    let place = record.map_or(Place::End, |record| Place::Record(record as u64));
+    let page =
+        saved_page(reader, Wanted::At(place), PAGE_BYTES).ok_or("the transcript cannot be read")?;
+    let update = Box::new(Update {
+        reset: true,
+        ..page
+    });
+    Ok(Some(Opened::Entries { address, update }))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -521,7 +468,12 @@ impl TuiApp {
             shown.target = Target::Preserve;
         }
         let previews = &mut self.transcript.previews;
-        let preview = previews.get(&shown.render.cache_key);
+        let mut preview = previews.get_mut(&shown.render.cache_key);
+        // Showing another preview stopped what was read for this one.
+        let saved = preview.as_mut().and_then(|it| it.saved.as_mut());
+        if let Some(saved) = saved.filter(|_| !shown.reading) {
+            saved.pages.stop_waiting();
+        }
         let holds = preview.is_some_and(|preview| match shown.target {
             Target::Match(at) => preview.document.message_block(at).is_some(),
             _ => true,
@@ -545,24 +497,48 @@ impl TuiApp {
         SessionPreviewRenderOutcome::Pending
     }
 
-    /// Whether the preview in `window` can have its start or end in place of what
-    /// it holds.
-    pub(super) fn session_preview_goes_to_ends(&self, window: WinId) -> bool {
-        let selects = self.ui.win(window);
-        !selects.is_some_and(|window| window.selection_active())
-            && self.session_preview.shown_in(window).is_some_and(|shown| {
-                let preview = self.transcript.previews.get(&shown.render.cache_key);
-                preview.is_some_and(|preview| preview.saved.is_some())
-            })
+    fn shown_session_preview(&self, window: WinId) -> Option<&SessionPreview> {
+        let shown = self.session_preview.shown_in(window)?;
+        self.transcript.previews.get(&shown.render.cache_key)
+    }
+
+    fn shown_session_preview_mut(&mut self, window: WinId) -> Option<&mut SessionPreview> {
+        let shown = self.session_preview.shown_in(window)?;
+        self.transcript.previews.get_mut(&shown.render.cache_key)
+    }
+
+    /// The part of a saved session that the preview in `window` has. `None` until
+    /// it shows, and if it has the whole session or an agent sends the rest.
+    pub(super) fn session_preview_pages(&self, window: WinId) -> Option<(&Pages, &BlockHistory)> {
+        self.session_preview
+            .shown_in(window)
+            .filter(|shown| shown.ready)?;
+        let preview = self.shown_session_preview(window)?;
+        let saved = preview.saved.as_ref()?;
+        Some((&saved.pages, preview.document.history()))
+    }
+
+    pub(super) fn session_preview_document_mut(
+        &mut self,
+        window: WinId,
+    ) -> Option<&mut TranscriptDocument> {
+        Some(&mut self.shown_session_preview_mut(window)?.document)
+    }
+
+    /// The columns and rows of the preview in `window`.
+    pub(super) fn session_preview_size(&self, window: WinId) -> Option<(u16, u16)> {
+        let render = &self.session_preview.shown_in(window)?.render;
+        Some((render.width, render.height))
+    }
+
+    /// Drops the entries `spare` from the preview in `window`.
+    pub(super) fn forget_in_session_preview(&mut self, window: WinId, spare: Spare) {
+        if let Some(preview) = self.shown_session_preview_mut(window) {
+            preview.change(|pages, history| pages.forget(history, spare));
+        }
     }
 
     fn open_session_preview(&mut self) {
-        let search = self.session_preview.shown.as_ref();
-        let search = search.and_then(|shown| shown.render.search.as_ref());
-        self.open_session_preview_at(search.map_or(Part::End, |(at, _)| Part::Message(*at)));
-    }
-
-    fn open_session_preview_at(&mut self, part: Part) {
         let shown = self.session_preview.shown.as_ref();
         // The session sends the transcript of an agent as soon as it can.
         let Some(render) = shown.map(|it| &it.render).filter(|render| !render.agent) else {
@@ -571,7 +547,7 @@ impl TuiApp {
         let read = Read::Open {
             sessions: self.core.sessions.clone(),
             id: render.id.clone(),
-            part,
+            message: render.search.as_ref().map(|(at, _)| *at),
         };
         self.read_session_preview(read);
     }
@@ -598,55 +574,53 @@ impl TuiApp {
         }
     }
 
-    /// Reads what comes next to the shown records once the view gets near it,
-    /// or while a seek needs it.
-    pub(super) fn extend_session_preview(&mut self) {
-        let Some(shown) = self.session_preview.shown.as_ref() else {
+    /// Reads the entries `wanted` for the preview in `window`, unless they are on
+    /// their way.
+    pub(super) fn read_session_preview_page(&mut self, window: WinId, wanted: Wanted) {
+        let preview = self.shown_session_preview_mut(window);
+        let Some(saved) = preview.and_then(|preview| preview.saved.as_mut()) else {
             return;
         };
-        let preview = self.transcript.previews.get(&shown.render.cache_key);
-        let Some(saved) = preview.and_then(|preview| preview.saved.as_ref()) else {
-            return;
-        };
-        let window = self.ui.win(shown.render.window);
-        let Some(window) = window.filter(|_| shown.ready && !shown.reading) else {
-            return;
-        };
-        if let Some(Needs::At(place)) = self.transcript.seek.needs_in(shown.render.window) {
-            self.open_session_preview_at(match place {
-                Place::Start => Part::Start,
-                _ => Part::End,
-            });
-            return;
-        }
-        let ahead = RowIndex::from(shown.render.height) * FETCH_AHEAD;
-        let top = window.scroll_top();
-        let end = window.materialized_rows().map_or(0, |rows| rows.total_rows);
-        let near = |side| match side {
-            Side::Before => top <= ahead,
-            Side::After => top + RowIndex::from(shown.render.height) + ahead >= end,
-        };
-        let sought = self.transcript.seek.side_in(shown.render.window);
-        let side = [Side::After, Side::Before].into_iter().find(|side| {
-            saved.has_more(*side) && sought.map_or_else(|| near(*side), |sought| sought == *side)
-        });
-        if let Some(side) = side {
-            let read = Read::More {
-                address: saved.address.clone(),
-                known: saved.known.clone(),
-                side,
-            };
-            self.read_session_preview(read);
+        if saved.pages.ask(wanted) {
+            let address = saved.address.clone();
+            self.read_session_preview(Read::Page { address, wanted });
         }
     }
 
-    /// Whether the store has records of the session that `window` previews next
-    /// to the ones it holds.
-    pub(super) fn session_preview_has_more(&self, window: WinId, side: Side) -> bool {
-        self.session_preview.shown_in(window).is_some_and(|shown| {
-            let preview = self.transcript.previews.get(&shown.render.cache_key);
-            preview.is_some_and(|preview| preview.has_more(side))
-        })
+    /// Shows what was read for the preview in `window`, whose key is `key`. `None`
+    /// if that failed.
+    fn show_session_preview_page(&mut self, window: WinId, key: &str, read: Option<Box<Update>>) {
+        let unread = read.is_none();
+        let mut update = read.unwrap_or_else(|| {
+            Box::new(Update {
+                unread,
+                ..Update::default()
+            })
+        });
+        let page = update.page.as_ref();
+        let late = page.is_some_and(|page| self.is_late(window, page));
+        self.forget_distant_entries(window);
+        let now = self.core.clock.instant_now();
+        let preview = self.shown_session_preview_mut(window);
+        if preview.is_none_or(|preview| preview.show(&mut update, late, now).is_err()) {
+            self.transcript.previews.remove(key);
+            self.transcript.seek.give_up_in(window);
+            self.open_session_preview();
+            self.request_session_preview_redraw();
+            return;
+        }
+        if Self::moves_to_place(&update) {
+            self.restart_transcript_view(window);
+            if let Some(shown) = &mut self.session_preview.shown {
+                shown.target = Target::Preserve;
+            }
+        }
+        if unread {
+            self.notify_error("Could not read the rest of the session".into());
+        }
+        self.show_session_preview();
+        self.resume_transcript_seek();
+        self.request_session_preview_redraw();
     }
 
     /// Shows the transcript of the agent whose session is `session` as it is
@@ -700,7 +674,7 @@ impl TuiApp {
             follow_tail,
         };
         project_transcript_window(document, &lua, &theme, &mut self.ui, request, None);
-        let more = preview.has_more(Side::After);
+        let more = document.lacks_end();
         let window = self.ui.win(request.win);
         let Some(rows) = window.and_then(|window| window.materialized_rows()) else {
             return SessionPreviewRenderOutcome::Unavailable;
@@ -714,7 +688,6 @@ impl TuiApp {
                 Target::Preserve
             };
         }
-        self.extend_session_preview();
         SessionPreviewRenderOutcome::Ready(rows)
     }
 
@@ -783,27 +756,7 @@ impl TuiApp {
                 self.show_session_preview_message(&["  (session missing)"]);
                 return;
             }
-            Ok(Found::More(side, records)) => {
-                let preview = self.transcript.previews.get_mut(&key);
-                if preview.is_some_and(|preview| preview.extend(side, records)) {
-                    self.show_session_preview();
-                    self.resume_transcript_seek();
-                } else {
-                    self.transcript.previews.remove(&key);
-                    self.transcript.seek.give_up_in(window);
-                    self.open_session_preview();
-                }
-                self.request_session_preview_redraw();
-                return;
-            }
-            Err(_) if shown.ready => {
-                if let Some(preview) = self.transcript.previews.get_mut(&key) {
-                    preview.saved = None;
-                }
-                self.transcript.seek.give_up_in(window);
-                self.notify_error("Could not read the rest of the session".into());
-                return;
-            }
+            Ok(Found::Page(read)) => return self.show_session_preview_page(window, &key, read),
             Err(_) => {
                 shown.failed = true;
                 self.show_session_preview_message(&[
@@ -815,13 +768,14 @@ impl TuiApp {
             }
         };
         let preview = match opened {
-            Opened::Records { saved, records } => {
-                let mut history = BlockHistory::default();
-                history.insert_records(None, records);
-                SessionPreview {
-                    document: history.into(),
-                    saved: Some(saved),
-                }
+            Opened::Entries {
+                address,
+                mut update,
+            } => {
+                let mut preview = SessionPreview::of(address);
+                let shown = preview.show(&mut update, false, self.core.clock.instant_now());
+                debug_assert_eq!(shown, Ok(()), "a preview starts with any place");
+                preview
             }
             Opened::History(session) => {
                 let transcript = self.with_lua(|lua| build_transcript_from_session(lua, &session));

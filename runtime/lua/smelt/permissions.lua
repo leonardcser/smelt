@@ -66,6 +66,7 @@ smelt.permissions.check = __smelt_internal.extension_point("permissions.check", 
   if paths_approved(call) then return "allow" end
   return call.mode.above
 end)
+__smelt_internal.remote.home("permissions.check", "caller")
 
 -- Default path rules. Build caches are "allow", so sandboxed builds and
 -- installs work without asking; credentials are "ask". Each entry follows

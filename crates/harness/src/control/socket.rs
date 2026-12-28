@@ -103,7 +103,9 @@ async fn serve(
         None
     };
     let (follows, shows) = match &operation {
-        Operation::Follow(follower) => (Some(follower.at.clone()), follower.viewer.is_some()),
+        Operation::Follow(follower) => {
+            (Some(follower.clone().split().0), follower.viewer.is_some())
+        }
         _ => (None, false),
     };
     let speaker = Speaker {
@@ -271,7 +273,7 @@ impl Follower {
                         return Ok(());
                     };
                     match serde_json::from_value(frame) {
-                        Ok(Say::Act { id, action, key, .. }) => {
+                        Ok(Say::Act { id, action, key }) => {
                             if asked.len() >= MAX_ASKED {
                                 let reply = Err("too many waiting requests".into());
                                 asked.push(Box::pin(ready(Answer { answer: id, reply })));
@@ -285,7 +287,7 @@ impl Follower {
                         Ok(Say::Forget { id }) => drop(awaited.remove(&id)),
                         Ok(say) => {
                             at.say(&say);
-                            if say.wanted().is_some() {
+                            if matches!(say, Say::Page { .. }) {
                                 again = ReadAgain::default();
                             }
                             shown = answers.len();
@@ -341,7 +343,11 @@ impl Follower {
     }
 
     fn update(&self, at: Following, pause: Duration, at_once: bool) -> UpdateSoon {
-        let (mut call, response) = self.speaker.call(Operation::Follow(at.into()));
+        let (mut call, response) =
+            self.speaker
+                .call(Operation::Follow(smelt_control::wire::Subscriber::new(
+                    at, None,
+                )));
         call.caller.at_once = at_once;
         let owner = self.owner.clone();
         Box::pin(async move {
@@ -502,18 +508,15 @@ async fn read_entries_again(from_the_start: bool) {
             sent += 1;
             let mut update = Update {
                 cursor: Cursor(sent.to_string()),
-                reset: follower.at.since.is_none(),
+                reset: follower.since.is_none(),
                 ..Update::default()
             };
-            if let Some(wanted) = follower.at.wanted {
+            if let Some(wanted) = follower.wanted {
                 reads.push(Instant::now());
                 if reads.len() > unreadable {
                     update.page = Some(Box::new(Page {
                         wanted,
-                        entries: Vec::new(),
-                        first: None,
-                        end: false,
-                        prompt: None,
+                        found: None,
                     }));
                 }
             }
@@ -538,7 +541,7 @@ async fn read_entries_again(from_the_start: bool) {
     if from_the_start {
         // As one that lost its connection.
         operation["since"] = "0".into();
-        operation["before"] = asked.into();
+        operation["wanted"] = serde_json::json!({"before": asked});
     }
     let follow = serde_json::json!({"session": "owner", "operation": operation});
     writer.write(&follow).await.unwrap();
@@ -547,8 +550,9 @@ async fn read_entries_again(from_the_start: bool) {
         reader.read().await.unwrap();
     }
     if !from_the_start {
-        let earlier = Say::from(Wanted::before(asked));
-        writer.write(&serde_json::json!(earlier)).await.unwrap();
+        let wanted = Wanted::Before(asked);
+        let page = Say::Page { wanted };
+        writer.write(&serde_json::json!(page)).await.unwrap();
     }
     let page = loop {
         let Some(Frame::Json(update)) = reader.read().await.unwrap() else {
@@ -559,7 +563,7 @@ async fn read_entries_again(from_the_start: bool) {
             break page;
         }
     };
-    assert_eq!(page.wanted, Wanted::before(asked));
+    assert_eq!(page.wanted, Wanted::Before(asked));
     let (sent, reads) = owner.await.unwrap();
     let pauses: Vec<_> = reads.windows(2).map(|pair| pair[1] - pair[0]).collect();
     assert!(pauses[0] >= READ_AGAIN, "{pauses:?}");

@@ -6,7 +6,10 @@ use crate::app::transcript_seek::{Goal, Needs, Side, TranscriptSeek};
 use crate::app::TuiApp;
 use protocol::feed::{Find, Found};
 use smelt_control::SessionError;
-use smelt_edit::{BufId, Buffer, DisplayRow, DocPosition, DocRange, RowIndex, WinId, Window};
+use smelt_edit::{
+    BufId, Buffer, DisplayRow, DocPosition, DocRange, DocumentSearch, RowIndex, SearchStep, WinId,
+    Window,
+};
 use smelt_transcript::transcript_model::BlockId;
 
 // Search scans bounded display-row windows so large row-backed documents do not
@@ -48,11 +51,6 @@ impl TranscriptSearch {
             origin,
         }
     }
-}
-
-enum DocumentSearchRefresh {
-    Unchanged,
-    Changed(Option<DocRange>),
 }
 
 #[derive(Clone, Debug)]
@@ -385,17 +383,22 @@ impl TuiApp {
         let Some(cursor) = self.search_cursor(target) else {
             return false;
         };
-        let line = self
-            .with_display_document_for_win(target, |document| {
-                document
-                    .materialize(cursor.row..cursor.row.saturating_add(1))
-                    .rows
-                    .into_iter()
-                    .next()
-                    .map(|row| row.text)
-            })
-            .flatten()
-            .unwrap_or_default();
+        let rows = cursor.row..cursor.row.saturating_add(1);
+        let read = self.with_display_document_for_win(target, |document| {
+            match document.unread_row(rows.clone(), true) {
+                Some(_) => None,
+                None => Some(document.materialize(rows.clone()).rows),
+            }
+        });
+        let row = match read {
+            Some(Some(read)) => read.into_iter().next(),
+            Some(None) => {
+                self.wait_for_text(target, rows, Goal::SearchWord(direction));
+                return true;
+            }
+            None => None,
+        };
+        let line = row.map(|row| row.text).unwrap_or_default();
         let col = smelt_buffer::text::snap_grapheme(&line, cursor.byte_col.min(line.len()));
         let Some((start, end)) = smelt_edit::text::word_range_at_transparent(&line, col, &[])
             .or_else(|| {
@@ -448,25 +451,18 @@ impl TuiApp {
             return;
         }
 
-        let current = self.search_next_match(target, &query, origin, direction);
-        let changedtick = self
-            .ui
-            .buf(target_buf)
-            .map(Buffer::changedtick)
-            .unwrap_or_default();
         self.overlays.install_search_session(SearchSession {
             target,
             target_buf,
             query,
             direction,
             backend: SearchBackend::Document {
-                current,
-                changedtick,
+                current: None,
+                changedtick: 0,
             },
         });
-        if let Some(range) = current {
-            self.jump_to_search_range(range);
-        }
+        let forward = direction == SearchDirection::Forward;
+        self.search_document(target, DocumentSearch::new(origin, forward));
     }
 
     /// Searches the transcript for `query`, which is one line, from `start` on.
@@ -509,15 +505,7 @@ impl TuiApp {
             return self.repeat_transcript_search(target, direction);
         }
 
-        match self.sync_document_search(target, direction) {
-            DocumentSearchRefresh::Unchanged => {}
-            DocumentSearchRefresh::Changed(Some(range)) => {
-                self.jump_to_search_range(range);
-                return true;
-            }
-            DocumentSearchRefresh::Changed(None) => return false,
-        }
-
+        self.drop_stale_document_match(target);
         let Some(session) = self.overlays.search_session() else {
             return false;
         };
@@ -526,59 +514,65 @@ impl TuiApp {
             (Some(range), SearchDirection::Backward) => range.start,
             (None, _) => self.search_origin_here(target, direction),
         };
-        let query = session.query.clone();
-        let Some(range) = self.search_next_match(target, &query, origin, direction) else {
-            return false;
-        };
-        if let Some((current, _)) = self.overlays.document_search_mut() {
-            *current = Some(range);
-        }
-        self.jump_to_search_range(range);
-        true
+        let forward = direction == SearchDirection::Forward;
+        self.search_document(target, DocumentSearch::new(origin, forward))
     }
 
-    fn sync_document_search(
-        &mut self,
-        target: WinId,
-        direction: SearchDirection,
-    ) -> DocumentSearchRefresh {
+    /// Goes to the next match from where `search` in `target` is, now or once
+    /// the text up to it is here. Returns false without one.
+    pub(super) fn search_document(&mut self, target: WinId, search: DocumentSearch) -> bool {
+        let session = self.overlays.search_session();
+        let Some((query, buf)) = session.map(|it| (it.query.clone(), it.target_buf)) else {
+            return false;
+        };
+        let step = self.with_display_document_for_win(target, |document| {
+            document.search_next_match(&query, search, SEARCH_SCAN_ROWS)
+        });
+        match step {
+            Some(SearchStep::Found(range)) => {
+                let tick = self.ui.buf(buf).map(Buffer::changedtick);
+                if let Some((current, changedtick)) = self.overlays.document_search_mut() {
+                    *current = Some(range);
+                    *changedtick = tick.unwrap_or_default();
+                }
+                self.jump_to_search_range(range);
+                true
+            }
+            Some(SearchStep::Unread { rows, search }) => {
+                self.wait_for_text(target, rows, Goal::DocumentSearch(search));
+                true
+            }
+            Some(SearchStep::Missing) | None => false,
+        }
+    }
+
+    /// Forgets the current match in `target` if the text there changed.
+    fn drop_stale_document_match(&mut self, target: WinId) {
         let Some(session) = self.overlays.search_session() else {
-            return DocumentSearchRefresh::Unchanged;
+            return;
         };
         let SearchBackend::Document {
-            current,
+            current: Some(range),
             changedtick,
         } = session.backend
         else {
-            return DocumentSearchRefresh::Unchanged;
+            return;
         };
         let Some(buf_tick) = self.ui.buf(session.target_buf).map(Buffer::changedtick) else {
-            return DocumentSearchRefresh::Unchanged;
+            return;
         };
         if buf_tick == changedtick {
-            return DocumentSearchRefresh::Unchanged;
+            return;
         }
 
         let query = session.query.clone();
         // Native documents reinstall their viewport projection on every scroll,
         // so the tick alone cannot tell a rewrite from movement. A current match
         // that still holds the query means the text it was found in is intact.
-        let intact =
-            current.is_some_and(|range| self.search_match_is_intact(target, &query, range));
-        let found = if intact {
-            current
-        } else {
-            let origin = self.search_origin_here(target, direction);
-            self.search_next_match(target, &query, origin, direction)
-        };
+        let intact = self.search_match_is_intact(target, &query, range);
         if let Some((current, changedtick)) = self.overlays.document_search_mut() {
-            *current = found;
+            *current = intact.then_some(range);
             *changedtick = buf_tick;
-        }
-        if intact {
-            DocumentSearchRefresh::Unchanged
-        } else {
-            DocumentSearchRefresh::Changed(found)
         }
     }
 
@@ -600,27 +594,6 @@ impl TuiApp {
         self.ui
             .focus()
             .filter(|&win| self.ui.win(win).is_some_and(Window::supports_search))
-    }
-
-    /// Finds the next literal, display-row-local match. Queries containing `\n`
-    /// are rejected by `submit_search`; multi-line display search would need
-    /// row-break-aware scanning and match storage.
-    fn search_next_match(
-        &mut self,
-        win: WinId,
-        query: &str,
-        origin: DocPosition,
-        direction: SearchDirection,
-    ) -> Option<DocRange> {
-        self.with_display_document_for_win(win, |document| {
-            document.search_next_match(
-                query,
-                origin,
-                matches!(direction, SearchDirection::Forward),
-                SEARCH_SCAN_ROWS,
-            )
-        })
-        .flatten()
     }
 
     fn search_cursor(&self, win: WinId) -> Option<DocPosition> {
@@ -678,15 +651,19 @@ impl TuiApp {
     /// Goes to the next match from where `search` is, now or once this UI knows
     /// the entry that holds it. Returns false without one.
     pub(super) fn search_transcript(&mut self, search: TranscriptSearch) -> bool {
+        self.search_entries(search, true)
+    }
+
+    fn search_entries(&mut self, search: TranscriptSearch, can_read: bool) -> bool {
         let Some(query) = self.overlays.search_session().map(|it| it.query.clone()) else {
             return false;
         };
         let from = search.start.block_id();
         if !self.transcript.history().contains(from) {
-            return self.search_in_session(search, from, true);
+            return can_read && self.search_in_session(search, from, true);
         }
         let [before, after] = [Side::Before, Side::After]
-            .map(|side| self.more_entries_come(crate::app::TRANSCRIPT_WIN, side));
+            .map(|side| can_read && self.more_entries_come(crate::app::TRANSCRIPT_WIN, side));
         let theme = self.ui.theme().clone();
         let width = self.transcript_width() as u16;
         self.sync_transcript_renderer_generation();
@@ -723,7 +700,7 @@ impl TuiApp {
                     until: Some(until),
                     ..search
                 };
-                if !self.goes_to_places() {
+                if self.is_selected_in(crate::app::TRANSCRIPT_WIN) {
                     let goal = Goal::Search(search);
                     self.seek_in_transcript(TranscriptSeek::new(Needs::next_to(side), goal));
                     return true;
@@ -786,39 +763,30 @@ impl TuiApp {
         let known = self.transcript.history().contains(from);
         let found = match found {
             Ok(Found { entry: Some(entry) }) => BlockId::new(entry),
-            Ok(Found { entry: None }) => return self.end_transcript_search(search),
-            // The entries themselves may tell.
-            Err(_) => {
-                let sides = [Side::After, Side::Before];
-                let side = sides
-                    .into_iter()
-                    .find(|side| self.more_entries_come(crate::app::TRANSCRIPT_WIN, *side));
-                let Some(side) = side.filter(|_| known) else {
-                    return self.end_transcript_search(search);
-                };
-                let goal = Goal::Search(search);
-                return self.seek_in_transcript(TranscriptSeek::new(Needs::next_to(side), goal));
+            // If the store is unavailable, wrap within the loaded entries.
+            Err(_) if known => {
+                self.search_entries(search, false);
+                return;
             }
+            Ok(Found { entry: None }) | Err(_) => return self.end_transcript_search(search),
         };
         let start = match !known && found == from {
             true => search.start,
             false => TranscriptSearchStart::Block(found),
         };
-        let search = TranscriptSearch { start, ..search };
+        self.search_found_entry(TranscriptSearch { start, ..search });
+    }
+
+    /// Goes on with `search` once this UI has the entry where it starts, which the
+    /// session found.
+    pub(super) fn search_found_entry(&mut self, search: TranscriptSearch) {
+        let found = search.start.block_id();
         if self.transcript.history().contains(found) {
             self.search_transcript(search);
         } else if let Some(needs) = self.way_to_entry(found) {
             self.seek_in_transcript(TranscriptSeek::new(needs, Goal::Search(search)));
         } else {
             self.end_transcript_search(search);
-        }
-    }
-
-    /// Goes on with `search` now that the entry is there that the session found.
-    pub(super) fn search_found_entry(&mut self, search: TranscriptSearch) {
-        match self.transcript.history().contains(search.start.block_id()) {
-            true => drop(self.search_transcript(search)),
-            false => self.end_transcript_search(search),
         }
     }
 

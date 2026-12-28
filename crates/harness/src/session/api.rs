@@ -6,7 +6,7 @@ use super::lua::{try_with, with};
 use super::rewind::{RewindPage, RewindPageRequest};
 use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
-use smelt_core::lua::doc::Tier;
+use smelt_core::lua::doc::{Home, Tier};
 use smelt_core::lua::index::LuaIndex;
 use smelt_core::lua::module::LuaMod;
 use smelt_core::lua::{LuaJson, LuaShared};
@@ -71,7 +71,8 @@ struct RewindPageTask(Option<RewindPageRequest>);
 impl mlua::UserData for RewindPageTask {}
 
 fn register_session(lua: &Lua, smelt: &LuaTable, shared: &Arc<LuaShared>) -> LuaResult<()> {
-    let m = LuaMod::extend(lua, smelt.get("session")?, "smelt.session", Tier::Host);
+    let m =
+        LuaMod::extend(lua, smelt.get("session")?, "smelt.session", Tier::Host).at(Home::Change);
     m.live_only_fn(
         "control",
         "Return whether local control is active. Pass a boolean to override the control setting until smelt exits, as with `/control on` or `/control off`.",
@@ -149,7 +150,7 @@ fn register_session(lua: &Lua, smelt: &LuaTable, shared: &Arc<LuaShared>) -> Lua
             }
         },
     )?;
-    m.live_only_fn(
+    m.at(Home::Session).live_only_fn(
         "context_breakdown",
         "Measure the next-turn prompt inputs without making a model request. Returns ordered `sections` (`kind`, `name`, `bytes`), `tools` (`name`, `bytes`), `system_bytes`, `tool_bytes` (JSON array), `history_bytes` (model-visible message JSON), `message_count`, and `native`. Section kinds are `system`, `skills`, `instructions`, `plugins`, or `mcp`. Includes active Lua and MCP tools filtered for the current mode. Byte counts are not provider token counts; use approximately one token per four bytes. Native backends own additional hidden context not measured here. Explicitly materializes model-visible history, so call on demand rather than in render loops.",
         &[],
@@ -255,7 +256,8 @@ fn register_session(lua: &Lua, smelt: &LuaTable, shared: &Arc<LuaShared>) -> Lua
             Ok(())
         },
     )?;
-    LuaMod::extend(lua, smelt.get("sessions")?, "smelt.sessions", Tier::Host).live_only_fn(
+    let saved = LuaMod::extend(lua, smelt.get("sessions")?, "smelt.sessions", Tier::Host);
+    saved.at(Home::Change).live_only_fn(
         "delete",
         "Delete the saved session with `id`. Returns `true`, or `nil, err` when the session cannot be deleted, such as the current one.",
         &["id"],
@@ -351,7 +353,7 @@ fn register_commands(lua: &Lua, smelt: &LuaTable) -> LuaResult<()> {
             })
         },
     )?;
-    m.live_only_fn(
+    m.at(Home::Change).live_only_fn(
         "submit_command",
         "Start an agent turn from a Lua-defined custom command (`/name`). Queues behind the active turn when the agent is already running and returns `true`. With `spec.continuation_token`, starts only while idle and when the token matches the most recent completed turn, and returns `false` otherwise instead of queuing. See `smelt.engine.CommandSpec`.",
         &["spec"],
@@ -372,7 +374,7 @@ fn register_commands(lua: &Lua, smelt: &LuaTable) -> LuaResult<()> {
 
 fn register_model(lua: &Lua, smelt: &LuaTable) -> LuaResult<()> {
     let m = LuaMod::extend(lua, smelt.get("model")?, "smelt.model", Tier::Host);
-    m.fn_(
+    m.at(Home::State).fn_(
         "status",
         "Return `{ current, requested, availability, reason?, providers, context_window }` for model selection. `availability` is `available`, `stale_catalog`, `unavailable`, `pending`, or `none`; unavailable reasons are stable snake-case strings. Each managed provider reports sanitized `authenticated`, `status`, `error`, `request_id`, `auth_revision`, and `desired_revision` fields. `context_window` reports the active model's context window probe as `{ status, error, desired_revision, observed_revision }`, where `status` is `ready`, `pending`, or `degraded`. No credential values are included.",
         &[],
@@ -438,7 +440,7 @@ fn register_worktree(lua: &Lua, smelt: &LuaTable, shared: &Arc<LuaShared>) -> Lu
         "Managed git worktrees that smelt creates under `smelt.settings.worktree_root`.",
         Tier::Host,
     )?;
-    m.fn_(
+    m.at(Home::Session).fn_(
         "dir",
         "Directory that holds the managed worktrees smelt creates from the current cwd, following `smelt.settings.worktree_root`. Returns `nil` outside a git repository or for an invalid root.",
         &[],

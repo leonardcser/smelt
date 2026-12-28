@@ -3,12 +3,8 @@ use crate::GuestName;
 use std::io;
 use tokio::io::{Empty, Sink};
 
-pub(crate) async fn connect(_name: &str) -> Option<(Empty, Sink)> {
+pub(crate) async fn connect(_name: &GuestName) -> Option<(Empty, Sink)> {
     None
-}
-
-pub(crate) fn was_here(_name: &str) -> bool {
-    false
 }
 
 /// None can exist here.

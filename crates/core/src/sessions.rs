@@ -4,7 +4,7 @@ use serde_json::json;
 use smelt_control::wire::{Operation, Reply};
 use smelt_control::{
     ControlError, Here, Host, Launcher, Match, SavedProject, SavedSession, SessionError, Store,
-    UsageBy, UsageGroup, UsageQuery, UsageTotal,
+    UsageGroup, UsageQuery, UsageTotal,
 };
 use smelt_session::conversation::Query;
 use smelt_session::{SessionListMeta, SessionStorage, SessionStoreError};
@@ -64,7 +64,6 @@ fn describe(meta: SessionListMeta, places: &mut Placer) -> (SavedSession, bool) 
         cwd: meta.cwd,
         parent_id: meta.parent_id,
         started_by: meta.started_by,
-        ended: meta.ended,
         updated_at_ms: meta.updated_at_ms,
         created_at_ms: meta.created_at_ms,
         size_bytes: meta.text_bytes,
@@ -141,27 +140,11 @@ impl Store for Saved {
     }
 
     fn usage(&self, query: &UsageQuery) -> Result<Vec<UsageGroup>, SessionError> {
-        const HOUR_MS: u64 = 3_600_000;
-        let by = |key| query.by.contains(&key);
-        let every_ms = match (by(UsageBy::Hour), by(UsageBy::Day)) {
-            (true, _) => Some(HOUR_MS),
-            (false, true) => Some(24 * HOUR_MS),
-            (false, false) => None,
-        };
-        let groups = smelt_store::UsageQuery {
-            since_ms: query.since_ms,
-            until_ms: query.until_ms,
-            every_ms,
-            provider: by(UsageBy::Provider),
-            model: by(UsageBy::Model),
-            cwd: by(UsageBy::Project),
-            session: by(UsageBy::Session),
-        };
         let mut places = Placer::new(&smelt_paths::process_cwd(), None);
         let mut totals: Vec<UsageGroup> = Vec::new();
         // Several directories may belong to one project.
         let mut indexes = HashMap::new();
-        for group in self.0.usage(&groups).map_err(unreadable)? {
+        for group in self.0.usage(query).map_err(unreadable)? {
             let cwd = group.cwd.as_deref();
             let project = cwd.map(|cwd| project(places.lookup(cwd.as_ref()).0));
             let key = (
@@ -198,7 +181,7 @@ fn unreadable(error: SessionStoreError) -> SessionError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use protocol::{RequestUsage, TokenUsage};
+    use protocol::{RequestUsage, TokenUsage, UsageBy};
 
     #[tokio::test]
     async fn usage_is_added_up_by_what_was_asked_for() {

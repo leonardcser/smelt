@@ -6,21 +6,13 @@
 
 use super::Viewer;
 use smelt_control::wire::Operation;
-use smelt_control::{Action, ModelInfo, Prompt, Queued, SessionChange, Snapshot};
-use smelt_core::commands::{parse_command_line, session_command_line, ParsedCommand};
-use smelt_core::host::{Queues, SessionStatus};
-use smelt_core::lua::CommandBusyBehavior;
-use smelt_core::typed::{self, Submission};
+use smelt_control::{Action, ModelInfo, SessionChange, Snapshot};
+use smelt_core::host::SessionStatus;
 use smelt_core::{ActiveModel, ModelAvailability};
-use smelt_kernel::queue::QueueStage;
-use smelt_transcript::transcript_model::Block;
-use std::time::SystemTime;
 
 struct Sent {
     /// How an update names it.
     key: String,
-    /// Its place among everything that the user sent.
-    number: u64,
     what: What,
     /// The session did it.
     done: bool,
@@ -31,22 +23,24 @@ struct Sent {
 /// What this UI shows of an action by itself.
 pub(super) enum What {
     Change(SessionChange),
-    /// The session may still decide whether it keeps the message after an
-    /// update came.
-    Message(Lands),
+    /// The text of a message or command. The session may still decide whether it
+    /// keeps it after an update came.
+    Message(String),
     /// Nothing, but an update that names it shows those before it too.
     Other,
 }
 
-/// Where the session puts what the user sends, as far as this UI knows.
-pub(super) enum Lands {
-    /// It waits for the session to start, which then decides.
-    Start(Queued),
-    Queue(Queued),
-    /// It starts, and this block joins the transcript.
-    Transcript(Box<Block>),
-    /// It is a command, and only the session knows what comes of it.
-    Command,
+impl From<&Action> for What {
+    fn from(action: &Action) -> Self {
+        match action {
+            Action::Submit { prompt, .. } => Self::Message(prompt.text.clone()),
+            Action::Operation { operation } => match &**operation {
+                Operation::Change(change) => Self::Change(change.clone()),
+                _ => Self::Other,
+            },
+            _ => Self::Other,
+        }
+    }
 }
 
 impl Sent {
@@ -60,8 +54,6 @@ pub(super) struct Status {
     said: Option<Snapshot>,
     /// What no update shows yet, oldest first.
     sent: Vec<Sent>,
-    /// How many the user sent so far.
-    count: u64,
 }
 
 impl Status {
@@ -71,10 +63,8 @@ impl Status {
     }
 
     pub(super) fn sent(&mut self, key: String, what: What) {
-        self.count += 1;
         self.sent.push(Sent {
             key,
-            number: self.count,
             what,
             done: false,
             shown: false,
@@ -127,41 +117,13 @@ impl Status {
         sent.any(|sent| matches!(sent.what, What::Message(_)))
     }
 
-    /// The messages that no update shows yet, with the number of each.
-    fn unshown(&self) -> impl Iterator<Item = (u64, &Lands)> {
+    /// The messages that no update shows yet.
+    pub(super) fn sending(&self) -> impl Iterator<Item = &str> {
         let unshown = self.sent.iter().filter(|sent| !sent.shown);
         unshown.filter_map(|sent| match &sent.what {
-            What::Message(lands) => Some((sent.number, lands)),
+            What::Message(text) => Some(text.as_str()),
             What::Change(_) | What::Other => None,
         })
-    }
-
-    /// Those that wait in the session, or for it to start.
-    pub(super) fn queued(&self) -> impl Iterator<Item = &Queued> {
-        self.unshown().filter_map(|(_, lands)| match lands {
-            Lands::Start(queued) | Lands::Queue(queued) => Some(queued),
-            Lands::Transcript(_) | Lands::Command => None,
-        })
-    }
-
-    /// Whether one of them waits in the queue of the session.
-    pub(super) fn has_queued(&self) -> bool {
-        let mut unshown = self.unshown();
-        unshown.any(|(_, lands)| matches!(lands, Lands::Queue(_)))
-    }
-
-    /// Those that join the transcript, with the number of each.
-    pub(super) fn started(&self) -> impl Iterator<Item = (u64, &Block)> {
-        self.unshown().filter_map(|(number, lands)| match lands {
-            Lands::Transcript(block) => Some((number, &**block)),
-            Lands::Start(_) | Lands::Queue(_) | Lands::Command => None,
-        })
-    }
-
-    /// Whether one of them starts a turn.
-    pub(super) fn starts_turn(&self) -> bool {
-        let mut started = self.started();
-        started.any(|(_, block)| matches!(block, Block::User { .. }))
     }
 
     pub(super) fn changes(&self) -> impl Iterator<Item = &SessionChange> {
@@ -177,96 +139,6 @@ impl Viewer {
     /// it starts like.
     pub(super) fn is_known(&self) -> bool {
         self.status().is_some() || self.known.carried.is_some()
-    }
-
-    /// What this UI shows of `action` until an update does.
-    pub(super) fn shown_of(&self, action: &Action) -> What {
-        match action {
-            Action::Submit { prompt, steer } => What::Message(self.lands(prompt, *steer)),
-            Action::Operation { operation } => match &**operation {
-                Operation::Change(change) => What::Change(change.clone()),
-                _ => What::Other,
-            },
-            _ => What::Other,
-        }
-    }
-
-    fn lands(&self, prompt: &Prompt, steer: bool) -> Lands {
-        let stage = match steer {
-            true => QueueStage::Request,
-            false => QueueStage::Turn,
-        };
-        let queued = |stage: QueueStage| Queued {
-            stage: stage.as_str().to_owned(),
-            text: prompt.text.clone(),
-            sent_at_ms: None,
-        };
-        if self.status().is_none() {
-            return Lands::Start(queued(stage));
-        }
-        let knows = |name: &str| self.command(name).is_some();
-        match session_command_line(prompt, knows).map(parse_command_line) {
-            Some(ParsedCommand::Shell { script }) if !script.is_empty() => {
-                return Lands::Transcript(Box::new(Block::Exec {
-                    command: script.to_owned(),
-                    output: String::new().into(),
-                }));
-            }
-            Some(ParsedCommand::Slash { name, .. })
-                if self.queues().commands && self.command_waits(name) => {}
-            Some(_) => return Lands::Command,
-            None => {}
-        }
-        if let Some(stage) = self.waits_as(stage) {
-            return Lands::Queue(queued(stage));
-        }
-        let Submission {
-            content,
-            display,
-            placement,
-        } = Submission::from(&typed::attached(prompt.clone()));
-        let now = protocol::clock::unix_ms(SystemTime::now());
-        let (display, placement) = (Some(display.as_str()), placement.as_ref());
-        let block = Block::user_message(&content, display, placement, false, Some(now));
-        Lands::Transcript(Box::new(block))
-    }
-
-    /// What a message for `stage` waits for if the user sends it now. `None` if it
-    /// starts a turn.
-    pub fn waits_as(&self, stage: QueueStage) -> Option<QueueStage> {
-        let queues = self.queues();
-        let stage = match queues.steers {
-            true => stage,
-            false => QueueStage::Turn,
-        };
-        queues.messages.then_some(stage)
-    }
-
-    /// What the session queues if the user sends it now.
-    fn queues(&self) -> Queues {
-        let turn = &self.known.turn;
-        let starts = self.known.status.starts_turn();
-        // COMPAT(turn-queues): a session of 0.12 does not tell.
-        turn.queues.filter(|_| !starts).unwrap_or(Queues {
-            messages: self.works() || turn.turn_active,
-            commands: self.works() || turn.turn_active,
-            steers: starts || turn.turn_active,
-        })
-    }
-
-    /// The command `name` of the session.
-    fn command(&self, name: &str) -> Option<&serde_json::Value> {
-        let commands = self.known.commands.as_array()?;
-        commands.iter().find(|command| command["name"] == name)
-    }
-
-    /// Whether the command `name` waits for other work, whatever its arguments.
-    fn command_waits(&self, name: &str) -> bool {
-        let command = self.command(name);
-        command.is_some_and(|command| {
-            let busy = command["busy"].as_str().map(CommandBusyBehavior::parse);
-            command["busy_varies"] != true && matches!(busy, Some(Ok(busy)) if busy.queues())
-        })
     }
 
     /// What the session is like, with what the user changed since it said so.
@@ -392,13 +264,13 @@ mod tests {
     #[test]
     fn a_message_stays_until_the_session_took_it_and_an_update_shows_it() {
         let mut status = Status::default();
-        status.sent("message".into(), What::Message(Lands::Command));
+        status.sent("message".into(), What::Message("text".into()));
         status.update(Some("message"), None);
         assert!(status.has_message());
         status.done("message");
         assert!(!status.has_message());
 
-        status.sent("message".into(), What::Message(Lands::Command));
+        status.sent("message".into(), What::Message("text".into()));
         status.done("message");
         assert!(status.has_message());
         status.update(Some("message"), None);
@@ -409,7 +281,7 @@ mod tests {
     fn an_update_that_names_a_cancel_shows_what_came_before_it() {
         let cancelled = |gives_back: bool| {
             let mut status = two_changes();
-            status.sent("message".into(), What::Message(Lands::Command));
+            status.sent("message".into(), What::Message("text".into()));
             status.done("message");
             status.sent("cancel".into(), What::Other);
             if gives_back {

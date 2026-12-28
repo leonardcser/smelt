@@ -10,7 +10,7 @@ pub mod api;
 mod asks;
 pub(crate) mod changes;
 mod clients;
-pub mod commands;
+mod commands;
 pub mod config;
 pub mod context_window;
 pub(crate) mod control;
@@ -192,8 +192,6 @@ pub enum Event {
     OwnershipRecoveryReady,
     ContextWindow(Box<context_window::ContextWindowUpdate>),
     RewindPrepared(Box<rewind::RewindWorkerResult>),
-    /// The shell command that the session ran for its process ended.
-    ShellEnded(smelt_core::host::ExitStatus),
     /// A signal asks the process to end.
     Terminate,
 }

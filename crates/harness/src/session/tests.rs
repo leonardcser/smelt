@@ -191,6 +191,39 @@ async fn a_run_fails_when_the_engine_stops_during_the_turn() {
     )));
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_background_session_is_ready_only_if_it_launched_with_what_was_chosen() {
+    let launch = async |model: Option<&str>, lua: &str| {
+        let mut session = headless(lua).session;
+        session.core.startup_overrides.model = model.map(Into::into);
+        session.record_status_updates();
+        let options = RunOptions {
+            http_client: smelt_llm::http_client(),
+            resume: None,
+            initial_message: None,
+            stay: Stay::Background(Some(std::time::Duration::ZERO)),
+            handoff: None,
+        };
+        smelt_test_support::wait::finish("the session to end", session.run(options)).await;
+        let code = session.exit_status().map_or(0, |status| status.code);
+        let ready: Vec<_> = session.status_updates().iter().map(|it| it.ready).collect();
+        assert!(!ready.is_empty());
+        (code, ready)
+    };
+
+    // It stays ready while it ends.
+    let (code, ready) = launch(Some("test/model"), "").await;
+    assert_eq!(code, 0);
+    assert!(ready.iter().all(|ready| *ready), "{ready:?}");
+
+    let missing_default = "smelt.defaults.model = 'test/missing'";
+    for (model, lua) in [(Some("test/missing"), ""), (None, missing_default)] {
+        let (code, ready) = launch(model, lua).await;
+        assert_eq!(code, 1, "{model:?}");
+        assert!(ready.iter().all(|ready| !ready), "{model:?}: {ready:?}");
+    }
+}
+
 #[test]
 fn a_tool_that_needs_a_ui_is_denied_and_does_not_run_without_one() {
     let _runtime = crate::testing::enter_runtime();

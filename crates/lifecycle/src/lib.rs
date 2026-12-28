@@ -27,7 +27,7 @@ use smelt_core::managed_models::ManagedModels;
 use smelt_core::part::Part;
 use smelt_core::prompt_inputs::PromptInputs;
 use smelt_core::signals::{GenerationEvent, NoticeInvalidation, NotificationOperation};
-use smelt_core::{RuntimeInputs, RuntimeSelections, RuntimeState};
+use smelt_core::{RuntimeInputs, RuntimeSelections, RuntimeState, StartupError};
 use smelt_worktree::ProjectContext;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::TryRecvError;
@@ -56,7 +56,6 @@ pub struct Lifecycle<O> {
     pub workspace: Workspace,
     pub auto_reload: AutoReload,
     startup_selections: RuntimeSelections,
-    ignored_options: Option<String>,
     pending: Option<Pending<O>>,
     reconcile: bool,
 }
@@ -71,16 +70,9 @@ impl<O> Lifecycle<O> {
             workspace,
             auto_reload,
             startup_selections,
-            ignored_options: None,
             pending: None,
             reconcile: false,
         }
-    }
-
-    /// Why the config cannot satisfy the options of the command line, which
-    /// this process therefore runs without.
-    pub fn ignored_options(&self) -> Option<&str> {
-        self.ignored_options.as_deref()
     }
 
     pub fn transition(&self) -> Option<&LuaTransition<O>> {
@@ -341,12 +333,14 @@ pub trait Configured: Part {
         failure
     }
 
-    /// Read launch declarations without committing the generation or its effects.
-    fn preview_config(&mut self, source: LoadSource) -> Result<LuaDesiredState, String> {
+    /// What a launch would resolve the config to, without committing the
+    /// generation or its effects.
+    fn preview_config(&mut self, source: LoadSource) -> Result<RuntimeState, String> {
         let inputs = launch_inputs(self);
-        load_candidate(self, &inputs, source, None)
-            .map(|(generation, _)| generation.desired().clone())
-            .map_err(|failed| failed.message)
+        let (generation, _) =
+            load_candidate(self, &inputs, source, None).map_err(|failed| failed.message)?;
+        let LuaDesiredState { config, modes } = generation.desired().clone();
+        startup::resolve(&Default::default(), config, &modes).map(|resolved| resolved.runtime)
     }
 
     /// Fires the committed generation's `ready` event.
@@ -688,15 +682,11 @@ fn bring_up<P: Configured + ?Sized>(
     });
     let (generation, staged) = load_candidate(part, &prepared, source, state)?;
     let candidate_id = generation.id();
-    // Reported once the candidate shows.
-    let mut errors = Vec::new();
     let mut unresolved = None;
-    let resolved = resolve_candidate(part, generation.desired(), plan);
+    let resolved = resolve(part, generation.desired(), !plan.replaces_running())
+        .map_err(|error| LuaBringUpError::new("runtime_resolution", None, error));
     let (runtime, managed_models) = match resolved {
-        Ok((resolved, ignored)) => {
-            errors.extend(ignored);
-            resolved
-        }
+        Ok(resolved) => resolved,
         Err(error) if !plan.replaces_running() => {
             unresolved = Some(error);
             (part.parts().0.config.clone(), part.managed_models())
@@ -719,9 +709,11 @@ fn bring_up<P: Configured + ?Sized>(
         LuaBringUpError::new("activation", None, error)
     })?;
 
-    // The candidate validated: the running generation ends.
+    // The candidate validated: the running generation ends. Its errors are
+    // reported once the candidate shows.
+    let mut errors = Vec::new();
     if plan.replaces_running() {
-        errors.extend(part.emit_generation_event("unload", generation_event(plan.kind)));
+        errors = part.emit_generation_event("unload", generation_event(plan.kind));
     }
     part.commit(generation, staged);
     if plan.replaces_running() {
@@ -816,38 +808,9 @@ fn discard_candidate<P: Part + ?Sized>(part: &mut P, generation: u64) {
 /// The runtime config and managed model catalog that declarations resolve to.
 type Resolved = (RuntimeState, ManagedModels);
 
-/// Resolves a candidate's declarations into a runtime. Command-line overrides
-/// the loaded config cannot satisfy are dropped for the rest of the process
-/// rather than failing the config; the returned message says so.
-fn resolve_candidate<P: Configured + ?Sized>(
-    part: &mut P,
-    desired: &LuaDesiredState,
-    plan: &BringUp,
-) -> Result<(Resolved, Option<String>), LuaBringUpError> {
-    let launch = !plan.replaces_running();
-    let error = match resolve(part, desired, launch) {
-        Ok(resolved) => return Ok((resolved, None)),
-        Err(error) => error,
-    };
-    let overrides = &mut part.parts_mut().0.startup_overrides;
-    let config_only = smelt_core::StartupOverrides {
-        request_audit_env: overrides.request_audit_env,
-        ..Default::default()
-    };
-    if *overrides != config_only {
-        let dropped = std::mem::replace(overrides, config_only);
-        if let Ok(resolved) = resolve(part, desired, launch) {
-            let ignored = format!("command-line options ignored: {error}");
-            part.lifecycle_mut().ignored_options = Some(error);
-            return Ok((resolved, Some(ignored)));
-        }
-        part.parts_mut().0.startup_overrides = dropped;
-    }
-    Err(LuaBringUpError::new("runtime_resolution", None, error))
-}
-
 /// Resolves `desired` into a runtime. At launch the startup selections apply;
-/// later resolutions keep the current runtime's choices.
+/// later resolutions keep the current runtime's choices. Whether a launch can
+/// use what was chosen is up to the session, which checks it afterwards.
 fn resolve<P: Configured + ?Sized>(
     part: &P,
     desired: &LuaDesiredState,
@@ -873,7 +836,19 @@ fn resolve<P: Configured + ?Sized>(
         registered_modes: &desired.modes,
         selections,
         previous,
-        runs_session: core.frontend.runs_session(),
+    })
+    .map_err(|error| error.to_string())
+    // A config that takes the model away from a running session stays out.
+    .and_then(|runtime| {
+        let changes = previous.is_some_and(|old| old.model_selection != runtime.model_selection);
+        if changes && core.frontend.runs_session() {
+            if let Err(StartupError::Model { error, .. }) =
+                runtime.check_startup(&core.startup_overrides)
+            {
+                return Err(error);
+            }
+        }
+        Ok(runtime)
     })
     .map_err(|error| format!("runtime config reconciliation failed: {error}"))?;
     managed_models.mark_missing_credentials(&mut runtime);

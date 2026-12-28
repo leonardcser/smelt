@@ -193,7 +193,7 @@ end
 -- Frontmatter keys that map to CommandOverrides.
 local OVERRIDES = {
   provider = true, model = true, temperature = true, top_p = true, top_k = true,
-  min_p = true, repeat_penalty = true, reasoning_effort = true,
+  reasoning_effort = true,
 }
 
 local function build_overrides(fm)

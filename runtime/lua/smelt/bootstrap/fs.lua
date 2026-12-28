@@ -1,4 +1,5 @@
 local internal = __smelt_internal
+local home = internal.remote.home
 
 -- Run a filesystem operation: off the main thread when the caller is a task
 -- that can yield, inline otherwise. Returns the value, or nil and an error.
@@ -24,6 +25,7 @@ function smelt.fs.read(path, opts)
   opts = internal.options("smelt.fs.ReadOpts", opts)
   return run("read", false, { path = path, opts = opts })
 end
+home("fs.read", "machine")
 
 --- Describe the entry at `path`, following symlinks: `{ kind, size, mtime_ms }`
 --- where `kind` is `"file"`, `"dir"` or `"other"` and `mtime_ms` is Unix
@@ -33,6 +35,7 @@ end
 function smelt.fs.stat(path)
   return run("stat", false, { path = path })
 end
+home("fs.stat", "machine")
 
 --- List entries directly under `path` in no particular order, or return
 --- `nil, err`. Each entry has its full path and kind, following symlinks.
@@ -40,6 +43,7 @@ end
 function smelt.fs.read_dir(path)
   return run("read_dir", false, { path = path })
 end
+home("fs.read_dir", "machine")
 
 ---@class smelt.fs.GlobOpts
 ---@field limit? integer Most paths to return. Defaults to 200.
@@ -55,6 +59,7 @@ function smelt.fs.glob(pattern, path, opts)
   opts = internal.options("smelt.fs.GlobOpts", opts)
   return run("glob", false, { pattern = pattern, path = path, opts = opts })
 end
+home("fs.glob", "machine")
 
 --- Write `contents` to the file at `path`, creating or replacing it. Returns
 --- `true`, or `nil, err`. Raises in a module body, while the config loads.
@@ -62,6 +67,7 @@ end
 function smelt.fs.write(path, contents)
   return run("write", true, { path = path, contents = contents })
 end
+home("fs.write", "machine")
 
 --- Create directory `path` and any missing parents. An existing directory is
 --- not an error. Returns `true`, or `nil, err`. Raises in a module body.
@@ -69,6 +75,7 @@ end
 function smelt.fs.mkdir(path)
   return run("mkdir", true, { path = path })
 end
+home("fs.mkdir", "machine")
 
 ---@class smelt.fs.RemoveOpts
 ---@field recursive? boolean Delete a directory and everything in it.
@@ -80,6 +87,7 @@ function smelt.fs.remove(path, opts)
   opts = internal.options("smelt.fs.RemoveOpts", opts)
   return run("remove", true, { path = path, opts = opts })
 end
+home("fs.remove", "machine")
 
 --- Rename or move `from` to `to`, replacing a file at `to`. Returns `true`,
 --- or `nil, err`. Raises in a module body.
@@ -87,6 +95,7 @@ end
 function smelt.fs.rename(from, to)
   return run("rename", true, { from = from, to = to })
 end
+home("fs.rename", "machine")
 
 --- Copy the file `from` to `to`, replacing a file at `to`. Returns `true`,
 --- or `nil, err`. Raises in a module body.
@@ -94,6 +103,7 @@ end
 function smelt.fs.copy(from, to)
   return run("copy", true, { from = from, to = to })
 end
+home("fs.copy", "machine")
 
 ---@class smelt.fs.WatchOpts
 ---@field recursive? boolean Watch everything below `path`, not only the entries directly in it. Defaults to true.
@@ -127,3 +137,4 @@ function smelt.fs.watch(path, handler, opts)
     internal.fs.__watch_stop(watcher_id)
   end))
 end
+home("fs.watch", "stays")

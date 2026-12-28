@@ -4,6 +4,7 @@
 
 use crate::transcript_model::{BlockHistory, BlockId, TranscriptBlockRecordWithId};
 use smelt_store::{Result, SessionReader};
+use std::borrow::Borrow;
 use std::ops::Range;
 
 /// The records before the run as memory knew them at some time, for a thread that
@@ -67,12 +68,13 @@ impl<T> OlderRecords<T> {
 
     /// What `read` finds in one version of the store, which `open` gives. `None`
     /// when that can't be read now, or is no longer as memory was.
-    pub fn read<R>(
+    pub fn read<S: Borrow<SessionReader>, R>(
         &self,
-        open: impl FnOnce() -> Option<SessionReader>,
+        open: impl FnOnce() -> Option<S>,
         read: impl FnOnce(&StoredRecords<'_, T>) -> Result<Option<R>>,
     ) -> Option<R> {
-        let reader = self.aligned.then(open).flatten()?;
+        let store = self.aligned.then(open).flatten()?;
+        let reader: &SessionReader = store.borrow();
         let read = |reader: &SessionReader| {
             if let Some((record, block)) = self.known {
                 if reader.transcript_block_idx_at_record(record)? != Some(block.get()) {

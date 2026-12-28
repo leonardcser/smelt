@@ -3157,7 +3157,6 @@ dependencies = [
  "serde_json",
  "smelt-control",
  "smelt-core",
- "smelt-kernel",
  "smelt-protocol",
  "smelt-transcript",
  "tokio",

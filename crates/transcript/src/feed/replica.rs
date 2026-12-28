@@ -1,12 +1,11 @@
 //! The transcript as a client has it.
 
-use super::page::PROMPT_KIND;
 use super::Contents;
 use crate::transcript_content::{SharedContentSlice, TranscriptContent};
 use crate::transcript_model::{
     Block, BlockHistory, BlockId, BlockOrigin, ContentChannel, ToolState,
 };
-use protocol::feed::{Desync, Earlier, Entry, EntryChange, Page, Prompt, Update, Wanted};
+use protocol::feed::{Desync, Entry, EntryChange, Extent, Held, Join, Page, Prompt, Update};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -18,40 +17,32 @@ use std::time::{Duration, Instant};
 pub struct Replica {
     /// Whether an update arrived since it last had to start over.
     started: bool,
-    /// Saved entries of the whole transcript.
-    records: u64,
-    /// Saved entries before the known ones.
-    first: u64,
-    /// Whether the known entries go on to the end of the transcript.
-    end: bool,
-    /// The last message of the user before the known entries.
-    prompt: Option<Prompt>,
-    /// Whether the session told `prompt`, or that there is none.
-    prompt_known: bool,
+    extent: Extent,
     /// The calls that run, with how long each ran by when the session said so.
     running: HashMap<BlockId, (Duration, Instant)>,
-    /// The entries at the end of the history that the session does not know yet.
-    sent: Vec<BlockId>,
 }
 
-/// The entries that a client adds itself have IDs from here on, which no session
-/// reaches.
-const SENT_IDS: u64 = 1 << 62;
+/// How many entries at each end of a history can leave it.
+#[derive(Clone, Copy, Debug)]
+pub struct Spare {
+    front: usize,
+    back: usize,
+}
 
 impl Replica {
     /// Saved entries of the whole transcript.
     pub fn records(&self) -> u64 {
-        self.records
+        self.extent.records()
     }
 
     /// Saved entries before the first one in the history.
     pub fn earlier(&self) -> u64 {
-        self.first
+        self.extent.earlier()
     }
 
     /// Whether the history goes on to the end of the transcript.
     pub fn has_end(&self) -> bool {
-        self.end
+        self.extent.has_end()
     }
 
     /// Whether anything arrived yet.
@@ -61,37 +52,36 @@ impl Replica {
 
     /// The last message of the user before the first entry in the history.
     pub fn prompt(&self) -> Option<&Prompt> {
-        self.prompt.as_ref()
+        self.extent.prompt()
     }
 
     /// Whether [`Self::prompt`] is up to date. If not, a page of earlier entries
     /// brings it.
     pub fn prompt_known(&self) -> bool {
-        self.prompt_known
+        self.extent.prompt_known()
     }
 
     /// The entry to ask for more before, while there are any.
     pub fn earliest(&self, history: &BlockHistory) -> Option<u64> {
         let first = history.resident_blocks().next()?.1;
-        (self.first > 0).then_some(first.get())
+        (self.earlier() > 0).then_some(first.get())
     }
 
     /// The entry to ask for more after, unless the transcript ends with it.
     pub fn latest(&self, history: &BlockHistory) -> Option<u64> {
         let last = history.blocks().last()?;
-        (!self.end).then_some(last.get())
+        (!self.has_end()).then_some(last.get())
     }
 
-    /// Forgets entries at both ends of `history` until it holds no more than
-    /// `most` bytes, but at least `least`: an entry stays if less would be left
-    /// without it. The entries from `first` to `last` stay too. A page brings the
-    /// others back.
-    pub fn trim(
-        &mut self,
-        history: &mut BlockHistory,
+    /// The entries of `history` to forget so that about `least` bytes stay, but
+    /// never fewer. They are the ones furthest from those between `first` and
+    /// `last`, which stay too. `None` if all have to stay.
+    pub fn spare(
+        &self,
+        history: &BlockHistory,
         (first, last): (BlockId, BlockId),
-        (least, most): (usize, usize),
-    ) {
+        least: usize,
+    ) -> Option<Spare> {
         let known = history
             .resident_blocks()
             .map(|(_, id, saved)| (id, saved, history.entry_bytes(id)))
@@ -99,20 +89,15 @@ impl Replica {
         let size = |entries: &[(BlockId, bool, usize)]| {
             entries.iter().map(|(_, _, bytes)| bytes).sum::<usize>()
         };
-        let mut held = size(&known);
-        if held <= most {
-            return;
-        }
         let position = |wanted| known.iter().position(|(id, ..)| *id == wanted);
-        let Some((first, last)) = position(first).zip(position(last)) else {
-            return;
-        };
+        let (first, last) = position(first).zip(position(last))?;
+        let mut held = size(&known);
         let (mut start, mut end) = (0, known.len());
         let (mut above, mut below) = (size(&known[..first]), size(&known[last + 1..]));
-        while held > most && (start < first || end > last + 1) {
+        while start < first || end > last + 1 {
             let from_start = start < first && (above >= below || end == last + 1);
             let (_, _, bytes) = known[if from_start { start } else { end - 1 }];
-            if held - bytes < least {
+            if held < least + bytes {
                 break;
             }
             held -= bytes;
@@ -124,51 +109,30 @@ impl Replica {
                 below -= bytes;
             }
         }
-        let saved = known[..start].iter().filter(|(_, saved, _)| *saved).count();
         // Only the count of saved entries tells that some come before.
-        if self.first + saved as u64 > 0 {
-            let dropped = known[..start].iter().rev();
-            if let Some(prompt) = dropped.clone().find_map(|(id, ..)| history.prompt(*id)) {
-                self.prompt = Some(prompt);
-                self.prompt_known = true;
-            }
-            dropped.for_each(|(id, ..)| history.remove_block(*id));
-            self.first += saved as u64;
+        if self.earlier() == 0 && !known[..start].iter().any(|(_, saved, _)| *saved) {
+            start = 0;
         }
-        if end < known.len() {
-            self.end = false;
-            let dropped = known[end..].iter().rev();
-            dropped.for_each(|(id, ..)| history.remove_block(*id));
-        }
+        let back = known.len() - end;
+        (start > 0 || back > 0).then_some(Spare { front: start, back })
     }
 
-    /// Makes `blocks` the ones that the user sent and no update brought yet. Each
-    /// has a number that stays the same. They end the transcript, so they only
-    /// show while its end does, and until the next update arrives.
-    pub fn show_sent(
-        &mut self,
-        history: &mut BlockHistory,
-        blocks: impl IntoIterator<Item = (u64, Block)>,
-    ) {
-        let blocks = blocks.into_iter().filter(|_| self.started && self.end);
-        let blocks = blocks.map(|(number, block)| (BlockId::new(SENT_IDS + number), block));
-        let blocks = blocks.collect::<Vec<_>>();
-        if self.sent.iter().eq(blocks.iter().map(|(id, _)| id)) {
-            return;
+    /// Drops the entries `spare` from `history`. A page brings them back.
+    pub fn forget(&mut self, history: &mut BlockHistory, spare: Spare) {
+        let known = history.resident_blocks().map(|(_, id, saved)| (id, saved));
+        let known = known.collect::<Vec<_>>();
+        let (front, rest) = known.split_at(spare.front);
+        if !front.is_empty() {
+            let prompt = front.iter().rev().find_map(|(id, _)| history.prompt(*id));
+            let saved = front.iter().filter(|(_, saved)| *saved).count();
+            self.extent.forget_front(saved as u64, prompt);
         }
-        self.hide_sent(history);
-        for (id, block) in blocks {
-            let streaming = matches!(block, Block::Exec { .. });
-            let after = history.last_transcript_block_id();
-            history.insert_copy(id, after, block, Some(BlockOrigin::Accepted));
-            history.set_streaming(id, streaming);
-            self.sent.push(id);
+        let back = &rest[rest.len() - spare.back..];
+        if !back.is_empty() {
+            self.extent.forget_back();
         }
-    }
-
-    fn hide_sent(&mut self, history: &mut BlockHistory) {
-        for id in self.sent.drain(..) {
-            history.remove_block(id);
+        for (id, _) in front.iter().chain(back).rev() {
+            history.remove_block(*id);
         }
     }
 
@@ -195,7 +159,8 @@ impl Replica {
             EntryChange::Insert { entry, .. } | EntryChange::Put { entry } => Some(entry),
             _ => None,
         });
-        let paged = update.page.iter().flat_map(|page| &page.entries);
+        let found = update.page.iter().filter_map(|page| page.found.as_ref());
+        let paged = found.flat_map(|found| &found.entries);
         for entry in changed.chain(paged).filter(|entry| entry.tool.is_some()) {
             let id = BlockId::new(entry.id);
             if let Some(elapsed) = runs(history, id) {
@@ -209,93 +174,53 @@ impl Replica {
     }
 
     fn try_apply(&mut self, history: &mut BlockHistory, update: &Update) -> Result<(), Desync> {
-        self.hide_sent(history);
         if update.reset {
             history.clear();
             *self = Self {
                 started: true,
-                end: true,
+                extent: Extent::start(),
                 ..Self::default()
             };
         } else if !self.started {
             return Err(Desync::new("nothing is known yet"));
         }
         if let Some(transcript) = &update.transcript {
-            let complete = self.first == 0 && self.end;
+            let whole = self.extent.is_whole();
             for change in &transcript.changes {
-                if let EntryChange::Remove { id } = change {
-                    let removed = self.prompt.take_if(|prompt| prompt.id == *id);
-                    self.prompt_known &= removed.is_none();
-                }
                 self.apply_change(history, change)?;
             }
-            self.records = transcript.records;
-            self.count(history);
-            if history.is_empty() && !complete && !update.reset {
+            let held = history.record_count() as u64;
+            self.extent.count(transcript.records, held);
+            if history.is_empty() && !whole {
                 return Err(Desync::new("no known entry is left"));
             }
         }
         if let Some(page) = &update.page {
             self.apply_page(history, page)?;
-            self.count(history);
         }
         Ok(())
     }
 
-    /// Brings `first` up to date.
-    fn count(&mut self, history: &BlockHistory) {
-        let others = self.records.saturating_sub(history.record_count() as u64);
-        // While entries after the known ones are missing too, changes to others
-        // do not tell their place. They are most likely at the end, and the next
-        // page tells.
-        self.first = match self.end {
-            true => others,
-            false => self.first.min(others),
-        };
-    }
-
     fn apply_page(&mut self, history: &mut BlockHistory, page: &Page) -> Result<(), Desync> {
-        let gone = page.is_gone();
-        let mut after = None;
-        let mut known_records = 0;
-        match page.wanted {
-            Wanted::Before(Earlier { before, .. }) => {
-                let first = history.resident_blocks().next();
-                if first.is_none_or(|(_, id, _)| id.get() != before) {
-                    return Ok(());
-                }
-            }
-            Wanted::After { after: known } => {
-                let last = history.blocks().last().copied();
-                if self.end || last.is_none_or(|id| id.get() != known) {
-                    return Ok(());
-                }
-                after = last;
-                known_records = history.record_count() as u64;
-            }
-            // What the client has stays when there is nothing to move to.
-            Wanted::At { .. } if gone => return Ok(()),
-            Wanted::At { .. } => {
-                history.clear();
-                self.running.clear();
-            }
+        let first = history.resident_blocks().next().map(|(_, id, _)| id);
+        let last = history.blocks().last().copied();
+        let held = Held {
+            ends: first
+                .zip(last)
+                .map(|(first, last)| (first.get(), last.get())),
+            records: history.record_count() as u64,
+        };
+        let Some((join, found)) = self.extent.show(page, held)?.zip(page.found.as_ref()) else {
+            return Ok(());
+        };
+        if join == Join::Replace {
+            history.clear();
+            self.running.clear();
         }
-        if gone {
-            return Err(Desync::new("the session lacks a known entry"));
-        }
-        for entry in &page.entries {
+        let mut after = last.filter(|_| join == Join::Back);
+        for entry in &found.entries {
             insert(history, after, entry)?;
             after = Some(BlockId::new(entry.id));
-        }
-        if !matches!(page.wanted, Wanted::Before(_)) {
-            self.end = page.end;
-        }
-        if let Some(first) = page.first {
-            self.first = first.saturating_sub(known_records);
-        }
-        if !matches!(page.wanted, Wanted::After { .. }) {
-            self.prompt.clone_from(&page.prompt);
-            self.prompt_known = true;
         }
         Ok(())
     }
@@ -306,21 +231,14 @@ impl Replica {
         change: &EntryChange,
     ) -> Result<(), Desync> {
         match change {
-            EntryChange::Remove { id } => history.remove_block(BlockId::new(*id)),
+            EntryChange::Remove { id } => {
+                self.extent.removed(*id);
+                history.remove_block(BlockId::new(*id));
+            }
             EntryChange::Insert { after, entry } => {
-                let after = after.map(BlockId::new);
-                let placed = match after {
-                    Some(after) => history.contains(after),
-                    None => self.first == 0,
-                };
-                if placed {
-                    insert(history, after, entry)?;
-                } else if history.is_empty() || (self.first == 0 && self.end) {
-                    let id = entry.id;
-                    return Err(Desync::new(format!("entry {id} follows an unknown one")));
-                } else if self.end && entry.kind == PROMPT_KIND {
-                    // It comes before the known entries.
-                    self.prompt_known = false;
+                let has = |id| history.contains(BlockId::new(id));
+                if self.extent.takes(*after, has, history.is_empty(), entry)? {
+                    insert(history, after.map(BlockId::new), entry)?;
                 }
             }
             EntryChange::Put { entry } => {

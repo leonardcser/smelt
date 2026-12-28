@@ -3,6 +3,7 @@
 -- host resolves the request.
 
 local internal = __smelt_internal
+local home = internal.remote.home
 local require_yieldable = internal.require_yieldable
 
 -- Send an auxiliary request and wait for its answer. `send(on_response)`
@@ -40,6 +41,7 @@ function smelt.engine.ask(spec)
     return id, unsent(err)
   end)
 end
+home("engine.ask", "guarded")
 
 --- Summarize the older part of a conversation so it fits its model again,
 --- keeping the most recent exchanges word for word. The request inherits the
@@ -60,6 +62,7 @@ function smelt.engine.compact(spec)
   if not response then return nil, err end
   return { content = response.content, first_kept = first_kept }
 end
+home("engine.compact", "guarded")
 
 --- A conversation summary from `smelt.engine.compact`.
 ---@class smelt.engine.Summary
@@ -185,6 +188,7 @@ if smelt.session then
     if type(request) == "table" then return request, nil end
     return internal.await("smelt.session.rewind_points", internal.session.__rewind_points, request)
   end
+  home("session.rewind_points", "session")
 
   --- Read image `index` of the user message at `history_index` off the UI
   --- thread, as a `data:` URL. Must run in a yieldable task. Returns `nil, err`
@@ -195,6 +199,7 @@ if smelt.session then
   function smelt.session.message_image(history_index, index)
     return internal.await("smelt.session.message_image", internal.session.__message_image, history_index, index)
   end
+  home("session.message_image", "session")
 
   --- Save a copy of the current session as a new one, and stay in this one.
   --- Without any history yet, the new session holds `opts.messages` alone. A
@@ -209,6 +214,7 @@ if smelt.session then
     local result = smelt.task.external(function(id) internal.session.__start_fork_aside(id, opts) end)
     return result.id, result.err
   end
+  home("session.fork_aside", "session")
 
   --- Save a copy of the current session as a new one, and show that. Useful for
   --- branching off an experiment without losing the original timeline.
@@ -224,6 +230,7 @@ if smelt.session then
       smelt.notify.info("forked from " .. source)
     end)
   end
+  home("session.fork", "caller")
 end
 
 if smelt.worktree then
@@ -244,6 +251,7 @@ if smelt.worktree then
     if not switched then return nil, switch_err end
     return entered, nil
   end
+  home("worktree.enter", "session")
 
   --- List managed worktrees off the UI thread, sorted by name. Must run in a
   --- yieldable task. Rows are `{ name, branch, path, base, current }`.
@@ -253,6 +261,7 @@ if smelt.worktree then
   function smelt.worktree.list()
     return internal.await("smelt.worktree.list", internal.worktree.__list)
   end
+  home("worktree.list", "session")
 end
 
 --- Read and base64-encode a file as a `data:` URL off the main thread. Without
@@ -262,6 +271,7 @@ end
 function smelt.image.read_as_data_url(path, mime)
   return internal.await("smelt.image.read_as_data_url", internal.image.__read_as_data_url, path, mime)
 end
+home("image.read_as_data_url", "machine")
 
 --- Decode an image off the main thread into a small display copy for
 --- `smelt.layout.image`. Returns `{ data, original, width, height }` with the
@@ -273,6 +283,7 @@ end
 function smelt.image.display_snapshot(path)
   return internal.await("smelt.image.display_snapshot", internal.image.__display_snapshot, path)
 end
+home("image.display_snapshot", "machine")
 
 -- Apply a notebook edit (cell insert/replace/delete) described by `args` off
 -- the main thread and persist the new file under the per-path advisory lock.
@@ -292,6 +303,7 @@ function smelt.process.spawn_bg(command, opts)
   if err ~= nil then error(err, 2) end
   return id
 end
+home("process.spawn_bg", "session")
 
 --- Follow what background job `id` prints, starting with the output kept so far.
 --- The returned `Reg` stops following and leaves the job running. So does a
@@ -315,6 +327,7 @@ function smelt.process.follow(id, opts)
   )
   return smelt.reg.compose(smelt.reg.new(function() events:close() end), reader)
 end
+home("process.follow", "caller")
 
 --- Run `cmd` with `args` off the main thread and wait until it exits. Must run
 --- in a yieldable task. Inside a tool call the child runs in the call's
@@ -326,6 +339,7 @@ end
 function smelt.process.run(cmd, args, opts)
   return internal.await("smelt.process.run", internal.process.__run, cmd, args, opts)
 end
+home("process.run", "machine")
 
 --- A child process started by `smelt.process.spawn`. It is also a `Reg`.
 ---@class smelt.process.Process
@@ -384,6 +398,7 @@ function smelt.process.spawn(cmd, args, opts)
   )
   return setmetatable({ _id = id, _pid = pid, _reg = reg }, Process), nil
 end
+home("process.spawn", "stays")
 
 --- Load separate unstaged (index to worktree) and staged (HEAD to index) changes
 --- without passing patch bodies through Lua. Yields inside `smelt.spawn`; cancellation terminates Git. `cwd`
@@ -405,6 +420,7 @@ end
 function smelt.git.diff(opts)
   return internal.await("smelt.git.diff", internal.git.__diff, opts or {})
 end
+home("git.diff", "machine")
 
 --- Read the repository that contains `cwd` (default: the runtime workspace):
 --- its root, branch, upstream, remotes with browser URLs, and default branch.
@@ -414,6 +430,7 @@ end
 function smelt.git.repo(opts)
   return internal.await("smelt.git.repo", internal.git.__repo, opts or {})
 end
+home("git.repo", "machine")
 
 --- Load up to 50 commits, including merge commits.
 --- `branch` restricts history to base..HEAD; base defaults to main, then master.
@@ -424,6 +441,7 @@ end
 function smelt.git.history(opts)
   return internal.await("smelt.git.history", internal.git.__history, opts or {})
 end
+home("git.history", "machine")
 
 -- Apply `action` to the files or rows `sel` picks from `diff`, off the UI
 -- thread, and return its outcome.
@@ -457,6 +475,7 @@ end
 function smelt.git.stage(diff, sel, action)
   return change("smelt.git.stage", diff, sel, action)
 end
+home("git.stage", "machine")
 
 --- Throw away the unstaged changes `sel` picks from a Git snapshot, chosen
 --- as `smelt.git.stage` chooses them, all in the unstaged section: tracked
@@ -467,6 +486,7 @@ end
 function smelt.git.discard(diff, sel)
   return change("smelt.git.discard", diff, sel, "discard")
 end
+home("git.discard", "machine")
 
 --- Line totals of commits against their first parent, keyed by full commit ID:
 --- `{ [id] = { additions, deletions, binary } }`. Git diffs every listed commit,
@@ -477,6 +497,7 @@ end
 function smelt.git.stats(opts)
   return internal.await("smelt.git.stats", internal.git.__stats, opts)
 end
+home("git.stats", "machine")
 
 --- Perform an HTTP GET against `url`. Must run in a yieldable task; cancelling
 --- it drops the request and raises `{ kind = "cancelled" }`. `truncated`
@@ -500,6 +521,7 @@ end
 function smelt.auth.request(provider, opts)
   return internal.await("smelt.auth.request", internal.auth.__request, provider, opts)
 end
+home("auth.request", "session")
 
 --- Fetch parsed managed-provider usage. Credentials stay in Rust; Lua receives
 --- provider-neutral rows with `{ label, used, limit, reset_at_ms? }`.
@@ -513,6 +535,7 @@ end
 function smelt.auth.managed_usage(provider)
   return internal.await("smelt.auth.managed_usage", internal.auth.__managed_usage, provider)
 end
+home("auth.managed_usage", "session")
 
 --- Redeem one usage limit reset credit of `provider` (`codex` or `claude-code`)
 --- using credentials matching `opts.scope`. Returns the provider's message, or
@@ -521,3 +544,4 @@ end
 function smelt.auth.redeem_usage_reset(provider, opts)
   return internal.await("smelt.auth.redeem_usage_reset", internal.auth.__redeem_usage_reset, provider, opts)
 end
+home("auth.redeem_usage_reset", "session")

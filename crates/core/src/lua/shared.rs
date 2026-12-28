@@ -62,7 +62,7 @@ pub enum CommandBusyBehavior {
 }
 
 impl CommandBusyBehavior {
-    pub fn parse(value: &str) -> Result<Self, String> {
+    pub(crate) fn parse(value: &str) -> Result<Self, String> {
         match value {
             "run" => Ok(Self::Run),
             "reject" => Ok(Self::Reject),

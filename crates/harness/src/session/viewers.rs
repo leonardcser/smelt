@@ -1,5 +1,5 @@
 //! The UIs that show the session to a user. The session needs none to work.
-use smelt_control::Viewer;
+use smelt_control::ViewerPresence;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 pub struct Viewers {
@@ -10,7 +10,7 @@ pub struct Viewers {
 
 struct Present {
     connection: u64,
-    viewer: Viewer,
+    viewer: ViewerPresence,
 }
 
 /// The connection of a viewer. Dropping it tells the session.
@@ -36,7 +36,7 @@ impl Default for Viewers {
 }
 
 impl Viewers {
-    pub(crate) fn join(&mut self, viewer: Viewer) -> Presence {
+    pub(crate) fn join(&mut self, viewer: ViewerPresence) -> Presence {
         self.connections += 1;
         // Its last connection may not have noticed yet that it is lost.
         self.leave(&viewer.id);
@@ -55,7 +55,7 @@ impl Viewers {
     }
 
     /// `viewer` says how it is now.
-    pub(crate) fn update(&mut self, viewer: Viewer) {
+    pub(crate) fn update(&mut self, viewer: ViewerPresence) {
         let mut present = self.present.iter_mut();
         if let Some(present) = present.find(|present| present.viewer.id == viewer.id) {
             present.viewer = viewer;
@@ -75,7 +75,7 @@ impl Viewers {
     }
 
     /// The viewers in front of a user. A preview is one only while it is used.
-    fn used(&self) -> impl DoubleEndedIterator<Item = &Viewer> {
+    fn used(&self) -> impl DoubleEndedIterator<Item = &ViewerPresence> {
         let viewers = self.present.iter().map(|present| &present.viewer);
         viewers.filter(|viewer| !viewer.preview || viewer.focused || viewer.holds.is_some())
     }
@@ -103,8 +103,8 @@ impl Viewers {
 }
 
 #[cfg(test)]
-fn viewer(pid: u32, focused: bool, preview: bool) -> Viewer {
-    Viewer {
+fn viewer(pid: u32, focused: bool, preview: bool) -> ViewerPresence {
+    ViewerPresence {
         id: pid.to_string(),
         pid: Some(pid),
         focused,
@@ -138,7 +138,7 @@ fn a_preview_counts_as_a_viewer_only_while_it_is_used() {
     assert!(viewers.is_empty());
     viewers.update(viewer(7, true, true));
     assert_eq!((viewers.window(), viewers.focused()), (Some(7), Some(true)));
-    viewers.update(Viewer {
+    viewers.update(ViewerPresence {
         holds: Some("a draft".into()),
         ..viewer(7, false, true)
     });

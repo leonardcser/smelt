@@ -5,7 +5,7 @@
 
 --- Run a handler when something happens, such as `turn_start`, `tool_start` or `turn_complete`. It gets the payload and the event name. For state with a current value, use `smelt.signal`.
 ---
---- `prompt_submit` fires when a message is accepted, not for commands or empty input. `kind` is `"send"` (now), `"turn"` (next turn) or `"request"` (steer), `empty` means that no text or attachment is left, and `modal` that a dialog is open.
+--- `prompt_submit` fires when a message is accepted, not for commands or empty input. `kind` is `"turn"`, or `"request"` to steer, `empty` means that no text or attachment is left, and `modal` that a dialog is open.
 ---
 --- `ready` and `unload` mark the life of your config. Their handlers cannot yield.
 ---

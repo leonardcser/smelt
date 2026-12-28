@@ -5,6 +5,7 @@ use std::rc::Rc;
 use protocol::{TokenUsage, TurnMeta};
 use smelt_control::Actor;
 use smelt_core::host::{SubmissionState, TurnPause, TurnReceipt, TurnReply};
+use smelt_core::session_control::Scope;
 use smelt_core::signals;
 use smelt_session::document::{TurnStateMutation, UsageMutation};
 
@@ -114,14 +115,12 @@ impl SessionTurns {
         &self,
         turn_active: bool,
         command: Option<String>,
-        queues: smelt_core::host::Queues,
     ) -> smelt_core::host::EngineState {
         smelt_core::host::EngineState {
             turn_active,
             continuation_token: self.continuation,
             pause: self.pause,
             command,
-            queues: Some(queues),
         }
     }
 
@@ -339,14 +338,29 @@ impl Session {
         };
         let complete = end == TurnEnd::Complete;
         self.settle_turn(id, end);
-        let complete = complete && self.completion_can_apply();
-        let session_id = self.conversation.id();
-        let control = &mut self.core.session_control;
-        match control.finish_turn(session_id, id, complete) {
-            Some(Ok(())) => self.conversation.document_mut().set_completed(true),
-            Some(Err(warning)) => self.notify_warn(warning.to_owned()),
-            None => {}
+        self.finish_scope(Scope::Turn(id), complete);
+    }
+
+    pub(super) fn finish_scope(&mut self, scope: Scope, succeeded: bool) -> bool {
+        if !self
+            .core
+            .session_control
+            .finish(self.conversation.id(), scope)
+        {
+            return false;
         }
+        if !succeeded || !self.completion_can_apply() {
+            self.warn_completion_skipped();
+            return false;
+        }
+        self.conversation.document_mut().set_completed(true);
+        true
+    }
+
+    pub(super) fn warn_completion_skipped(&mut self) {
+        self.notify_warn(
+            "session completion not applied: the work failed or more work is pending".into(),
+        );
     }
 
     /// Records how the turn ended - how long it ran, how fast, whether it was

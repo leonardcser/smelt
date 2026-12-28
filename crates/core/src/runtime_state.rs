@@ -319,6 +319,39 @@ pub struct RuntimeSelections {
     pub reasoning_effort: Option<ReasoningEffort>,
 }
 
+/// Why a session cannot work with what the command line or the config chose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartupError {
+    /// There is no such model. `by_option` tells whether the command line chose
+    /// it, not the config or an earlier choice.
+    Model { error: String, by_option: bool },
+    /// The model does not support the reasoning effort of the command line.
+    Reasoning(String),
+}
+
+impl StartupError {
+    /// Whether the command line asks for what the session cannot do. Anything
+    /// else can be put right while the session runs.
+    pub fn is_fatal(&self) -> bool {
+        match self {
+            Self::Model { by_option, .. } => *by_option,
+            Self::Reasoning(_) => true,
+        }
+    }
+}
+
+impl std::fmt::Display for StartupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Model {
+                error,
+                by_option: true,
+            } => write!(f, "{error}; `smelt models` lists what your config has"),
+            Self::Model { error, .. } | Self::Reasoning(error) => f.write_str(error),
+        }
+    }
+}
+
 /// One authoritative resolved application state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuntimeState {
@@ -364,6 +397,44 @@ impl RuntimeState {
             }
         }
         Ok(())
+    }
+
+    /// Whether the session can work with what `startup` and the config chose.
+    /// Only the session can tell: it knows more models than a UI does, which
+    /// keeps the name to show.
+    pub fn check_startup(&self, startup: &StartupOverrides) -> Result<(), StartupError> {
+        self.check_model(startup)
+            .map_err(|error| StartupError::Model {
+                error,
+                by_option: startup.model.is_some() || startup.api_base.is_some(),
+            })?;
+        match &startup.reasoning_effort {
+            Some(effort) => self
+                .check_reasoning(effort)
+                .map_err(StartupError::Reasoning),
+            None => Ok(()),
+        }
+    }
+
+    fn check_model(&self, startup: &StartupOverrides) -> Result<(), String> {
+        let selection = &self.model_selection;
+        if selection.active.is_some() {
+            return Ok(());
+        }
+        let Some(requested) = &selection.requested_key else {
+            return match &startup.api_base {
+                Some(_) => Err(
+                    "--model is required when using --api-base without a configured model".into(),
+                ),
+                None => Ok(()),
+            };
+        };
+        if managed_model_selection_is_pending(&self.providers, &self.available_models, requested) {
+            return Ok(());
+        }
+        config::resolve_model_ref(&self.available_models, requested)
+            .map(drop)
+            .map_err(|error| error.to_string())
     }
 
     /// The model a session's token counts are taken on.
@@ -425,10 +496,6 @@ pub struct RuntimeInputs<'a> {
     pub registered_modes: &'a [AgentMode],
     pub selections: &'a RuntimeSelections,
     pub previous: Option<&'a RuntimeState>,
-    /// Whether the agent runs in this process. Elsewhere the model is only a
-    /// guess at what the session uses, which knows more models and reports the
-    /// choices it cannot use.
-    pub runs_session: bool,
 }
 
 impl<'a> RuntimeInputs<'a> {
@@ -468,8 +535,6 @@ fn validate_model_overrides(overrides: &ModelConfigOverrides) -> Result<(), Reso
         [
             ("temperature", overrides.temperature),
             ("top_p", overrides.top_p),
-            ("min_p", overrides.min_p),
-            ("repeat_penalty", overrides.repeat_penalty),
         ],
     )
 }
@@ -481,8 +546,6 @@ fn validate_model(model: &config::ResolvedModel) -> Result<(), ResolveError> {
         [
             ("temperature", model.config.temperature),
             ("top_p", model.config.top_p),
-            ("min_p", model.config.min_p),
-            ("repeat_penalty", model.config.repeat_penalty),
             ("input_cost", model.config.input_cost),
             ("output_cost", model.config.output_cost),
             ("cache_read_cost", model.config.cache_read_cost),
@@ -597,22 +660,19 @@ fn reconcile_reasoning_effort(
     }
 }
 
-fn direct_model(startup: &StartupOverrides, model_name: &str) -> Result<ActiveModel, ResolveError> {
+/// The model `model_name` of the endpoint that `startup` names, if it does.
+fn direct_model(startup: &StartupOverrides, model_name: &str) -> Option<ActiveModel> {
     let api_base = match startup.api_base.clone() {
         Some(base) => base,
         None if startup.provider_type.as_deref() == Some("claude-code") => String::new(),
-        None => {
-            return Err(ResolveError(format!(
-                "unknown model or provider: {model_name}"
-            )))
-        }
+        None => return None,
     };
     let provider_type = startup.provider_type.clone().unwrap_or_else(|| {
         smelt_llm::ProviderKind::detect_from_url(&api_base)
             .as_config_str()
             .to_string()
     });
-    Ok(ActiveModel {
+    Some(ActiveModel {
         key: format!("@direct/{model_name}"),
         provider_name: provider_type.clone(),
         model_name: model_name.to_string(),
@@ -706,60 +766,57 @@ fn pending_selection(requested: String, source: ModelSelectionSource) -> ModelSe
     }
 }
 
+/// The choice of `requested`, without an active model as long as nothing here
+/// knows it. A remembered model that is gone counts as no choice.
 fn resolve_requested_selection(
     inputs: &RuntimeInputs<'_>,
     requested: &str,
     source: ModelSelectionSource,
-) -> Result<Option<ModelSelectionState>, ResolveError> {
-    match config::resolve_model_ref(inputs.available_models, requested) {
-        Ok(resolved) => Ok(Some(resolved_selection(inputs, resolved, source))),
-        Err(config::ResolveModelRefError::NotFound { .. })
-            if source == ModelSelectionSource::Cli
-                && (inputs.startup.api_base.is_some()
-                    || inputs.startup.provider_type.as_deref() == Some("claude-code")) =>
-        {
-            let mut active = direct_model(inputs.startup, requested)?;
-            inherit_unavailable_state(inputs, &mut active);
-            Ok(Some(ModelSelectionState {
-                requested_key: Some(active.key.clone()),
-                requested_by: ModelSelectionSource::Direct,
-                active: Some(active),
-            }))
-        }
-        Err(config::ResolveModelRefError::NotFound { .. })
-            if managed_model_selection_is_pending(
-                &inputs.config.providers,
-                inputs.available_models,
-                requested,
-            ) =>
-        {
-            Ok(Some(pending_selection(requested.to_string(), source)))
-        }
-        Err(config::ResolveModelRefError::NotFound { .. })
-            if matches!(
-                source,
-                ModelSelectionSource::Session | ModelSelectionSource::Remembered
-            ) =>
-        {
-            Ok(None)
-        }
-        Err(_) if !inputs.runs_session => {
-            Ok(Some(pending_selection(requested.to_string(), source)))
-        }
-        Err(error) => Err(ResolveError(error.to_string())),
+) -> Option<ModelSelectionState> {
+    let models = inputs.available_models;
+    let missing = match config::resolve_model_ref(models, requested) {
+        Ok(resolved) => return Some(resolved_selection(inputs, resolved, source)),
+        Err(error) => matches!(error, config::ResolveModelRefError::NotFound { .. }),
+    };
+    let direct = (missing && source == ModelSelectionSource::Cli)
+        .then(|| direct_model(inputs.startup, requested));
+    if let Some(mut active) = direct.flatten() {
+        inherit_unavailable_state(inputs, &mut active);
+        return Some(ModelSelectionState {
+            requested_key: Some(active.key.clone()),
+            requested_by: ModelSelectionSource::Direct,
+            active: Some(active),
+        });
     }
+    let remembered = matches!(
+        source,
+        ModelSelectionSource::Session | ModelSelectionSource::Remembered
+    );
+    if missing
+        && remembered
+        && !managed_model_selection_is_pending(&inputs.config.providers, models, requested)
+    {
+        return None;
+    }
+    Some(pending_selection(requested.to_string(), source))
 }
 
-fn resolve_model_selection(
-    inputs: &RuntimeInputs<'_>,
-) -> Result<ModelSelectionState, ResolveError> {
+fn resolve_model_selection(inputs: &RuntimeInputs<'_>) -> ModelSelectionState {
+    let choose = |requested: &str, source| {
+        resolve_requested_selection(inputs, requested, source)
+            .unwrap_or_else(|| pending_selection(requested.to_string(), source))
+    };
     let launched = inputs.launch().and_then(|startup| startup.model.as_deref());
     if let Some(requested) = launched {
-        return resolve_requested_selection(inputs, requested, ModelSelectionSource::Cli)?
-            .ok_or_else(|| ResolveError(format!("unknown model or provider: {requested}")));
+        return choose(requested, ModelSelectionSource::Cli);
     }
 
-    if let Some(previous) = inputs.previous {
+    // The config may name another default by now than one that was not found.
+    let previous = inputs.previous.filter(|previous| {
+        let selection = &previous.model_selection;
+        selection.active.is_some() || selection.requested_by != ModelSelectionSource::Default
+    });
+    if let Some(previous) = previous {
         let mut selection = previous.model_selection.clone();
         if let Some(requested) = selection.requested_key.as_deref() {
             if let Some(active) = selection.active.as_mut() {
@@ -771,32 +828,31 @@ fn resolve_model_selection(
                         active.availability = ModelAvailability::StaleCatalog;
                     }
                     apply_transport_overrides(active, inputs.startup);
-                    return Ok(selection);
+                    return selection;
                 }
             }
             if let Some(resolved) =
-                resolve_requested_selection(inputs, requested, selection.requested_by)?
+                resolve_requested_selection(inputs, requested, selection.requested_by)
             {
-                return Ok(resolved);
+                return resolved;
             }
         } else if selection.active.is_some() {
-            return Ok(selection);
+            return selection;
         }
     }
 
     if inputs.config.remember.model {
         if let Some(requested) = inputs.selections.model.as_deref() {
             if let Some(selection) =
-                resolve_requested_selection(inputs, requested, inputs.selections.model_source)?
+                resolve_requested_selection(inputs, requested, inputs.selections.model_source)
             {
-                return Ok(selection);
+                return selection;
             }
         }
     }
 
     if let Some(requested) = inputs.config.defaults.model.as_deref() {
-        return resolve_requested_selection(inputs, requested, ModelSelectionSource::Default)?
-            .ok_or_else(|| ResolveError(format!("unknown model or provider: {requested}")));
+        return choose(requested, ModelSelectionSource::Default);
     }
 
     // Static catalogs retain configuration order, while managed catalogs retain
@@ -808,18 +864,9 @@ fn resolve_model_selection(
         .find(|model| model.catalog.show_in_picker)
         .or_else(|| inputs.available_models.first())
     else {
-        if inputs.startup.api_base.is_some() {
-            return Err(ResolveError(
-                "--model is required when using --api-base without a configured model".into(),
-            ));
-        }
-        return Ok(ModelSelectionState::default());
+        return ModelSelectionState::default();
     };
-    Ok(resolved_selection(
-        inputs,
-        resolved,
-        ModelSelectionSource::CatalogDefault,
-    ))
+    resolved_selection(inputs, resolved, ModelSelectionSource::CatalogDefault)
 }
 
 fn same_context_target(left: Option<&ActiveModel>, right: Option<&ActiveModel>) -> bool {
@@ -873,7 +920,7 @@ pub fn resolve_runtime(inputs: RuntimeInputs<'_>) -> Result<RuntimeState, Resolv
         .request_audit_env
         .unwrap_or_else(|| RequestAuditMode::parse(&settings.request_audit).unwrap_or_default());
 
-    let model_selection = resolve_model_selection(&inputs)?;
+    let model_selection = resolve_model_selection(&inputs);
     let mut mode_cycle = resolve_mode_cycle(&inputs);
     let mode = resolve_mode(&inputs, &mut mode_cycle);
     let configured_reasoning_effort = inputs
@@ -885,15 +932,6 @@ pub fn resolve_runtime(inputs: RuntimeInputs<'_>) -> Result<RuntimeState, Resolv
     let launched_effort = inputs
         .launch()
         .and_then(|startup| startup.reasoning_effort.clone());
-    if let (Some(effort), Some(model)) = (&launched_effort, &model_selection.active) {
-        if inputs.runs_session && !model.reasoning_catalog().supports_reasoning_effort(effort) {
-            return Err(ResolveError(format!(
-                "reasoning effort '{}' is not supported by model '{}'",
-                effort.label(),
-                model.key
-            )));
-        }
-    }
     let reasoning_effort = launched_effort
         .or_else(|| inputs.previous.map(|state| state.reasoning_effort.clone()))
         .or_else(|| {
@@ -1166,7 +1204,6 @@ mod tests {
         let selections = RuntimeSelections::default();
         let modes = vec![AgentMode::read()];
         let initial = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &config,
             startup: &startup,
             available_models: &models,
@@ -1176,7 +1213,6 @@ mod tests {
         })
         .unwrap();
         let resolved_again = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &config,
             startup: &startup,
             available_models: &models,
@@ -1196,7 +1232,6 @@ mod tests {
         let models = config.resolve_models();
         let resolve = |reasoning_effort| {
             resolve_runtime(RuntimeInputs {
-                runs_session: true,
                 config: &config,
                 startup: &StartupOverrides::default(),
                 available_models: &models,
@@ -1222,7 +1257,6 @@ mod tests {
         let startup = StartupOverrides::default();
         let selections = RuntimeSelections::default();
         let mut initial = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &config,
             startup: &startup,
             available_models: &models,
@@ -1235,7 +1269,6 @@ mod tests {
         models[0].api_base = "https://changed.example/v1".into();
 
         let next = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &config,
             startup: &startup,
             available_models: &models,
@@ -1255,7 +1288,6 @@ mod tests {
         let models = config.resolve_models();
         let startup = StartupOverrides::default();
         let mut initial = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &config,
             startup: &startup,
             available_models: &models,
@@ -1310,7 +1342,6 @@ mod tests {
             ..Default::default()
         };
         let state = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &config,
             startup: &startup,
             available_models: &[],
@@ -1345,7 +1376,6 @@ mod tests {
         };
         let selections = RuntimeSelections::default();
         let initial = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &config,
             startup: &startup,
             available_models: &models,
@@ -1355,7 +1385,6 @@ mod tests {
         })
         .unwrap();
         let next = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &config,
             startup: &startup,
             available_models: &models,
@@ -1387,7 +1416,6 @@ mod tests {
         };
         let resolve = |previous: Option<&RuntimeState>| {
             resolve_runtime(RuntimeInputs {
-                runs_session: true,
                 config: &config,
                 startup: &startup,
                 available_models: &models,
@@ -1426,7 +1454,6 @@ mod tests {
         let config = provider_config();
         let models = config.resolve_models();
         let resolved = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &config,
             startup: &StartupOverrides::default(),
             available_models: &models,
@@ -1475,7 +1502,6 @@ mod tests {
         );
 
         let resolved = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &config,
             startup: &StartupOverrides::default(),
             available_models: &models,
@@ -1511,7 +1537,6 @@ mod tests {
         models[1].catalog.default_reasoning_effort = Some(ReasoningEffort::Low);
 
         let default = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &config,
             startup: &StartupOverrides::default(),
             available_models: &models,
@@ -1524,7 +1549,6 @@ mod tests {
         assert_eq!(default.reasoning_effort, ReasoningEffort::Low);
 
         let explicit = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &config,
             startup: &StartupOverrides {
                 model: Some("test/model-a".into()),
@@ -1559,7 +1583,6 @@ mod tests {
         for from_cli in [false, true] {
             config.defaults.reasoning_effort = (!from_cli).then(|| "max".into());
             let resolved = resolve_runtime(RuntimeInputs {
-                runs_session: true,
                 config: &config,
                 startup: &StartupOverrides {
                     model: Some(models[0].key.clone()),
@@ -1584,22 +1607,25 @@ mod tests {
         models[0].catalog.supported_reasoning_efforts =
             vec![ReasoningEffort::Low, ReasoningEffort::High];
 
-        let error = resolve_runtime(RuntimeInputs {
-            runs_session: true,
+        let startup = StartupOverrides {
+            reasoning_effort: Some(ReasoningEffort::Ultra),
+            ..Default::default()
+        };
+
+        let state = resolve_runtime(RuntimeInputs {
             config: &config,
-            startup: &StartupOverrides {
-                reasoning_effort: Some(ReasoningEffort::Ultra),
-                ..Default::default()
-            },
+            startup: &startup,
             available_models: &models,
             registered_modes: &[],
             selections: &RuntimeSelections::default(),
             previous: None,
         })
-        .unwrap_err();
+        .unwrap();
 
+        let error = state.check_startup(&startup).unwrap_err();
+        assert!(error.is_fatal());
         assert_eq!(
-            error.0,
+            error.to_string(),
             "reasoning effort 'ultra' is not supported by model 'test/model-a'"
         );
     }
@@ -1614,7 +1640,6 @@ mod tests {
         models[0].catalog.default_reasoning_effort = Some(ReasoningEffort::High);
 
         let state = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &config,
             startup: &StartupOverrides::default(),
             available_models: &models,
@@ -1639,7 +1664,6 @@ mod tests {
             ..Default::default()
         };
         let state = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &config,
             startup: &StartupOverrides {
                 model: Some("codex/future-model".into()),
@@ -1677,7 +1701,6 @@ mod tests {
                        startup: &StartupOverrides,
                        selections: &RuntimeSelections| {
             resolve_runtime(RuntimeInputs {
-                runs_session: true,
                 config,
                 startup,
                 available_models: &models,
@@ -1724,27 +1747,55 @@ mod tests {
     }
 
     #[test]
-    fn a_model_that_only_the_session_knows_is_left_to_it() {
+    fn an_unknown_model_keeps_its_name_and_only_the_check_fails() {
         let startup = StartupOverrides {
             model: Some("claude-code/opus".into()),
             settings: [("vim".to_string(), config::SettingValue::Bool(true))].into(),
             ..Default::default()
         };
-        let resolve = |runs_session| {
+        let state = resolve_runtime(RuntimeInputs {
+            config: &config::Config::default(),
+            startup: &startup,
+            available_models: &[],
+            registered_modes: &[],
+            selections: &RuntimeSelections::default(),
+            previous: None,
+        })
+        .unwrap();
+        assert!(state.settings.vim);
+        assert!(state.active_model().is_none());
+        let requested = state.model_selection.requested_key.as_deref();
+        assert_eq!(requested, Some("claude-code/opus"));
+        let error = state.check_startup(&startup).unwrap_err();
+        assert!(error.is_fatal());
+        let error = error.to_string();
+        assert!(error.contains("claude-code/opus") && error.contains("`smelt models`"));
+    }
+
+    #[test]
+    fn a_default_model_that_was_not_found_follows_the_config() {
+        let mut config = provider_config();
+        let models = config.resolve_models();
+        let startup = StartupOverrides::default();
+        let resolve = |config: &config::Config, previous: Option<&RuntimeState>| {
             resolve_runtime(RuntimeInputs {
-                runs_session,
-                config: &config::Config::default(),
+                config,
                 startup: &startup,
-                available_models: &[],
+                available_models: &models,
                 registered_modes: &[],
                 selections: &RuntimeSelections::default(),
-                previous: None,
+                previous,
             })
+            .unwrap()
         };
-        let elsewhere = resolve(false).unwrap();
-        assert!(elsewhere.settings.vim);
-        assert!(elsewhere.active_model().is_none());
-        assert!(resolve(true).is_err());
+        config.defaults.model = Some("test/missing".into());
+        let launched = resolve(&config, None);
+        let error = launched.check_startup(&startup).unwrap_err();
+        assert!(!error.is_fatal(), "no option chose it");
+
+        config.defaults.model = Some("test/model-a".into());
+        let reloaded = resolve(&config, Some(&launched));
+        assert_eq!(reloaded.active_model().unwrap().key, "test/model-a");
     }
 
     #[test]
@@ -1766,7 +1817,6 @@ mod tests {
             ..Default::default()
         };
         let pending = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &empty_config,
             startup: &startup,
             available_models: &[],
@@ -1779,7 +1829,6 @@ mod tests {
         let models = config.resolve_models();
 
         let resolved = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &config,
             startup: &startup,
             available_models: &models,
@@ -1802,7 +1851,6 @@ mod tests {
         let startup = StartupOverrides::default();
         let selections = RuntimeSelections::default();
         let empty = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &empty_config,
             startup: &startup,
             available_models: &[],
@@ -1814,7 +1862,6 @@ mod tests {
         let config = provider_config();
         let models = config.resolve_models();
         let resolved = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &config,
             startup: &startup,
             available_models: &models,
@@ -1833,7 +1880,6 @@ mod tests {
         let mut models = config.resolve_models();
         let startup = StartupOverrides::default();
         let mut initial = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &config,
             startup: &startup,
             available_models: &models,
@@ -1848,7 +1894,6 @@ mod tests {
         models[0].api_key_env.clear();
 
         let next = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &config,
             startup: &startup,
             available_models: &models,
@@ -1880,7 +1925,6 @@ mod tests {
             ..Default::default()
         };
         let state = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &config,
             startup: &startup,
             available_models: &models,
@@ -1925,7 +1969,6 @@ mod tests {
         let read = AgentMode::read();
         let plan = AgentMode::parse("plan").unwrap();
         let state = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &config,
             startup: &StartupOverrides {
                 mode: Some(read.clone()),
@@ -1953,7 +1996,6 @@ mod tests {
         let mut models = config.resolve_models();
         models.push(models[0].clone());
         let error = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &config,
             startup: &StartupOverrides::default(),
             available_models: &models,
@@ -1984,7 +2026,6 @@ mod tests {
             ..Default::default()
         };
         let error = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &config,
             startup: &StartupOverrides::default(),
             available_models: &[],
@@ -2006,7 +2047,6 @@ mod tests {
         let mut models = config.resolve_models();
         models[0].config.temperature = Some(f64::INFINITY);
         let error = resolve_runtime(RuntimeInputs {
-            runs_session: true,
             config: &config,
             startup: &StartupOverrides::default(),
             available_models: &models,

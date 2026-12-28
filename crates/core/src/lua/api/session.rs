@@ -5,7 +5,7 @@
 use super::delivery::DeliverSpec;
 use crate::busy::BusyToken;
 use crate::host::{try_with_session, with_running_session, with_session};
-use crate::lua::doc::Tier;
+use crate::lua::doc::{Home, Tier};
 use crate::lua::index::LuaIndex;
 use crate::lua::lua_type::LuaType;
 use crate::lua::module::LuaMod;
@@ -139,7 +139,6 @@ fn info_table(lua: &Lua, info: crate::host::SessionInfo) -> LuaResult<mlua::Tabl
     out.set("message_count", info.message_count)?;
     out.set("message_count_approximate", info.message_count_approximate)?;
     out.set("turn_count", info.turn_count)?;
-    out.set("compaction_count", info.compaction_count)?;
     out.set("tokens", usage_to_lua(lua, &info.usage)?)?;
 
     let worktree = lua.create_table()?;
@@ -177,7 +176,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             }
         },
     )?;
-    m.live_only_fn(
+    m.at(Home::Change).live_only_fn(
         "deliver",
         "Queue an event for the next model request, starting a turn if idle. Only the transcript shows the output of `process_ended`. Returns true, or `(nil, err)`.",
         &["spec"],
@@ -191,7 +190,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     )?;
     m.declaration_fn(
         "info",
-        "Return current session metadata as `{ id, title?, slug?, first_user_message?, parent_id?, created_at_ms, updated_at_ms, session_cwd?, artifact_dir, ephemeral, history_count, message_count, message_count_approximate, turn_count, compaction_count, tokens, worktree }`. `artifact_dir` is the absolute directory for artifacts the session owns, such as plans: `artifacts/<id>/` under the state directory, or a temporary directory removed at exit for an ephemeral session. `worktree` is `{ managed, project, branch, name, path }`. Live model, context and cost readings are in `status()`. The table is empty while no session runs, such as while the config loads.",
+        "Return current session metadata as `{ id, title?, slug?, first_user_message?, parent_id?, created_at_ms, updated_at_ms, session_cwd?, artifact_dir, ephemeral, history_count, message_count, message_count_approximate, turn_count, tokens, worktree }`. `artifact_dir` is the absolute directory for artifacts the session owns, such as plans: `artifacts/<id>/` under the state directory, or a temporary directory removed at exit for an ephemeral session. `worktree` is `{ managed, project, branch, name, path }`. Live model, context and cost readings are in `status()`. The table is empty while no session runs, such as while the config loads.",
         &[],
         |lua, ()| -> LuaResult<mlua::Table> {
             match try_with_session(|session| session.info()).flatten() {
@@ -200,7 +199,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             }
         },
     )?;
-    m.live_only_fn(
+    m.at(Home::Change).live_only_fn(
         "checkpoint",
         "Install a model-context checkpoint without deleting transcript history. Future model requests use the summary plus the model-visible messages from the boundary on. Returns whether it was installed: false when the boundary changes nothing or `guard` is dead. Use `smelt.session.model_messages()` to read the model-visible messages after checkpointing.",
         &["spec"],
@@ -220,7 +219,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             })
         },
     )?;
-    m.fn_(
+    m.at(Home::Session).fn_(
         "model_messages",
         "Return the model-visible message list for the next request as full `protocol::Message` rows, preserving multipart content, provider reasoning blocks, and tool metadata. If the session has a context checkpoint, this is the checkpoint summary plus retained live tail; otherwise it is the persisted transcript. Read-only.",
         &[],

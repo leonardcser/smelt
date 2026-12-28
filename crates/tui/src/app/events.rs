@@ -175,9 +175,9 @@ impl TuiApp {
     }
 
     /// Run post-submit edits before another key or deferred submit can change the draft.
-    pub(super) fn emit_prompt_submit(&mut self, queued: Option<QueueStage>) {
+    pub(super) fn emit_prompt_submit(&mut self, stage: QueueStage) {
         let event = smelt_core::signals::PromptSubmit {
-            kind: queued.map_or("send", QueueStage::as_str),
+            kind: stage.as_str(),
             empty: self.prompt_is_empty(),
             modal: self.ui.active_modal().is_some(),
         };
@@ -1171,7 +1171,13 @@ impl TuiApp {
         };
         let now = self.core.clock.instant_now();
         let copied = if self.win_uses_document_view(win_id) {
-            self.execute_document_view_command_for_win(win_id, command, viewport_rows, now)
+            self.execute_document_view_command_for_win(
+                win_id,
+                command,
+                register,
+                viewport_rows,
+                now,
+            )
         } else {
             let (win, buf) = self.ui.win_and_buf_mut(win_id, buf_id);
             let win = win.expect("window");

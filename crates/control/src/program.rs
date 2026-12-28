@@ -4,9 +4,11 @@ use tokio::process::Command;
 
 /// The `ssh` options for a program that uses a terminal.
 pub(crate) const TERMINAL: [&str; 3] = ["-t", "-o", "LogLevel=ERROR"];
-/// Those for one that uses pipes. A connection that went silent ends, so it can
-/// open again.
-pub(crate) const PIPES: [&str; 3] = ["-T", "-o", "ServerAliveInterval=5"];
+/// Those for one that uses pipes.
+pub(crate) const PIPES: [&str; 1] = ["-T"];
+/// A connection that went silent ends, so it can open again. Whoever opens a
+/// shared one does so for all of its users.
+const KEEP_ALIVE: [&str; 2] = ["-o", "ServerAliveInterval=5"];
 
 /// A program such as an editor or a shell.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -60,7 +62,7 @@ impl Program {
 /// The `ssh` that runs `line` on the machine `destination`.
 pub(crate) fn ssh(options: &[impl AsRef<str>], destination: &str, line: String) -> Program {
     let options = options.iter().map(AsRef::as_ref);
-    let words = ["ssh"].into_iter().chain(options);
+    let words = ["ssh"].into_iter().chain(options).chain(KEEP_ALIVE);
     let words = words.chain(["--", destination, &line]);
     Program {
         argv: words.map(str::to_owned).collect(),

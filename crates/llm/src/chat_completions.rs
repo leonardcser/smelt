@@ -226,25 +226,11 @@ pub fn build_body(
     if let Some(v) = config.top_k {
         body["top_k"] = serde_json::json!(v);
     }
-    if let Some(v) = config.min_p {
-        body["min_p"] = serde_json::json!(v);
-    }
-    if let Some(v) = config.repeat_penalty {
-        let key = if body.get("repeat_penalty").is_some() {
-            "repeat_penalty"
-        } else {
-            "repetition_penalty"
-        };
-        body[key] = serde_json::json!(v);
-    }
     if let Some(v) = config.max_tokens {
         body["max_tokens"] = serde_json::json!(v);
     }
     if let Some(v) = config.thinking_token_budget {
         body["thinking_token_budget"] = serde_json::json!(v);
-    }
-    if let Some(kwargs) = &config.chat_template_kwargs {
-        body["chat_template_kwargs"] = serde_json::json!(kwargs);
     }
 
     if effort != ReasoningEffort::Off {
@@ -763,10 +749,10 @@ mod tests {
         let messages = protocol::history_to_messages(&restored);
         let config = ModelConfig {
             supports_reasoning: Some(true),
-            chat_template_kwargs: Some(serde_json::Map::from_iter([(
-                "enable_thinking".into(),
-                json!(false),
-            )])),
+            extra_body: serde_json::Map::from_iter([(
+                "chat_template_kwargs".into(),
+                json!({"enable_thinking": false}),
+            )]),
             ..Default::default()
         };
         let target = Target {
@@ -898,7 +884,10 @@ mod tests {
                 ("template_option".into(), json!({"value": "custom"})),
             ]);
             let config = ModelConfig {
-                chat_template_kwargs: Some(kwargs.clone()),
+                extra_body: serde_json::Map::from_iter([(
+                    "chat_template_kwargs".into(),
+                    json!(kwargs),
+                )]),
                 ..Default::default()
             };
             let body = build_body(
@@ -1177,19 +1166,15 @@ mod tests {
     }
 
     #[test]
-    fn build_body_threads_temperature_top_p_top_k_min_p_repeat_penalty() {
+    fn build_body_sends_sampling_settings() {
         let mut c = cfg();
         c.temperature = Some(0.5);
         c.top_p = Some(0.9);
         c.top_k = Some(40);
-        c.min_p = Some(0.05);
-        c.repeat_penalty = Some(1.1);
         let body = build_body(&[user("hi")], &[], &target("m"), ReasoningEffort::Off, &c);
         assert_eq!(body["temperature"], 0.5);
         assert_eq!(body["top_p"], 0.9);
         assert_eq!(body["top_k"], 40);
-        assert_eq!(body["min_p"], 0.05);
-        assert_eq!(body["repetition_penalty"], 1.1);
     }
 
     #[test]

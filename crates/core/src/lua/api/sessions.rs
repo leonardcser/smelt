@@ -328,6 +328,18 @@ pub(super) fn register(lua: &Lua, smelt: &LuaTable, shared: &Arc<LuaShared>) -> 
             }))
         },
     )?;
+    let found = Arc::clone(shared);
+    m.private_live_only_fn(
+        "__find",
+        &["id"],
+        move |_, address: String| -> LuaResult<u64> {
+            let host = machine(None)?;
+            Ok(found.start_cancellable(async move {
+                let client = host.find(&address).await.map_err(|e| e.to_string())?;
+                LuaJson::new(client.address())
+            }))
+        },
+    )?;
     let list = Arc::clone(shared);
     m.private_live_only_fn(
         "__list",

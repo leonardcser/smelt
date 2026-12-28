@@ -3,7 +3,7 @@
 
 use super::mode::LuaModeName;
 use crate::host::{try_with_core, try_with_session_core};
-use crate::lua::doc::Tier;
+use crate::lua::doc::{Home, Tier};
 use crate::lua::lua_type::LuaType;
 use crate::lua::module::LuaMod;
 use crate::lua::LuaShared;
@@ -130,7 +130,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
     {
         let shared = Arc::clone(shared);
-        m.live_only_fn(
+        m.at(Home::Change).live_only_fn(
             "allow",
             "Let calls of `target.tool`, or calls that touch only paths beneath `target.path`, run at up to `access` without asking until the session ends. A `deny` rule still wins.",
             &["target", "access"],
@@ -147,7 +147,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     }
     {
         let shared = Arc::clone(shared);
-        m.fn_(
+        m.at(Home::Session).fn_(
             "allowed",
             "Return true when the user approved `target.tool`, or a directory holding `target.path`, at `access` or more this session.",
             &["target", "access"],
@@ -161,7 +161,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             },
         )?;
     }
-    m.live_only_fn(
+    m.at(Home::Change).live_only_fn(
         "clear",
         "Forget every session approval, for tools and for paths.",
         &[],

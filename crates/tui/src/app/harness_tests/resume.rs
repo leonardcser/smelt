@@ -643,6 +643,49 @@ fn resume_preview_shows_either_end_without_the_part_between() {
 }
 
 #[test]
+fn a_selection_made_while_a_preview_reads_another_place_keeps_its_entries() {
+    use smelt_edit::{DocumentCommand, Motion};
+    let guard = test_home_guard();
+    let mut app = open_resume_preview_of(&guard, 1_800);
+    let preview = app
+        .materialized_window_containing("tool-79")
+        .expect("the end of the saved session")
+        .win;
+    let read = app.tui.hold_next_session_preview_read();
+    let start = DocumentCommand::moving(Motion::BufferStart);
+    assert!(app.tui.command_waits(preview, start, None));
+    let window = app.tui.ui.win_mut(preview).unwrap();
+    let mut selected = window.document_view_state();
+    selected.selection_anchor = Some(selected.cursor);
+    window.set_document_view_state(selected);
+    assert!(window.selection_active());
+
+    drop(read);
+    app.wait_until("the start", |app| !app.tui.transcript.seek.is_waiting());
+    let held = app.tui.session_preview_records();
+    assert!(held > 80, "the preview holds {held} records");
+}
+
+#[test]
+fn resume_preview_goes_to_a_part_of_the_whole_session() {
+    use smelt_edit::{DocumentCommand, Motion};
+    let guard = test_home_guard();
+    let mut app = open_resume_preview_of(&guard, 1_800);
+    let preview = app
+        .materialized_window_containing("tool-79")
+        .expect("the end of the saved session");
+    let half = DocumentCommand::Move {
+        motion: Motion::MatchBracket,
+        count: Some(50),
+    };
+    assert!(app.tui.command_waits(preview.win, half, None));
+    app.wait_until("the middle", |app| !app.tui.transcript.seek.is_waiting());
+    app.render_silent();
+    assert!(app.materialized_window_containing("tool-39").is_some());
+    assert!(app.materialized_window_containing("tool-79").is_none());
+}
+
+#[test]
 fn resume_preview_scrollbar_drag_moves_thumb_with_pointer() {
     let guard = test_home_guard();
     let mut app = open_long_resume_preview(&guard);

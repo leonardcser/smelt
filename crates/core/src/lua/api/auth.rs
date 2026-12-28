@@ -1,6 +1,6 @@
 //! `smelt.auth` - authenticated provider helpers that keep credentials inside Rust.
 
-use crate::lua::doc::Tier;
+use crate::lua::doc::{Home, Tier};
 use crate::lua::module::LuaMod;
 use crate::lua::{LuaJson, LuaShared};
 use lua_doc_derive::LuaOpts;
@@ -38,7 +38,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "auth",
         "Authenticated provider helpers. Requests use smelt-managed credentials without exposing bearer tokens to Lua.",
         Tier::Host,
-    )?;
+    )?
+    .at(Home::Session);
 
     auth.fn_(
         "usage_scope",

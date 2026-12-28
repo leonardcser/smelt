@@ -2,7 +2,7 @@
 
 mod parse;
 
-pub use parse::{parse_command_line, session_command_line, ParsedCommand};
+pub use parse::{parse_command_line, ParsedCommand};
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, RwLock};

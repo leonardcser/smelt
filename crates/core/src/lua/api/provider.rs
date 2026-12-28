@@ -27,14 +27,8 @@ pub struct LuaProviderModel {
     pub top_p: Option<f64>,
     /// Default top-k sampling cutoff.
     pub top_k: Option<u32>,
-    /// Default minimum-probability cutoff.
-    pub min_p: Option<f64>,
     /// JSON fields merged into the provider's `extra_body` for this model.
     pub extra_body: Option<mlua::Table>,
-    /// Default repetition penalty. Sent as `repetition_penalty`.
-    pub repeat_penalty: Option<f64>,
-    /// JSON-compatible chat-template options forwarded to OpenAI-compatible servers, for example { enable_thinking = true }. Independent of reasoning_effort.
-    pub chat_template_kwargs: Option<mlua::Table>,
     /// Whether the model supports tool calls.
     pub tool_calling: Option<bool>,
     /// Cost per 1M input tokens in USD.
@@ -125,16 +119,33 @@ fn object(lua: &Lua, table: mlua::Table, field: &str) -> LuaResult<Object> {
     }
 }
 
+/// Server-specific options that are request fields rather than model options,
+/// with where to set each one.
+const REQUEST_FIELDS: &[(&str, &str)] = &[
+    ("min_p", "`extra_body.min_p`"),
+    (
+        "repeat_penalty",
+        "`extra_body.repetition_penalty`, or `extra_body.repeat_penalty` for llama.cpp",
+    ),
+    ("chat_template_kwargs", "`extra_body.chat_template_kwargs`"),
+];
+
+fn reject_request_fields(model: &mlua::Table) -> LuaResult<()> {
+    for (option, target) in REQUEST_FIELDS {
+        if model.contains_key(*option)? {
+            return Err(mlua::Error::external(format!(
+                "smelt.provider.Model: `{option}` is not a model option; set {target}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn extra_body(lua: &Lua, table: Option<mlua::Table>) -> LuaResult<Object> {
     let Some(table) = table else {
         return Ok(Object::new());
     };
     let body = object(lua, table, "extra_body")?;
-    if body.contains_key("repeat_penalty") && body.contains_key("repetition_penalty") {
-        return Err(mlua::Error::external(
-            "extra_body accepts either repeat_penalty or repetition_penalty, not both",
-        ));
-    }
     for key in [
         "model",
         "messages",
@@ -151,14 +162,6 @@ fn extra_body(lua: &Lua, table: Option<mlua::Table>) -> LuaResult<Object> {
                 "extra_body.{key} is managed by smelt"
             )));
         }
-    }
-    if body
-        .get("chat_template_kwargs")
-        .is_some_and(|v| !v.is_object() && !v.is_null())
-    {
-        return Err(mlua::Error::external(
-            "extra_body.chat_template_kwargs must be an object",
-        ));
     }
     Ok(body)
 }
@@ -189,18 +192,7 @@ impl LuaModelEntry {
     fn resolve(self, defaults: &Object) -> ModelConfig {
         let mut model = self.0;
         let mut body = defaults.clone();
-        if model.extra_body.contains_key("repetition_penalty") {
-            body.remove("repeat_penalty");
-        } else if model.extra_body.contains_key("repeat_penalty") {
-            body.remove("repetition_penalty");
-        }
         merge(&mut body, model.extra_body);
-        if let Some(serde_json::Value::Object(mut kwargs)) = body.remove("chat_template_kwargs") {
-            if let Some(explicit) = model.chat_template_kwargs {
-                merge(&mut kwargs, explicit);
-            }
-            model.chat_template_kwargs = Some(kwargs);
-        }
         model.extra_body = body;
         model
     }
@@ -213,8 +205,9 @@ impl FromLua for LuaModelEntry {
                 name: Some(s.to_string_lossy().to_string()),
                 ..Default::default()
             })),
-            mlua::Value::Table(_) => {
-                let m: LuaProviderModel = FromLua::from_lua(value, lua)?;
+            mlua::Value::Table(table) => {
+                reject_request_fields(&table)?;
+                let m: LuaProviderModel = FromLua::from_lua(mlua::Value::Table(table), lua)?;
                 let parse_effort = |label: String| {
                     protocol::ReasoningEffort::parse(&label)
                         .ok_or_else(|| mlua::Error::external("reasoning effort must not be empty"))
@@ -244,13 +237,7 @@ impl FromLua for LuaModelEntry {
                     temperature: m.temperature,
                     top_p: m.top_p,
                     top_k: m.top_k,
-                    min_p: m.min_p,
-                    repeat_penalty: m.repeat_penalty,
                     extra_body: extra_body(lua, m.extra_body)?,
-                    chat_template_kwargs: m
-                        .chat_template_kwargs
-                        .map(|table| object(lua, table, "chat_template_kwargs"))
-                        .transpose()?,
                     tool_calling: m.tool_calling,
                     input_cost: m.input_cost,
                     output_cost: m.output_cost,
@@ -417,13 +404,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                         row.set("temperature", m.temperature)?;
                         row.set("top_p", m.top_p)?;
                         row.set("top_k", m.top_k)?;
-                        row.set("min_p", m.min_p)?;
-                        row.set("repeat_penalty", m.repeat_penalty)?;
                         if !m.extra_body.is_empty() {
                             row.set("extra_body", value::from_json_preserving_nulls(lua, &serde_json::json!(m.extra_body))?)?;
-                        }
-                        if let Some(kwargs) = &m.chat_template_kwargs {
-                            row.set("chat_template_kwargs", value::from_json(lua, &serde_json::json!(kwargs))?)?;
                         }
                         row.set("tool_calling", m.tool_calling)?;
                         row.set("input_cost", m.input_cost)?;
@@ -468,6 +450,34 @@ mod tests {
         for fields in ["'a'", "messages = {}", "stream = false", "tools = {}"] {
             let source = format!("return {{ extra_body = {{ {fields} }} }}");
             assert!(lua.load(source).eval::<LuaModelEntry>().is_err());
+        }
+    }
+
+    #[test]
+    fn server_specific_model_options_name_their_extra_body_field() {
+        let lua = Lua::new();
+        for (field, targets) in [
+            ("min_p = 0.05", &["`extra_body.min_p`"][..]),
+            (
+                "repeat_penalty = 1.1",
+                &[
+                    "`extra_body.repetition_penalty`",
+                    "`extra_body.repeat_penalty` for llama.cpp",
+                ],
+            ),
+            (
+                "chat_template_kwargs = { enable_thinking = true }",
+                &["`extra_body.chat_template_kwargs`"],
+            ),
+        ] {
+            let error = lua
+                .load(format!("return {{ name = 'm', {field} }}"))
+                .eval::<LuaModelEntry>()
+                .unwrap_err()
+                .to_string();
+            for target in targets {
+                assert!(error.contains(target), "{field}: {error}");
+            }
         }
     }
 

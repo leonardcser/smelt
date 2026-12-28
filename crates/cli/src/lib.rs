@@ -104,6 +104,13 @@ impl Command {
         self
     }
 
+    /// Reject the flag or operand `a` together with any of `others`.
+    pub fn conflicts_with(mut self, a: &str, others: &[&str]) -> Self {
+        let pairs = others.iter().map(|b| (a.to_owned(), (*b).to_owned()));
+        self.conflicts.extend(pairs);
+        self
+    }
+
     /// Reject the flag or operand `a` without `b`.
     pub fn requires(mut self, a: impl Into<String>, b: impl Into<String>) -> Self {
         self.requires.push((a.into(), b.into()));

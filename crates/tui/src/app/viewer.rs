@@ -10,33 +10,21 @@ mod typing;
 pub(crate) use session::ViewerAccess;
 
 use super::session_preview::SessionPreview;
-use super::transcript::TranscriptNavigationDirection;
-use super::transcript_seek::{Needs, Side};
-use super::{NotificationOperation, QueueStage, Role, TuiApp};
+use super::transcript_seek::Side;
+use super::{NotificationOperation, QueueStage, Role, TuiApp, TRANSCRIPT_WIN};
 use crate::commands::CommandSource;
 use crate::input::PromptCut;
-use protocol::feed::{self, AgentUpdate, Desync, Earlier, Event, Update};
+use protocol::feed::{AgentUpdate, Desync, Event, Update};
 use smelt_control::{Action, Afterwards, Prompt, SessionChange};
 use smelt_core::host::SessionStatus;
 use smelt_core::messages::{MessageKind, Notice};
 use smelt_core::part::Part;
 use smelt_core::typed;
-use smelt_edit::{tail_scroll_top, AttachedText, RowIndex};
+use smelt_edit::AttachedText;
 use smelt_lifecycle::exit::{ExitKind, ExitStatus};
 use smelt_transcript::feed::Replica;
-use smelt_transcript::transcript_model::{BlockHistory, BlockId};
-use smelt_viewer::{part, News, Next, Opened, Viewer, PLENTY_BYTES};
-
-/// How many screens of the transcript are left above or below the viewport when
-/// the viewer asks for the entries that come next.
-pub(super) const FETCH_AHEAD: u64 = 10;
-
-/// How close the view gets to the end of `rows` known rows before a viewer with
-/// plenty of entries asks for more. Few rows may show many bytes, and then it
-/// keeps fewer of them ready.
-fn close_rows(screen: RowIndex, rows: RowIndex) -> RowIndex {
-    (screen * FETCH_AHEAD).min(rows / 8).max(screen * 2)
-}
+use smelt_transcript::transcript_model::BlockHistory;
+use smelt_viewer::{part, News, Next, Opened, Viewer};
 
 impl TuiApp {
     /// Whether this UI shows the session beside others.
@@ -95,7 +83,6 @@ impl TuiApp {
                     self.notify_error(error);
                 }
                 self.publish_status_signals();
-                self.change_transcript(Viewer::show_sent);
                 if let Some(prompt) = back {
                     self.take_back(prompt);
                 }
@@ -155,7 +142,7 @@ impl TuiApp {
     /// next, with `OSC 7635 ; session ; <address> BEL`.
     fn tell_session(&mut self, address: &str) {
         if self.previews() {
-            let told = format!("\x1b]7635;session;{address}\x07");
+            let told = smelt_term::Notice::Session(address).to_string();
             // Without a terminal nobody is there to hear it.
             let _ = self.write_terminal_control(told.as_bytes());
         }
@@ -171,7 +158,7 @@ impl TuiApp {
     }
 
     /// Has the viewer `change` what this UI has of the transcript.
-    fn change_transcript<T>(
+    pub(super) fn change_transcript<T>(
         &mut self,
         change: impl FnOnce(&mut Viewer, &mut BlockHistory) -> T,
     ) -> Option<T> {
@@ -180,7 +167,7 @@ impl TuiApp {
         };
         let history = self.transcript.history_mut();
         let changed = change(viewer, history);
-        let lacks_end = viewer.lacks_end(history);
+        let lacks_end = viewer.pages().lacks_end();
         self.transcript.set_lacks_end(lacks_end);
         Some(changed)
     }
@@ -188,7 +175,7 @@ impl TuiApp {
     /// Lets the time pass that the session does not tell.
     pub(super) fn pass_time(&mut self) {
         let now = self.core.clock.instant_now();
-        self.change_transcript(|viewer, history| viewer.pass_time(history, now));
+        self.change_transcript(|viewer, history| viewer.pages_mut().pass_time(history, now));
         self.change_agent_preview(|replica, history| {
             let before = history.change_revision();
             replica.pass_time(history, now);
@@ -250,26 +237,6 @@ impl TuiApp {
         self.reveal.finish_all();
     }
 
-    /// Whether `page` is of a place that nothing seeks any more. Its entries would
-    /// take the place of the ones that the user looks at.
-    fn is_late(&self, page: &feed::Page) -> bool {
-        let feed::Wanted::At { at } = page.wanted else {
-            return false;
-        };
-        let needs = self.transcript.seek.needs_in(super::TRANSCRIPT_WIN);
-        needs != Some(Needs::At(at)) || self.transcript_is_selected()
-    }
-
-    /// Takes the view to the top of the entries that took the place of the ones
-    /// before.
-    fn restart_transcript_view(&mut self) {
-        self.reveal.finish_all();
-        self.transcript.forget_view();
-        let width = self.transcript_width() as u16;
-        let rows = self.transcript.total_rows(&self.lua, width);
-        self.transcript_win_mut().restart_document_view(rows);
-    }
-
     fn show_update(&mut self, mut update: Update) {
         self.dismiss_operation_notification(NotificationOperation::SessionConnection);
         let now = self.core.clock.instant_now();
@@ -280,15 +247,16 @@ impl TuiApp {
         };
         match update.reset {
             true => self.clear_transcript(),
-            false => self.forget_distant_entries(),
+            false => self.forget_distant_entries(TRANSCRIPT_WIN),
         }
         let answered = update.page.is_some() || update.unread;
-        let late = update.page.as_ref().is_some_and(|page| self.is_late(page));
+        let page = update.page.as_ref();
+        let late = page.is_some_and(|page| self.is_late(TRANSCRIPT_WIN, page));
         let brings_page = update.page.is_some() && !late;
         // What waits for earlier entries goes on from the same content, which
         // moves down.
         let width = self.transcript_width() as u16;
-        let sought = self.transcript.seek.side_in(super::TRANSCRIPT_WIN);
+        let sought = self.transcript.seek.side_in(TRANSCRIPT_WIN);
         let moves_down = brings_page && sought == Some(Side::Before);
         let anchors = moves_down.then(|| self.capture_transcript_view_anchors(width, false));
         let shown =
@@ -300,11 +268,9 @@ impl TuiApp {
         if let Some(anchors) = anchors {
             self.restore_transcript_view_anchors(width, anchors);
         }
-        let page = update.page.as_ref();
-        if page
-            .is_some_and(|page| matches!(page.wanted, feed::Wanted::At { .. }) && !page.is_gone())
-        {
-            self.restart_transcript_view();
+        if Self::moves_to_place(update) {
+            self.reveal.finish_all();
+            self.restart_transcript_view(TRANSCRIPT_WIN);
         }
         if let Some(growth) = update.transcript.as_ref().filter(|_| !update.reset) {
             self.show_growth(growth);
@@ -414,161 +380,6 @@ impl TuiApp {
             .relay_event(&event.name, event.payload.clone());
     }
 
-    /// Rows of the entries that come before and after the known ones, which take
-    /// `known_rows`, if all are as tall.
-    pub(super) fn rows_outside_transcript(&self, known_rows: RowIndex) -> (RowIndex, RowIndex) {
-        let history = self.transcript.history();
-        let Some(viewer) = self.viewer() else {
-            return (0, 0);
-        };
-        let known = history.record_count() as u64;
-        let earlier = viewer.earlier();
-        let later = viewer.records().saturating_sub(earlier + known);
-        let rows = |records: u64| {
-            (u128::from(records) * u128::from(known_rows))
-                .checked_div(known.into())
-                .map_or(0, |rows| rows as RowIndex)
-        };
-        let above = viewer.earliest(history).map_or(0, |_| rows(earlier));
-        let below = viewer.latest(history).map_or(0, |_| rows(later));
-        (above, below)
-    }
-
-    /// The known entry that is closest to being behind `record` saved ones.
-    pub(super) fn closest_known_entry(&self, record: u64) -> Option<BlockId> {
-        let history = self.transcript.history();
-        let last = history.record_count().checked_sub(1)?;
-        let earlier = self.viewer()?.earlier();
-        let record = usize::try_from(record.saturating_sub(earlier)).unwrap_or(last);
-        history.block_at_record(record.min(last))
-    }
-
-    /// Whether the transcript has entries before the ones that this UI has.
-    pub(super) fn lacks_transcript_start(&self) -> bool {
-        let viewer = self.viewer();
-        viewer.is_some_and(|viewer| viewer.earlier() > 0)
-    }
-
-    /// The last message of the user before the entries that this UI has, if that
-    /// is what a search for `roles` in `direction` finds there.
-    pub(crate) fn prompt_above(
-        &self,
-        roles: &[&str],
-        direction: TranscriptNavigationDirection,
-    ) -> Option<&protocol::feed::Prompt> {
-        let found = roles == ["user"] && direction == TranscriptNavigationDirection::Previous;
-        self.viewer().filter(|_| found)?.prompt()
-    }
-
-    /// Keeps only the known entries near the view once there are too many of them.
-    /// Scrolling and jumps bring the others back.
-    fn forget_distant_entries(&mut self) {
-        let Some(viewer) = self.viewer() else {
-            return;
-        };
-        let goes_to_places = viewer.goes_to_places();
-        let selected = self.transcript_is_selected();
-        if !viewer.knows_too_much(self.transcript.history(), selected) {
-            return;
-        }
-        let Some((first, last)) = self.entries_in_use() else {
-            return;
-        };
-        let end = self.transcript.history().blocks().last().copied();
-        // Without pages of any place, nothing brings the last entries back.
-        let last = end.filter(|_| !goes_to_places).unwrap_or(last);
-        let width = self.transcript_width() as u16;
-        let follows = self.transcript_win().is_following_tail();
-        let anchors = self.capture_transcript_view_anchors(width, follows);
-        self.change_transcript(|viewer, history| {
-            viewer.forget_distant(history, (first, last), selected);
-        });
-        self.restore_transcript_view_anchors(width, anchors);
-    }
-
-    /// The first and last entry that the view needs, with some around them. `None`
-    /// while the view is on its way to others.
-    fn entries_in_use(&mut self) -> Option<(BlockId, BlockId)> {
-        let needs = self.transcript.seek.needs_in(super::TRANSCRIPT_WIN);
-        if needs.is_some() || self.transcript.has_pending_projection() {
-            return None;
-        }
-        let width = self.transcript_width() as u16;
-        let rows = self.transcript.total_rows(&self.lua, width);
-        let screen = RowIndex::from(self.layout.viewport_rows());
-        let window = self.transcript_win();
-        let follows = window.is_following_tail();
-        // Entries may have come since the last frame, and the next one shows the
-        // tail that is there by then.
-        let top = match follows {
-            true => tail_scroll_top(rows, self.layout.viewport_rows()),
-            false => window.scroll_top(),
-        };
-        let marks = window.document_view_state().marks();
-        // Following the tail leaves the cursor behind, until a key brings it back.
-        let left_behind = follows && !window.selection_active();
-        let cursor = (!left_behind).then_some(marks.cursor);
-        let marked = [cursor, marks.selection_anchor, marks.press];
-        let marked = marked.into_iter().flatten().map(|at| at.row);
-        let (first, last) = marked.fold((top, top + screen), |(first, last), row| {
-            (first.min(row), last.max(row))
-        });
-        // More than what the viewer asks for, or it would do so right away.
-        let margin = 2 * close_rows(screen, rows);
-        let (first, last) = (first.saturating_sub(margin), last + margin);
-        let blocks = self.transcript.history().blocks();
-        let (start, end) = (*blocks.first()?, *blocks.last()?);
-        let mut at = |row| {
-            let node = self.transcript.node_row_at_row(&self.lua, width, row)?;
-            Some(node.block_id())
-        };
-        let first = at(first).unwrap_or(start);
-        let last = (last < rows).then(|| at(last)).flatten();
-        Some((first, last.unwrap_or(end)))
-    }
-
-    /// Asks for the entries that something seeks, or for the ones next to the known
-    /// ones once the user comes near them, or to learn which message is above.
-    pub(super) fn fetch_entries(&mut self) {
-        let needs = self.transcript.seek.needs_in(super::TRANSCRIPT_WIN);
-        let Some(viewer) = self.viewer() else {
-            return;
-        };
-        let history = self.transcript.history();
-        let before = |through| {
-            let before = viewer.earliest(history)?;
-            Some(feed::Wanted::Before(Earlier { before, through }))
-        };
-        let after = || {
-            Some(feed::Wanted::After {
-                after: viewer.latest(history)?,
-            })
-        };
-        let wanted = match needs {
-            Some(Needs::Before { through }) => before(through),
-            Some(Needs::After) => after(),
-            Some(Needs::At(at)) => Some(feed::Wanted::At { at }),
-            Some(Needs::Found) => None,
-            None if viewer.waits_for_page() => None,
-            None => {
-                let screen = u64::from(self.layout.viewport_rows());
-                let top = self.transcript_scroll_top();
-                let rows = self.transcript_win().viewport.map_or(0, |it| it.total_rows);
-                let ahead = match history.resident_retained_bytes() >= PLENTY_BYTES {
-                    true => close_rows(screen, rows),
-                    false => screen * FETCH_AHEAD,
-                };
-                let near_start = top <= ahead || !viewer.prompt_known();
-                let near_end = top + screen + ahead >= rows;
-                let start = near_start.then(|| before(None)).flatten();
-                start.or_else(|| near_end.then(after).flatten())
-            }
-        };
-        if let Some((viewer, wanted)) = self.viewer_mut().zip(wanted) {
-            viewer.ask_for(wanted);
-        }
-    }
-
     /// Sends the prompt to the session, which decides when it runs.
     pub(super) fn submit_to_session(
         &mut self,
@@ -593,14 +404,13 @@ impl TuiApp {
         if text.is_empty() {
             return;
         }
-        let waits = self.viewer().and_then(|viewer| viewer.waits_as(stage));
         self.send_prompt(
             typed::prompt(&text, self.prompt.input.skip_shell_escape()),
             stage,
         );
         self.commit_prompt_submission(cut);
         self.prompt.history.push(typed);
-        self.emit_prompt_submit(waits);
+        self.emit_prompt_submit(stage);
     }
 
     /// Has the session run the command or shell script `line`.
@@ -614,7 +424,6 @@ impl TuiApp {
         if let Some(viewer) = self.viewer_mut() {
             let action = Action::Submit { prompt, steer };
             viewer.act("send the message", action, Some(back));
-            self.change_transcript(Viewer::show_sent);
         }
     }
 

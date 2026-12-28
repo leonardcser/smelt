@@ -85,7 +85,7 @@ pub use runtime::{Core, CoreOptions, FrontendKind};
 pub use runtime_state::{
     managed_model_selection_is_pending, resolve_runtime, ActiveModel, ModelAvailability,
     ModelSelectionSource, ModelSelectionState, ModelUnavailableReason, ResolveError, RuntimeInputs,
-    RuntimeSelections, RuntimeState, StartupOverrides,
+    RuntimeSelections, RuntimeState, StartupError, StartupOverrides,
 };
 pub use session_core::SessionCore;
 pub use signals::Signals;

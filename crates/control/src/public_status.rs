@@ -10,7 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -22,7 +22,6 @@ pub enum PublicState {
     NeedsAttention,
 }
 
-use protocol::session::ControlError;
 pub use protocol::session::PublicReason;
 
 /// A status record: which process wrote it and when, around what the process
@@ -40,8 +39,7 @@ pub struct PublicStatus {
     pub report: StatusReport,
 }
 
-/// The fields every version of smelt since 0.11.0 can read. They must never
-/// change.
+/// Stable fields that identify a live session even when its schema differs.
 #[derive(Deserialize)]
 struct Header {
     schema: u32,
@@ -90,11 +88,10 @@ pub struct StatusReport {
     #[serde(default)]
     pub messages: bool,
     /// Whether another terminal can show this session now.
-    ///
-    /// COMPAT(status-attachable): a smelt from before that was possible does
-    /// not say.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attachable: Option<bool>,
+    pub attachable: bool,
+    /// The session launched with all it needs. One that failed to launch says
+    /// `false` while it ends.
+    pub ready: bool,
     /// The process saves what is left and exits. Another can run the session
     /// once it is gone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -116,14 +113,6 @@ pub struct StatusReport {
     pub running_agents: u32,
     pub workspace: PublicWorkspace,
     pub session: PublicSession,
-}
-
-impl StatusReport {
-    /// Whether another terminal can show the session now. Fails if its smelt
-    /// never can.
-    pub(crate) fn can_be_shown(&self) -> Result<bool, ControlError> {
-        self.attachable.ok_or(ControlError::Outdated)
-    }
 }
 
 /// Session progress, independent of whether commands are accepted.
@@ -460,7 +449,8 @@ pub(crate) mod tests {
         StatusReport {
             control: None,
             messages: false,
-            attachable: Some(false),
+            attachable: false,
+            ready: true,
             ending: false,
             window: None,
             activity: LiveActivity::default(),
@@ -514,7 +504,8 @@ pub(crate) mod tests {
             .publish(StatusReport {
                 control: None,
                 messages: false,
-                attachable: Some(false),
+                attachable: false,
+                ready: true,
                 ending: false,
                 window: None,
                 activity: LiveActivity::default(),

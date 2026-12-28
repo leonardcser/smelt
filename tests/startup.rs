@@ -3247,6 +3247,11 @@ smelt.provider.register("local", {
     }
 }
 
+/// What a headless run prints that loaded its config and then refused the
+/// message of [`run_headless_config`].
+const HEADLESS_CONFIG_LOADED: &str = "error: \"/config-loaded\" requires interactive mode\n";
+
+/// Runs headless with `source` in its config, without a request to a model.
 fn run_headless_config(source: &str) -> std::process::Output {
     let home = tempfile::tempdir().expect("temporary headless home");
     let config = home.path().join("init.lua");
@@ -3275,7 +3280,7 @@ fn run_headless_config(source: &str) -> std::process::Output {
             "--config",
         ])
         .arg(config)
-        .arg("!printf headless-config-ok")
+        .arg("/config-loaded")
         .stdin(Stdio::null())
         .output()
         .expect("run headless CLI")
@@ -3691,7 +3696,7 @@ fn prompt_file_preserves_large_multiline_utf8_input() {
 }
 
 #[test]
-fn prompt_file_absolute_path_keeps_shell_escape_behavior() {
+fn headless_refuses_a_shell_command_without_asking_the_model() {
     let trial = run_headless_stream_with_launch(
         &[],
         StreamEnding::Eof,
@@ -3700,13 +3705,17 @@ fn prompt_file_absolute_path_keeps_shell_escape_behavior() {
         "openai-compatible",
         |home, command| {
             let path = home.join("prompt 界.txt");
-            std::fs::write(&path, "!printf file-shell-ok\n").unwrap();
+            std::fs::write(&path, "!printf file-shell\n").unwrap();
             command.arg("--prompt-file").arg(path);
         },
     );
-    assert_eq!(trial.status.code(), Some(0), "{}", trial.stderr);
+    assert_eq!(trial.status.code(), Some(1), "{}", trial.stderr);
     assert_eq!(trial.requests, 0);
-    assert_eq!(trial.stdout, "file-shell-ok");
+    assert!(trial.stdout.is_empty(), "{}", trial.stdout);
+    assert_eq!(
+        trial.stderr,
+        "error: \"!printf file-shell\" requires interactive mode\n"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3921,16 +3930,19 @@ fn prompt_file_read_error_preserves_cli_error_and_help_precedence() {
 fn prompt_file_non_unicode_paths_work_with_both_option_forms() {
     use std::os::unix::ffi::OsStrExt;
 
+    let answer =
+        stream_event(serde_json::json!({"choices": [{"delta": {"content": "file-path-ok"}}]}))
+            + &stream_finish();
     for inline in [false, true] {
         let trial = run_headless_stream_with_launch(
-            &[],
+            std::slice::from_ref(&answer),
             StreamEnding::Eof,
             "\"test-model\"",
             "text",
             "openai-compatible",
             |home, command| {
                 let path = home.join(std::ffi::OsStr::from_bytes(b"prompt-\xff.txt"));
-                std::fs::write(&path, "!printf file-path-ok").unwrap();
+                std::fs::write(&path, "Read this file.").unwrap();
                 if inline {
                     let mut arg = std::ffi::OsString::from("--prompt-file=");
                     arg.push(path);
@@ -3941,7 +3953,7 @@ fn prompt_file_non_unicode_paths_work_with_both_option_forms() {
             },
         );
         assert_eq!(trial.status.code(), Some(0), "{}", trial.stderr);
-        assert_eq!(trial.stdout, "file-path-ok");
+        assert_eq!(trial.stdout, "file-path-ok\n");
     }
 }
 
@@ -4975,12 +4987,12 @@ fn headless_stream_sends_extra_body_with_explicit_sampling_settings() {
             chat_template_kwargs = { enable_thinking = true, mode = "fast" },
         },
         models = { {
-            name = "test-model", temperature = 0, repeat_penalty = 1.1,
-            chat_template_kwargs = { enable_thinking = false },
+            name = "test-model", temperature = 0,
             extra_body = {
+                chat_template_kwargs = { enable_thinking = false },
                 seed = smelt.json.null, provider = { only = { "relace" } },
                 custom_params = { keep = 0, omit = smelt.json.null },
-                repeat_penalty = 1.3,
+                repetition_penalty = smelt.json.null, repeat_penalty = 1.1, min_p = 0.05,
             },
         } }"#,
         "json",
@@ -5003,6 +5015,7 @@ fn headless_stream_sends_extra_body_with_explicit_sampling_settings() {
         serde_json::json!({"enable_thinking": false, "mode": "fast"})
     );
     assert_eq!(body["repeat_penalty"], 1.1);
+    assert_eq!(body["min_p"], 0.05);
     assert!(body.get("repetition_penalty").is_none());
 }
 
@@ -5027,7 +5040,7 @@ fn headless_stream_thinking_disabled_replays_only_received_reasoning_fields() {
         let trial = run_headless_stream_with_model(
             &[tool, final_response],
             StreamEnding::Eof,
-            r#"{ name = "test-model", supports_reasoning = true, thinking_token_budget = 8192, max_tokens = 32768, chat_template_kwargs = { enable_thinking = false } }"#,
+            r#"{ name = "test-model", supports_reasoning = true, thinking_token_budget = 8192, max_tokens = 32768, extra_body = { chat_template_kwargs = { enable_thinking = false } } }"#,
         );
         assert_eq!(trial.status.code(), Some(0), "{}", trial.stderr);
         assert_eq!(trial.requests, 2);
@@ -5562,12 +5575,10 @@ local ok, err = pcall(smelt.engine.ask, { system = "test" })
 assert(not ok and tostring(err):find("smelt.spawn", 1, true), tostring(err))
 "#,
     );
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        HEADLESS_CONFIG_LOADED
     );
-    assert_eq!(output.stdout, b"headless-config-ok");
 }
 
 #[test]
@@ -5633,8 +5644,8 @@ fn headless_resume_continues_saved_history_with_one_cwd_note() {
 fn headless_prints_notices_raised_while_config_loads() {
     let output = run_headless_config(r#"smelt.notify.warn("config notice")"#);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stderr}");
     assert!(stderr.contains("warning: config notice"), "{stderr}");
+    assert!(stderr.ends_with(HEADLESS_CONFIG_LOADED), "{stderr}");
 }
 
 #[path = "support/control.rs"]
@@ -5920,7 +5931,7 @@ smelt.tools.register({{
 }
 
 #[test]
-fn headless_settings_load_before_shell_dispatch() {
+fn headless_settings_load_before_the_message() {
     let output = run_headless_config(
         r#"
 smelt.settings.autoupgrade = "off"
@@ -5929,21 +5940,16 @@ assert(smelt.settings.autoupgrade == "off")
 assert(smelt.settings.fast_mode == true)
 "#,
     );
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(output.stdout, b"headless-config-ok");
-    assert!(
-        output.stderr.is_empty(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        HEADLESS_CONFIG_LOADED
     );
 }
 
 #[test]
-fn headless_config_errors_prevent_shell_dispatch() {
+fn headless_config_errors_end_the_run_before_the_message() {
     for (source, problem) in [
         (
             "error('invalid headless config')",

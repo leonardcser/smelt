@@ -419,7 +419,7 @@ impl LuaExecution {
     }
 
     /// Whether the user's request to quit goes through: see
-    /// `smelt.quit_check`. A broken check never keeps the app open.
+    /// `smelt.exit_check`. A broken check never keeps the app open.
     pub(crate) fn confirm_quit(&self) -> bool {
         let result = smelt_core::lua::module::internal_api_function(
             &self.core.lua,

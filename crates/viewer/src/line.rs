@@ -7,6 +7,7 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 use protocol::feed::Found;
 use smelt_control::{
     Acted, Action, Afterwards, Client, Follow, FollowHandle, Followed, Prompt, SessionError, Start,
+    ViewerPresence,
 };
 use smelt_core::projects::SavedProjects;
 use std::ffi::OsString;
@@ -55,7 +56,7 @@ pub(super) struct Answered {
 }
 
 /// What the UI wants of the task.
-pub enum Wanted {
+pub enum LineCommand {
     Show(Box<Show>),
     /// Nothing more. The user leaves the session shown now, unless the UI comes
     /// back to it.
@@ -104,10 +105,10 @@ pub enum Opening {
 /// What connects a UI to the session it shows.
 pub(super) struct Line {
     /// This UI, as the session knows it.
-    pub ui: smelt_control::Viewer,
+    pub ui: ViewerPresence,
     /// Takes what the user does.
     pub session: FollowHandle,
-    wanted: mpsc::UnboundedSender<Wanted>,
+    wanted: mpsc::UnboundedSender<LineCommand>,
     news: mpsc::Receiver<Heard>,
     /// What else the UI waits for, if that has something to tell.
     pending: FuturesUnordered<BoxFuture<'static, Option<Heard>>>,
@@ -120,12 +121,12 @@ impl Line {
         client: &Client,
         opening: Opening,
         preview: bool,
-    ) -> (Self, mpsc::UnboundedReceiver<Wanted>) {
-        let ui = smelt_control::Viewer {
+    ) -> (Self, mpsc::UnboundedReceiver<LineCommand>) {
+        let ui = ViewerPresence {
             // It hears from its terminal when the user comes to it.
             focused: !preview,
             preview,
-            ..smelt_control::Viewer::of(client)
+            ..ViewerPresence::of(client)
         };
         let (wanted, wants) = mpsc::unbounded_channel();
         let (show, session, news) = show(client, &ui, opening, None);
@@ -171,7 +172,7 @@ impl Line {
     /// Ends the task, which tells the session shown now that it becomes `then`.
     /// Waits until the session ended, if it does.
     pub async fn leave(&mut self, then: Option<Afterwards>) {
-        let _ = self.wanted.send(Wanted::Leave(then));
+        let _ = self.wanted.send(LineCommand::Leave(then));
         let wanted = self.wanted.clone();
         let ended = async {
             loop {
@@ -188,10 +189,10 @@ impl Line {
 
 fn show(
     client: &Client,
-    ui: &smelt_control::Viewer,
+    ui: &ViewerPresence,
     opening: Opening,
     leaves: Option<Afterwards>,
-) -> (Wanted, FollowHandle, mpsc::Receiver<Heard>) {
+) -> (LineCommand, FollowHandle, mpsc::Receiver<Heard>) {
     let mut follow = client.show(ui.clone());
     if matches!(opening, Opening::Await) {
         follow.await_start();
@@ -205,7 +206,7 @@ fn show(
         leaves,
         news: report,
     };
-    (Wanted::Show(Box::new(show)), session, news)
+    (LineCommand::Show(Box::new(show)), session, news)
 }
 
 /// The session shown last. It stays until the next one runs, so its user can
@@ -217,10 +218,10 @@ struct Before {
 }
 
 /// Shows the sessions that `wants` names for the UI `ui`, until it leaves.
-pub(super) async fn follow(ui: String, mut wants: mpsc::UnboundedReceiver<Wanted>) {
+pub(super) async fn follow(ui: String, mut wants: mpsc::UnboundedReceiver<LineCommand>) {
     let mut before: Option<Before> = None;
     let mut next = wants.recv().await;
-    while let Some(Wanted::Show(show)) = next {
+    while let Some(LineCommand::Show(show)) = next {
         let show = *show;
         if let Some(before) = &mut before {
             before.then = before.then.or(show.leaves);
@@ -278,8 +279,8 @@ async fn follow_one(
     ui: &str,
     show: Show,
     mut before: Option<Client>,
-    wants: &mut mpsc::UnboundedReceiver<Wanted>,
-) -> (Option<Wanted>, Option<Follow>) {
+    wants: &mut mpsc::UnboundedReceiver<LineCommand>,
+) -> (Option<LineCommand>, Option<Follow>) {
     let Show {
         mut follow, news, ..
     } = show;
@@ -288,7 +289,7 @@ async fn follow_one(
         let next = tokio::select! {
             biased;
             wanted = wants.recv() => {
-                if let (Some(Wanted::Leave(Some(then))), true) = (&wanted, connected) {
+                if let (Some(LineCommand::Leave(Some(then))), true) = (&wanted, connected) {
                     if leave(&mut follow, ui, *then).await && *then == Afterwards::End {
                         // It says so once everything is saved.
                         while let Ok(Some(_)) = follow.next().await {}

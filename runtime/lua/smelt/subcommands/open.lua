@@ -1,7 +1,1 @@
-return {
-  name = "open",
-  description = "View a text file",
-  args = "PATH",
-  args_description = "File path with optional :line:column",
-  raw = true,
-}
+return require("smelt.file_command")("open", "View a text file")

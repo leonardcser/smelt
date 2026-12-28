@@ -14,23 +14,20 @@ mod next;
 mod pages;
 mod status;
 
-pub use asks::{Asks, NewAsk, Shown};
-pub use line::Opening;
+pub use asks::{Asks, NewAsk, RequestView};
 #[cfg(feature = "harness")]
-pub use line::{Show, Wanted};
+pub use line::Show;
+pub use line::{LineCommand, Opening};
 pub use news::{Changes, News, Opened};
 pub use next::{Next, SessionFlags};
-pub use pages::PLENTY_BYTES;
+pub use pages::Pages;
 
 use line::Line;
 use next::Carried;
-use pages::Left;
-use protocol::feed::{self, Update};
+use protocol::feed::Update;
 use smelt_control::{Afterwards, Client, FollowHandle, Queued, SessionChange, Snapshot, Work};
 use smelt_core::host::{EngineState, SessionInfo};
-use smelt_kernel::queue::QueueStage;
 use smelt_transcript::feed::Replica;
-use smelt_transcript::transcript_model::BlockHistory;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -48,7 +45,7 @@ pub struct Viewer {
     opened: Option<String>,
     /// The projects that this UI took from the session.
     projects: Vec<String>,
-    /// Changes with what waits in the session.
+    /// Changes with what waits in the session or is on its way there.
     queue_revision: u64,
 }
 
@@ -64,9 +61,7 @@ struct Known {
     crashed: Option<Instant>,
     /// The session restarts, and this UI after it.
     restarts: bool,
-    replica: Replica,
-    /// What was left when entries were last forgotten.
-    left: Left,
+    pages: Pages,
     /// The agent whose transcript this UI shows too.
     agent: Option<(String, Replica)>,
     status: status::Status,
@@ -75,20 +70,12 @@ struct Known {
     work: Work,
     /// When `work` arrived.
     work_at: Option<Instant>,
-    /// The entries that were asked for last, until they arrive.
-    wanted: Option<feed::Wanted>,
-    /// The ones that the session can't read now, or no longer has. The next page
-    /// tells that this may have changed.
-    unread: Vec<feed::Wanted>,
-    /// Whether the session is known to have pages of any place.
-    // COMPAT(feed-page): a session of 0.12 only has the ones before an entry.
-    goes_to_places: bool,
     /// The directory that this UI took from the session.
     cwd: Option<String>,
     /// The commands that the session runs for its UIs.
     commands: serde_json::Value,
     /// The requests of the session, by ID.
-    asked: HashMap<String, Shown>,
+    asked: HashMap<String, RequestView>,
     /// What waits in the session, which starts it itself.
     queued: Vec<Queued>,
 }
@@ -104,7 +91,7 @@ impl Viewer {
 
     /// The same without anyone who shows it, until a test does.
     #[cfg(feature = "harness")]
-    pub fn linked(client: Client) -> (Self, mpsc::UnboundedReceiver<line::Wanted>) {
+    pub fn linked(client: Client) -> (Self, mpsc::UnboundedReceiver<LineCommand>) {
         Self::showing(client, Opening::Runs, SessionFlags::default(), false)
     }
 
@@ -113,7 +100,7 @@ impl Viewer {
         opening: Opening,
         flags: SessionFlags,
         preview: bool,
-    ) -> (Self, mpsc::UnboundedReceiver<line::Wanted>) {
+    ) -> (Self, mpsc::UnboundedReceiver<LineCommand>) {
         let client = client.as_user();
         let (line, wants) = Line::new(&client, opening, preview);
         let viewer = Self {
@@ -137,12 +124,12 @@ impl Viewer {
         self.line.ui.preview
     }
 
-    /// Has `change` change the status, which knows some of what is queued.
+    /// Has `change` change the status, which knows what is on its way.
     fn change_status<T>(&mut self, change: impl FnOnce(&mut status::Status) -> T) -> T {
         let status = &mut self.known.status;
-        let queued = status.queued().count();
+        let sending = status.sending().count();
         let changed = change(status);
-        if status.queued().count() != queued {
+        if status.sending().count() != sending {
             self.queue_revision += 1;
         }
         changed
@@ -187,33 +174,20 @@ impl Viewer {
         self.queue_revision
     }
 
-    /// What waits in the session, in the order in which it runs, with what the
-    /// user sent since it said so.
-    pub fn queued(&self) -> Vec<Queued> {
-        let mut queued = self.known.queued.clone();
-        for sent in self.known.status.queued() {
-            let steers = sent.stage == QueueStage::Request.as_str();
-            // One for the next request goes before those for the next turn.
-            let at = match steers {
-                true => queued.iter().rposition(|it| it.stage == sent.stage),
-                false => queued.len().checked_sub(1),
-            };
-            queued.insert(at.map_or(0, |last| last + 1), sent.clone());
-        }
-        queued
+    /// What waits in the session, in the order in which it runs.
+    pub fn queued(&self) -> &[Queued] {
+        &self.known.queued
     }
 
-    /// What the session does. A message that starts a turn counts as soon as the
-    /// user sent it.
+    /// The messages and commands that the user sent and no update shows yet,
+    /// oldest first. The session decides what becomes of them.
+    pub fn sending(&self) -> impl Iterator<Item = &str> {
+        self.known.status.sending()
+    }
+
+    /// What the session does.
     pub fn work(&self, now: Instant) -> Work {
         let mut work = self.known.work.clone();
-        if !work.running && self.works() {
-            return Work {
-                state: "working".into(),
-                running: true,
-                ..Work::default()
-            };
-        }
         let passed = self
             .known
             .work_at
@@ -240,6 +214,8 @@ impl Viewer {
         self.client().host().name()
     }
 
+    /// The state of the turn. A message without an answer may start one, so it
+    /// counts as active until then.
     pub fn engine_state(&self) -> EngineState {
         EngineState {
             turn_active: self.known.turn.turn_active || self.known.status.has_message(),
@@ -279,12 +255,7 @@ impl Viewer {
 
     /// Whether the session showed something of itself.
     pub fn has_started(&self) -> bool {
-        self.known.replica.has_started()
-    }
-
-    /// Lets the time pass that the session does not tell.
-    pub fn pass_time(&mut self, history: &mut BlockHistory, now: Instant) {
-        self.known.replica.pass_time(history, now);
+        self.known.pages.has_started()
     }
 
     /// Has the session send the transcript of `agent` too, and of no other.
@@ -309,15 +280,17 @@ impl Viewer {
         self.line.session.watch_agent(agent);
     }
 
-    /// Whether the session works, or will once it has a message that starts a
-    /// turn.
+    /// Whether the session works, or runs and has a message on its way.
     pub fn works(&self) -> bool {
-        self.known.work.running || self.known.status.starts_turn()
+        let runs = self.status().is_some();
+        self.known.work.running || (runs && self.sending().next().is_some())
     }
 
-    /// Whether anything waits in the queue of the session.
+    /// Whether the user can take back something that waits. What is on its way
+    /// only waits in a session that works.
     pub fn has_queued(&self) -> bool {
-        !self.known.queued.is_empty() || self.known.status.has_queued()
+        let works = self.known.work.running || self.known.turn.turn_active;
+        !self.known.queued.is_empty() || (works && self.sending().next().is_some())
     }
 
     pub fn info(&self) -> Option<&SessionInfo> {

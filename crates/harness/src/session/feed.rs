@@ -11,6 +11,7 @@ use smelt_control::Queued;
 use smelt_core::part::Part as _;
 use smelt_session::document::PageRead;
 use smelt_session::RecordLog;
+use smelt_transcript::feed::PAGE_BYTES;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::{oneshot, watch};
@@ -18,11 +19,6 @@ use tokio::sync::{oneshot, watch};
 /// How much of the transcript a client that starts over gets at once. It
 /// asks for others when it needs them.
 const LATEST_BYTES: usize = 256 * 1024;
-/// How much a page of entries holds.
-const PAGE_BYTES: usize = 256 * 1024;
-/// How much a page holds that reaches back to an entry the client asked for.
-/// It fits in one frame.
-const REACH_BYTES: usize = 4 * 1024 * 1024;
 /// How much of the transcript of an agent a client that starts to watch it gets.
 /// There are no pages of what comes before.
 const AGENT_BYTES: usize = 4 * 1024 * 1024;
@@ -372,7 +368,6 @@ impl Feed {
         let heard = since.map_or(first, |since| Some(since.parts));
         let asked = wanted.filter(|wanted| !reset || wanted.outlasts_reset());
         let (wanted, bytes) = match asked {
-            Some(Wanted::Before(earlier)) if earlier.through.is_some() => (asked, REACH_BYTES),
             Some(_) => (asked, PAGE_BYTES),
             // One that starts over learns which message comes before its first
             // entry.
@@ -380,7 +375,7 @@ impl Feed {
                 let changes = transcript.as_ref().filter(|_| reset);
                 let first = changes.and_then(|transcript| transcript.changes.first());
                 let first = first.and_then(|first| match first {
-                    EntryChange::Insert { entry, .. } => Some(Wanted::before(entry.id)),
+                    EntryChange::Insert { entry, .. } => Some(Wanted::Before(entry.id)),
                     _ => None,
                 });
                 (first, 0)
@@ -390,7 +385,7 @@ impl Feed {
         let update = Update {
             cursor: self.cursor(now),
             reset,
-            changed: follower.last_action.key().clone(),
+            acted: follower.last_action.key().clone(),
             moved: None,
             ended: None,
             parts: parts
@@ -498,12 +493,12 @@ mod tests {
         feed.acted(&connection, "key".into());
         let second = next(&feed, Some(&first), &connection).unwrap();
         assert!(!second.reset);
-        assert_eq!(second.changed.as_deref(), Some("key"));
+        assert_eq!(second.acted.as_deref(), Some("key"));
         assert!(next(&feed, Some(&second), &connection).is_none());
 
         let after_loss = next(&feed, Some(&first), &LastAction::default()).unwrap();
         assert!(!after_loss.reset);
-        assert_eq!(after_loss.changed, None);
+        assert_eq!(after_loss.acted, None);
     }
 
     #[test]

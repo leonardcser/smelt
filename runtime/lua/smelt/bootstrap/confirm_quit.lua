@@ -1,5 +1,4 @@
--- Quitting asks the user twice when a check of `smelt.quit_check` or
--- `smelt.unsaved_check` has a reason.
+-- Quitting asks the user twice when a `smelt.exit_check` has a reason.
 local lifecycle = __smelt_internal.lifecycle
 
 -- A second request within this window quits.
@@ -18,7 +17,7 @@ smelt.events.on("prompt_submit", function() armed_until = 0 end)
 -- Whether the user's request to quit goes through.
 function lifecycle.confirm_quit()
   if lifecycle.quit_armed() then return true end
-  local reasons = lifecycle.quit_reasons()
+  local reasons = lifecycle.exit_reasons("quit")
   if #reasons == 0 then return true end
   armed_until = smelt.time.monotonic_ms() + CONFIRM_MS
   reasons[#reasons + 1] = "ctrl+c again to quit"

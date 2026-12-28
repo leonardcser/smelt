@@ -294,7 +294,6 @@ pub struct TestAppBuilder {
     reasoning_cycle: Option<Vec<ReasoningEffort>>,
     /// `--model` on the command line.
     session_id: Option<String>,
-    startup_model: Option<String>,
     config_dir: Option<std::path::PathBuf>,
     early_source: Option<String>,
     upgrade_plugin: bool,
@@ -321,7 +320,6 @@ impl Default for TestAppBuilder {
             mode_cycle: None,
             reasoning_cycle: None,
             session_id: None,
-            startup_model: None,
             config_dir: None,
             early_source: None,
             upgrade_plugin: false,
@@ -358,13 +356,6 @@ impl TestAppBuilder {
 
     pub(crate) fn with_reasoning_cycle(mut self, efforts: Vec<ReasoningEffort>) -> Self {
         self.reasoning_cycle = Some(efforts);
-        self
-    }
-
-    /// Launch with `--model model`. The app starts on a runtime that ignores
-    /// it, as production's provisional runtime does, until Lua launches.
-    pub(crate) fn with_startup_model(mut self, model: &str) -> Self {
-        self.startup_model = Some(model.to_string());
         self
     }
 
@@ -613,13 +604,8 @@ impl TestAppBuilder {
             registered_modes: &mode_cycle,
             selections: &selections,
             previous: None,
-            runs_session: true,
         })
         .unwrap();
-        let startup_overrides = smelt_core::StartupOverrides {
-            model: self.startup_model,
-            ..startup_overrides
-        };
 
         let clock = Arc::new(VirtualClock::new(
             Instant::now(),

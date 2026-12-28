@@ -3,6 +3,7 @@
 use super::asks::Asks;
 use super::line::{Answered, Heard};
 use super::next::Next;
+use super::status::What;
 use super::{part, Viewer};
 use protocol::feed::{Ended, Found, Moved, Update};
 use smelt_control::wire::Operation;
@@ -226,8 +227,8 @@ impl Viewer {
         prompt: Option<Prompt>,
         request: Option<String>,
     ) {
-        let what = self.shown_of(&action);
-        let (key, acted) = self.line.session.act_named(action);
+        let what = What::from(&action);
+        let (key, acted) = self.line.session.act_with_key(action);
         self.change_status(|status| status.sent(key.clone(), what));
         self.line.expect(async move {
             Some(Heard::Answered(Answered {
@@ -250,25 +251,11 @@ impl Viewer {
         late: bool,
         now: Instant,
     ) -> Option<Changes> {
-        self.hear_of_pages(update);
-        if late {
-            update.page = None;
-        }
-        if self.known.replica.apply(history, update, now).is_err() {
+        if self.known.pages.show(history, update, late, now).is_err() {
             self.line.session.start_over();
             return None;
         }
-        let changes = self.learn(update, now);
-        self.show_sent(history);
-        Some(changes)
-    }
-
-    /// Shows in `history` the messages that the user sent and no update brought
-    /// yet, after something else than an update changed which those are.
-    pub fn show_sent(&mut self, history: &mut BlockHistory) {
-        let blocks = self.known.status.started();
-        let blocks = blocks.map(|(number, block)| (number, block.clone()));
-        self.known.replica.show_sent(history, blocks);
+        Some(self.learn(update, now))
     }
 
     /// Takes what `update` tells besides entries.
@@ -298,8 +285,8 @@ impl Viewer {
             ..Changes::default()
         };
         let said = part(update, "status");
-        let changed = update.changed.as_deref();
-        if self.change_status(|status| status.update(changed, said)) {
+        let acted = update.acted.as_deref();
+        if self.change_status(|status| status.update(acted, said)) {
             changes.status = true;
             changes.opened = self.take_opened();
             changes.cwd = self.take_cwd();
@@ -354,10 +341,9 @@ impl Viewer {
 fn surprise(ending: &Ending) -> Option<String> {
     let told = matches!(
         ending.how,
-        EndedHow::Signal
-            | EndedHow::Stopped {
-                by: Actor::Session { .. } | Actor::Program
-            }
+        EndedHow::Stopped {
+            by: Actor::Session { .. } | Actor::Program
+        }
     );
     told.then(|| format!("the session ended: {}", ending.how))
 }

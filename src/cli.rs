@@ -442,20 +442,24 @@ pub fn command() -> Command {
         .conflict("detached", "headless")
         .conflict("detached", "acp")
         .conflict("detached", "attended")
-        .conflict("host", "detached")
-        .conflict("host", "headless")
-        .conflict("host", "acp")
-        .conflict("host", "control")
-        .conflict("host", "ephemeral")
-        .conflict("host", "worktree")
-        .conflict("preview", "detached")
-        .conflict("preview", "headless")
-        .conflict("preview", "acp")
-        .conflict("preview", "control")
-        .conflict("preview", "ephemeral")
-        .conflict("preview", "worktree")
-        .conflict("preview", "message")
-        .conflict("preview", "prompt-file")
+        .conflicts_with(
+            "host",
+            &["detached", "headless", "acp", "control", "ephemeral", "worktree"],
+        )
+        .conflicts_with(
+            "preview",
+            &[
+                "host",
+                "detached",
+                "headless",
+                "acp",
+                "control",
+                "ephemeral",
+                "worktree",
+                "message",
+                "prompt-file",
+            ],
+        )
         .requires("idle-exit", "detached")
         .requires("started-by", "detached")
         .conflict("idle-exit", "ephemeral")
@@ -589,7 +593,9 @@ pub fn parse(
         .map(|spec| (spec.name.clone(), spec.value(&matches)))
         .collect();
     let mut args = Args::read(matches, &cli);
-    if let Some(smelt_core::lua::FlagValue::String(session)) = values.get_mut(RESUME_FLAG) {
+    // A preview asks for the session by its address and never starts it there.
+    let resumed = values.get_mut(RESUME_FLAG).filter(|_| !args.preview);
+    if let Some(smelt_core::lua::FlagValue::String(session)) = resumed {
         // The address of a session names its machine too.
         if let Some((host, id)) = session.rsplit_once('/') {
             let host = match args.host.take() {

@@ -306,8 +306,6 @@ pub struct SessionListMeta {
     pub cwd: Option<String>,
     pub parent_id: Option<String>,
     pub started_by: Option<String>,
-    /// How it ended. `None` while it runs, or if that is unknown.
-    pub ended: Option<protocol::session::Ending>,
     #[serde(rename = "context_tokens")]
     pub display_context_tokens: Option<u32>,
     pub history_len: Option<usize>,
@@ -732,15 +730,6 @@ impl Session {
             checkpoint.pre_checkpoint_context_tokens,
             checkpoint.pre_checkpoint_context_history_len,
         ))
-    }
-
-    /// How often smelt compacted the context. An agent that manages its own
-    /// context leaves history notes instead.
-    pub fn compaction_count(&self) -> usize {
-        self.checkpoint_events
-            .iter()
-            .filter(|event| event.kind == "compaction")
-            .count()
     }
 
     /// Replaces the model context before history item `first_live_index` with

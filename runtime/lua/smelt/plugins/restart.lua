@@ -76,7 +76,7 @@ end
 
 -- What a restart would lose, which only the user can settle, or nil.
 local function unsent_reason()
-  local unsaved = __smelt_internal.lifecycle.unsaved_reason()
+  local unsaved = __smelt_internal.lifecycle.exit_reason("reload")
   if unsaved then return unsaved .. " would be lost" end
 end
 

@@ -31,6 +31,7 @@ pub(crate) mod stream_reveal;
 #[cfg(any(test, feature = "harness"))]
 pub mod test_harness;
 pub(crate) mod transcript;
+mod transcript_pages;
 pub(crate) mod transcript_pane;
 pub(crate) mod transcript_scroll;
 pub(crate) mod transcript_seek;

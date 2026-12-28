@@ -11,7 +11,7 @@ use smelt_transcript::transcript_model::Block;
 
 fn queue_stages(app: &TestApp) -> Vec<String> {
     let queued = app.tui.viewer().expect("a UI").queued();
-    queued.into_iter().map(|input| input.stage).collect()
+    queued.iter().map(|input| input.stage.clone()).collect()
 }
 
 fn insert_prompt_image(app: &mut TestApp, label: &str) {
@@ -45,9 +45,8 @@ fn queued_input_waits_for_a_usable_model() {
     assert!(app.queue_is_empty());
 }
 
-/// What the queue holds once the prompt with `text` is submitted, before the
-/// session hears of it and after it answered. The first is also what the next
-/// frame shows.
+/// The rows above the prompt once `text` is submitted, before the session hears
+/// of it and after it answered. The next frame shows the first.
 fn queued_before_and_after_answer(
     app: &mut TestApp,
     text: &str,
@@ -66,49 +65,32 @@ fn queued_before_and_after_answer(
 }
 
 #[test]
-fn a_message_shows_in_the_queue_before_the_session_answers() {
+fn a_message_shows_as_sending_until_the_session_queues_it() {
     let mut app = TestApp::builder().build();
     app.start_turn(1);
     let queued = queued_before_and_after_answer(&mut app, "after this", QueueStage::Turn);
     assert_eq!(queued, [["after this"], ["after this"]]);
 
+    // The session puts a steer first.
     let queued = queued_before_and_after_answer(&mut app, "right now", QueueStage::Request);
-    let both = ["right now", "after this"];
-    assert_eq!(queued, [both, both]);
+    let (sending, answered) = (["after this", "right now"], ["right now", "after this"]);
+    assert_eq!(queued, [sending, answered]);
 }
 
 #[test]
-fn what_starts_at_once_shows_in_the_transcript_before_the_session_answers() {
-    for (line, shown, state) in [("begin", "begin", "working"), ("!true", "true", "idle")] {
+fn input_that_starts_at_once_shows_as_sending_until_it_is_in_the_transcript() {
+    for (line, shown) in [("begin", "begin"), ("!true", "true")] {
         let mut app = TestApp::builder().build();
-        app.sync();
-        let entries = |app: &TestApp| {
-            let history = app.tui.transcript.history();
-            let blocks = history.blocks().iter().map(|id| history.block(*id));
-            let texts = blocks.map(|block| match block {
-                Some(Block::User { text, .. }) => text.clone(),
-                Some(Block::Exec { command, .. }) => command.clone(),
-                other => panic!("unexpected entry {other:?}"),
-            });
-            texts.collect::<Vec<_>>()
-        };
-        app.tui.submit_prompt(Some(line.into()), QueueStage::Turn);
-        app.tui.publish_diff_signals();
-        app.tui.render_normal_to(&mut std::io::sink());
-        assert_eq!(entries(&app), [shown]);
-        assert!(app.queued_texts().is_empty());
-        let told: String = app
-            .eval_lua(r#"return smelt.signal.get("work_state")"#)
-            .expect("work state");
-        assert_eq!(told, state, "{line}");
-
-        // Only one waits for the turn that the first one starts.
-        if line == "begin" {
-            app.tui.submit_prompt(Some("then".into()), QueueStage::Turn);
-            assert_eq!(app.queued_texts(), ["then"]);
-        }
-        app.sync();
-        assert_eq!(entries(&app), [shown], "{line}");
+        let queued = queued_before_and_after_answer(&mut app, line, QueueStage::Turn);
+        assert_eq!(queued, [vec![line], vec![]]);
+        let history = app.tui.transcript.history();
+        let blocks = history.blocks().iter().map(|id| history.block(*id));
+        let entries = blocks.map(|block| match block {
+            Some(Block::User { text, .. }) => text.clone(),
+            Some(Block::Exec { command, .. }) => command.clone(),
+            other => panic!("unexpected entry {other:?}"),
+        });
+        assert_eq!(entries.collect::<Vec<_>>(), [shown]);
     }
 }
 
@@ -128,7 +110,7 @@ fn a_message_can_be_cancelled_before_the_session_answers() {
 }
 
 #[test]
-fn a_message_that_waits_for_a_provider_limit_shows_in_the_queue_at_once() {
+fn a_message_waits_in_the_queue_for_a_provider_limit() {
     let mut app = TestApp::builder().build();
     app.session.conversation.turns.pause = Some(TurnPause {
         kind: Some(protocol::ModelErrorKind::Quota),
@@ -173,7 +155,7 @@ fn a_command_with_an_image_is_a_message_even_while_the_session_is_idle() {
 }
 
 #[test]
-fn a_command_shows_in_the_queue_at_once_only_if_it_waits_for_the_turn() {
+fn a_command_stays_in_the_queue_only_if_it_waits_for_the_turn() {
     let mut app = TestApp::builder().build();
     for busy in ["run", "reject", "queue_command"] {
         let register = format!(
@@ -194,8 +176,8 @@ fn a_command_shows_in_the_queue_at_once_only_if_it_waits_for_the_turn() {
         ("/queue_command", true),
     ] {
         let [before, after] = queued_before_and_after_answer(&mut app, line, QueueStage::Turn);
-        assert_eq!(before, after, "{line}");
-        assert_eq!(before.contains(&line.to_owned()), waits, "{line}");
+        assert_eq!(before, [line]);
+        assert_eq!(after.contains(&line.to_owned()), waits, "{line}");
     }
 }
 

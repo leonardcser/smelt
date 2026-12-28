@@ -7,7 +7,7 @@ use smelt_core::host::LuaPart;
 use smelt_harness::control::link::Link;
 use smelt_harness::session::turn::TurnEnd;
 use smelt_harness::session::Session;
-use smelt_viewer::{Opening, Show, Wanted};
+use smelt_viewer::{LineCommand, Opening, Show};
 use std::sync::OnceLock;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -15,7 +15,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 pub(super) struct Linked {
     link: Link,
     /// The sessions that the UI shows next.
-    shows: UnboundedReceiver<Wanted>,
+    shows: UnboundedReceiver<LineCommand>,
 }
 
 /// Runs what the session and the UI put on other threads, while the test holds
@@ -33,7 +33,7 @@ fn runtime() -> &'static Runtime {
 
 impl Linked {
     /// Links `session` to the UI that says what it shows through `shows`.
-    pub fn new(session: &mut Session, mut shows: UnboundedReceiver<Wanted>) -> Self {
+    pub fn new(session: &mut Session, mut shows: UnboundedReceiver<LineCommand>) -> Self {
         let show = next(&mut shows).expect("the UI shows a session");
         Self {
             link: link(session, show),
@@ -43,10 +43,10 @@ impl Linked {
 }
 
 /// The session that the UI shows next, if it wants another.
-fn next(shows: &mut UnboundedReceiver<Wanted>) -> Option<Show> {
+fn next(shows: &mut UnboundedReceiver<LineCommand>) -> Option<Show> {
     match shows.try_recv() {
-        Ok(Wanted::Show(show)) => Some(*show),
-        Ok(Wanted::Leave(_)) | Err(_) => None,
+        Ok(LineCommand::Show(show)) => Some(*show),
+        Ok(LineCommand::Leave(_)) | Err(_) => None,
     }
 }
 

@@ -13,7 +13,7 @@ use crate::session::{
     viewers::Presence,
     Session,
 };
-use smelt_control::wire::{Envelope, Operation, Reply, Subscriber};
+use smelt_control::wire::{Envelope, Operation, Reply};
 use smelt_control::{approval, Action, Decision, EndedHow, Request, SubmissionId, Usage};
 #[cfg(feature = "harness")]
 pub mod link;
@@ -454,7 +454,8 @@ fn dispatch(
             Ok(Response::Usage(Providers::read(session), usage, refresh))
         }
         Operation::Events => Ok(Response::Events(session.clients.observations.subscribe())),
-        Operation::Follow(Subscriber { at, viewer }) => {
+        Operation::Follow(follower) => {
+            let (at, viewer) = follower.split();
             let clients = &mut session.clients;
             let presence = viewer.map(|viewer| clients.viewers.join(viewer));
             let follower = Follower {

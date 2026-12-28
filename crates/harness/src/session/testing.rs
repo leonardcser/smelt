@@ -1,7 +1,6 @@
 //! What tests of a session see and do that no caller needs.
 
 use super::agent::{CommandTurnStart, TurnStart};
-use super::commands::{Exec, ExecEvent};
 use super::custom_commands::CustomCommand;
 use super::queue::{InputSource, QueuedInput};
 use super::rewind::{PreparedRewind, RewindPreparation, RewindStage, RewindTurn};
@@ -86,10 +85,6 @@ impl Session {
         self.restore_session_model(&session_id, key);
     }
 
-    pub fn drop_carried_duplicate_before(&mut self, record: usize) -> usize {
-        self.suppress_duplicate_carried_tail_before(record)
-    }
-
     /// Holds the next read for a rewind until the returned sender is dropped.
     pub fn hold_next_rewind_read(&mut self) -> std::sync::mpsc::Sender<()> {
         self.rewind_work.hold_next().1
@@ -110,24 +105,6 @@ impl Session {
 
     pub fn apply_stored_rewind(&mut self, prepared: PreparedRewind) -> AttachedText {
         self.apply_prepared_rewind(prepared)
-    }
-
-    pub fn exec_is_running(&self) -> bool {
-        self.exec.is_some()
-    }
-
-    pub async fn next_exec_event(&mut self) -> Option<ExecEvent> {
-        Exec::next(&mut self.exec).await
-    }
-
-    pub fn take_exec_event(&mut self, event: ExecEvent) {
-        self.handle_exec_event(event);
-    }
-
-    pub fn cancel_exec(&self) {
-        if let Some(exec) = &self.exec {
-            exec.cancel();
-        }
     }
 
     pub fn status_reason(

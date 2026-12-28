@@ -79,13 +79,9 @@ pub struct ModelConfig {
     pub temperature: Option<f64>,
     pub top_p: Option<f64>,
     pub top_k: Option<u32>,
-    pub min_p: Option<f64>,
-    pub repeat_penalty: Option<f64>,
     /// Additional top-level fields for OpenAI-compatible chat completions.
     #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
     pub extra_body: serde_json::Map<String, serde_json::Value>,
-    /// Chat-template options forwarded to OpenAI-compatible chat completions.
-    pub chat_template_kwargs: Option<serde_json::Map<String, serde_json::Value>>,
     pub tool_calling: Option<bool>,
     /// Cost per 1M input tokens in USD. Overrides built-in pricing.
     pub input_cost: Option<f64>,
@@ -130,12 +126,6 @@ impl ModelConfig {
         }
         if let Some(v) = overrides.top_k {
             self.top_k = Some(v);
-        }
-        if let Some(v) = overrides.min_p {
-            self.min_p = Some(v);
-        }
-        if let Some(v) = overrides.repeat_penalty {
-            self.repeat_penalty = Some(v);
         }
         if let Some(v) = overrides.tool_calling {
             self.tool_calling = Some(v);
@@ -356,18 +346,13 @@ mod tests {
         let config = ModelConfig {
             top_p: Some(0.25),
             input_cost: Some(2.0),
-            chat_template_kwargs: Some(serde_json::Map::from_iter([(
-                "enable_thinking".into(),
-                serde_json::json!(true),
-            )])),
+            extra_body: serde_json::Map::from_iter([("min_p".into(), serde_json::json!(0.1))]),
             ..Default::default()
         }
         .with_overrides(&ModelConfigOverrides {
             temperature: Some(0.7),
             top_p: None,
             top_k: Some(40),
-            min_p: Some(0.1),
-            repeat_penalty: Some(1.1),
             tool_calling: Some(false),
             max_tokens: Some(1234),
             thinking_budgets: Some(ThinkingBudgets {
@@ -381,8 +366,7 @@ mod tests {
         assert_eq!(config.temperature, Some(0.7));
         assert_eq!(config.top_p, Some(0.25));
         assert_eq!(config.top_k, Some(40));
-        assert_eq!(config.min_p, Some(0.1));
-        assert_eq!(config.repeat_penalty, Some(1.1));
+        assert_eq!(config.extra_body["min_p"], 0.1);
         assert_eq!(config.tool_calling, Some(false));
         assert_eq!(config.max_tokens, Some(1234));
         assert_eq!(
@@ -395,9 +379,5 @@ mod tests {
             })
         );
         assert_eq!(config.input_cost, Some(2.0));
-        assert_eq!(
-            config.chat_template_kwargs.unwrap()["enable_thinking"],
-            serde_json::json!(true)
-        );
     }
 }

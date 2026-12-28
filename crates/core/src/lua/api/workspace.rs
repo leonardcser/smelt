@@ -1,7 +1,8 @@
 //! Project membership and independent session directory grants.
 use crate::host::SessionChange;
 use crate::lua::control;
-use crate::lua::{doc::Tier, module::LuaMod};
+use crate::lua::doc::{Home, Tier};
+use crate::lua::module::LuaMod;
 use lua_doc_derive::{LuaAlias, LuaOpts};
 use mlua::prelude::*;
 
@@ -77,8 +78,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "workspace",
         "Projects attached to the current session.",
         Tier::Host,
-    )?;
-    workspace.live_only_fn(
+    )?
+    .at(Home::Change);
+    workspace.at(Home::State).live_only_fn(
         "projects",
         "List attached projects, active first.",
         &[],
@@ -118,8 +120,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         smelt.get("permissions")?,
         "smelt.permissions",
         Tier::Host,
-    );
-    permissions.live_only_fn(
+    )
+    .at(Home::Change);
+    permissions.at(Home::State).live_only_fn(
         "directories",
         "List explicit session directory grants.",
         &[],

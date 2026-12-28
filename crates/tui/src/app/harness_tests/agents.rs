@@ -949,59 +949,18 @@ fn use_claude_code(app: &mut TestApp) {
     app.apply_model("claude-code/opus", false);
 }
 
-/// The value `/session` shows for how often the context was compacted.
-fn shown_compactions(app: &mut TestApp) -> Option<String> {
-    app.type_text("/session");
-    app.press(KeyCode::Enter);
-    let frame = app.render_to_frame().text();
-    assert!(frame.contains(" usage ╌"), "{frame}");
-    app.press(KeyCode::Esc);
-    frame.lines().find_map(|line| {
-        let value = line.trim().strip_prefix("compactions")?;
-        Some(value.trim().to_owned())
-    })
-}
-
 #[test]
-fn claude_codes_compactions_are_counted_across_resume_and_rewind() {
+fn inspector_shows_who_manages_compaction() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.set_terminal_size(110, 60);
     use_claude_code(&mut app);
-    let compacted = || {
-        protocol::HistoryItem::note(protocol::HistoryNote::compaction(Some(27_445), Some(1_192)))
-    };
-    let user = |text: &str| protocol::HistoryItem::user(protocol::Content::text(text));
-    app.session_append_history(user("first"));
-    assert_eq!(shown_compactions(&mut app), None);
-    for item in [compacted(), user("second"), compacted()] {
-        app.session_append_history(item);
-    }
-    assert_eq!(shown_compactions(&mut app).as_deref(), Some("2"));
-
-    app.show_history();
-    app.save_session_and_flush();
-    let id = app.session_id();
-    assert!(app.resume_session(&id));
-    assert!(app
-        .conversation_probe()
-        .document()
-        .history()
-        .items()
-        .is_empty());
-    assert_eq!(shown_compactions(&mut app).as_deref(), Some("2"));
-
     app.press(KeyCode::F(12));
     let frame = app.render_to_frame().text();
     let row = frame
         .lines()
         .find(|line| line.contains("compaction "))
         .unwrap_or_else(|| panic!("{frame}"));
-    assert!(row.contains("2 runs"), "{row}");
-    assert!(!row.contains("auto") && !row.contains("manual"), "{row}");
-    app.press(KeyCode::F(12));
-
-    app.rewind_to_history(2);
-    assert_eq!(shown_compactions(&mut app).as_deref(), Some("1"));
+    assert!(row.contains("agent managed"), "{row}");
 }
 
 fn model_history(

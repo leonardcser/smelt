@@ -12,6 +12,14 @@ local smelt = {}
 ---@type fun(session: string?): nil
 smelt.detach = nil
 
+--- Return a short reason from `check()`, such as `"tests running"`, to require
+--- a second quit within five seconds, or `nil` to allow quitting.
+--- `smelt.quit()` bypasses all checks. Reuse a name to override a check,
+--- including `turn`, `processes` or `stash`. Remove the registration to
+--- restore the previous check, or pass `nil` to disable it.
+---@type fun(name: string, check: (fun(): string?)?, opts?: smelt.ExitCheckOpts): smelt.Reg?
+smelt.exit_check = nil
+
 --- Wrap or replace what smelt does at `point`. `fn` gets `next`, the behavior
 --- it covers, and the arguments of the point. Call `next` with them to keep that
 --- behavior, or return without calling it to replace it. Later extensions run
@@ -87,14 +95,6 @@ smelt.phase = nil
 ---@type fun(opts: smelt.QuitOpts?): nil
 smelt.quit = nil
 
---- Return a short reason from `check()` to require a second quit within five
---- seconds, or `nil` to allow quitting. `smelt.quit()` bypasses all checks.
---- Reuse a name to override a check, including `turn`, `processes` or `stash`.
---- Remove the registration to restore the previous check, or pass `nil` to disable it.
---- For work that would be lost, use `smelt.unsaved_check`.
----@type fun(name: string, check: (fun(): string?)?): smelt.Reg?
-smelt.quit_check = nil
-
 --- Read the Lua config again, and what the agent starts with, such as AGENTS.md, skills and `--system-prompt`. The new config loads in a fresh Lua runtime and replaces commands, keymaps, tools, hooks, timers, signals, providers, settings and UI resources only once it loaded without error.
 ---
 --- It reloads both the session and the UIs on its machine, or the UI that calls it. A UI reloads as soon as no dialog is open, also during a turn. The session waits until the turn ends. `{ now = true }` reloads it before the turn's next model request, when no question waits for an answer. A native agent such as Claude Code cannot stop there, so its session waits all the same. Returns `true` when this call queued a new reload and `false` when one was already pending.
@@ -106,7 +106,7 @@ smelt.reload = nil
 ---
 --- A running turn goes on in the new process: smelt restarts before the turn's next model request, once no command, agent, approval or question it waits for is left. A native agent such as Claude Code cannot stop there, so smelt restarts at the end of its turn. `{ now = true }` restarts at once and cancels the turn. Queued messages, the unsent prompt and the stash stay, and background commands that do not notify on completion run again; everything else that runs stops.
 ---
---- The exit-time `unload` event sees `reason == "restart"`. The new process keeps the command-line flags this one started with, except the message, `--prompt-file`, `-C`, `--worktree` and `--resume`; `--model`, `--mode` and `--reasoning-effort` keep their current values. Returns a `Reg` that withdraws a restart still waiting for the turn. Raises an error while there is unsaved work (see `smelt.unsaved_check`), in a session that is not saved (`--ephemeral`) or in a Lua subcommand.
+--- The exit-time `unload` event sees `reason == "restart"`. The new process keeps the command-line flags this one started with, except the message, `--prompt-file`, `-C`, `--worktree` and `--resume`; `--model`, `--mode` and `--reasoning-effort` keep their current values. Returns a `Reg` that withdraws a restart still waiting for the turn. Raises an error while there is unsaved work (see `smelt.exit_check`), in a session that is not saved (`--ephemeral`) or in a Lua subcommand.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(opts: smelt.RestartOpts?): smelt.Reg
 smelt.restart = nil
@@ -129,14 +129,5 @@ smelt.spawn = nil
 --- Set `row = 2` or higher to add rows.
 ---@type smelt.bar.Bar
 smelt.statusline = nil
-
---- Return a short reason from `check()` while there is work that ending the
---- current Lua state would lose, such as `"unsaved notes"`, or `nil`.
---- Quitting then takes a second request, as with `smelt.quit_check`. Lua
---- reloads, workspace changes and `smelt.restart()` fail with the reason, and
---- upgrades wait to restart. Remove the registration or pass `nil` to disable
---- the check.
----@type fun(name: string, check: (fun(): string?)?): smelt.Reg?
-smelt.unsaved_check = nil
 
 return smelt

@@ -1,6 +1,7 @@
--- The home of every API function that a UI calls. What concerns the session
--- runs in the session, and so does work on files, processes and Git if the
--- session is on another machine. The rest runs here.
+-- What a UI calls instead of a function whose home is elsewhere. Each function
+-- declares its home where it is registered. What concerns the session runs in
+-- the session, and so does work on files, processes and Git if the session is on
+-- another machine. The rest runs here.
 
 local internal = __smelt_internal
 
@@ -92,36 +93,6 @@ end
 ---@type table
 smelt.here = smelt
 
--- These need a task, and answer once the session did.
-local WAITS = {
-  "auth.managed_usage", "auth.redeem_usage_reset", "auth.request", "auth.usage_scope", "auth.usage_status",
-  "mcp.list", "mcp.tools",
-  "model.preferred",
-  "permissions.allowed",
-  "process.output", "process.spawn_bg",
-  "sandbox.status",
-  "session.context_breakdown", "session.fork_aside", "session.message_image", "session.model_messages",
-  "session.rewind_points",
-  "sessions.list", "sessions.live", "sessions.search",
-  "skills.body", "skills.content", "skills.list",
-  "trust.status",
-  "worktree.dir", "worktree.enter", "worktree.list",
-}
-
--- The same for requests with a guard, which only this side can check.
-local GUARDED = { "engine.ask", "engine.compact" }
-
--- The same for what only needs the machine of the session.
-local MACHINE = {
-  "fs.copy", "fs.glob", "fs.mkdir", "fs.read", "fs.read_dir", "fs.remove", "fs.rename", "fs.stat", "fs.write",
-  "git.diff", "git.discard", "git.history", "git.repo", "git.stage", "git.stats",
-  "image.display_snapshot", "image.read_as_data_url",
-  "process.run",
-}
-
--- What every UI knows of the session at any time, by the function that returns
--- it. The session sends a value whenever it changed: `read` makes it there, and
--- `view` answers a call with it. The defaults call the function and return all.
 -- A time that passes is no change, so it is told by when it started.
 local function elapsed(row)
   row.elapsed_ms = math.max(0, smelt.time.now_ms() - row.started_at_ms)
@@ -131,6 +102,9 @@ end
 -- How many calls of each agent a UI knows.
 local RECENT_CALLS = 8
 
+-- How functions at home `state` cross. The session sends the value of each
+-- whenever it changed: `read` makes it there, and `view` answers a call with it.
+-- Without them the function is called and all of its value returned.
 local STATE = {
   ["agent.recent_calls"] = {
     read = function()
@@ -164,12 +138,6 @@ local STATE = {
     end,
   },
   ["mcp.status"] = { view = function(servers, name) if name then return servers[name] end return servers end },
-  ["model.capabilities"] = {},
-  ["model.config"] = {},
-  ["model.list"] = {},
-  ["model.pricing"] = {},
-  ["model.status"] = {},
-  ["permissions.directories"] = {},
   ["process.list"] = {
     read = function()
       local jobs = smelt.process.list({ finished = true })
@@ -187,102 +155,20 @@ local STATE = {
       return out
     end,
   },
-  ["workspace.projects"] = {},
 }
 
--- A search answers at once and is asked again while it runs. Until the session
--- answered, it looks like one that found nothing yet.
-local SEARCHES = { "files.search" }
-
--- The values of `STATE`, for the session to send.
+-- The values of the functions at home `state`, for the session to send.
 function internal.remote.state()
   local values = {}
-  for path, entry in pairs(STATE) do
-    local module, name = path:match("^(.*)%.([^.]+)$")
-    local value = (entry.read or smelt[module][name])()
-    values[path] = value == nil and smelt.json.null or value
+  for path, home in pairs(internal.remote.homes) do
+    if home == "state" then
+      local module, name = path:match("^(.*)%.([^.]+)$")
+      local value = (STATE[path] and STATE[path].read or smelt[module][name])()
+      values[path] = value == nil and smelt.json.null or value
+    end
   end
   return values
 end
-
--- These change the session. Outside a task they return at once and report a
--- failure as a notice.
-local CHANGES = {
-  "agent.stop",
-  "engine.submit_command",
-  "files.accept",
-  "model.set_preferred",
-  "permissions.allow", "permissions.clear", "permissions.grant_directory", "permissions.revoke_directory",
-  "process.detach_foreground", "process.stop",
-  "session.accept_messages", "session.checkpoint", "session.context_note", "session.control", "session.deliver",
-  "session.retry_persistence",
-  "session.set_title", "session.switch_cwd",
-  "sessions.delete",
-  "trust.mark",
-  "workspace.attach", "workspace.detach",
-}
-
--- These keep something open on the machine they run on, so they cannot cross.
--- On another machine each fails the way it does when it cannot start.
-local function raises(message) error(message, 0) end
-local function returns(message) return nil, message end
-local STAYS = {
-  ["document.file"] = returns,
-  ["files.grep"] = returns,
-  ["fs.watch"] = raises,
-  ["os.open_path"] = function(message) return { opened = false, error = message } end,
-  ["process.spawn"] = returns,
-  ["rpc.start"] = returns,
-  ["terminal.open_editor"] = returns,
-}
-
--- These run a program on the machine of the session and show it here.
-local PROGRAMS = { ["program.new"] = raises, ["terminal.run"] = returns }
-
--- The rest of the modules above. The UI answers from what the session told it,
--- sends a request of its own, keeps a registration that has no effect there, or
--- raises because only the session can do it.
-local OWN = {
-  "agent.add_system_prompt",
-  "document.text",
-  "engine.cancel", "engine.on_context_limit", "engine.on_prepare_request", "engine.on_response",
-  "engine.state", "engine.summary_prefix",
-  "files.filter", "files.rules",
-  "image.label_from_path", "image.new",
-  "mcp.register",
-  "model.fast", "model.set", "model.set_fast",
-  "os.cwd", "os.exe_path", "os.getenv", "os.open_url", "os.platform", "os.setenv", "os.unsetenv",
-  "permissions.check", "permissions.paths", "permissions.rule",
-  "process.follow",
-  "program.list", "program.open",
-  "reasoning.cycle", "reasoning.cycle_list", "reasoning.options", "reasoning.set", "reasoning.source",
-  "session.fork", "session.id", "session.info", "session.reset", "session.resume_argv", "session.rewind_to",
-  "session.status",
-  "sessions.clear_preview", "sessions.current", "sessions.get", "sessions.load", "sessions.render_preview", "sessions.start",
-  "terminal.bell", "terminal.clear_title", "terminal.idle_ms", "terminal.info", "terminal.key_idle_ms",
-  "terminal.osc9_notify", "terminal.set_title", "terminal.size",
-}
-
--- Functions of `smelt` itself. They act on the UI.
-local OWN_FUNCTIONS = {
-  "detach", "extend", "focus", "guard", "ns", "phase", "quit", "quit_check", "reload", "restart", "sleep", "spawn",
-  "unsaved_check",
-}
-
--- Modules about the UI and its machine, or the same wherever they run.
-local OWN_MODULES = {
-  "banner", "bar", "buf", "build", "builtins", "cli", "clipboard", "cmd", "confirm", "dialog", "diff", "events",
-  "frontend", "fuzzy", "headerline", "here", "html", "http", "input", "json", "keymap", "layout", "list", "log",
-  "lsp", "messages", "mode", "notifications", "notify", "overlay", "paint", "path", "perf", "picker", "prompt",
-  "provider", "question", "reg", "settings", "shell", "signal", "sqlite", "state", "statusline", "style", "task",
-  "text", "theme", "time", "timer", "tips", "tools", "transcript", "ui", "vim", "win", "work",
-}
-
-internal.remote.homes = {
-  functions = { WAITS, GUARDED, MACHINE, SEARCHES, CHANGES, OWN, OWN_FUNCTIONS },
-  by_name = { STATE, STAYS, PROGRAMS },
-  modules = OWN_MODULES,
-}
 
 if not internal.remote._shows_session() then return end
 
@@ -328,8 +214,9 @@ local function load_text(id, loader)
     local ok, err = #wanted > 0, nil
     if ok then
       ok, err = pcall(function() loader:fill(wanted, (elsewhere("$diff.text", table.pack(id, wanted)))) end)
-      -- It was cancelled.
-      if type(err) == "table" then error(err, 0) end
+      local cancelled = type(err) == "table"
+      if not ok then loader:fail(cancelled) end
+      if cancelled then error(err, 0) end
       if not ok and not told then smelt.notify.error("cannot show all lines: " .. tostring(err)) end
       told = not ok
     end
@@ -357,6 +244,8 @@ local function no_matches(status, message)
   }
 end
 
+-- A search answers at once and is asked again while it runs. Until the session
+-- answered, it looks like one that found nothing yet.
 local function search(path)
   -- What each search found by its arguments, and those from the oldest on.
   local known, order = {}, {}
@@ -385,8 +274,9 @@ local function search(path)
 end
 
 -- The session's value of `path`, or what this process would say until it told.
-local function known(path, view, own)
+local function known(path, own)
   smelt.signal.new(path, nil, { home = "session" })
+  local view = STATE[path] and STATE[path].view
   return function(...)
     local value = smelt.signal.get(path)
     if value == nil then return own(...) end
@@ -464,14 +354,53 @@ local function change(path)
   end
 end
 
+-- How a function that cannot reach the machine of the session fails: the way it
+-- does when it cannot start.
+local function raises(message) error(message, 0) end
+local FAILS = {
+  ["fs.watch"] = raises,
+  ["os.open_path"] = function(message) return { opened = false, error = message } end,
+  ["program.new"] = raises,
+}
+local function fails(path, message)
+  if FAILS[path] then return FAILS[path](message) end
+  return nil, message
+end
+
+-- What keeps something open cannot cross.
+local function stay(path)
+  local message = ("smelt.%s does not reach another machine; smelt.here.%s is for this one"):format(path, path)
+  return function() return fails(path, message) end
+end
+
+local function program(path, own)
+  return function(argv, opts)
+    local here_opts = {}
+    for name, value in pairs(opts or {}) do here_opts[name] = value end
+    local cwd, dir = smelt.os.cwd(), here_opts.cwd
+    if dir then cwd = smelt.path.is_absolute(dir) and dir or smelt.path.join(cwd, dir) end
+    local command, err = internal.remote.__program(argv, cwd, here_opts.env)
+    if not command then return fails(path, err) end
+    here_opts.cwd, here_opts.env = nil, nil
+    return own(command, here_opts)
+  end
+end
+
+-- What a UI calls for a function at each home, made of its path and the function
+-- of this machine.
+local CALLS = { session = wait, guarded = guarded, change = change, state = known, search = search }
+if not smelt.frontend.on_session_machine() then
+  CALLS.machine, CALLS.program, CALLS.stays = wait, program, stay
+end
+
 -- `smelt.here` keeps the functions of this machine. Everything else in it is
 -- the same as in `smelt`.
 local here = setmetatable({}, { __index = smelt })
 smelt.here = here
 
--- Give `smelt.<path>` its home, and return the function of this machine. While
--- the config loads it reads its own files, so it still finds that one.
-local function move(path, remote)
+-- Have `smelt.<path>` run what `call` makes. While the config loads it reads its
+-- own files, so it still finds the function of this machine.
+local function move(path, call)
   local module, name = path:match("^(.*)%.([^.]+)$")
   local at, home = smelt, here
   for part in module:gmatch("[^.]+") do
@@ -479,51 +408,34 @@ local function move(path, remote)
     rawset(home, part, inner)
     at, home = at[part], inner
   end
-  if not at then return end
   local own = at[name]
   home[name] = own
+  local remote = call(path, own)
   at[name] = function(...)
-    if own and smelt.phase() ~= "running" then return own(...) end
+    if smelt.phase() ~= "running" then return own(...) end
     return remote(...)
   end
-  return own
 end
 
-for _, path in ipairs(WAITS) do move(path, wait(path)) end
-for _, path in ipairs(GUARDED) do move(path, guarded(path)) end
-for _, path in ipairs(SEARCHES) do move(path, search(path)) end
-for _, path in ipairs(CHANGES) do move(path, change(path)) end
-for path, entry in pairs(STATE) do
-  local own
-  own = move(path, known(path, entry.view, function(...) return own(...) end))
+for path, home in pairs(internal.remote.homes) do
+  if CALLS[home] then move(path, CALLS[home]) end
 end
+
+-- Only a session starts another one.
+here.sessions.start = nil
 
 if not smelt.frontend.on_session_machine() then
-  for _, path in ipairs(MACHINE) do move(path, wait(path)) end
-  for path, fail in pairs(STAYS) do
-    local message = ("smelt.%s does not reach another machine; smelt.here.%s is for this one"):format(path, path)
-    move(path, function() return fail(message) end)
-  end
-  for path, fail in pairs(PROGRAMS) do
-    local own
-    own = move(path, function(argv, opts)
-      local here_opts = {}
-      for name, value in pairs(opts or {}) do here_opts[name] = value end
-      local cwd, dir = smelt.os.cwd(), here_opts.cwd
-      if dir then cwd = smelt.path.is_absolute(dir) and dir or smelt.path.join(cwd, dir) end
-      local command, err = internal.remote.__program(argv, cwd, here_opts.env)
-      if not command then return fail(err) end
-      here_opts.cwd, here_opts.env = nil, nil
-      return own(command, here_opts)
-    end)
-  end
-
-  local own_cwd, session = smelt.os.cwd, smelt.sessions.get
+  local own_cwd, session, find = smelt.os.cwd, smelt.sessions.get, here.sessions.find
 
   function here.sessions.get(id)
     local found = session(id)
     found.here = true
     return found
+  end
+
+  function here.sessions.find(id)
+    local found, err = find(id)
+    return found and here.sessions.get(found.id), err
   end
 
   function here.program.open(argv, opts)
@@ -542,8 +454,16 @@ if not smelt.frontend.on_session_machine() then
   end
 end
 
+-- Handles cross as data, without their methods.
+local find, start = smelt.sessions.find, smelt.sessions.start
+
+function smelt.sessions.find(id)
+  local found, err = find(id)
+  return found and smelt.sessions.get(found.id), err
+end
+
 function smelt.sessions.start(opts)
-  local session, receipt = table.unpack(request("sessions.start", table.pack(opts)), 1, 2)
+  local session, receipt = start(opts)
   if not session then return nil, receipt end
   session = smelt.sessions.get(session.id)
   return session, receipt and session:receipt(receipt.id)

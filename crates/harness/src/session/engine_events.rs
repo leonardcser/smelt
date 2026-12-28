@@ -517,20 +517,8 @@ impl Session {
         if let Some(busy) = self.native.busy.take() {
             busy.release();
         }
-        if between_turns {
-            let applies = self.completion_can_apply();
-            let completion = self
-                .core
-                .session_control
-                .finish_native_work(session_id, applies);
-            match completion {
-                Some(Ok(())) => {
-                    self.conversation.document_mut().set_completed(true);
-                    self.save_session();
-                }
-                Some(Err(warning)) => self.notify_warn(warning.into()),
-                None => {}
-            }
+        if between_turns && self.finish_scope(smelt_core::session_control::Scope::Native, true) {
+            self.save_session();
         }
         self.start_next_queued_input_if_idle();
     }
@@ -1207,12 +1195,12 @@ impl Session {
     /// Forgets the retained native session and releases everything scoped to it.
     pub(super) fn end_native_session(&mut self) {
         if let Some(session) = self.core.native_session.take() {
-            let completion = self
+            if self
                 .core
                 .session_control
-                .finish_native_work(&session, false);
-            if let Some(Err(warning)) = completion {
-                self.notify_warn(warning.into());
+                .finish(&session, smelt_core::session_control::Scope::Native)
+            {
+                self.warn_completion_skipped();
             }
         }
         if let Some(busy) = self.native.busy.take() {

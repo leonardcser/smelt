@@ -113,3 +113,4 @@ __smelt_internal.program = { open = open }
 ---@tier ui_host
 ---@type fun(argv: string[], opts?: smelt.program.OpenOpts): smelt.program.Program
 function smelt.program.open(argv, opts) return open(smelt.program.new, argv, opts) end
+__smelt_internal.remote.home("program.open", "caller")

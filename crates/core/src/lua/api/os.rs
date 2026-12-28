@@ -1,6 +1,6 @@
 //! `smelt.os` - environment and system primitives (environment variables, platform, cwd, executable path, opening URLs).
 
-use crate::lua::doc::Tier;
+use crate::lua::doc::{Home, Tier};
 use crate::lua::module::LuaMod;
 use crate::lua::LuaShared;
 use mlua::prelude::*;
@@ -99,7 +99,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
 
     let open_path_context = Arc::clone(shared);
-    m.live_only_fn(
+    m.at(Home::Stays).live_only_fn(
         "open_path",
         "Open the file or directory at `path` in the application the system picks for it, when the host environment can auto-open one. Relative paths start at the session's working directory. Returns the same result as `smelt.os.open_url`.",
         &["path"],

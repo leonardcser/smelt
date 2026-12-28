@@ -15,6 +15,7 @@ use smelt_jsonrpc as rpc;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+use strum::VariantNames;
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -61,15 +62,19 @@ fn target(host: &Host, params: &mut Value) -> Result<Host, rpc::RpcError> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Grant {
     Everything,
-    /// Only which sessions run here, and to give them messages from agents.
+    /// Only which sessions run here, the whole ID of one, and to give them
+    /// messages from agents.
     Messages,
 }
 
 impl Grant {
-    pub(crate) fn has(self, method: &str) -> bool {
+    fn has(self, method: &str) -> bool {
         match self {
             Self::Everything => true,
-            Self::Messages => matches!(method, "initialize" | "sessions/list" | "sessions/message"),
+            Self::Messages => matches!(
+                method,
+                "initialize" | "sessions/find" | "sessions/list" | "sessions/message"
+            ),
         }
     }
 
@@ -282,9 +287,6 @@ struct Running {
     subscription: Option<Arc<OnceLock<FollowHandle>>>,
 }
 
-/// What a controller can say over a subscription.
-const SAID: [&str; 6] = ["act", "earlier", "later", "at", "watch", "start_over"];
-
 /// Does what a controller says over a subscription, or returns `None` for
 /// everything else. It is said when this returns, which keeps the order.
 fn say(
@@ -298,7 +300,7 @@ fn say(
     params["say"] = name.into();
     let say = match Say::deserialize(params) {
         Ok(say) => say,
-        Err(_) if !SAID.contains(&name) => return None,
+        Err(_) if !Say::VARIANTS.contains(&name) => return None,
         Err(error) => return Some(Err(rpc::RpcError::invalid_params(error.to_string()))),
     };
     let request = running.get(&subscription);

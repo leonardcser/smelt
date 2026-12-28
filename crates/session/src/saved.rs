@@ -53,7 +53,7 @@ impl SessionStorage {
 
     /// How the session ended, unless it runs. `None` too for what only another
     /// version of smelt understands.
-    pub(crate) fn ending(&self, session: &smelt_store::CatalogSession) -> Option<Ending> {
+    fn ending(&self, session: &smelt_store::CatalogSession) -> Option<Ending> {
         let said = |session: &smelt_store::CatalogSession| -> Option<Option<Ending>> {
             serde_json::from_str(session.ended.as_deref()?).ok()
         };

@@ -6,26 +6,13 @@ mod common;
 
 use common::harness::Harness;
 
-/// Shell escapes bypass the model and preserve the child command's status.
-#[tokio::test]
-async fn shell_escape_propagates_child_status() {
-    let h = Harness::new().await;
-    h.write_config("anthropic", "claude-test");
-    h.write_init_lua("");
-
-    let out = h.run("!exit 7", "test/claude-test");
-
-    assert_eq!(out.status, 7, "stderr: {}", out.stderr);
-    assert!(out.events.is_empty(), "{:?}", out.events);
-}
-
 #[tokio::test]
 async fn headless_skips_syntax_warmup() {
     let h = Harness::new().await;
     h.write_config("anthropic", "claude-test");
 
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_smelt"))
-        .args(["--headless", "--bench", "-m", "test/claude-test", "!exit 0"])
+        .args(["--headless", "--bench", "-m", "test/claude-test", "/help"])
         .env("XDG_CONFIG_HOME", h.config_dir.path())
         .env("XDG_DATA_HOME", h.config_dir.path())
         .env("XDG_STATE_HOME", h.config_dir.path())
@@ -35,7 +22,8 @@ async fn headless_skips_syntax_warmup() {
         .output()
         .expect("launch headless smelt");
 
-    assert!(out.status.success(), "stderr: {:?}", out.stderr);
+    // Headless refuses the command, so no model gets a request.
+    assert_eq!(out.status.code(), Some(1), "stderr: {:?}", out.stderr);
     let trace = String::from_utf8(out.stdout).expect("UTF-8 startup trace");
     assert!(trace.contains("startup:services"), "{trace}");
     assert!(

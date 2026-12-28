@@ -4,7 +4,7 @@ use crate::local::HANDOVER;
 use crate::remote::RETRY_HOST;
 use crate::stream::{Next, Stream};
 use crate::wire::{Following, Operation, Reply, Say, Subscriber};
-use crate::{Acted, Action, Client, ControlError, SessionError, Viewer};
+use crate::{Acted, Action, Client, ControlError, SessionError, ViewerPresence};
 use protocol::feed::{Ended, Moved, Update, Wanted};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -40,7 +40,7 @@ pub struct Follow {
     /// Updates before the one that starts over tell nothing.
     starts_over: bool,
     /// The UI that follows, if one does.
-    viewer: Option<Viewer>,
+    viewer: Option<ViewerPresence>,
     /// The caller knows that the connection is lost.
     lost: bool,
     /// Nothing follows.
@@ -108,7 +108,6 @@ impl From<Update> for Followed {
 /// [`Follow::next`] and there is one.
 #[derive(Clone)]
 pub struct FollowHandle {
-    session: String,
     orders: mpsc::UnboundedSender<Order>,
     /// The ID of the last request.
     sequence: Arc<AtomicU64>,
@@ -257,12 +256,10 @@ impl Order {
 }
 
 impl FollowHandle {
-    /// What a follower of `session` says, and where it arrives.
-    #[doc(hidden)]
-    fn new(session: &str) -> (Self, Orders) {
+    /// What a follower says, and where it arrives.
+    fn new() -> (Self, Orders) {
         let (orders, said) = mpsc::unbounded_channel();
         let handle = Self {
-            session: session.to_owned(),
             orders,
             sequence: Arc::default(),
         };
@@ -278,12 +275,12 @@ impl FollowHandle {
         &self,
         action: Action,
     ) -> impl Future<Output = Result<Acted, SessionError>> + Send + 'static {
-        self.act_named(action).1
+        self.act_with_key(action).1
     }
 
     /// The same as [`act`](Self::act), with the key by which
-    /// [`Update::changed`](protocol::feed::Update::changed) names the action.
-    pub fn act_named(
+    /// [`Update::acted`](protocol::feed::Update::acted) names the action.
+    pub fn act_with_key(
         &self,
         action: Action,
     ) -> (
@@ -339,14 +336,8 @@ impl FollowHandle {
     /// Has the session do `action`. Returns the ID of the request.
     fn order(&self, action: Action, key: Option<String>, answers: Answers) -> u64 {
         let id = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
-        let session = self.session.clone();
         let _ = self.orders.send(Order {
-            say: Say::Act {
-                id,
-                session,
-                action,
-                key,
-            },
+            say: Say::Act { id, action, key },
             answers: Some(answers),
         });
         id
@@ -357,10 +348,9 @@ impl FollowHandle {
     }
 
     /// Tell the session how the UI that follows is now.
-    pub fn present(&self, viewer: Viewer) {
+    pub fn present(&self, viewer: ViewerPresence) {
         self.say(Say::Act {
             id: 0,
-            session: self.session.clone(),
             action: Action::Present { viewer },
             key: None,
         });
@@ -369,7 +359,7 @@ impl FollowHandle {
     /// Bring the page of entries `wanted` with an update, once they can be read,
     /// in place of any that did not arrive.
     pub fn fetch(&self, wanted: Wanted) {
-        self.say(wanted.into());
+        self.say(Say::Page { wanted });
     }
 
     /// Bring the transcript of the agent whose session is `agent` with the
@@ -385,8 +375,8 @@ impl FollowHandle {
 }
 
 impl Follow {
-    pub(crate) fn new(client: Client, viewer: Option<Viewer>) -> Self {
-        let (handle, orders) = FollowHandle::new(client.session());
+    pub(crate) fn new(client: Client, viewer: Option<ViewerPresence>) -> Self {
+        let (handle, orders) = FollowHandle::new();
         Self {
             handle,
             orders,
@@ -407,7 +397,7 @@ impl Follow {
 
     pub(crate) async fn open(client: Client, follower: Subscriber) -> Result<Self, SessionError> {
         let source = client.updates(follower.clone()).await?;
-        let Subscriber { at, viewer } = follower;
+        let (at, viewer) = follower.split();
         Ok(Self {
             at,
             source: Some(source),
@@ -421,7 +411,7 @@ impl Follow {
     }
 
     /// The UI that follows, if it is one.
-    pub fn viewer(&self) -> Option<&Viewer> {
+    pub fn viewer(&self) -> Option<&ViewerPresence> {
         self.viewer.as_ref()
     }
 
@@ -533,10 +523,7 @@ impl Follow {
                     }
                 }
             }
-            let follower = Subscriber {
-                at: self.at.clone(),
-                viewer: self.viewer.clone(),
-            };
+            let follower = Subscriber::new(self.at.clone(), self.viewer.clone());
             match self.client.updates(follower).await {
                 Ok(mut source) => {
                     self.ask_again(&mut source);
@@ -546,12 +533,9 @@ impl Follow {
                 }
                 Err(error) => match (error, self.client.host().is_here()) {
                     // It would refuse the same request again.
-                    (
-                        error @ SessionError::Control(
-                            ControlError::Outdated | ControlError::Unsupported,
-                        ),
-                        _,
-                    ) => return Err(error),
+                    (error @ SessionError::Control(ControlError::Unsupported), _) => {
+                        return Err(error)
+                    }
                     _ if self.awaits_start => self.rest_until_start().await,
                     (SessionError::Control(ControlError::UnknownSession), _)
                     | (SessionError::Control(ControlError::Disconnected), true) => {

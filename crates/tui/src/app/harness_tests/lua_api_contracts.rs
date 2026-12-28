@@ -1097,6 +1097,8 @@ fn bundled_lua_names_only_functions_that_exist() {
             r#"
             local sources, internal = ...
             local roots = { smelt = smelt, __smelt_internal = internal }
+            -- Only published builds have a place in `main`.
+            local optional = { ["smelt.build.order"] = true }
             local missing = {}
             for _, source in ipairs(sources) do
                 local path, text = source[1], source[2]
@@ -1116,7 +1118,7 @@ fn bundled_lua_names_only_functions_that_exist() {
                             if type(value) ~= "table" then break end
                             value = value[part]
                         end
-                        if value == nil then missing[#missing + 1] = path .. ": " .. used end
+                        if value == nil and not optional[name] then missing[#missing + 1] = path .. ": " .. used end
                     end
                 end
             end

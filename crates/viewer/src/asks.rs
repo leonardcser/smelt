@@ -8,7 +8,7 @@ use smelt_control::Action;
 use std::sync::Arc;
 
 /// A request of the session that this UI shows.
-pub enum Shown {
+pub enum RequestView {
     /// An approval, open or waiting for its turn.
     Tool(Arc<ToolRequest>),
     Question,
@@ -19,7 +19,7 @@ pub enum Shown {
 /// How the requests of the session changed.
 pub struct Asks {
     /// The ones that this UI showed and that are settled.
-    pub settled: Vec<(String, Shown)>,
+    pub settled: Vec<(String, RequestView)>,
     /// The ones to show from now on.
     pub new: Vec<(String, NewAsk)>,
 }
@@ -38,7 +38,9 @@ impl Viewer {
     /// Sends `answer`. If it does not arrive, the session's state says that the
     /// request is still open.
     pub fn answer(&mut self, request: String, answer: Value) {
-        self.known.asked.insert(request.clone(), Shown::Answered);
+        self.known
+            .asked
+            .insert(request.clone(), RequestView::Answered);
         let action = Action::Answer {
             request: request.clone(),
             answer,
@@ -61,13 +63,17 @@ impl Viewer {
             let (request, shown, ask) = match ask {
                 Ask::Tool { request, call } => {
                     let call = Arc::<ToolRequest>::from(call);
-                    (request, Shown::Tool(call.clone()), NewAsk::Tool(call))
+                    (request, RequestView::Tool(call.clone()), NewAsk::Tool(call))
                 }
                 Ask::Question {
                     request,
                     name,
                     data,
-                } => (request, Shown::Question, NewAsk::Question { name, data }),
+                } => (
+                    request,
+                    RequestView::Question,
+                    NewAsk::Question { name, data },
+                ),
                 // Its approver decides, with a key.
                 Ask::Change { .. } => continue,
             };
@@ -78,7 +84,7 @@ impl Viewer {
     }
 
     /// How this UI shows `request`, if it does.
-    pub fn shown_request(&self, request: &str) -> Option<&Shown> {
+    pub fn shown_request(&self, request: &str) -> Option<&RequestView> {
         self.known.asked.get(request)
     }
 }

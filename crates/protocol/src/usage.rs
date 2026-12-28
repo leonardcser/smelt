@@ -44,6 +44,30 @@ impl std::ops::AddAssign for UsageTotal {
     }
 }
 
+/// Which calls to models to add up, and what to tell apart. By default, all of
+/// them make one total.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UsageQuery {
+    /// In milliseconds since the Unix epoch.
+    pub since_ms: Option<u64>,
+    /// Only the calls before this.
+    pub until_ms: Option<u64>,
+    pub by: Vec<UsageBy>,
+}
+
+/// What a [`UsageQuery`] tells apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageBy {
+    /// In UTC. Longer times are sums of days.
+    Day,
+    Provider,
+    Model,
+    Project,
+    Session,
+}
+
 /// Parsed token usage from an API response.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TokenUsage {
@@ -161,10 +185,6 @@ pub struct ModelConfigOverrides {
     pub top_p: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub top_k: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub min_p: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub repeat_penalty: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_calling: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]

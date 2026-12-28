@@ -526,6 +526,7 @@ pub type ToolArgs = std::sync::Arc<std::collections::HashMap<String, serde_json:
 /// A message accepted from the prompt, before any post-submit edits.
 #[derive(Debug, Clone, Copy)]
 pub struct PromptSubmit {
+    /// `turn`, or `request` to steer.
     pub kind: &'static str,
     pub empty: bool,
     pub modal: bool,

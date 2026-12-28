@@ -12,10 +12,19 @@
 use mlua::{FromLuaMulti, IntoLua, IntoLuaMulti, Lua, MaybeSend};
 use std::sync::{Mutex, OnceLock};
 
-use super::doc::{record_module_doc, register_fn_inner, ApiVisibility, CallMode, Tier};
+use super::doc::{record_module_doc, register_fn_inner, ApiVisibility, CallMode, Home, Tier};
 use super::lua_type::{LuaType, LuaTypeTuple};
 
 const INTERNAL_API_REGISTRY: &str = "__smelt_internal_api";
+
+/// Where public functions run, as `{ ["fs.read"] = "machine" }`. One that is
+/// absent runs where it is called.
+const HOMES: &str = "smelt.remote.homes";
+
+/// Declare that the public function `smelt.<path>` runs at `home`.
+pub(super) fn declare_home(lua: &Lua, path: &str, home: Home) -> mlua::Result<()> {
+    internal_api_table(lua, HOMES)?.raw_set(path, home.name())
+}
 
 fn internal_api_suffix(path: &str) -> mlua::Result<&str> {
     if path == "smelt" {
@@ -145,11 +154,13 @@ pub fn bootstrap_chunk_environment(lua: &Lua, trusted: bool) -> mlua::Result<mlu
 
 /// A live Lua module under construction. The `tbl` is already attached
 /// to its parent; `path` is the dotted path stored in the doc registry.
+/// Its functions run where they are called, unless [`LuaMod::at`] says so.
 pub struct LuaMod<'a> {
     pub tbl: mlua::Table,
     lua: &'a Lua,
     path: &'static str,
     tier: Tier,
+    home: Home,
     visibility: ApiVisibility,
 }
 
@@ -177,8 +188,19 @@ impl<'a> LuaMod<'a> {
             lua,
             path,
             tier,
+            home: Home::Caller,
             visibility: ApiVisibility::Internal,
         })
+    }
+
+    /// The same module, whose public functions registered through it run at
+    /// `home`.
+    pub fn at(&self, home: Home) -> Self {
+        Self {
+            tbl: self.tbl.clone(),
+            home,
+            ..*self
+        }
     }
 
     /// Attach a fresh module named `name` directly under the `smelt` root.
@@ -202,6 +224,7 @@ impl<'a> LuaMod<'a> {
             lua,
             path,
             tier,
+            home: Home::Caller,
             visibility: ApiVisibility::Public,
         }
     }
@@ -218,7 +241,7 @@ impl<'a> LuaMod<'a> {
         Self::extend(lua, tbl, path, tier)
     }
 
-    /// Add a sub-module inheriting the parent's tier and visibility.
+    /// Add a sub-module inheriting the parent's tier, home and visibility.
     pub fn sub(&self, name: &'static str, doc: &'static str) -> mlua::Result<LuaMod<'a>> {
         let visibility = self.visibility;
         let path: &'static str = intern_path(format!("{}.{name}", self.path));
@@ -235,6 +258,7 @@ impl<'a> LuaMod<'a> {
             lua: self.lua,
             path,
             tier: self.tier,
+            home: self.home,
             visibility,
         })
     }
@@ -261,6 +285,10 @@ impl<'a> LuaMod<'a> {
             ),
             FunctionTarget::Metamethod => (self.tbl.clone(), ApiVisibility::Internal),
         };
+        if self.home != Home::Caller && visibility == ApiVisibility::Public {
+            let module = internal_api_suffix(self.path)?;
+            declare_home(self.lua, &format!("{module}.{name}"), self.home)?;
+        }
         register_fn_inner(
             &table, self.path, name, doc, params, self.lua, f, self.tier, visibility, mode,
         )

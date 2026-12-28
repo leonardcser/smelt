@@ -732,6 +732,7 @@ impl TestApp {
         self.tui.execute_document_view_command_for_win(
             crate::app::TRANSCRIPT_WIN,
             DocumentCommand::GotoPosition(position),
+            None,
             viewport_rows,
             self.clock.instant_now(),
         );

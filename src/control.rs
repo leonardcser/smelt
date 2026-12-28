@@ -204,7 +204,7 @@ pub fn command() -> Command {
             Flag::new("as")
                 .value("NAME")
                 .parsed::<GuestName>()
-                .help("What that machine calls this one"),
+                .help("What that machine calls this one, behind an @"),
         )
         .flag(
             Flag::new("accept")
@@ -316,28 +316,14 @@ fn launch() -> Launch {
     prepare_launch(std::env::args_os(), smelt_paths::process_cwd())
 }
 
-/// How long to wait before connecting again to a machine that sessions are
-/// shared with.
-const SHARE_AGAIN: Duration = Duration::from_secs(5);
-
 /// Lets agents on the machine `with` message the sessions here, until killed.
-async fn share(with: &str, name: &GuestName) -> Result<(), SessionError> {
+async fn share(with: &str, name: &GuestName) {
     let here = Host::here();
     let machine = here.host(with);
-    eprintln!("agents on {with} can message the sessions here, as {name}/<id>");
-    let mut told = String::new();
-    loop {
-        let ended = control::share(here.clone(), &machine, name).await;
-        let ended = ended.map_or_else(
-            |error| error.to_string(),
-            |()| "the connection ended".into(),
-        );
-        if ended != told {
-            eprintln!("{with}: {ended}; trying again");
-            told = ended;
-        }
-        tokio::time::sleep(SHARE_AGAIN).await;
-    }
+    let address = name.address();
+    eprintln!("agents on {with} can message the sessions here, as {address}/<id>");
+    let tell = |ended: &str| eprintln!("{with}: {ended}; trying again");
+    control::keep_sharing(here, &machine, name, tell).await;
 }
 
 /// Prints the sessions of `host` each time one changes, or the events of one.
@@ -413,7 +399,8 @@ async fn run(name: &str, args: &Matches, exe: Option<&Path>) -> Result<(), Sessi
         }
         "control" if args.flag("share") => {
             let with = args.value("share").expect("it has a value");
-            return share(with, &args.get("as").expect("required flag")).await;
+            share(with, &args.get("as").expect("required flag")).await;
+            return Ok(());
         }
         "control" => return Err("specify --stdio, --share or --public-key".into()),
         "start" => {

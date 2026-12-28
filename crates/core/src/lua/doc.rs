@@ -104,6 +104,58 @@ impl Tier {
     }
 }
 
+/// Where a function runs when a UI calls it. A session always runs its own.
+/// `bootstrap/remote.lua` builds what the UI calls instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Home {
+    /// In the process that calls it.
+    #[default]
+    Caller,
+    /// In the session, while the calling task waits.
+    Session,
+    /// Like `Session`, for a request with a guard that only the UI can check.
+    Guarded,
+    /// In the session. Outside a task it returns at once, and a failure becomes
+    /// a notice.
+    Change,
+    /// In the UI, with the value that the session last sent.
+    State,
+    /// In the session. The UI answers at once with what it knows so far.
+    Search,
+    /// On the machine of the session, while the calling task waits.
+    Machine,
+    /// On the machine of the session, and shown by the UI.
+    Program,
+    /// In the process that calls it, as it keeps something open there. Fails if
+    /// the session is on another machine.
+    Stays,
+}
+
+impl Home {
+    const NAMES: [(Self, &str); 9] = [
+        (Self::Caller, "caller"),
+        (Self::Session, "session"),
+        (Self::Guarded, "guarded"),
+        (Self::Change, "change"),
+        (Self::State, "state"),
+        (Self::Search, "search"),
+        (Self::Machine, "machine"),
+        (Self::Program, "program"),
+        (Self::Stays, "stays"),
+    ];
+
+    /// The name that bundled Lua declares it by.
+    pub fn name(self) -> &'static str {
+        let named = Self::NAMES.iter().find(|(home, _)| *home == self);
+        named.expect("every home has a name").1
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        let named = Self::NAMES.iter().find(|(_, known)| *known == name);
+        named.map(|(home, _)| *home)
+    }
+}
+
 /// Only public APIs appear in plugin documentation and completion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApiVisibility {

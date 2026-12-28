@@ -1966,7 +1966,7 @@ fn manual_stash_survives_sends_and_follows_the_rebound_key() {
     assert_eq!(
         app.eval_lua::<String>("return table.concat(kinds, ',')")
             .unwrap(),
-        "send,turn,request"
+        "turn,turn,request"
     );
     let frame = app.render_to_frame().text();
     assert!(frame.contains("◌ stashed  ctrl+b restores"), "{frame}");
@@ -3246,7 +3246,7 @@ fn history_browse_returns_the_draft_with_its_images() {
 }
 
 #[test]
-fn quitting_takes_a_second_request_while_a_quit_check_has_a_reason() {
+fn quitting_takes_a_second_request_while_an_exit_check_has_a_reason() {
     let quit_command = |app: &mut TestApp| {
         app.type_text("/quit");
         app.press(KeyCode::Enter);
@@ -3255,7 +3255,7 @@ fn quitting_takes_a_second_request_while_a_quit_check_has_a_reason() {
     let quits = |app: &TestApp| app.quit_requested() || app.state().pending_quit;
     for request in [&quit_command as &dyn Fn(&mut TestApp), &ctrl_c] {
         let mut app = TestApp::builder().build();
-        app.run_lua_result(r#"smelt.quit_check("tests", function() return "tests running" end)"#)
+        app.run_lua_result(r#"smelt.exit_check("tests", function() return "tests running" end)"#)
             .unwrap();
         request(&mut app);
         assert!(!quits(&app));
@@ -3270,8 +3270,8 @@ fn quitting_takes_a_second_request_while_a_quit_check_has_a_reason() {
         let mut app = TestApp::builder().build();
         app.run_lua_result(
             r#"
-            smelt.quit_check("tests", function() return "tests running" end)
-            smelt.quit_check("tests", nil)
+            smelt.exit_check("tests", function() return "tests running" end)
+            smelt.exit_check("tests", nil)
             "#,
         )
         .unwrap();
@@ -3283,7 +3283,7 @@ fn quitting_takes_a_second_request_while_a_quit_check_has_a_reason() {
 #[test]
 fn ctrl_c_stops_the_turn_of_a_message_sent_after_a_quit_request() {
     let mut app = TestApp::builder().build();
-    app.run_lua_result(r#"smelt.quit_check("tests", function() return "tests running" end)"#)
+    app.run_lua_result(r#"smelt.exit_check("tests", function() return "tests running" end)"#)
         .unwrap();
     app.press_mod(KeyCode::Char('c'), KeyModifiers::CONTROL);
     app.type_text("go on");

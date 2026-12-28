@@ -63,6 +63,7 @@ function smelt.rpc.start(cmd, args, opts)
   client.proc = proc
   return client, nil
 end
+internal.remote.home("rpc.start", "stays")
 
 function Client:request(method, params)
   internal.require_yieldable("smelt.rpc.Client:request")
