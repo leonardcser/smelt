@@ -22,7 +22,7 @@ const WAL_SIZE_LIMIT: i64 = 1024 * 1024;
 /// Checkpoint before the WAL outgrows its size limit, in 4 KiB pages.
 const WAL_CHECKPOINT_PAGES: i64 = WAL_SIZE_LIMIT / 4096;
 
-/// Opens the shared database, creating or upgrading its schema if needed.
+/// Opens the shared database, creating it if needed.
 /// Unsupported schemas are refused without writing to the database.
 pub(crate) fn open(store: &Store) -> Result<Connection> {
     let path = &store.database_path();
@@ -47,7 +47,6 @@ pub(crate) fn open(store: &Store) -> Result<Connection> {
             conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL")?;
             initialize(&conn)?;
         }
-        (APPLICATION_ID, 3) => initialize(&conn)?,
         (application_id, version) => {
             return Err(StoreError::UnsupportedSchema {
                 found: if application_id == APPLICATION_ID {
@@ -113,7 +112,7 @@ pub(crate) fn begin_write(conn: &mut Connection) -> Result<Transaction<'_>> {
 }
 
 /// Recheck the schema after taking the write lock: another process may have
-/// finished creating or upgrading the database while we waited.
+/// finished creating the database while we waited.
 fn initialize(conn: &Connection) -> Result<()> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     match schema_of(&tx)? {
@@ -122,14 +121,6 @@ fn initialize(conn: &Connection) -> Result<()> {
             tx.execute_batch(SCHEMA)?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
         }
-        // COMPAT(usage-schema-3): preserve sessions and unattributed usage.
-        (APPLICATION_ID, 3) => tx.execute_batch(
-            "ALTER TABLE usage ADD COLUMN provider TEXT;
-             ALTER TABLE usage ADD COLUMN session_id TEXT;
-             ALTER TABLE usage ADD COLUMN background INTEGER;
-             ALTER TABLE usage ADD COLUMN folded INTEGER NOT NULL DEFAULT 0;
-             CREATE INDEX usage_pending ON usage (timestamp_ms) WHERE folded = 0;",
-        )?,
         (_, found) => {
             return Err(StoreError::UnsupportedSchema {
                 found,
@@ -137,10 +128,7 @@ fn initialize(conn: &Connection) -> Result<()> {
             })
         }
     }
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS compatibility (oldest_schema INTEGER NOT NULL);
-         DELETE FROM compatibility;",
-    )?;
+    tx.execute_batch("CREATE TABLE compatibility (oldest_schema INTEGER NOT NULL)")?;
     tx.execute(
         "INSERT INTO compatibility (oldest_schema) VALUES (?1)",
         [OLDEST_COMPATIBLE_SCHEMA],
@@ -347,38 +335,6 @@ mod tests {
     }
 
     #[test]
-    fn upgrading_usage_preserves_unattributed_history() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::new(dir.path());
-        let conn = Connection::open(store.database_path()).unwrap();
-        conn.pragma_update(None, "application_id", APPLICATION_ID)
-            .unwrap();
-        conn.execute_batch(
-            "PRAGMA user_version = 3;
-            CREATE TABLE usage (id INTEGER PRIMARY KEY, timestamp_ms INTEGER, calls INTEGER,
-                model TEXT, prompt_tokens INTEGER, completion_tokens INTEGER, cost_usd REAL,
-                cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER);
-            INSERT INTO usage (timestamp_ms, calls, model) VALUES (1, 42, 'shared');",
-        )
-        .unwrap();
-        drop(conn);
-        let db = store.public_reader().unwrap();
-        let calls: i64 = db
-            .query_row(
-                "SELECT calls FROM usage WHERE provider IS NULL
-            AND session_id IS NULL AND background IS NULL",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(calls, 42);
-        assert_eq!(
-            schema_of(&open(&store).unwrap()).unwrap(),
-            (APPLICATION_ID, SCHEMA_VERSION)
-        );
-    }
-
-    #[test]
     fn a_newer_schema_works_until_it_drops_support_for_this_one() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path());
@@ -411,10 +367,12 @@ mod tests {
     }
 
     #[test]
-    fn other_databases_are_refused_without_writing() {
+    fn unsupported_databases_are_refused_without_writing() {
         for setup in [
             "PRAGMA user_version = 3; CREATE TABLE sessions (id TEXT);",
             "CREATE TABLE notes (body TEXT);",
+            "PRAGMA application_id = 1936551028; PRAGMA user_version = 3;
+             CREATE TABLE usage (id INTEGER PRIMARY KEY);",
             "PRAGMA application_id = 1936551028; PRAGMA user_version = 99;
              CREATE TABLE compatibility (oldest_schema INTEGER NOT NULL);
              INSERT INTO compatibility VALUES (99);",
