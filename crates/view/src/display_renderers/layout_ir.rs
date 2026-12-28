@@ -9,7 +9,7 @@ use super::temp_rows::{
     apply_temp_decoration, emit_buffer_row_clipped, emit_buffer_row_clipped_with_scratch,
 };
 use smelt_buffer::buffer::{BufCreateOpts, BufId, Buffer, Span, SpanAction, SpanMeta};
-use smelt_buffer::theme::{intern, Theme};
+use smelt_buffer::theme::intern;
 use smelt_transcript::content::ansi::{emit_ansi_row, wrap_ansi};
 use smelt_transcript::content::block_layout::{
     solve_hbox_widths, BlockLayout, ContentRenderSpec, GutterSpec, IrLeaf, LayoutIr, LineSpec,
@@ -290,7 +290,7 @@ fn refresh_layout_ir_content_measurements_inner(
         }
         (BlockLayout::Cap { child, spec }, MeasuredLayoutKind::Cap(cap)) => {
             *cap = measure_cap(child, spec, width, inline_options, 0);
-            measured.rows = cap.rows();
+            measured.rows = cap.rows(spec);
             ContentMeasurementRefresh::Updated
         }
         _ => ContentMeasurementRefresh::Incompatible,
@@ -394,7 +394,7 @@ pub fn measure_layout_ir(
         BlockLayout::Cap { child, spec } => {
             let cap = measure_cap(child, spec, width, inline_options, 0);
             MeasuredLayout {
-                rows: cap.rows(),
+                rows: cap.rows(spec),
                 kind: MeasuredLayoutKind::Cap(cap),
             }
         }
@@ -2708,7 +2708,7 @@ fn measure_bounded_layout_edge_inner(
         ),
         BlockLayout::Cap { child, spec } => {
             let rows =
-                measure_cap(child, spec, width, inline_options, depth.saturating_add(1)).rows();
+                measure_cap(child, spec, width, inline_options, depth.saturating_add(1)).rows(spec);
             ContentTextWindow {
                 row_count: rows.min(max_rows),
                 truncated: rows > max_rows,
@@ -2757,12 +2757,11 @@ struct MeasuredCap {
     exact_child_rows: Option<usize>,
     kept: usize,
     truncated: bool,
-    marker_visible: bool,
 }
 
 impl MeasuredCap {
-    fn rows(self) -> usize {
-        self.kept + usize::from(self.marker_visible)
+    fn rows(self, spec: &smelt_transcript::content::block_layout::CapSpec) -> usize {
+        self.kept + usize::from(self.truncated && spec.keep.has_marker())
     }
 }
 
@@ -2790,12 +2789,10 @@ fn measure_cap(
     if depth <= MAX_BOUNDED_EDGE_DEPTH {
         if let Some(rows) = bounded_exact_layout_rows(child, width, inline_options) {
             let (kept, truncated) = spec.kept_rows(rows);
-            let visible = cap_rows_for_child(rows, spec, child, width, inline_options).row_count();
             return MeasuredCap {
                 exact_child_rows: Some(rows),
                 kept,
                 truncated,
-                marker_visible: visible > kept,
             };
         }
     }
@@ -2806,163 +2803,11 @@ fn measure_cap(
         exact_child_rows: None,
         kept,
         truncated,
-        marker_visible: truncated && spec.keep.has_marker(),
     }
 }
 
 mod cap_rows;
 use cap_rows::*;
-
-fn cap_rows_for_child(
-    child_rows: usize,
-    spec: &smelt_transcript::content::block_layout::CapSpec,
-    child: &LayoutIr,
-    width: u16,
-    inline_options: &InlineOptions,
-) -> CapRows {
-    let mut rows = cap_rows(child_rows, spec);
-    if rows.omitted_range().is_some_and(|(start, end)| {
-        !omitted_rows_have_visible_text(child, width, start, end, inline_options)
-    }) {
-        rows.remove_omitted_marker();
-    }
-    rows
-}
-
-/// Rows looked at first for some text among the omitted ones.
-const PROBED_ROWS: usize = 16;
-
-fn omitted_rows_have_visible_text(
-    child: &LayoutIr,
-    width: u16,
-    start: usize,
-    end: usize,
-    inline_options: &InlineOptions,
-) -> bool {
-    if start >= end {
-        return false;
-    }
-    if let Some(visible) = layout_range_has_visible_text(child, width, start, end, inline_options) {
-        return visible;
-    }
-    let theme = Theme::default();
-    let measured = measure_layout_ir(child, width, inline_options);
-    // One of the first rows almost always has text, however many there are.
-    let mut start = start;
-    let mut most = PROBED_ROWS;
-    while start < end {
-        let count = most.min(end - start);
-        let mut buf = Buffer::new(BufId(0), Default::default());
-        let mut out = LineBuilder::new(&mut buf, &theme, width);
-        let rows = render_layout_ir_range(
-            &mut out,
-            child,
-            &measured,
-            width,
-            start,
-            count,
-            None,
-            inline_options,
-        );
-        out.finish();
-        let mut rows = 0..rows as usize;
-        if rows.any(|row| !buf.get_line(row).unwrap_or("").trim().is_empty()) {
-            return true;
-        }
-        start += count;
-        most *= 2;
-    }
-    false
-}
-
-fn layout_range_has_visible_text(
-    layout: &LayoutIr,
-    width: u16,
-    start: usize,
-    end: usize,
-    inline_options: &InlineOptions,
-) -> Option<bool> {
-    if start >= end {
-        return Some(false);
-    }
-    match layout {
-        BlockLayout::Empty => Some(false),
-        BlockLayout::Leaf(IrLeaf::Content(spec)) => match &spec.render {
-            ContentRenderSpec::Text { ansi, .. } => Some(
-                spec.content
-                    .text_layout_range_has_visible_text(width, *ansi, start..end),
-            ),
-            _ => None,
-        },
-        BlockLayout::Vbox(items) => {
-            vbox_range_has_visible_text(items, width, start, end, inline_options)
-        }
-        BlockLayout::Hbox(items) => {
-            let widths = solve_ir_hbox_widths(items, width);
-            let mut saw_unknown = false;
-            for (item, item_width) in items.iter().zip(widths) {
-                if item_width == 0 {
-                    continue;
-                }
-                match layout_range_has_visible_text(
-                    &item.layout,
-                    item_width,
-                    start,
-                    end,
-                    inline_options,
-                ) {
-                    Some(true) => return Some(true),
-                    Some(false) => {}
-                    None => saw_unknown = true,
-                }
-            }
-            (!saw_unknown).then_some(false)
-        }
-        BlockLayout::Gutter { child, spec } => {
-            let child_width = child_width_after_gutter(width, display_width_u16(&spec.text));
-            layout_range_has_visible_text(child, child_width, start, end, inline_options)
-        }
-        BlockLayout::Style { child, .. } => {
-            layout_range_has_visible_text(child, width, start, end, inline_options)
-        }
-        _ => None,
-    }
-}
-
-fn vbox_range_has_visible_text(
-    items: &[LayoutIr],
-    width: u16,
-    start: usize,
-    end: usize,
-    inline_options: &InlineOptions,
-) -> Option<bool> {
-    let mut base = 0usize;
-    let mut saw_unknown = false;
-    for child in items {
-        if base >= end {
-            break;
-        }
-        let rows = measure_layout_ir(child, width, inline_options).rows();
-        let child_end = base.saturating_add(rows);
-        if child_end > start && base < end {
-            let local_start = start.saturating_sub(base);
-            let local_end = end.saturating_sub(base).min(rows);
-            match layout_range_has_visible_text(
-                child,
-                width,
-                local_start,
-                local_end,
-                inline_options,
-            ) {
-                Some(true) => return Some(true),
-                Some(false) => {}
-                None => saw_unknown = true,
-            }
-        }
-        base = child_end;
-    }
-    (!saw_unknown).then_some(false)
-}
 
 struct CapRenderRange {
     start: usize,
@@ -3458,7 +3303,7 @@ fn render_bounded_layout_edge_inner(
                     spec,
                     width,
                     0,
-                    cap.rows(),
+                    cap.rows(spec),
                     None,
                     inline_options,
                     cap,
@@ -3543,7 +3388,6 @@ fn render_bounded_layout_cap(
         exact_child_rows,
         kept,
         truncated,
-        marker_visible,
     } = cap;
     if !truncated && gutter.is_none() && row_start == 0 {
         let requested = row_count.min(kept);
@@ -3561,20 +3405,20 @@ fn render_bounded_layout_cap(
     let count = || CapCount::new(child, spec, width, kept, exact_child_rows);
     let (buf, line_count) = out.nested(width, |col| match spec.keep {
         CapKeep::Head { marker } => {
-            if marker_visible && marker == Some(CapMarker::Above) {
+            if truncated && marker == Some(CapMarker::Above) {
                 render_cap_marker(col, count(), "above", None);
             }
             render_bounded_layout_edge_inner(col, child, width, kept, false, inline_options, depth);
-            if marker_visible && marker == Some(CapMarker::Below) {
+            if truncated && marker == Some(CapMarker::Below) {
                 render_cap_marker(col, count(), "below", None);
             }
         }
         CapKeep::Tail { marker } => {
-            if marker_visible && marker == Some(CapMarker::Above) {
+            if truncated && marker == Some(CapMarker::Above) {
                 render_cap_marker(col, count(), "above", None);
             }
             render_bounded_layout_edge_inner(col, child, width, kept, true, inline_options, depth);
-            if marker_visible && marker == Some(CapMarker::Below) {
+            if truncated && marker == Some(CapMarker::Below) {
                 render_cap_marker(col, count(), "below", None);
             }
         }
@@ -3591,7 +3435,7 @@ fn render_bounded_layout_cap(
                     inline_options,
                     depth,
                 );
-                if marker_visible && marker {
+                if marker {
                     render_cap_marker(col, count(), "omitted", None);
                 }
                 render_bounded_layout_edge_inner(
@@ -3620,16 +3464,7 @@ fn render_bounded_layout_cap(
     let mut written = 0u16;
     for row in row_start..end {
         if let Some(gutter) = gutter {
-            print_bounded_cap_gutter(
-                out,
-                gutter,
-                child,
-                spec,
-                truncated,
-                marker_visible,
-                kept,
-                row,
-            );
+            print_bounded_cap_gutter(out, gutter, child, spec, truncated, kept, row);
         }
         apply_temp_decoration(out, &buf, row, true);
         emit_buffer_row_clipped(&buf, row, width, out, None);
@@ -3639,14 +3474,12 @@ fn render_bounded_layout_cap(
     written
 }
 
-#[allow(clippy::too_many_arguments)]
 fn print_bounded_cap_gutter(
     out: &mut LineBuilder,
     gutter: &GutterSpec,
     child: &LayoutIr,
     spec: &smelt_transcript::content::block_layout::CapSpec,
     truncated: bool,
-    marker_visible: bool,
     kept: usize,
     row: usize,
 ) {
@@ -3655,7 +3488,7 @@ fn print_bounded_cap_gutter(
         return;
     }
     out.save_style();
-    if bounded_cap_row_is_marker(spec, truncated, marker_visible, kept, row) {
+    if truncated && bounded_cap_row_is_marker(spec, kept, row) {
         out.set_dim();
     } else {
         apply_outer_layout_styles(out, child);
@@ -3666,16 +3499,11 @@ fn print_bounded_cap_gutter(
 
 fn bounded_cap_row_is_marker(
     spec: &smelt_transcript::content::block_layout::CapSpec,
-    truncated: bool,
-    marker_visible: bool,
     kept: usize,
     row: usize,
 ) -> bool {
     use smelt_transcript::content::block_layout::{CapKeep, CapMarker};
 
-    if !truncated || !marker_visible {
-        return false;
-    }
     match spec.keep {
         CapKeep::Head {
             marker: Some(CapMarker::Above),
@@ -5821,7 +5649,7 @@ mod tests {
     }
 
     #[test]
-    fn retained_markdown_cap_suppresses_marker_for_blank_omitted_row() {
+    fn retained_markdown_cap_marks_blank_omitted_row() {
         let content = smelt_transcript::transcript_content::TranscriptContent::from(
             "first paragraph\n\nsecond paragraph\nthird paragraph\nfourth paragraph".to_string(),
         );
@@ -5849,12 +5677,13 @@ mod tests {
             render_lines(&layout, 80),
             vec![
                 "first paragraph",
+                "… 1 line omitted …",
                 "second paragraph",
                 "third paragraph",
                 "fourth paragraph",
             ]
         );
-        assert_eq!(measured_rows(&layout, 80), 4);
+        assert_eq!(measured_rows(&layout, 80), 5);
     }
 
     #[test]
@@ -5903,7 +5732,7 @@ mod tests {
     }
 
     #[test]
-    fn cap_head_tail_suppresses_marker_for_blank_omitted_rows() {
+    fn cap_head_tail_counts_blank_rows() {
         let layout = BlockLayout::Cap {
             child: Box::new(BlockLayout::Leaf(LayoutLeaf::Text(TextSpec {
                 content: "head\n\n\n\ntail".into(),
@@ -5920,8 +5749,11 @@ mod tests {
             },
         };
 
-        assert_eq!(render_lines(&layout, 80), vec!["head", "tail"]);
-        assert_eq!(measured_rows(&layout, 80), 2);
+        assert_eq!(
+            render_lines(&layout, 80),
+            vec!["head", "… 3 lines omitted …", "tail"]
+        );
+        assert_eq!(measured_rows(&layout, 80), 3);
     }
 
     #[test]

@@ -18,7 +18,6 @@ enum CapSegment {
     Marker {
         count: CapCount,
         direction: &'static str,
-        omitted: Option<(usize, usize)>,
     },
 }
 
@@ -65,9 +64,7 @@ impl CapRows {
                     }
                     base = end;
                 }
-                CapSegment::Marker {
-                    count, direction, ..
-                } => {
+                CapSegment::Marker { count, direction } => {
                     if output_row == base {
                         return Some(CapRow::Marker { count, direction });
                     }
@@ -76,33 +73,6 @@ impl CapRows {
             }
         }
         None
-    }
-
-    pub(super) fn omitted_range(self) -> Option<(usize, usize)> {
-        self.segments
-            .iter()
-            .flatten()
-            .find_map(|segment| match segment {
-                CapSegment::Marker {
-                    omitted: Some(range),
-                    ..
-                } => Some(*range),
-                _ => None,
-            })
-    }
-
-    pub(super) fn remove_omitted_marker(&mut self) {
-        for segment in &mut self.segments {
-            if matches!(
-                segment,
-                Some(CapSegment::Marker {
-                    omitted: Some(_),
-                    ..
-                })
-            ) {
-                *segment = None;
-            }
-        }
     }
 }
 
@@ -121,7 +91,6 @@ pub(super) fn cap_rows(
                 rows.push(CapSegment::Marker {
                     count,
                     direction: "above",
-                    omitted: None,
                 });
             }
             rows.push(CapSegment::Children {
@@ -132,7 +101,6 @@ pub(super) fn cap_rows(
                 rows.push(CapSegment::Marker {
                     count,
                     direction: "below",
-                    omitted: None,
                 });
             }
         }
@@ -141,7 +109,6 @@ pub(super) fn cap_rows(
                 rows.push(CapSegment::Marker {
                     count,
                     direction: "above",
-                    omitted: None,
                 });
             }
             rows.push(CapSegment::Children {
@@ -152,7 +119,6 @@ pub(super) fn cap_rows(
                 rows.push(CapSegment::Marker {
                     count,
                     direction: "below",
-                    omitted: None,
                 });
             }
         }
@@ -173,7 +139,6 @@ pub(super) fn cap_rows(
                     rows.push(CapSegment::Marker {
                         count,
                         direction: "omitted",
-                        omitted: Some((head_rows, child_rows.saturating_sub(tail_rows))),
                     });
                 }
                 rows.push(CapSegment::Children {

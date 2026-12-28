@@ -3,10 +3,10 @@ source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
 │ first paragraph
+│ … 1 line omitted …
 │ second paragraph
 │ third paragraph
 │ fourth paragraph
-
 
 
 

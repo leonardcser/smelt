@@ -100,7 +100,7 @@ app_story!(thinking_streams_table_in_tiny_deltas, |ctx| {
     assert!(frame.contains("1") && frame.contains("2"), "frame: {frame}");
 });
 
-app_story!(thinking_peek_suppresses_blank_only_omission, |ctx| {
+app_story!(thinking_peek_counts_blank_rows, |ctx| {
     ctx.set_viewport(72, 12);
     ctx.engine(EngineEvent::Turn(TurnEvent::ReasoningPartDelta {
         id: "raw:0".into(),
