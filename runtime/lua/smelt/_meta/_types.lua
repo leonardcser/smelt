@@ -1162,6 +1162,7 @@
 ---@field items table[] Ranked rows.
 ---@field searching? boolean More rows may come for this query.
 ---@field scanning? boolean The candidates are still being collected.
+---@field answers? string The earlier query that the rows match, while those of this query load.
 ---@field message? string Shown as the only row when there are none.
 ---@field status? string Dimmed beside `message`.
 ---@field highlight? smelt.picker.Highlight What the query matched.

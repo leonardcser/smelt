@@ -737,6 +737,45 @@ fn prompt_picker_polls_until_ready_and_stops_on_close() {
 }
 
 #[test]
+fn prompt_picker_shows_rows_of_an_earlier_query_and_enter_waits_for_its_own() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        smelt.spawn(function()
+            local result = smelt.picker.new({
+                placement = 'prompt_docked',
+                provider = function(query)
+                    if query == '' then return { items = { 'alpha', 'beta' } } end
+                    if arrived then return { items = { 'beta' } } end
+                    return { items = { 'gamma', 'beta' }, searching = true, answers = 'b' }
+                end,
+            }):wait()
+            chosen = result.item
+        end)
+        "#,
+    )
+    .unwrap();
+    app.type_text("be");
+    let frame = app.render_to_frame().text();
+    assert!(
+        frame.contains("gamma") && !frame.contains("alpha"),
+        "{frame}"
+    );
+    app.press(KeyCode::Enter);
+    app.run_lua_result(
+        r#"
+        assert(chosen == nil)
+        arrived = true
+        smelt.signal.set('search_answers', smelt.signal.get('search_answers') + 1)
+        "#,
+    )
+    .unwrap();
+    app.settle_lua();
+    app.run_lua_result("assert(chosen == 'beta', chosen)")
+        .unwrap();
+}
+
+#[test]
 fn prompt_picker_keeps_the_best_match_nearest_a_moving_input() {
     let mut app = TestApp::builder().build();
     app.run_lua_result(

@@ -150,7 +150,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     let search_context = Arc::clone(shared);
     files.at(Home::Search).fn_(
         "search",
-        "Search workspace files by fuzzy path or by whitespace-separated words anywhere in the path, in any order. Returns `{ items, total_matched, total_files, total_dirs, scanned, scanning, searching, ready, status, message, root }`. `root` is nil for multiple roots. Items are `{ id, root, label, path, insert_text, kind, score }`. Use each item's root and relative path for file operations. A project label followed by `/` scopes the query to that project. With no `cwd`, searches all attached projects.",
+        "Search workspace files by fuzzy path or by whitespace-separated words anywhere in the path, in any order. Returns `{ items, total_matched, total_files, total_dirs, scanned, scanning, searching, ready, status, message, root }`. `root` is nil for multiple roots. Items are `{ id, root, label, path, insert_text, kind, score }`. Use each item's root and relative path for file operations. While `searching`, `answers` may name the earlier query that the items match. A project label followed by `/` scopes the query to that project. With no `cwd`, searches all attached projects.",
         &["query", "opts"],
         move |lua, (query, opts): (String, Option<SearchOpts>)| -> LuaResult<mlua::Table> {
             let _perf = smelt_perf::perf::begin("files:search");

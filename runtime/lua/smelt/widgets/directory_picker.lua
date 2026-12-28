@@ -14,14 +14,16 @@ local function row(path)
 end
 
 -- Directories matching `query` below every root, best first, whether more may
--- come, and why a root could not be read.
+-- come, why a root could not be read, and the earlier query that some of them
+-- match meanwhile.
 local function find(source, query, limit)
-  local found, seen, loading, problem = {}, {}, false, nil
+  local found, seen, loading, problem, answers = {}, {}, false, nil, nil
   for _, root in ipairs(smelt.settings.directory_roots) do
     local cwd = smelt.path.resolve(smelt.path.expand(root))
     local result = smelt.files.search(query, { cwd = cwd, source = source, limit = limit })
     local pending = result.scanning or result.searching
     loading = loading or pending
+    answers = answers or result.answers
     if not pending and not result.ready then problem = problem or (root .. ": " .. (result.message or "cannot read")) end
     for _, item in ipairs(result.items) do
       local path = smelt.path.join(item.root, item.path)
@@ -38,16 +40,16 @@ local function find(source, query, limit)
     if a.score ~= b.score then return a.score > b.score end
     return a.path < b.path
   end)
-  return found, loading, problem
+  return found, loading, problem, answers
 end
 
 function M.matches(source, exclude, query, limit)
   local dir, name = paths.split(query)
-  local rows, loading, problem
+  local rows, loading, problem, answers
   if dir then
     rows, problem = paths.browse(dir, name, limit, "dir")
   else
-    rows, loading, problem = find(source, query, limit)
+    rows, loading, problem, answers = find(source, query, limit)
   end
   local items = {}
   for _, item in ipairs(rows or {}) do
@@ -56,6 +58,7 @@ function M.matches(source, exclude, query, limit)
   end
   return {
     items = items, highlight = { label = search.path(name or query) }, searching = loading or false,
+    answers = answers,
     message = loading and "finding directories…" or problem or "no match; type a path such as ~/ or ../",
   }
 end

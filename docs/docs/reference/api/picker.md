@@ -60,6 +60,7 @@ What a provider returns for one query. smelt asks again until neither
 | `items` | `table[]` | yes | Ranked rows. |
 | `searching` | `boolean` |  | More rows may come for this query. |
 | `scanning` | `boolean` |  | The candidates are still being collected. |
+| `answers` | `string` |  | The earlier query that the rows match, while those of this query load. |
 | `message` | `string` |  | Shown as the only row when there are none. |
 | `status` | `string` |  | Dimmed beside `message`. |
 | `highlight` | [smelt.picker.Highlight](picker.md#smeltpickerhighlight) |  | What the query matched. |

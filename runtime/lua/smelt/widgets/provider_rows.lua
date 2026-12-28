@@ -74,14 +74,19 @@ function M.should_keep_stale_rows(result, rows, current_rows)
     and has_real_rows(current_rows)
 end
 
--- Poll quietly before opening. The owner stops the timer when the query
+-- Look for rows quietly before opening. The owner stops it when the query
 -- changes, the picker closes, or the first rows arrive.
 function M.wait(spec, tick)
   local interval, delay = spec.loading_poll_ms or 50, spec.loading_delay_ms or 150
   local elapsed = 0
-  return smelt.timer.every(interval, function()
+  local answers = smelt.signal.on("search_answers", function() tick(elapsed >= delay) end)
+  local timer = smelt.timer.every(interval, function()
     elapsed = elapsed + interval
     tick(elapsed >= delay)
+  end)
+  return smelt.reg.new(function()
+    answers:remove()
+    timer:remove()
   end)
 end
 
@@ -115,12 +120,13 @@ function M.open(picker, spec, rows, result, refresh, selected)
     end
   end
   poll(result)
+  if spec.matches or spec.provider then picker:_add(smelt.signal.on("search_answers", refresh)) end
 
   -- `query` produced the visible rows and `wanted` is the latest one. While
   -- they differ the rows are stale, and an accept waits for the fresh ones.
   local choose
   function view:bind(query, accept)
-    self.query, self.wanted = query, query
+    self.query, self.wanted = result and result.answers or query, query
     function choose(action)
       if self.wanted ~= self.query then
         self.queued = { action = action, query = self.wanted }
@@ -151,12 +157,13 @@ function M.open(picker, spec, rows, result, refresh, selected)
     self.wanted = query
     if M.should_keep_stale_rows(state, next_rows, rows) then return end
     -- Compare against the query that produced the visible rows, even after a stale refresh.
+    local answered = state and state.answers or query
     local index = 1
-    if query == self.query then
+    if answered == self.query then
       local cursor = list:cursor()
       index = position(next_rows, rows[cursor], spec.item_key or M.item_key) or (keep_position and cursor) or 1
     end
-    rows, self.query = next_rows, query
+    rows, self.query = next_rows, answered
     options.highlight = state and state.highlight
     picker:_set_items(rows, index)
     local action = self:waiting(query)

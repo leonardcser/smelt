@@ -219,7 +219,7 @@ local function open_files(opts)
   local source = tracked and "git" or "workspace"
   local query, displayed_query = opts.query or ""
   local highlight
-  local ui, list, poll
+  local ui, list, poll, answers
   -- Enter was pressed before the rows of the query came.
   local submitted = false
 
@@ -286,8 +286,9 @@ local function open_files(opts)
     end
     ui.count(result.total_matched == result.total_files and string.format("%d %s", result.total_files, result.total_files == 1 and "file" or "files")
       or string.format("%d of %d", result.total_matched, result.total_files))
-    if displayed_query ~= query then
-      displayed_query, highlight, reset = query, search.path(query), true
+    local answered = result.answers or query
+    if displayed_query ~= answered then
+      displayed_query, highlight, reset = answered, search.path(answered), true
     end
     show(result.items, reset)
     if submitted then submit() end
@@ -314,8 +315,12 @@ local function open_files(opts)
     move = function(delta) list:move_cursor(delta); show_selected() end,
     selected = show_selected,
     submit = submit,
-    close = function() if poll then poll:remove() end end,
+    close = function()
+      if poll then poll:remove() end
+      if answers then answers:remove() end
+    end,
   })
+  answers = smelt.signal.on("search_answers", function() if not ui.closed then refilter(false) end end)
   refilter(true)
 end
 

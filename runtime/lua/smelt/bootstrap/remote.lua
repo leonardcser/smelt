@@ -170,6 +170,10 @@ function internal.remote.state()
   return values
 end
 
+-- How many answers to searches came from elsewhere. Pickers look again once it
+-- changes.
+smelt.signal.new("search_answers", 0)
+
 if not internal.remote._shows_session() then return end
 
 local error_mt = { __tostring = function(err) return err.message end }
@@ -237,6 +241,10 @@ end
 -- How many searches keep what they found.
 local KEPT = 32
 
+-- How old an answer must be before a search is asked again: one that is still
+-- running, and one that is done.
+local RUNNING_MS, DONE_MS = 16, 500
+
 local function no_matches(status, message)
   return {
     items = {}, total_matched = 0, total_files = 0, total_dirs = 0, scanned = 0,
@@ -244,32 +252,61 @@ local function no_matches(status, message)
   }
 end
 
--- A search answers at once and is asked again while it runs. Until the session
--- answered, it looks like one that found nothing yet.
-local function search(path)
-  -- What each search found by its arguments, and those from the oldest on.
-  local known, order = {}, {}
-  return function(...)
-    local args = table.pack(...)
-    local key = smelt.json.encode(args)
-    local found = known[key]
-    if not found then
-      found = { page = no_matches("searching") }
-      known[key] = found
-      order[#order + 1] = key
-      if #order > KEPT then known[table.remove(order, 1)] = nil end
+-- What stands in for the answer to `query`: that to the longest part of it
+-- typed before.
+local function stand_in(found, query)
+  for last = #query - 1, 0, -1 do
+    local typed = query:sub(1, last)
+    local page = found[typed] and found[typed].page
+    if page and page.ready then
+      page = packed(page)
+      page.searching, page.status, page.answers = true, "searching", typed
+      return page
     end
+  end
+  return no_matches("searching")
+end
+
+-- A search answers at once and is asked again while it runs. Until the session
+-- answered, a shorter query stands in for it.
+local function search(path)
+  -- What was found by the options of a search, then by its query, and all of
+  -- it from the oldest on.
+  local known, order = {}, {}
+  local function keep(options, query)
+    local found = known[options] or {}
+    known[options] = found
+    if not found[query] then
+      found[query] = {}
+      order[#order + 1] = { options = options, query = query }
+      if #order > KEPT then
+        local oldest = table.remove(order, 1)
+        known[oldest.options][oldest.query] = nil
+        if not next(known[oldest.options]) then known[oldest.options] = nil end
+      end
+    end
+    return found[query]
+  end
+  local function answer(entry, page)
+    entry.page = page
+    entry.again_ms = smelt.time.now_ms() + ((page.searching or page.scanning) and RUNNING_MS or DONE_MS)
+  end
+  return function(query, opts)
+    local args, options = table.pack(query, opts), smelt.json.encode(opts or {})
+    local entry = keep(options, query)
     if coroutine.isyieldable() then
-      found.page = elsewhere(path, args)
-    elseif not found.asking then
-      found.asking = true
+      answer(entry, elsewhere(path, args))
+    elseif not entry.asking and (not entry.page or smelt.time.now_ms() >= entry.again_ms) then
+      entry.asking = true
       smelt.spawn(function()
         local ok, page = pcall(elsewhere, path, args)
-        found.asking = false
-        found.page = ok and page or no_matches("error", tostring(page))
+        entry.asking = false
+        answer(entry, ok and page or no_matches("error", tostring(page)))
+        smelt.signal.set("search_answers", smelt.signal.get("search_answers") + 1)
       end)
     end
-    return found.page
+    -- The caller may change what it gets.
+    return entry.page and packed(entry.page) or stand_in(known[options], query)
   end
 end
 
