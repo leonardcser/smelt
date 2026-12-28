@@ -1,30 +1,44 @@
--- The /diff viewer's chrome. The view tabs are the title, followed by the
--- shown project when the session spans several; the context names what the
--- viewer shows. A pending question with its keys takes over the title, and a
--- timed message takes over the context. The surface draws all three in
--- the style's header.
+-- The chrome of a tool with several views or projects, such as /diff or
+-- /files. The view tabs, or a plain title, come first, followed by the shown
+-- project when there are several; the context names what the tool shows. A
+-- pending question with its keys takes over the title, and a timed message
+-- takes over the context. The surface draws all three in the style's header.
 
 local glyphs = require("smelt.chrome.glyphs")
-local panes = require("smelt.widgets.panes")
 local spans = require("smelt.widgets.spans")
 local tabs = require("smelt.chrome.tabs")
 
 local MESSAGE_MS = 5000
+-- The title range that names the project.
+local PROJECT = {}
 local MUTED = { fg = "Comment" }
 
 local Header = {}
 Header.__index = Header
 
--- `o.tabs`: `{ { name, title }, ... }`; `o.current()` names the shown one.
--- `o.project()` returns the shown project's label, position and count when
--- there are several, else nil.
--- `o.caption()` returns the viewer's caption text and style, or nil.
--- `o.hints()` returns the viewer's hints.
+-- The header of `surface`, a `smelt.surface`. Create it before the surface
+-- opens.
+-- `o.title`: the tool's name, or `o.tabs`: `{ { name, title }, ... }`, of which
+-- `o.current()` names the shown one and `o.on_tab(name)` shows a clicked one.
+-- `o.projects`: the `smelt.widgets.projects` to switch between, if any.
+-- `o.caption()` returns the caption text and style, or nil.
+-- `o.hints()` returns the hints.
 -- `o.message_prefix()` returns text that leads every message, or nil.
--- `o.width()` returns the header width.
--- `o.changed()` repaints the chrome.
-function Header.new(o)
-  return setmetatable({ o = o, ranges = {} }, Header)
+function Header.new(surface, o)
+  local self = setmetatable({ surface = surface, o = o, ranges = {} }, Header)
+  self:attach()
+  return self
+end
+
+-- Show this header on its surface, from the surface's next layout on. Only a
+-- tool that switches between several headers calls it.
+function Header:attach()
+  self.surface.chrome = {
+    title = function() return self:title() end,
+    context = function() return self:context() end,
+    hints = function() return self:hints() end,
+    on_title_press = function(x) self:press(x) end,
+  }
 end
 
 function Header:close()
@@ -34,7 +48,7 @@ function Header:close()
 end
 
 function Header:render()
-  if not self.closed then self.o.changed() end
+  if not self.closed then self.surface:invalidate() end
 end
 
 -- The question and the keys that answer it. A choice without a label answers
@@ -60,28 +74,29 @@ local function question_spans(question, room)
   return out
 end
 
--- The title spans: the question, or the tabs and the project.
+-- The title spans: the question, or the title or tabs and the project.
 function Header:title()
   local question = self.question
   if question then
     self.ranges = {}
     -- The rule keeps a cell and a space on each side of the title.
-    return question_spans(question, (self.o.width() or 80) - 4)
+    return question_spans(question, self.surface:width() - 4)
   end
   local o = self.o
-  local project = o.project()
-  local tail = project and panes.project(project) or {}
+  local tail = o.projects and o.projects:spans() or {}
   -- The last tab ends in the other cell of the gap.
-  if project then table.insert(tail, 1, { text = " " }) end
+  if #tail > 0 then table.insert(tail, 1, { text = o.tabs and " " or "  " }) end
   local tail_width = spans.width(tail)
-  -- The tabs shrink before the context drops.
-  local right = self:context() or {}
-  local room = (o.width() or 80) - tail_width - spans.width(right) - 14
-  local parts, ranges, x = tabs.spans(o.tabs, o.current(), room)
-  if project then
-    ranges[#ranges + 1] = { first = x, last = x + tail_width - 1, name = "project" }
-    for _, s in ipairs(tail) do parts[#parts + 1] = s end
+  local parts, ranges, x
+  if o.tabs then
+    -- The tabs shrink before the context drops.
+    local room = self.surface:width() - tail_width - spans.width(self:context() or {}) - 14
+    parts, ranges, x = tabs.spans(o.tabs, o.current(), room)
+  else
+    parts, ranges, x = { { text = o.title } }, {}, smelt.text.width(o.title)
   end
+  if tail_width > 0 then ranges[#ranges + 1] = { first = x, last = x + tail_width - 1, name = PROJECT } end
+  for _, s in ipairs(tail) do parts[#parts + 1] = s end
   self.ranges = ranges
   return parts
 end
@@ -92,13 +107,14 @@ function Header:context()
   local message = self.message
   if message then
     local out = {}
-    local prefix = self.o.message_prefix()
+    local prefix = self.o.message_prefix and self.o.message_prefix()
     if prefix then out[1] = { text = prefix, style = MUTED } end
     out[#out + 1] = { text = message.mark .. " ", style = message.mark_style }
     out[#out + 1] = { text = message.text, style = { fg = false } }
     return out
   end
-  local text, caption_style = self.o.caption()
+  local text, caption_style
+  if self.o.caption then text, caption_style = self.o.caption() end
   if not text then return nil end
   return { { text = text, style = { fg = caption_style or "Comment" } } }
 end
@@ -108,9 +124,10 @@ function Header:hints()
   return self.question and {} or self.o.hints()
 end
 
--- What title cell `x` shows: a tab name, "project", or nil.
-function Header:tab_at(x)
-  return tabs.at(self.ranges, x)
+-- A click on title cell `x`: show the tab there, or the next project.
+function Header:press(x)
+  local name = tabs.at(self.ranges, x)
+  if name == PROJECT then self.o.projects:cycle(1) elseif name then self.o.on_tab(name) end
 end
 
 -- Show `text` after its kind's mark for a few seconds; `kind` is "error" or
@@ -128,10 +145,6 @@ function Header:flash(text, kind)
     end
   end)
   self:render()
-end
-
-function Header:asking()
-  return self.question ~= nil
 end
 
 function Header:dismiss()

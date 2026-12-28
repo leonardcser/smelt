@@ -283,6 +283,46 @@ fn file_finder_keeps_input_and_result_visible_on_short_screens() {
 }
 
 #[test]
+fn a_previewed_file_read_again_keeps_the_view() {
+    let (dir, mut app) = fixture_app();
+    let path = dir.path().join("beta.txt");
+    std::fs::write(
+        &path,
+        format!("old row{}\n", " wide".repeat(20)).repeat(200),
+    )
+    .unwrap();
+    app.run_lua_result(&format!(
+        r#"
+        targets = {{ {{ path = {path:?} }} }}
+        previewed = smelt.win.new(smelt.buf.new(), {{ surface = "readonly_text", vim_enabled = true, wrap = false }})
+        preview = require("smelt.widgets.file_preview").new(previewed)
+        smelt.overlay.new({{ layout = smelt.ui.leaf(previewed), modal = true, width = 40, height = 12 }})
+        previewed:focus()
+        preview:show(targets)
+        "#
+    ))
+    .unwrap();
+    wait_for_frame(&mut app, "old row");
+    app.type_text("Gkkk");
+    app.run_lua_result("previewed:pan(2)").unwrap();
+    app.render_silent();
+    let view =
+        "local s = previewed:scroll(); return s.top .. ':' .. s.left .. ':' .. previewed:cursor()";
+    let before = app.eval_lua::<String>(view).unwrap();
+    assert!(before.ends_with(":2:197"), "{before}");
+
+    std::fs::write(
+        &path,
+        format!("new row{}\n", " wide".repeat(20)).repeat(200),
+    )
+    .unwrap();
+    app.run_lua_result("preview:forget(); preview:show(targets)")
+        .unwrap();
+    wait_for_frame(&mut app, "w row");
+    assert_eq!(app.eval_lua::<String>(view).unwrap(), before);
+}
+
+#[test]
 fn picker_returns_to_the_same_result_after_editing_inside_smelt() {
     let (dir, mut app) = fixture_app();
     app.run_lua_result("smelt.cmd.run('files', {'beta'})")

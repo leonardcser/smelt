@@ -1,18 +1,11 @@
 local internal = __smelt_internal
 local home = internal.remote.home
 
--- Run a filesystem operation: off the main thread when the caller is a task
--- that can yield, inline otherwise. Returns the value, or nil and an error.
+-- Run a filesystem operation. Returns the value, or nil and an error.
 local function run(op, effect, args)
-  local result
-  if coroutine.isyieldable() and internal.task.in_task() then
-    local start = effect and internal.fs.__start_effect or internal.fs.__start_query
-    result = smelt.task.external(function(id) start(id, op, args) end)
-  else
-    result = (effect and internal.fs.__effect or internal.fs.__query)(op, args)
-  end
-  if result.err ~= nil then return nil, result.err end
-  return result.value, nil
+  local inline = effect and internal.fs.__effect or internal.fs.__query
+  local start = effect and internal.fs.__start_effect or internal.fs.__start_query
+  return internal.task.off_thread(inline, start, op, args)
 end
 
 ---@class smelt.fs.ReadOpts

@@ -1,6 +1,6 @@
 //! Native row-source handles shared by Lua data providers and UI windows.
 
-use crate::lua::doc::{record_class, Home, Tier};
+use crate::lua::doc::{record_class, Tier};
 use crate::lua::lua_type::{LuaClassDecl, LuaClassField, LuaType};
 use crate::lua::module::LuaMod;
 use lua_doc_derive::LuaOpts;
@@ -80,11 +80,13 @@ struct MarkOpts {
 }
 
 /// Options of `smelt.document.file`.
-#[derive(LuaOpts)]
+#[derive(Default, LuaOpts)]
 #[lua(name = "smelt.document.FileOpts")]
 struct FileOpts {
     /// Read at most this many bytes; a longer file ends with a `[preview truncated]` row. Defaults to 16 MiB.
     max_bytes: Option<usize>,
+    /// The file is one of many shown briefly, as in a picker: only rows near the screen are highlighted, and recent files open again without a new parse. Defaults to false.
+    browse: Option<bool>,
 }
 
 /// A file preview whose marks can move without parsing the file again.
@@ -122,6 +124,23 @@ impl mlua::UserData for LuaFile {
             Ok(())
         });
     }
+}
+
+/// `{ value }` or `{ err }`, as `bootstrap/document.lua` reads it.
+fn file_result(
+    lua: &Lua,
+    file: Result<FilePreview, String>,
+    wake: smelt_transcript::Wake,
+) -> LuaResult<mlua::Table> {
+    let result = lua.create_table()?;
+    match file {
+        Ok(file) => {
+            file.set_wake(wake);
+            result.set("value", LuaFile(Arc::new(file)))?;
+        }
+        Err(err) => result.set("err", err)?,
+    }
+    Ok(result)
 }
 
 pub(super) fn register(
@@ -165,50 +184,45 @@ pub(super) fn register(
         |_, text: String| -> LuaResult<LuaDocument> { Ok(LuaDocument(Arc::new(TextDocument::new(text)))) })?;
     const DEFAULT_LIMIT: usize = 16 << 20;
     let recent = Arc::new(RecentFiles::default());
-    let open = move |path: &std::path::Path, limit, picker| {
-        recent.open(path, limit, picker).map_err(|err| match err {
+    let open = move |path: &std::path::Path, opts: FileOpts| {
+        let limit = opts.max_bytes.filter(|&n| n > 0).unwrap_or(DEFAULT_LIMIT);
+        let browse = opts.browse.unwrap_or(false);
+        recent.open(path, limit, browse).map_err(|err| match err {
             OpenError::Binary => "binary".to_owned(),
             OpenError::NotFile => "not a file".to_owned(),
             OpenError::Io(err) => err,
         })
     };
-    let preview = open.clone();
+    let context = Arc::clone(shared);
+    let open_inline = open.clone();
+    m.private_fn(
+        "__file",
+        &["path", "opts"],
+        move |lua, (path, opts): (String, Option<FileOpts>)| {
+            let path = context.resolve_project_path(path);
+            let file = open_inline(&path, opts.unwrap_or_default());
+            file_result(lua, file, context.waker().as_wake())
+        },
+    )?;
     let context = Arc::clone(shared);
     m.private_fn(
-        "__start_preview",
-        &["task_id", "path"],
-        move |_, (id, path): (u64, String)| {
+        "__start_file",
+        &["task_id", "path", "opts"],
+        move |_, (id, path, opts): (u64, String, Option<FileOpts>)| {
             let path = context.resolve_project_path(path);
             let wake = context.waker().as_wake();
-            let preview = preview.clone();
+            let open = open.clone();
             let cancel = crate::lua::current_task_cancel();
             context.resume_sink().spawn_blocking_with(id, move || {
-                let result = (!cancel.is_some_and(|token| token.is_cancelled()))
-                    .then(|| preview(&path, DEFAULT_LIMIT, true));
-                move |lua: &Lua| match result {
-                    Some(Ok(file)) => {
-                        file.set_wake(wake);
-                        LuaFile(Arc::new(file)).into_lua(lua)
-                    }
-                    Some(Err(err)) => err.into_lua(lua),
-                    None => Ok(LuaValue::Nil),
-                }
+                let file = if cancel.is_some_and(|token| token.is_cancelled()) {
+                    Err("cancelled".to_owned())
+                } else {
+                    open(&path, opts.unwrap_or_default())
+                };
+                move |lua: &Lua| file_result(lua, file, wake)?.into_lua(lua)
             });
             Ok(())
         },
     )?;
-    let file_shared = Arc::clone(shared);
-    m.at(Home::Stays).fn_("file", "Read a file for previewing. Returns a file handle, or `(nil, err)` where `err` is `\"binary\"` for binary files and `\"not a file\"` for directories and other special files. Only rows a window shows are built; their syntax colours are parsed on a background thread from a nearby point, so a deep line costs the same as the first.", &["path", "opts"],
-        move |_, (path, opts): (String, Option<FileOpts>)| -> LuaResult<(Option<LuaFile>, Option<String>)> {
-            let max_bytes = opts.and_then(|opts| opts.max_bytes).filter(|&n| n > 0).unwrap_or(DEFAULT_LIMIT);
-            let path = file_shared.resolve_project_path(std::path::PathBuf::from(path));
-            match open(&path, max_bytes, false) {
-                Ok(preview) => {
-                    preview.set_wake(file_shared.waker().as_wake());
-                    Ok((Some(LuaFile(Arc::new(preview))), None))
-                }
-                Err(err) => Ok((None, Some(err))),
-            }
-        })?;
     Ok(())
 }

@@ -39,7 +39,8 @@ local compose = smelt.ui.composer("diff", { root = { "list", "preview" } }, "ove
 ---@field caption fun(self): string? The header caption.
 ---@field stop fun(self) Cancel what loads.
 
-local Header = require("smelt.diff_viewer.header")
+local Header = require("smelt.chrome.header")
+local Projects = require("smelt.widgets.projects")
 local panes = require("smelt.widgets.panes")
 local glyphs = require("smelt.chrome.glyphs")
 local List = require("smelt.diff_viewer.list")
@@ -58,9 +59,6 @@ local TABS = {
   { name = "branch", title = "branch" },
   { name = "history", title = "history" },
 }
--- Below this width the two panes cannot both fit, so one shows at a time.
-local SINGLE_PANE_WIDTH = 72
-
 local M = {}
 local active
 
@@ -74,18 +72,6 @@ function Workspace:close()
   if active == self then active = nil end
   for _, viewer in pairs(self.viewers) do viewer:cleanup() end
   if self.overlay then self.overlay:close() end
-end
-
-function Workspace:cycle(step)
-  if #self.repositories < 2 then return end
-  self:select((self.index - 1 + step) % #self.repositories + 1)
-end
-
--- The shown project, for the title, when the session spans several.
-function Workspace:project()
-  local count = #self.repositories
-  if count < 2 then return nil end
-  return { label = self.repositories[self.index].label, index = self.index, count = count }
 end
 
 local Viewer = {}
@@ -150,7 +136,7 @@ end
 -- but never disturbs a selection being made in it.
 function Viewer:follow(v)
   local files = v:files()
-  if self.closed or not files or v.press then return end
+  if self.closed or not files or v.clicking() then return end
   if v.focus == "files" and v.sidebar:selection() then return end
   -- A question is about the old selection.
   if tree.follow(v, files) then self.header:dismiss() end
@@ -159,7 +145,7 @@ end
 function Viewer:focus_pane(v, pane)
   v.focus = pane
   if self.workspace.current ~= self then return end
-  if self.single_pane and v == self:current() then self:render() end
+  if self.workspace.panes.compact and v == self:current() then self:render() end
   if pane == "preview" then
     preview.reveal(v)
     v.preview:focus()
@@ -345,7 +331,7 @@ function Viewer:hints()
   else
     actions = { { "enter", "files" }, { action = v.name == "branch" and "base" or "revision" } }
   end
-  if #self.workspace.repositories > 1 then
+  if self.workspace.projects:several() then
     actions[#actions + 1] = { action = "next_project", label = "project" }
   else
     actions[#actions + 1] = { action = "next_view", label = "view" }
@@ -354,16 +340,10 @@ function Viewer:hints()
   return actions
 end
 
-function Viewer:narrow()
-  return self.surface:width() < SINGLE_PANE_WIDTH
-end
-
 -- Show both panes or one, as the width allows.
 function Viewer:fit()
-  local single = self:narrow()
-  if single == self.single_pane then return end
-  self.single_pane = single
-  self:render()
+  local workspace = self.workspace
+  if workspace.current == self and workspace.panes:measure() then self:render() end
 end
 
 function Viewer:layout()
@@ -381,12 +361,13 @@ function Viewer:layout()
     })
   end
   local focus = v.focus == "files" and "list" or "preview"
+  local pair = self.workspace.panes
   local parts = { list = files, preview = detail }
   local body = compose("root", {
-    default = self.single_pane and parts[focus] or self.split:layout(files, detail), parts = parts,
-    required = self.single_pane and { focus } or { "list", "preview" },
+    default = pair:layout(files, detail, parts[focus]), parts = parts,
+    required = pair.compact and { focus } or { "list", "preview" },
     data = { view = self.current_name, base = self.base, head = self.head, paths = self.paths,
-      width = self.surface:width(), compact = self.single_pane, focus = focus },
+      width = self.surface:width(), compact = pair.compact, focus = focus },
   })
   if not self.query then return body end
   local label = self.query == "base" and "comparison base" or "revision"
@@ -411,17 +392,9 @@ function Workspace:render()
   for name in pairs(viewer.actions) do
     actions[name] = function() self.current.actions[name]() end
   end
-  actions.next_project = function() self:cycle(1) end
-  actions.prev_project = function() self:cycle(-1) end
+  actions.next_project = function() self.projects:cycle(1) end
+  actions.prev_project = function() self.projects:cycle(-1) end
   self.overlay = self.surface:overlay({ name = "smelt.diff", layout = layout, scope = "diff", actions = actions })
-end
-
--- Clicks on the title switch views, or the project.
-function Workspace:title_press(x)
-  local viewer = self.current
-  if not viewer then return end
-  local name = viewer.header:tab_at(x)
-  if name == "project" then self:cycle(1) elseif name then viewer:switch_view(name) end
 end
 
 function Viewer:switch_view(name)
@@ -509,28 +482,17 @@ function Viewer:wire_view(v)
     pan_left = function() v.preview:pan(-4) end,
     pan_right = function() v.preview:pan(4) end,
   })
-  -- A folder click toggles it when released on the same row.
-  local function pointer_row(event)
-    local rect, scroll = v.sidebar:rect(), v.sidebar:scroll()
-    if not rect or not scroll then return end
-    if event.x < 0 or event.y < 0 or event.x >= rect.width or event.y >= rect.height then return end
-    return scroll.top + event.y
-  end
-  v.sidebar:on("press", function(event)
-    v.press = nil
+  v.clicking = panes.clicks(v.sidebar, function(row)
     local files = v:files()
-    local row = event.button == "left" and files and pointer_row(event)
-    local node = row and files.tree:node(row)
-    if node and node.children then v.press = { tree = files.tree, row = row } end
+    local node = files and files.tree:node(row)
+    if not node then return end
     -- Clicking a file or commit shows it from the top, even when selected.
-    if node and (node.index or node.commit) then v:show_row(row, true) end
-  end)
-  v.sidebar:on("release", function(event)
-    local press = v.press
-    v.press = nil
-    local files = v:files()
-    if press and files and press.tree == files.tree and pointer_row(event) == press.row then
-      tree.toggle(v, files, press.row)
+    if node.index or node.commit then v:show_row(row, true) end
+    if not node.children then return end
+    local pressed = files.tree
+    return function()
+      local current = v:files()
+      if current and current.tree == pressed then tree.toggle(v, current, row) end
     end
   end)
   v.sidebar:on("resized", function()
@@ -627,34 +589,30 @@ end
 function M.open(opts)
   opts = opts or {}
   if active then active:close() end
-  local workspace = setmetatable({ opts = opts, repositories = opts.repositories or {}, viewers = {} }, Workspace)
-  local function header() return workspace.current and workspace.current.header end
-  workspace.surface = require("smelt.surface").new("diff", opts.standalone, {
-    title = function() return header() and header():title() or "" end,
-    context = function() return header() and header():context() end,
-    hints = function() return header() and header():hints() end,
-    on_title_press = function(x) workspace:title_press(x) end,
-  })
+  local workspace = setmetatable({ opts = opts, viewers = {} }, Workspace)
+  workspace.projects = Projects.new(opts.repositories or {}, { changed = function() workspace:show_project() end })
+  workspace.surface = require("smelt.surface").new("diff", opts.standalone)
+  workspace.panes = panes.pair(workspace.surface, "diff", { size = 42, min_first = 26, min_second = 44 })
   active = workspace
-  workspace:select(1)
+  workspace:show_project()
 end
 
-function Workspace:select(index)
-  if self.closed or self.index == index then return end
+function Workspace:show_project()
+  if self.closed then return end
   if self.current then
     self.current.header:dismiss()
     self.current:leave_visual(self.current:current())
   end
-  self.index = index
+  local index = self.projects.index
   local viewer = self.viewers[index]
   if not viewer then
     viewer = setmetatable({ workspace = self }, Viewer)
     self.viewers[index], self.current = viewer, viewer
-    viewer:open(self.opts, self.repositories[index])
+    viewer:open(self.opts, self.projects:current())
     return
   end
   self.current = viewer
-  viewer.single_pane = viewer:narrow()
+  viewer.header:attach()
   viewer:render()
   viewer:render_header()
   viewer:focus_pane(viewer:current(), viewer:current().focus)
@@ -662,7 +620,7 @@ end
 
 function Viewer:open(opts, repo)
   -- Named windows are reused by the host. Keep each checkout's buffers separate.
-  local index = self.workspace.index
+  local index = self.workspace.projects.index
   local prefix = index == 1 and "" or ("repo" .. index .. ".")
   local function pane(name, options) return window(prefix .. name, options) end
   self.cwd = repo and not repo.active and repo.root or opts.cwd or smelt.os.cwd()
@@ -674,7 +632,6 @@ function Viewer:open(opts, repo)
   self.scope = #self.paths > 0 and ("-- " .. table.concat(self.paths, " ")) or nil
   -- Line totals by commit ID, shared by the views. They never change.
   self.stats = {}
-  self.split = panes.split("diff", { size = 42, min_first = 26, min_second = 32 })
 
   self.views = {}
   for _, name in ipairs(VIEWS) do
@@ -706,17 +663,15 @@ function Viewer:open(opts, repo)
   })
   self.input = self.query_input:win()
   panes.body(self.input)
-  local workspace = self.workspace
-  self.header = Header.new({
+  self.header = Header.new(self.surface, {
     tabs = TABS,
     current = function() return self.current_name end,
-    project = function() return workspace:project() end,
+    on_tab = function(name) self:switch_view(name) end,
+    projects = self.workspace.projects,
     caption = function() return self:caption() end,
     hints = function() return self:hints() end,
     -- The stale marker leads, so a long message cannot truncate it away.
     message_prefix = function() return self:current().stale and ("stale " .. glyphs.sep .. " ") or nil end,
-    width = function() return self.surface:width() end,
-    changed = function() if workspace.current == self then self.surface:invalidate() end end,
   })
   self.worker = Worker.new({
     load = function() return smelt.git.diff({ cwd = self.cwd, paths = self.paths }) end,
@@ -729,7 +684,6 @@ function Viewer:open(opts, repo)
   for _, name in ipairs({ "branch", "history" }) do
     self.views[name]:render()
   end
-  self.single_pane = self:narrow()
   self:render()
   self:render_header()
   local current = self:current()

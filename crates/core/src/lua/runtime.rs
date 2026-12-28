@@ -94,6 +94,7 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::host("bootstrap/question.lua"),
     BootstrapChunk::host("bootstrap/rpc.lua"),
     BootstrapChunk::host("bootstrap/fs.lua"),
+    BootstrapChunk::host("bootstrap/document.lua"),
     BootstrapChunk::host("bootstrap/sqlite.lua"),
     BootstrapChunk::ui("bootstrap/appearance.lua"),
     BootstrapChunk::host("bootstrap/state.lua"),

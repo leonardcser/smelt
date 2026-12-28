@@ -319,12 +319,58 @@ smelt.spawn(function()
 end)
 ```
 
+- `smelt.document.file(path)` reads a file with syntax colors; show its
+  `file:document()`. When stepping through many files inside `smelt.spawn`, pass
+  `{ browse = true }` to read them in the background.
 - `smelt.document.text(text)` makes a document from plain text, and
   `smelt.diff.parse(patch)` from a patch.
 - Several windows can show one document, each with its own scroll and cursor.
   `win:document(nil)` brings the buffer back.
 - [`smelt.git.stage`](../reference/api/git.md#smeltgitstage) stages or unstages the
   selected files or hunks. Load a new `smelt.git.diff()` to show the result.
+
+## Build a viewer
+
+`/diff`, `/files` and `/search` share these modules, and your plugin can use them to look and act the same:
+
+| Module                       | What it gives you                                                                  |
+| ---------------------------- | ---------------------------------------------------------------------------------- |
+| `smelt.surface`              | The overlay, or the whole terminal for a shell command, with title, caption, hints |
+| `smelt.chrome.header`        | A title or view tabs, the shown project, timed messages and yes/no questions       |
+| `smelt.widgets.projects`     | Which attached project is shown, and switching between them                        |
+| `smelt.widgets.panes`        | Resizable splits, two panes that become one on a narrow screen, and row clicks     |
+| `smelt.widgets.file_preview` | Previews of the selected file, with its neighbors loaded in advance                |
+
+```lua
+local Header = require("smelt.chrome.header")
+local Projects = require("smelt.widgets.projects")
+local Surface = require("smelt.surface")
+local panes = require("smelt.widgets.panes")
+
+local surface = Surface.new("notes", false)
+local projects = Projects.new(smelt.workspace.projects(), {
+  changed = function() surface:invalidate() end,
+})
+Header.new(surface, {
+  title = "notes", projects = projects,
+  hints = function() return { panes.KEYS } end,
+})
+local rows = smelt.buf.new()
+rows:set_lines({ "one", "two" })
+local list = smelt.win.new(rows, { surface = "readonly_text" })
+local detail = smelt.win.new(smelt.buf.new(), { surface = "readonly_text" })
+local pair = panes.pair(surface, "notes", { size = 30, min_first = 20, min_second = 30 })
+local function layout()
+  local first, second = smelt.ui.leaf(list), smelt.ui.leaf(detail)
+  return pair:layout(first, second, first)
+end
+surface:overlay({ layout = layout() })
+-- One pane or two, as the width allows.
+list:on("resized", function()
+  if pair:measure() then surface:set_layout(layout()) end
+end)
+list:focus()
+```
 
 The [changed files](../gallery/index.md) plugin in the gallery is a small example,
 and [`/diff`](https://github.com/leonardcser/smelt/tree/main/runtime/lua/smelt/diff_viewer)

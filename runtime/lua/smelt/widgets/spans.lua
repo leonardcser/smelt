@@ -14,6 +14,11 @@ function M.width(spans)
   return n
 end
 
+-- `text` with control characters escaped, safe to draw on one row.
+function M.display(text)
+  return ((text or ""):gsub("%c", function(c) return string.format("\\x%02x", c:byte()) end))
+end
+
 -- `value` as spans: nil or "" as none, a string in `style`, one span, a
 -- list of spans and strings, or a function returning any of these.
 function M.of(value, style)

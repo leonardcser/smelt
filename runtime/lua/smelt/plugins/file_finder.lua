@@ -6,9 +6,11 @@ local files = require("smelt.widgets.file_row")
 local search = require("smelt.widgets.search")
 local finders = { ["smelt.files"] = finder("files"), ["smelt.search"] = finder("search") }
 local panes = require("smelt.widgets.panes")
+local FilePreview = require("smelt.widgets.file_preview")
+local Header = require("smelt.chrome.header")
+local Projects = require("smelt.widgets.projects")
 local glyphs = require("smelt.chrome.glyphs")
 local spans = require("smelt.widgets.spans")
-local nearby = require("smelt.nearby")
 local provider_rows = require("smelt.widgets.provider_rows")
 local Surface = require("smelt.surface")
 
@@ -33,84 +35,6 @@ smelt.keymap.scope("file_finder", {
     { "", "<M-k>", "prev_project" },
   },
 })
-
--- Shows one file in the preview pane. `show(targets)` shows `targets[1]`,
--- `{ path, line?, query?, regex? }`, and keeps the files of the others
--- loaded and highlighted, so stepping to a neighbor shows it at once. Hits
--- in one file share its preview. Returns the show function and one that
--- drops what is kept, for after an editor changed files or on close.
-local function previewer(preview, preview_buf)
-  -- The first preview row, keeping some context above the focused line.
-  local function top(line)
-    if not line then return 1 end
-    local height = (preview:rect() or {}).height or 0
-    return math.max(1, line - math.floor(height / 3))
-  end
-  local files = nearby.new({
-    load = function(target)
-      return smelt.task.external(function(id) __smelt_internal.document.__start_preview(id, target.key) end)
-    end,
-    warm = function(file, target)
-      if type(file) == "string" then return end
-      local views = {}
-      for _, row in ipairs(target.tops) do
-        views[#views + 1] = file:document():warm({ top = row, height = target.height })
-      end
-      return { release = function() for _, view in ipairs(views) do view:release() end end }
-    end,
-  })
-  local key, shown
-  local function notice(text)
-    shown = nil
-    preview:document(nil)
-    preview_buf:set_lines(text == "" and {} or { { { text = text, style = { fg = "Comment" } } } })
-  end
-  local function show(targets)
-    local target = targets[1]
-    local next_key = target
-      and table.concat({ target.path, target.line or 0, target.query or "", tostring(target.regex) }, "\0") or false
-    if next_key == key then return end
-    key = next_key
-    if not target then
-      files:clear()
-      return notice("")
-    end
-    local function display(file)
-      if type(file) == "string" then
-        return notice(file == "binary" and "binary file" or file == "not a file" and "not a file"
-          or ("file unavailable: " .. file))
-      end
-      file:mark({ query = target.query, regex = target.regex, line = target.line })
-      if file ~= shown then
-        shown = file
-        preview:document(file:document())
-      end
-      preview:set_scroll(top(target.line))
-    end
-    -- One load per file, independent warm positions for distant search hits.
-    local kept, by_path = {}, {}
-    local height = (preview:rect() or {}).height or smelt.terminal.size().height
-    for _, t in ipairs(targets) do
-      local entry = by_path[t.path]
-      if not entry then
-        entry = { key = t.path, tops = {}, height = height }
-        by_path[t.path], kept[#kept + 1] = entry, entry
-      end
-      local row = top(t.line)
-      entry.tops[#entry.tops + 1] = row
-      entry.warm_key = table.concat(entry.tops, ":") .. ":" .. height
-    end
-    local cached = files:get(target.path)
-    if cached then display(cached) else notice("") end
-    files:keep(kept, function(entry, file)
-      if entry.key == target.path then display(file) end
-    end)
-  end
-  return show, function()
-    key, shown = nil, nil
-    files:clear()
-  end
-end
 
 -- A /files result: the directory muted, the name in the normal color, cut
 -- from the left so the name stays in view. Keep the optional icon visible.
@@ -191,59 +115,44 @@ local function shell(spec)
     count_buf:set_lines({ label })
     count_size:set_size(smelt.text.width(label) + 1, 1)
   end
-  -- The previewed target first, then its neighbors (see `ui.preview`).
+  -- The previewed target first, then its neighbors (see `FilePreview:show`).
   local shown = {}
-  local projects = spec.projects
-  local several = #projects > 1
-  -- Index of the project shown; 0 shows all.
-  local scope = 0
-  local surface
-
-  function ui.root() return scope > 0 and projects[scope].root or nil end
-
-  local function cycle(step)
-    if not several then return end
-    scope = (scope + step) % (#projects + 1)
+  local surface = Surface.new((spec.name:gsub("^smelt%.", "")), spec.standalone)
+  local projects = Projects.new(spec.projects, { all = true, changed = function()
     surface:invalidate()
     spec.rescope()
+  end })
+
+  function ui.root()
+    local project = projects:current()
+    return project and project.root
   end
 
-  local function title()
-    if not several then return spec.title end
-    local project = scope > 0 and { label = projects[scope].label, index = scope, count = #projects }
-      or { label = "all projects" }
-    return { { text = spec.title .. "  " }, table.unpack(panes.project(project)) }
-  end
-
-  surface = Surface.new((spec.name:gsub("^smelt%.", "")), spec.standalone, {
-    title = title,
+  local header = Header.new(surface, {
+    title = spec.title,
+    projects = projects,
     hints = function()
       local actions = {}
       if shown[1] then actions[1] = { action = "open" } end
-      if several then actions[#actions + 1] = { action = "next_project", label = "project" } end
+      if projects:several() then actions[#actions + 1] = { action = "next_project", label = "project" } end
       actions[#actions + 1] = panes.KEYS
       return actions
-    end,
-    on_title_press = function(x)
-      local first = smelt.text.width(spec.title)
-      if several and x >= first and x < spans.width(title()) then cycle(1) end
     end,
   })
 
   ui.list_win = spec.list_win
-  local preview_buf = smelt.buf.new({ readonly = true })
-  local preview = smelt.win.new(preview_buf, {
+  local preview = smelt.win.new(smelt.buf.new({ readonly = true }), {
     name = spec.name .. ".preview", surface = "selectable_text", wrap = false, scrollbar = true, gutter = "line_numbers",
   })
-  local show, forget = previewer(preview, preview_buf)
+  local file_preview = FilePreview.new(preview)
   local on_select, selected = smelt.ui.selection()
-  -- Show `targets[1]` and keep the others ready (see `previewer`).
+  -- Show `targets[1]` and keep the others ready (see `FilePreview:show`).
   function ui.preview(targets)
     local changed = (shown[1] == nil) ~= (targets[1] == nil)
     shown = targets
-    if changed then surface:invalidate() end
+    if changed then header:render() end
     selected(targets[1])
-    if preview:rect() then show(targets) end
+    if preview:rect() then file_preview:show(targets) end
   end
 
   -- Keep the search alive beneath the file, including its query and cursor.
@@ -252,7 +161,7 @@ local function shell(spec)
       line = line, column = column,
       owner = { close = ui.close, standalone = surface.standalone, closed = function()
         if ui.closed then return end
-        forget()
+        file_preview:forget()
         ui.preview(shown)
       end },
     })
@@ -262,7 +171,8 @@ local function shell(spec)
   function ui.close()
     if ui.closed then return end
     ui.closed, active = true, false
-    forget()
+    file_preview:forget()
+    header:close()
     spec.close()
     if overlay then overlay:close() end
     preview:close()
@@ -279,7 +189,7 @@ local function shell(spec)
   input:scope("list.nav", smelt.list.nav(spec.move))
   local actions = {
     open = function() spec.submit() end, close = function() ui.close() end,
-    next_project = function() cycle(1) end, prev_project = function() cycle(-1) end,
+    next_project = function() projects:cycle(1) end, prev_project = function() projects:cycle(-1) end,
   }
   input:on("text_changed", function(event) spec.query((event and event.text) or "") end)
   input:on("submit", spec.submit)
@@ -293,7 +203,7 @@ local function shell(spec)
     key = "file_finder", size = spec.list_width, name = spec.name,
     surface = surface, actions = actions,
     on_resize = function()
-      if preview:rect() then show(shown) else forget() end
+      if preview:rect() then file_preview:show(shown) else file_preview:forget() end
     end,
   })
   if spec.layout then

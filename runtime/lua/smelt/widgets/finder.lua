@@ -13,7 +13,7 @@ local panes = require("smelt.widgets.panes")
 local MIN_LIST, MIN_PREVIEW, STACKED = 28, 30, 24
 
 local function arrangement(min_list, min_preview, width, height)
-  if width >= min_list + min_preview + 2 then return "side" end
+  if panes.fits(width, min_list, min_preview) then return "side" end
   if height >= STACKED then return "stack" end
   return "results"
 end

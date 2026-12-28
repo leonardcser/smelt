@@ -15,7 +15,8 @@ local M = {}
 M.__index = M
 
 -- `chrome`: `{ title, context?, hints?, on_title_press? }`. `on_title_press(x)`
--- gets clicks on the title, `x` counted from the title's first cell.
+-- gets clicks on the title, `x` counted from the title's first cell. A
+-- `smelt.chrome.header` supplies its own.
 function M.new(name, standalone, chrome)
   local opts = { placement = "page" }
   if not standalone then opts = smelt.ui.presentation(name, opts) end
@@ -58,7 +59,13 @@ function M:overlay(opts)
   end
   self.host = smelt.overlay.new(opts)
   -- The statusline shows the tool's keys while it is open.
-  if self.chrome.hints then unhint = hints.push(self.chrome.hints, opts.scope) end
+  if self.chrome.hints then
+    unhint = hints.push(function()
+      local shown = self.chrome.hints
+      if type(shown) == "function" then return shown() end
+      return shown
+    end, opts.scope)
+  end
   return self.host
 end
 

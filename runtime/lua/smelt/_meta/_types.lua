@@ -425,6 +425,7 @@
 --- Options of `smelt.document.file`.
 ---@class smelt.document.FileOpts
 ---@field max_bytes? integer Read at most this many bytes; a longer file ends with a `[preview truncated]` row. Defaults to 16 MiB.
+---@field browse? boolean The file is one of many shown briefly, as in a picker: only rows near the screen are highlighted, and recent files open again without a new parse. Defaults to false.
 
 --- Background highlighting demand from `document:warm`. Highlighting already done stays cached after release.
 ---@class smelt.document.Warm

@@ -68,6 +68,21 @@ function internal.await(name, start, ...)
   return result.value, nil
 end
 
+-- Do host work off the main thread when the caller is a task that can yield,
+-- with `start(id, ...)`, and with `inline(...)` otherwise. Both report
+-- `{ value }` or `{ err }`. Returns the value, or nil and the error.
+function internal.task.off_thread(inline, start, ...)
+  local result
+  if coroutine.isyieldable() and internal.task.in_task() then
+    local args = table.pack(...)
+    result = smelt.task.external(function(id) start(id, table.unpack(args, 1, args.n)) end)
+  else
+    result = inline(...)
+  end
+  if result.err ~= nil then return nil, result.err end
+  return result.value, nil
+end
+
 -- Run `fn` with an `ms`-millisecond deadline. Returns `fn`'s result, or
 -- `nil, "timeout"` if the deadline fires first; then `fn`'s coroutine is
 -- cancelled, so its in-flight waits raise `{ kind = "cancelled" }` and it

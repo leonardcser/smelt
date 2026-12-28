@@ -10,7 +10,7 @@ local slot = require("smelt.slot")
 local tree = require("smelt.diff_viewer.tree")
 local util = require("smelt.diff_viewer.util")
 local glyphs = require("smelt.chrome.glyphs")
-local display = util.display
+local display = require("smelt.widgets.spans").display
 
 ---@class smelt.diff_viewer.Status: smelt.diff_viewer.View, smelt.diff_viewer.Files
 ---@field tracking? smelt.git.Snapshot The branch and upstream of the shown snapshot.

@@ -14,11 +14,16 @@ Indexed read-only documents shared by native data providers and Lua-created wind
 ```lua
 smelt.document.file(
   path: string,
-  opts: smelt.document.FileOpts?
+  opts?: smelt.document.FileOpts
 ): smelt.document.File?, string?
 ```
 
-Read a file for previewing. Returns a file handle, or `(nil, err)` where `err` is `"binary"` for binary files and `"not a file"` for directories and other special files. Only rows a window shows are built; their syntax colours are parsed on a background thread from a nearby point, so a deep line costs the same as the first.
+Read a file for previewing. Returns a file handle, or `nil, err` where
+`err` is `"binary"` for binary files and `"not a file"` for directories and
+other special files. Only rows a window shows are built; their syntax
+colours are parsed on a background thread from a nearby point, so a deep
+line costs the same as the first. With `opts.browse`, a call inside a task
+(`smelt.spawn`) also reads the file off the main thread.
 
 Types: [`smelt.document.FileOpts`](document.md#smeltdocumentfileopts), [`smelt.document.File`](document.md#smeltdocumentfile)
 
@@ -60,6 +65,7 @@ Options of `smelt.document.file`.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `max_bytes` | `integer` |  | Read at most this many bytes; a longer file ends with a `[preview truncated]` row. Defaults to 16 MiB. |
+| `browse` | `boolean` |  | The file is one of many shown briefly, as in a picker: only rows near the screen are highlighted, and recent files open again without a new parse. Defaults to false. |
 
 ### `smelt.document.Warm`
 
