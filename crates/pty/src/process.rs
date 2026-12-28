@@ -9,6 +9,7 @@ use tokio::process::Child;
 use tokio::sync::mpsc;
 use tokio::time::{timeout, Instant};
 
+use crate::outgoing::Outgoing;
 use crate::screen::News;
 use crate::{at, Command, Exit, Input, Shared, Size, REPORT_GAP};
 
@@ -68,12 +69,12 @@ const OUTER_TERMINAL: &[&str] = &[
 pub(crate) async fn run(
     command: Command,
     size: Size,
-    typed: Vec<u8>,
+    typed: Outgoing,
     shared: &Shared,
     mut inputs: mpsc::UnboundedReceiver<Input>,
 ) -> Result<Exit, String> {
     let (mut pty, mut child) = spawn(&command, size)?;
-    let mut pending_write = typed;
+    let mut outgoing = typed;
     let mut buffer = vec![0; READ_BYTES];
     let mut open = true;
     let mut ended: Option<(ExitStatus, Instant)> = None;
@@ -85,24 +86,30 @@ pub(crate) async fn run(
             Some((status, _)) if !open => break status,
             _ => {}
         }
+        if !open {
+            outgoing.clear();
+        }
         let (mut reader, mut writer) = pty.split();
         let flush_at = shared.screen().flush_at().map(Instant::from);
         tokio::select! {
             read = reader.read(&mut buffer), if open => match read {
                 Ok(count) if count > 0 => {
-                    pending_write.extend(shared.receive(&buffer[..count], &mut news));
+                    outgoing.push(shared.receive(&buffer[..count], &mut news));
                 }
                 // Linux reports the end of a terminal as an error.
                 _ => open = false,
             },
-            written = writer.write(&pending_write), if open && !pending_write.is_empty() => {
+            written = writer.write(outgoing.bytes()), if open && !outgoing.bytes().is_empty() => {
                 match written {
-                    Ok(count) => drop(pending_write.drain(..count)),
-                    Err(_) => pending_write.clear(),
+                    Ok(count) => outgoing.written(count),
+                    Err(_) => outgoing.clear(),
                 }
             }
             input = inputs.recv(), if ended.is_none() => match input {
-                Some(Input::Write(bytes)) => pending_write.extend(bytes),
+                Some(Input::Write(bytes)) => outgoing.push(bytes),
+                Some(Input::Confirmed(bytes, written)) => {
+                    outgoing.push_confirmed(bytes, written);
+                }
                 Some(Input::Resize(size)) => {
                     // The program keeps its old size, which is not worth
                     // ending it for.
@@ -110,11 +117,12 @@ pub(crate) async fn run(
                 }
                 Some(Input::Stop) | None => {
                     drop(pty);
+                    outgoing.clear();
                     shared.report(&mut news);
                     return hang_up(child).await;
                 }
             },
-            () = at(flush_at) => pending_write.extend(shared.flush(&mut news)),
+            () = at(flush_at) => outgoing.push(shared.flush(&mut news)),
             () = at((!news.is_empty()).then_some(report_at)) => {
                 shared.report(&mut news);
                 report_at = Instant::now() + REPORT_GAP;

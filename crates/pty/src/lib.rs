@@ -9,20 +9,24 @@
 //! A terminal can outlive whoever shows it. One process runs the program and
 //! [serves](Terminal::serve) the terminal over any stream, such as a socket or
 //! the pipes of `ssh`. Any number of others [attach](Terminal::attach) to it
-//! and use it like their own.
+//! and use it like their own. Those that only watch it or type into it, without
+//! a screen to show it on, use [`remote`].
 
 mod images;
 mod keys;
 mod link;
 mod mouse;
+mod outgoing;
 #[cfg_attr(not(unix), path = "process_unsupported.rs")]
 mod process;
+pub mod remote;
 mod restore;
 mod screen;
 
 pub use screen::{Line, Snapshot};
 
 use link::Told;
+use outgoing::Outgoing;
 use screen::News;
 
 use std::future::pending;
@@ -38,7 +42,7 @@ use smelt_style::style::Style;
 use smelt_term::grid::GridSlice;
 use smelt_term::kitty;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{sleep_until, Instant};
 
 /// How many arrow keys one wheel step sends to a full-screen program that
@@ -131,6 +135,9 @@ enum Redraw {
 
 enum Input {
     Write(Vec<u8>),
+    /// Tells once the terminal of the program took all bytes. The sender is
+    /// dropped if it never does.
+    Confirmed(Vec<u8>, oneshot::Sender<()>),
     Resize(Size),
     Stop,
 }
@@ -149,7 +156,7 @@ struct Shared {
     screen: Mutex<screen::Screen>,
     /// The host knows the screen changed and has not painted it yet.
     changed: AtomicBool,
-    exit: Mutex<Option<Exit>>,
+    exit: watch::Sender<Option<Exit>>,
     size: Mutex<Option<Size>>,
     redraw: Mutex<Redraw>,
     focus: Mutex<Focus>,
@@ -165,6 +172,23 @@ struct Shared {
 impl Shared {
     fn screen(&self) -> MutexGuard<'_, screen::Screen> {
         lock(&self.screen)
+    }
+
+    fn exit(&self) -> Option<Exit> {
+        self.exit.borrow().clone()
+    }
+
+    /// Waits until the program ends.
+    async fn ended(&self) -> Exit {
+        let mut exit = self.exit.subscribe();
+        loop {
+            if let Some(exit) = exit.borrow_and_update().clone() {
+                return exit;
+            }
+            if exit.changed().await.is_err() {
+                return Exit::Lost;
+            }
+        }
     }
 
     fn mark_changed(&self) {
@@ -192,6 +216,8 @@ impl Shared {
     fn replace(&self, size: Size, restored: &[u8], news: &mut News) {
         let mut screen = self.screen();
         *screen = screen::Screen::new();
+        // Clients of this process miss what led here, and start over too.
+        lock(&self.clients).clear();
         screen.resize(size);
         screen.receive(restored);
         if *lock(&self.size) == Some(size) {
@@ -243,7 +269,7 @@ impl Shared {
         // Held to the end, so the screen and the program see the sizes that
         // several clients ask for in the same order.
         let mut screen = self.screen();
-        if lock(&self.size).replace(size) == Some(size) || lock(&self.exit).is_some() {
+        if lock(&self.size).replace(size) == Some(size) || self.exit().is_some() {
             return;
         }
         if !self.attached {
@@ -258,7 +284,7 @@ impl Shared {
 
     fn finish(&self, exit: Exit) {
         let screen = self.screen();
-        *lock(&self.exit) = Some(exit.clone());
+        self.exit.send_replace(Some(exit.clone()));
         self.tell(&screen, || Told::Exited(exit));
         drop(screen);
         self.mark_changed();
@@ -305,8 +331,8 @@ impl Terminal {
     }
 
     /// Let whoever is at the end of `stream` [attach](Self::attach) to this
-    /// terminal. Returns once they leave. The terminal has the size of the one
-    /// used last.
+    /// terminal, or use it through [`remote`]. Returns once they leave or have
+    /// their answer. The terminal has the size of the one used last.
     pub async fn serve(&self, stream: impl AsyncRead + AsyncWrite + Unpin) -> std::io::Result<()> {
         link::serve(&self.shared, &self.input, stream).await
     }
@@ -320,7 +346,7 @@ impl Terminal {
             input: input.downgrade(),
             screen: Mutex::new(screen::Screen::new()),
             changed: AtomicBool::new(false),
-            exit: Mutex::new(None),
+            exit: watch::Sender::new(None),
             size: Mutex::new(None),
             redraw: Mutex::new(Redraw::Done),
             focus: Mutex::default(),
@@ -334,11 +360,11 @@ impl Terminal {
 
     /// How the program ended, or `None` while it runs.
     pub fn exit(&self) -> Option<Exit> {
-        lock(&self.shared.exit).clone()
+        self.shared.exit()
     }
 
     pub fn is_running(&self) -> bool {
-        lock(&self.shared.exit).is_none()
+        self.shared.exit().is_none()
     }
 
     /// The title the program set, or an empty string.
@@ -507,10 +533,11 @@ async fn at(deadline: Option<Instant>) {
 }
 
 async fn run(command: Command, shared: Arc<Shared>, mut inputs: mpsc::UnboundedReceiver<Input>) {
-    let mut typed = Vec::new();
+    let mut typed = Outgoing::default();
     let size = loop {
         match inputs.recv().await {
-            Some(Input::Write(bytes)) => typed.extend(bytes),
+            Some(Input::Write(bytes)) => typed.push(bytes),
+            Some(Input::Confirmed(bytes, written)) => typed.push_confirmed(bytes, written),
             Some(Input::Resize(size)) => break size,
             Some(Input::Stop) | None => {
                 shared.finish(Exit::Failed("stopped before it started".into()));

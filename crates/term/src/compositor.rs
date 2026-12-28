@@ -1,8 +1,8 @@
 use super::color_depth::color_depth;
 use super::flush::flush_diff_at;
-use super::frame_size;
 use super::grid::{Cell, Grid, RowSet};
 use super::kitty;
+use super::Notice;
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use crossterm::QueueableCommand;
 use std::io::{BufWriter, Write};
@@ -503,7 +503,7 @@ fn flush_full<W: Write>(grid: &Grid, w: &mut W) -> std::io::Result<()> {
         }
     }
     w.queue(SetAttribute(Attribute::Reset))?;
-    frame_size::write(w, grid.width(), grid.height())
+    write!(w, "{}", Notice::Frame(grid.width(), grid.height()))
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@ use smelt_style::cell_width::graphemes;
 use smelt_style::palette::{self, Layer};
 use smelt_style::style::{Color, Style};
 use smelt_term::grid::{display_width, GridSlice};
-use smelt_term::kitty;
+use smelt_term::{kitty, Notice};
 
 use crate::images::Images;
 use crate::restore::{restore, Unfinished};
@@ -89,19 +89,6 @@ enum Frame {
     For(Size),
 }
 
-impl Frame {
-    /// The size in a sequence that tells one.
-    fn read(sequence: &[u8]) -> Option<Self> {
-        let sizes = sequence.strip_prefix(b"\x1b]7635;frame;")?;
-        let sizes = std::str::from_utf8(sizes.strip_suffix(b"\x07")?).ok()?;
-        let (columns, rows) = sizes.split_once(';')?;
-        Some(Self::For(Size {
-            columns: columns.parse().ok()?,
-            rows: rows.parse().ok()?,
-        }))
-    }
-}
-
 pub(crate) struct Screen {
     term: Term<Listener>,
     parser: Processor,
@@ -120,13 +107,6 @@ enum Asked {
     /// Whether it shows images. The answer is for one that does.
     Images(String),
     CellSize,
-}
-
-/// The address in `OSC 7635 ; session ; <address> BEL`.
-fn read_session(sequence: &[u8]) -> Option<String> {
-    let address = sequence.strip_prefix(b"\x1b]7635;session;")?;
-    let address = std::str::from_utf8(address.strip_suffix(b"\x07")?).ok()?;
-    Some(address.to_owned())
 }
 
 impl Screen {
@@ -181,17 +161,19 @@ impl Screen {
 
     pub(crate) fn receive(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.term, bytes);
-        self.unfinished.receive(bytes, |sequence| {
-            if let Some(frame) = Frame::read(sequence) {
-                self.frame = frame;
-            } else if let Some(address) = read_session(sequence) {
-                self.session = Some(address);
-            } else if let Some(answer) = self.images.receive(sequence) {
-                self.asked.push(Asked::Images(answer));
-            } else if sequence == CELL_QUERY {
-                self.asked.push(Asked::CellSize);
-            }
-        });
+        self.unfinished
+            .receive(bytes, |sequence| match Notice::read(sequence) {
+                Some(Notice::Frame(columns, rows)) => {
+                    self.frame = Frame::For(Size { columns, rows })
+                }
+                Some(Notice::Session(address)) => self.session = Some(address.to_owned()),
+                None if sequence == CELL_QUERY => self.asked.push(Asked::CellSize),
+                None => {
+                    if let Some(answer) = self.images.receive(sequence) {
+                        self.asked.push(Asked::Images(answer));
+                    }
+                }
+            });
         // The program that follows may say nothing, and has its own images.
         if self.flush_at().is_none() && !self.mode().contains(TermMode::ALT_SCREEN) {
             if std::mem::replace(&mut self.frame, Frame::Untold) != Frame::Untold {
@@ -215,10 +197,10 @@ impl Screen {
             Frame::For(Size { columns, rows }) => Some((columns, rows)),
         };
         if let Some((columns, rows)) = drawn_for {
-            output.extend(format!("\x1b]7635;frame;{columns};{rows}\x07").into_bytes());
+            output.extend(Notice::Frame(columns, rows).to_string().into_bytes());
         }
         if let Some(address) = &self.session {
-            output.extend(format!("\x1b]7635;session;{address}\x07").into_bytes());
+            output.extend(Notice::Session(address).to_string().into_bytes());
         }
         output.extend(self.unfinished.bytes());
         output

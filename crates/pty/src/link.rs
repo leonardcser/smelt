@@ -3,6 +3,9 @@
 //! The process with the program parses all output too, so it answers the
 //! program's queries and knows the screen for whoever attaches later. The other
 //! one gets that screen, then the output itself.
+//!
+//! Whoever connects says first what for: to show the terminal, or for one of
+//! the requests of [`crate::remote`], whose answer ends the connection.
 
 use std::future::pending;
 use std::io::{self, ErrorKind};
@@ -10,14 +13,14 @@ use std::sync::{Arc, MutexGuard};
 
 use smelt_style::palette::{self, Palette};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
 use crate::screen::{News, Screen};
 use crate::{at, lock, Exit, Input, Outer, Redraw, Shared, Size, REPORT_GAP};
 
 /// Both sides send it first. They must agree.
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 /// No message is larger, so a stream of something else is noticed.
 const MAX_MESSAGE: usize = 256 * 1024 * 1024;
 /// How many pieces of output wait for a slow client before it gets the screen
@@ -32,18 +35,34 @@ pub(crate) enum Told {
     Exited(Exit),
 }
 
-const SCREEN: u8 = 0;
-const OUTPUT: u8 = 1;
+pub(crate) const SCREEN: u8 = 0;
+pub(crate) const OUTPUT: u8 = 1;
 const SIZE: u8 = 2;
-const EXITED: u8 = 3;
+pub(crate) const EXITED: u8 = 3;
+/// Answers [`FOLLOW`]: all output from now on comes after.
+pub(crate) const FOLLOWS: u8 = 4;
+/// Some output is missing for a client that follows.
+pub(crate) const LAGGED: u8 = 5;
+/// The terminal of the program took all bytes of a [`WRITE`].
+pub(crate) const WRITTEN: u8 = 6;
+/// It did not, as the program ended.
+pub(crate) const REFUSED: u8 = 7;
 
 /// The foreground, the background and 16 more colors.
 const PALETTE_BYTES: usize = 18 * 3;
 
-const INPUT: u8 = 0;
-const RESIZE: u8 = 1;
-const STOP: u8 = 2;
-const OUTER: u8 = 3;
+// What a client says first.
+/// Shows the terminal inside of the one described.
+const SHOW: u8 = 0;
+pub(crate) const SNAPSHOT: u8 = 1;
+pub(crate) const WAIT: u8 = 2;
+pub(crate) const FOLLOW: u8 = 3;
+pub(crate) const WRITE: u8 = 4;
+
+// What one that shows the terminal says after that.
+const INPUT: u8 = 5;
+const RESIZE: u8 = 6;
+const STOP: u8 = 7;
 
 impl Shared {
     /// Tells every client. The caller holds the screen, so nobody attaches
@@ -57,41 +76,102 @@ impl Shared {
         }
     }
 
-    /// The screen, and what happens to it from now on.
-    fn join(&self) -> (Size, Vec<u8>, mpsc::Receiver<Told>) {
+    /// What happens to the screen from now on.
+    fn listen(&self, _: &MutexGuard<'_, Screen>) -> mpsc::Receiver<Told> {
         let (client, told) = mpsc::channel(PENDING);
-        let mut screen = self.screen();
-        let restored = screen.restore();
-        if let Some(exit) = lock(&self.exit).clone() {
+        if let Some(exit) = self.exit() {
             let _ = client.try_send(Told::Exited(exit));
         }
         lock(&self.clients).push(client);
-        (screen.size(), restored, told)
+        told
+    }
+
+    /// The screen, and what happens to it from now on.
+    fn join(&self) -> (Vec<u8>, mpsc::Receiver<Told>) {
+        let mut screen = self.screen();
+        (screen_bytes(&mut screen), self.listen(&screen))
     }
 }
 
-/// Shows the terminal to the client at the end of `stream` until it leaves.
+/// Does what the client at the end of `stream` came for. Returns once that is
+/// done or the client left.
 pub(crate) async fn serve(
     shared: &Shared,
     input: &mpsc::UnboundedSender<Input>,
     stream: impl AsyncRead + AsyncWrite + Unpin,
 ) -> io::Result<()> {
     let (mut reader, mut writer) = tokio::io::split(stream);
-    writer.write_all(&[VERSION]).await?;
-    writer.flush().await?;
+    greet(&mut writer).await?;
     agree(&mut reader).await?;
+    let Some((kind, bytes)) = receive(&mut reader).await? else {
+        return Ok(());
+    };
+    if kind == SHOW {
+        *lock(&shared.outer) = Some(read_outer(&bytes)?);
+        return serve_screen(shared, input, &mut reader, &mut writer).await;
+    }
+    let answer = async {
+        match kind {
+            SNAPSHOT => {
+                let screen = screen_bytes(&mut shared.screen());
+                send(&mut writer, SCREEN, &screen).await
+            }
+            WAIT => {
+                let exit = shared.ended().await;
+                send(&mut writer, EXITED, &exit_bytes(&exit)).await
+            }
+            FOLLOW => serve_output(shared, &mut writer).await,
+            // Only the process with the program knows what it wrote.
+            WRITE if !shared.attached => {
+                let (confirm, written) = oneshot::channel();
+                let _ = input.send(Input::Confirmed(bytes, confirm));
+                let written = written.await.is_ok();
+                send(&mut writer, if written { WRITTEN } else { REFUSED }, &[]).await
+            }
+            _ => Err(garbled()),
+        }
+    };
+    tokio::select! {
+        result = answer => result,
+        // It has nothing more to say, so it left.
+        more = receive(&mut reader) => match more? {
+            None => Ok(()),
+            Some(_) => Err(garbled()),
+        },
+    }
+}
+
+/// Tells all output from now on, until the program ends or some is missing.
+async fn serve_output(shared: &Shared, writer: &mut (impl AsyncWrite + Unpin)) -> io::Result<()> {
+    let mut told = shared.listen(&shared.screen());
+    send(writer, FOLLOWS, &[]).await?;
+    while let Some(told) = told.recv().await {
+        match told {
+            Told::Output(bytes) => send(writer, OUTPUT, &bytes).await?,
+            Told::Size(_) => {}
+            Told::Exited(exit) => return send(writer, EXITED, &exit_bytes(&exit)).await,
+        }
+    }
+    send(writer, LAGGED, &[]).await
+}
+
+/// Shows the terminal to a client until it leaves.
+async fn serve_screen(
+    shared: &Shared,
+    input: &mpsc::UnboundedSender<Input>,
+    reader: &mut (impl AsyncRead + Unpin),
+    writer: &mut (impl AsyncWrite + Unpin),
+) -> io::Result<()> {
     let told = async {
         loop {
-            let (size, restored, mut told) = shared.join();
-            let mut screen = size_bytes(size).to_vec();
-            screen.extend(restored);
-            send(&mut writer, SCREEN, &screen).await?;
+            let (screen, mut told) = shared.join();
+            send(writer, SCREEN, &screen).await?;
             while let Some(told) = told.recv().await {
                 match told {
-                    Told::Output(bytes) => send(&mut writer, OUTPUT, &bytes).await?,
-                    Told::Size(size) => send(&mut writer, SIZE, &size_bytes(size)).await?,
+                    Told::Output(bytes) => send(writer, OUTPUT, &bytes).await?,
+                    Told::Size(size) => send(writer, SIZE, &size_bytes(size)).await?,
                     Told::Exited(exit) => {
-                        send(&mut writer, EXITED, &exit_bytes(&exit)).await?;
+                        send(writer, EXITED, &exit_bytes(&exit)).await?;
                         // Nothing follows. The client leaves when it wants.
                         return pending::<io::Result<()>>().await;
                     }
@@ -102,7 +182,7 @@ pub(crate) async fn serve(
     let heard = async {
         // The size of the client that is used is the one that counts.
         let mut own = None;
-        while let Some((kind, bytes)) = receive(&mut reader).await? {
+        while let Some((kind, bytes)) = receive(reader).await? {
             match kind {
                 INPUT => {
                     if let Some(size) = own {
@@ -118,7 +198,6 @@ pub(crate) async fn serve(
                 STOP => {
                     let _ = input.send(Input::Stop);
                 }
-                OUTER => *lock(&shared.outer) = Some(read_outer(&bytes)?),
                 _ => return Err(garbled()),
             }
         }
@@ -138,8 +217,10 @@ pub(crate) async fn attach(
 ) -> Exit {
     match follow(stream, shared, inputs).await {
         Ok(exit) => exit,
-        Err(error) if error.kind() == ErrorKind::InvalidData => Exit::Failed(error.to_string()),
-        Err(_) => Exit::Lost,
+        Err(error) => match error.kind() {
+            ErrorKind::InvalidData | ErrorKind::Unsupported => Exit::Failed(error.to_string()),
+            _ => Exit::Lost,
+        },
     }
 }
 
@@ -170,8 +251,8 @@ async fn follow(
                     message = arrivals.recv() => match message.transpose()? {
                         None => return Err(ErrorKind::UnexpectedEof.into()),
                         Some((SCREEN, bytes)) => {
-                            let (size, restored) = bytes.split_at_checked(4).ok_or_else(garbled)?;
-                            shared.replace(read_size(size)?, restored, &mut news);
+                            let (size, restored) = read_screen(&bytes)?;
+                            shared.replace(size, restored, &mut news);
                         }
                         // The process with the program answers it.
                         Some((OUTPUT, bytes)) => drop(shared.receive(&bytes, &mut news)),
@@ -210,12 +291,14 @@ async fn follow(
         }
     };
     let typed = async {
-        writer.write_all(&[VERSION]).await?;
+        greet(&mut writer).await?;
         let outer = lock(&shared.outer).unwrap_or_else(Outer::here);
-        send(&mut writer, OUTER, &outer_bytes(&outer)).await?;
+        send(&mut writer, SHOW, &outer_bytes(&outer)).await?;
         while let Some(input) = inputs.recv().await {
             match input {
                 Input::Write(bytes) => send(&mut writer, INPUT, &bytes).await?,
+                // Taken only for a program that runs in this process.
+                Input::Confirmed(..) => {}
                 Input::Resize(size) => send(&mut writer, RESIZE, &size_bytes(size)).await?,
                 Input::Stop => send(&mut writer, STOP, &[]).await?,
             }
@@ -236,17 +319,28 @@ async fn follow(
     }
 }
 
-async fn agree(reader: &mut (impl AsyncRead + Unpin)) -> io::Result<()> {
+/// Starts a connection, on either side.
+pub(crate) async fn greet(writer: &mut (impl AsyncWrite + Unpin)) -> io::Result<()> {
+    writer.write_all(&[VERSION]).await?;
+    writer.flush().await
+}
+
+/// Waits until the other side [greets](greet).
+pub(crate) async fn agree(reader: &mut (impl AsyncRead + Unpin)) -> io::Result<()> {
     match reader.read_u8().await? {
         VERSION => Ok(()),
         _ => Err(io::Error::new(
-            ErrorKind::InvalidData,
-            "the other side runs another version",
+            ErrorKind::Unsupported,
+            "the other side runs another version of smelt",
         )),
     }
 }
 
-async fn send(writer: &mut (impl AsyncWrite + Unpin), kind: u8, bytes: &[u8]) -> io::Result<()> {
+pub(crate) async fn send(
+    writer: &mut (impl AsyncWrite + Unpin),
+    kind: u8,
+    bytes: &[u8],
+) -> io::Result<()> {
     let mut message = Vec::with_capacity(bytes.len() + 5);
     message.push(kind);
     message.extend((bytes.len() as u32).to_le_bytes());
@@ -256,7 +350,9 @@ async fn send(writer: &mut (impl AsyncWrite + Unpin), kind: u8, bytes: &[u8]) ->
 }
 
 /// The next message, or `None` once the other side is gone.
-async fn receive(reader: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<(u8, Vec<u8>)>> {
+pub(crate) async fn receive(
+    reader: &mut (impl AsyncRead + Unpin),
+) -> io::Result<Option<(u8, Vec<u8>)>> {
     let kind = match reader.read_u8().await {
         Err(error) if error.kind() == ErrorKind::UnexpectedEof => return Ok(None),
         kind => kind?,
@@ -270,7 +366,7 @@ async fn receive(reader: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<(u8
     Ok(Some((kind, bytes)))
 }
 
-fn garbled() -> io::Error {
+pub(crate) fn garbled() -> io::Error {
     io::Error::new(ErrorKind::InvalidData, "the other side sent garbage")
 }
 
@@ -289,6 +385,18 @@ fn read_size(bytes: &[u8]) -> io::Result<Size> {
     };
     let shows = size.columns > 0 && size.rows > 0;
     shows.then_some(size).ok_or_else(garbled)
+}
+
+/// The size of a screen, and the output that restores it.
+fn screen_bytes(screen: &mut Screen) -> Vec<u8> {
+    let mut bytes = size_bytes(screen.size()).to_vec();
+    bytes.extend(screen.restore());
+    bytes
+}
+
+pub(crate) fn read_screen(bytes: &[u8]) -> io::Result<(Size, &[u8])> {
+    let (size, restored) = bytes.split_at_checked(4).ok_or_else(garbled)?;
+    Ok((read_size(size)?, restored))
 }
 
 /// The colors, then the size of a cell for a terminal that shows images. One
@@ -336,7 +444,7 @@ fn exit_bytes(exit: &Exit) -> Vec<u8> {
     std::iter::once(kind).chain(bytes).collect()
 }
 
-fn read_exit(bytes: &[u8]) -> io::Result<Exit> {
+pub(crate) fn read_exit(bytes: &[u8]) -> io::Result<Exit> {
     let (kind, bytes) = bytes.split_first().ok_or_else(garbled)?;
     let number = || bytes.try_into().map(i32::from_le_bytes);
     Ok(match kind {
